@@ -29,12 +29,12 @@ SELECT log_id, description, category, pdb.agg('{"terms": {"field": "category"}}'
 FROM fn_wrapped_agg_logs
 WHERE description @@@ pdb.all()
 ORDER BY log_id DESC LIMIT 3;
-                                                                                                                                     QUERY PLAN                                                                                                                                     
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                               QUERY PLAN                                                                                                                                
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: log_id, description, category, (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: log_id, description, category, (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.fn_wrapped_agg_logs
-         Output: log_id, description, category, pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: log_id, description, category, pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: fn_wrapped_agg_logs
          Index: fn_wrapped_agg_logs_idx
          Worker Selection: Row-capped
@@ -63,12 +63,12 @@ SELECT log_id, description, category, jsonb_pretty(pdb.agg('{"terms": {"field": 
 FROM fn_wrapped_agg_logs
 WHERE description @@@ pdb.all()
 ORDER BY log_id DESC LIMIT 3;
-                                                                                                                                            QUERY PLAN                                                                                                                                            
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                      QUERY PLAN                                                                                                                                       
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: log_id, description, category, (jsonb_pretty(pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)))
+   Output: log_id, description, category, (jsonb_pretty(pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)))
    ->  Custom Scan (ParadeDB Base Scan) on public.fn_wrapped_agg_logs
-         Output: log_id, description, category, jsonb_pretty(pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+         Output: log_id, description, category, jsonb_pretty(pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
          Table: fn_wrapped_agg_logs
          Index: fn_wrapped_agg_logs_idx
          Worker Selection: Row-capped
@@ -151,15 +151,15 @@ WITH agg AS (
     ORDER BY log_id DESC LIMIT 3
 )
 SELECT * FROM agg;
-                                                                                                                                                                       QUERY PLAN                                                                                                                                                                       
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                 QUERY PLAN                                                                                                                                                                  
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  CTE Scan on agg
    Output: agg.log_id, agg.description, agg.category, agg.agg_result
    CTE agg
      ->  Limit
-           Output: fn_wrapped_agg_logs.log_id, fn_wrapped_agg_logs.description, fn_wrapped_agg_logs.category, (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+           Output: fn_wrapped_agg_logs.log_id, fn_wrapped_agg_logs.description, fn_wrapped_agg_logs.category, (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
            ->  Custom Scan (ParadeDB Base Scan) on public.fn_wrapped_agg_logs
-                 Output: fn_wrapped_agg_logs.log_id, fn_wrapped_agg_logs.description, fn_wrapped_agg_logs.category, pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+                 Output: fn_wrapped_agg_logs.log_id, fn_wrapped_agg_logs.description, fn_wrapped_agg_logs.category, pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
                  Table: fn_wrapped_agg_logs
                  Index: fn_wrapped_agg_logs_idx
                  Worker Selection: Row-capped
@@ -194,15 +194,15 @@ WITH agg AS (
     ORDER BY log_id DESC LIMIT 3
 )
 SELECT log_id, description, category, jsonb_pretty(agg_result) FROM agg;
-                                                                                                                                                                       QUERY PLAN                                                                                                                                                                       
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                 QUERY PLAN                                                                                                                                                                  
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  CTE Scan on agg
    Output: agg.log_id, agg.description, agg.category, jsonb_pretty(agg.agg_result)
    CTE agg
      ->  Limit
-           Output: fn_wrapped_agg_logs.log_id, fn_wrapped_agg_logs.description, fn_wrapped_agg_logs.category, (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+           Output: fn_wrapped_agg_logs.log_id, fn_wrapped_agg_logs.description, fn_wrapped_agg_logs.category, (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
            ->  Custom Scan (ParadeDB Base Scan) on public.fn_wrapped_agg_logs
-                 Output: fn_wrapped_agg_logs.log_id, fn_wrapped_agg_logs.description, fn_wrapped_agg_logs.category, pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+                 Output: fn_wrapped_agg_logs.log_id, fn_wrapped_agg_logs.description, fn_wrapped_agg_logs.category, pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
                  Table: fn_wrapped_agg_logs
                  Index: fn_wrapped_agg_logs_idx
                  Worker Selection: Row-capped
@@ -298,7 +298,7 @@ WHERE description ||| 'error';
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.fn_wrapped_agg_logs
-   Output: jsonb_pretty(pdb.agg_fn('pdb.agg'::text))
+   Output: jsonb_pretty((pdb.agg('{"value_count": {"field": "score"}}'::jsonb)))
    Index: fn_wrapped_agg_logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"value_count":{"field":"score"}})
@@ -323,7 +323,7 @@ WHERE description ||| 'error';
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.fn_wrapped_agg_logs
-   Output: (pdb.agg_fn('pdb.agg'::text) -> 'avg'::text)
+   Output: ((pdb.agg('{"stats": {"field": "score"}}'::jsonb)) -> 'avg'::text)
    Index: fn_wrapped_agg_logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"stats":{"field":"score"}})
@@ -346,7 +346,7 @@ WHERE description ||| 'error';
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.fn_wrapped_agg_logs
-   Output: COALESCE(pdb.agg_fn('pdb.agg'::text), '{}'::jsonb)
+   Output: COALESCE((pdb.agg('{"value_count": {"field": "score"}}'::jsonb)), '{}'::jsonb)
    Index: fn_wrapped_agg_logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"value_count":{"field":"score"}})
@@ -369,7 +369,7 @@ WHERE description ||| 'error';
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.fn_wrapped_agg_logs
-   Output: jsonb_pretty(COALESCE(pdb.agg_fn('pdb.agg'::text), '{}'::jsonb))
+   Output: jsonb_pretty(COALESCE((pdb.agg('{"value_count": {"field": "score"}}'::jsonb)), '{}'::jsonb))
    Index: fn_wrapped_agg_logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"value_count":{"field":"score"}})
@@ -394,7 +394,7 @@ WHERE description ||| 'error';
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.fn_wrapped_agg_logs
-   Output: COALESCE(pdb.agg_fn('COUNT(*)'::text), '0'::bigint)
+   Output: COALESCE((count(*)), '0'::bigint)
    Index: fn_wrapped_agg_logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: COUNT(*)
@@ -417,7 +417,7 @@ WHERE description ||| 'error';
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.fn_wrapped_agg_logs
-   Output: COALESCE(pdb.agg_fn('SUM'::text), '0'::bigint)
+   Output: COALESCE((sum(score)), '0'::bigint)
    Index: fn_wrapped_agg_logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: SUM(score)
@@ -433,8 +433,8 @@ WHERE description ||| 'error';
 (1 row)
 
 -- Test 11: Mixed wrapped and unwrapped aggregates in same SELECT
--- This is critical: if we don't replace ALL placeholders with Const nodes,
--- ExecProject will try to execute the unwrapped pdb.agg_fn() and fail.
+-- Both raw and wrapped pdb.agg() expressions read their native values from
+-- custom_scan_tlist and are projected by PostgreSQL's ExecProject.
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT
     pdb.agg('{"value_count": {"field": "score"}}') as raw_count,
@@ -444,7 +444,7 @@ WHERE description ||| 'error';
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.fn_wrapped_agg_logs
-   Output: pdb.agg_fn('pdb.agg'::text), (pdb.agg_fn('pdb.agg'::text) -> 'avg'::text)
+   Output: (pdb.agg('{"value_count": {"field": "score"}}'::jsonb)), ((pdb.agg('{"stats": {"field": "score"}}'::jsonb)) -> 'avg'::text)
    Index: fn_wrapped_agg_logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"value_count":{"field":"score"}}), CUSTOM_AGG({"stats":{"field":"score"}})
@@ -469,10 +469,10 @@ SELECT
     COALESCE(pdb.agg('{"sum": {"field": "score"}}'), '{}') as sum_score
 FROM fn_wrapped_agg_logs
 WHERE description ||| 'error';
-                                                                                            QUERY PLAN                                                                                             
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                         QUERY PLAN                                                                                                          
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.fn_wrapped_agg_logs
-   Output: jsonb_pretty(pdb.agg_fn('pdb.agg'::text)), (pdb.agg_fn('pdb.agg'::text) -> 'max'::text), COALESCE(pdb.agg_fn('pdb.agg'::text), '{}'::jsonb)
+   Output: jsonb_pretty((pdb.agg('{"value_count": {"field": "score"}}'::jsonb))), ((pdb.agg('{"stats": {"field": "score"}}'::jsonb)) -> 'max'::text), COALESCE((pdb.agg('{"sum": {"field": "score"}}'::jsonb)), '{}'::jsonb)
    Index: fn_wrapped_agg_logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"value_count":{"field":"score"}}), CUSTOM_AGG({"stats":{"field":"score"}}), CUSTOM_AGG({"sum":{"field":"score"}})
@@ -502,7 +502,7 @@ WHERE description ||| 'error';
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.fn_wrapped_agg_logs
-   Output: pdb.agg_fn('COUNT(*)'::text), COALESCE(pdb.agg_fn('SUM'::text), '0'::bigint)
+   Output: (count(*)), COALESCE((sum(score)), '0'::bigint)
    Index: fn_wrapped_agg_logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: COUNT(*), SUM(score)
@@ -519,6 +519,227 @@ WHERE description ||| 'error';
          3 |            70
 (1 row)
 
+-- Test 15: Aggregates wrapped in expressions returning non-TantivyValue, array,
+-- composite, enum, bytea, uuid, and timestamptz types (non-empty and empty sets,
+-- ungrouped and grouped), plus multi-aggregate and deduplicated projections.
+SET timezone = 'UTC';
+CREATE TYPE fn_wrapped_agg_status AS ENUM ('empty', 'nonempty');
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT
+    ARRAY[(COUNT(*))::text] AS count_text_arr,
+    ARRAY[(SUM(score))::bigint] AS sum_int8_arr,
+    jsonb_build_object('c', COUNT(*), 's', SUM(score)) AS summary_jsonb,
+    to_timestamp(COUNT(*)::double precision) AS count_ts,
+    convert_to((COUNT(*))::text, 'UTF8') AS count_bytes,
+    ROW(COUNT(*), SUM(score)) AS count_sum_row,
+    CASE WHEN COUNT(*) > 0 THEN 'nonempty'::fn_wrapped_agg_status ELSE 'empty'::fn_wrapped_agg_status END AS status,
+    md5((COUNT(*))::text)::uuid AS count_uuid,
+    COUNT(*) + COALESCE(SUM(score), 0) AS combined,
+    COUNT(*) * 2 AS doubled_count
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error';
+                                                                                                                                                                                                                          QUERY PLAN                                                                                                                                                                                                                           
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on public.fn_wrapped_agg_logs
+   Output: ARRAY[((count(*)))::text], ARRAY[(sum(score))], jsonb_build_object('c', (count(*)), 's', (sum(score))), to_timestamp(((count(*)))::double precision), convert_to(((count(*)))::text, 'UTF8'::name), ROW((count(*)), (sum(score))), CASE WHEN ((count(*)) > 0) THEN 'nonempty'::fn_wrapped_agg_status ELSE 'empty'::fn_wrapped_agg_status END, (md5(((count(*)))::text))::uuid, ((count(*)) + COALESCE((sum(score)), '0'::bigint)), ((count(*)) * 2)
+   Index: fn_wrapped_agg_logs_idx
+   Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     Applies to Aggregates: COUNT(*), SUM(score)
+     Aggregate Definition: {"0":{"filter":"*"},"1":{"sum":{"field":"score","missing":null,"none_if_no_match":true}}}
+(6 rows)
+
+SELECT
+    ARRAY[(COUNT(*))::text] AS count_text_arr,
+    ARRAY[(SUM(score))::bigint] AS sum_int8_arr,
+    jsonb_build_object('c', COUNT(*), 's', SUM(score)) AS summary_jsonb,
+    to_timestamp(COUNT(*)::double precision) AS count_ts,
+    convert_to((COUNT(*))::text, 'UTF8') AS count_bytes,
+    ROW(COUNT(*), SUM(score)) AS count_sum_row,
+    CASE WHEN COUNT(*) > 0 THEN 'nonempty'::fn_wrapped_agg_status ELSE 'empty'::fn_wrapped_agg_status END AS status,
+    md5((COUNT(*))::text)::uuid AS count_uuid,
+    COUNT(*) + COALESCE(SUM(score), 0) AS combined,
+    COUNT(*) * 2 AS doubled_count
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error';
+ count_text_arr | sum_int8_arr |   summary_jsonb   |           count_ts           | count_bytes | count_sum_row |  status  |              count_uuid              | combined | doubled_count 
+----------------+--------------+-------------------+------------------------------+-------------+---------------+----------+--------------------------------------+----------+---------------
+ {3}            | {70}         | {"c": 3, "s": 70} | Thu Jan 01 00:00:03 1970 UTC | \x33        | (3,70)        | nonempty | eccbc87e-4b5c-e2fe-2830-8fd9f2a7baf3 |       73 |             6
+(1 row)
+
+-- Empty result set through AggregateScan (ungrouped):
+SELECT
+    ARRAY[(COUNT(*))::text] AS count_text_arr,
+    ARRAY[(SUM(score))::bigint] AS sum_int8_arr,
+    jsonb_build_object('c', COUNT(*), 's', SUM(score)) AS summary_jsonb,
+    to_timestamp(COUNT(*)::double precision) AS count_ts,
+    convert_to((COUNT(*))::text, 'UTF8') AS count_bytes,
+    ROW(COUNT(*), SUM(score)) AS count_sum_row,
+    CASE WHEN COUNT(*) > 0 THEN 'nonempty'::fn_wrapped_agg_status ELSE 'empty'::fn_wrapped_agg_status END AS status,
+    md5((COUNT(*))::text)::uuid AS count_uuid,
+    COUNT(*) + COALESCE(SUM(score), 0) AS combined,
+    COUNT(*) * 2 AS doubled_count
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'nomatch';
+ count_text_arr | sum_int8_arr |    summary_jsonb    |           count_ts           | count_bytes | count_sum_row | status |              count_uuid              | combined | doubled_count 
+----------------+--------------+---------------------+------------------------------+-------------+---------------+--------+--------------------------------------+----------+---------------
+ {0}            | {NULL}       | {"c": 0, "s": null} | Thu Jan 01 00:00:00 1970 UTC | \x30        | (0,)          | empty  | cfcd2084-95d5-65ef-66e7-dff9f98764da |        0 |             0
+(1 row)
+
+-- Grouped wrapped projections (non-empty and empty):
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT
+    ARRAY[category] AS cat_arr,
+    ARRAY[(COUNT(*))::text, COALESCE((SUM(score))::text, 'none')] AS metrics_arr,
+    COUNT(*) + COALESCE(SUM(score), 0) AS combined
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error'
+GROUP BY category
+ORDER BY category;
+                                                                                                 QUERY PLAN                                                                                                  
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on public.fn_wrapped_agg_logs
+   Output: ARRAY[category], ARRAY[((count(*)))::text, COALESCE(((sum(score)))::text, 'none'::text)], ((count(*)) + COALESCE((sum(score)), '0'::bigint)), category
+   Index: fn_wrapped_agg_logs_idx
+   Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     Applies to Aggregates: COUNT(*), SUM(score)
+     Group By: category
+     Aggregate Definition: {"grouped":{"aggs":{"0":{"sum":{"field":"score","missing":null,"none_if_no_match":true}}},"terms":{"field":"category","order":{"_key":"asc"},"segment_size":65000,"size":65000}}}
+(7 rows)
+
+SELECT
+    ARRAY[category] AS cat_arr,
+    ARRAY[(COUNT(*))::text, COALESCE((SUM(score))::text, 'none')] AS metrics_arr,
+    COUNT(*) + COALESCE(SUM(score), 0) AS combined
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error'
+GROUP BY category
+ORDER BY category;
+  cat_arr  | metrics_arr | combined 
+-----------+-------------+----------
+ {app}     | {1,10}      |       11
+ {db}      | {1,20}      |       21
+ {network} | {1,40}      |       41
+(3 rows)
+
+SELECT
+    ARRAY[category] AS cat_arr,
+    ARRAY[(COUNT(*))::text, COALESCE((SUM(score))::text, 'none')] AS metrics_arr
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'nomatch'
+GROUP BY category
+ORDER BY category;
+ cat_arr | metrics_arr 
+---------+-------------
+(0 rows)
+
+-- Test 16: Upper plan nodes above ungrouped AggregateScan (Issue #6617).
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT DISTINCT COUNT(*)
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error';
+                                                                                               QUERY PLAN                                                                                                
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ HashAggregate
+   Output: (count(*))
+   Group Key: (count(*))
+   ->  Custom Scan (ParadeDB Aggregate Scan) on public.fn_wrapped_agg_logs
+         Output: (count(*))
+         Index: fn_wrapped_agg_logs_idx
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+           Applies to Aggregates: COUNT(*)
+           Aggregate Definition: {"0":{"filter":"*"}}
+(9 rows)
+
+SELECT DISTINCT COUNT(*)
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error';
+ count 
+-------
+     3
+(1 row)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT COUNT(*), SUM(COUNT(*)) OVER ()
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error';
+                                                                                               QUERY PLAN                                                                                                
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ WindowAgg
+   Output: (count(*)), sum((count(*))) OVER w1
+   Window: w1 AS ()
+   ->  Custom Scan (ParadeDB Aggregate Scan) on public.fn_wrapped_agg_logs
+         Output: (count(*))
+         Index: fn_wrapped_agg_logs_idx
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+           Applies to Aggregates: COUNT(*)
+           Aggregate Definition: {"0":{"filter":"*"}}
+(9 rows)
+
+SELECT COUNT(*), SUM(COUNT(*)) OVER ()
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error';
+ count | sum 
+-------+-----
+     3 |   3
+(1 row)
+
+-- Test 17: GROUPING() declines Tantivy AggregateScan cleanly.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT category, GROUPING(category), COUNT(*)
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error'
+GROUP BY category
+ORDER BY category;
+WARNING:  Aggregate Scan not used: GROUPING() expressions are not supported in Tantivy Aggregate Scan. To disable this warning: SET paradedb.planner_warnings = 'off' (table: fn_wrapped_agg_logs)
+                                                                                                  QUERY PLAN                                                                                                   
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate
+   Group Key: category
+   ->  Sort
+         Sort Key: category
+         ->  Custom Scan (ParadeDB Base Scan) on fn_wrapped_agg_logs
+               Table: fn_wrapped_agg_logs
+               Index: fn_wrapped_agg_logs_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(10 rows)
+
+SELECT category, GROUPING(category), COUNT(*)
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error'
+GROUP BY category
+ORDER BY category;
+WARNING:  Aggregate Scan not used: GROUPING() expressions are not supported in Tantivy Aggregate Scan. To disable this warning: SET paradedb.planner_warnings = 'off' (table: fn_wrapped_agg_logs)
+ category | grouping | count 
+----------+----------+-------
+ app      |        0 |     1
+ db       |        0 |     1
+ network  |        0 |     1
+(3 rows)
+
+-- Control results with AggregateScan disabled:
+SET paradedb.enable_aggregate_custom_scan TO off;
+SELECT
+    ARRAY[(COUNT(*))::text] AS count_text_arr,
+    ARRAY[(SUM(score))::bigint] AS sum_int8_arr,
+    jsonb_build_object('c', COUNT(*), 's', SUM(score)) AS summary_jsonb,
+    to_timestamp(COUNT(*)::double precision) AS count_ts,
+    convert_to((COUNT(*))::text, 'UTF8') AS count_bytes,
+    ROW(COUNT(*), SUM(score)) AS count_sum_row,
+    CASE WHEN COUNT(*) > 0 THEN 'nonempty'::fn_wrapped_agg_status ELSE 'empty'::fn_wrapped_agg_status END AS status,
+    md5((COUNT(*))::text)::uuid AS count_uuid,
+    COUNT(*) + COALESCE(SUM(score), 0) AS combined,
+    COUNT(*) * 2 AS doubled_count
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'nomatch';
+ count_text_arr | sum_int8_arr |    summary_jsonb    |           count_ts           | count_bytes | count_sum_row | status |              count_uuid              | combined | doubled_count 
+----------------+--------------+---------------------+------------------------------+-------------+---------------+--------+--------------------------------------+----------+---------------
+ {0}            | {NULL}       | {"c": 0, "s": null} | Thu Jan 01 00:00:00 1970 UTC | \x30        | (0,)          | empty  | cfcd2084-95d5-65ef-66e7-dff9f98764da |        0 |             0
+(1 row)
+
+DROP TYPE fn_wrapped_agg_status;
+RESET timezone;
 RESET paradedb.enable_aggregate_custom_scan;
 -- Test 14: A `VARIADIC` call around a window aggregate
 -- `concat_ws` must get the array elements as separate arguments, as in PostgreSQL.
@@ -527,12 +748,12 @@ SELECT log_id, concat_ws('+', VARIADIC array_fill(COUNT(*) OVER (), ARRAY[2]))
 FROM fn_wrapped_agg_logs
 WHERE description ||| 'error'
 ORDER BY log_id LIMIT 1;
-                                                                                                                    QUERY PLAN                                                                                                                    
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                              QUERY PLAN                                                                                                               
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: log_id, (concat_ws('+'::text, VARIADIC array_fill(pdb.window_agg('{"entries":[{"Aggregate":{"CountAny":{"filter":null,"indexrelid":0}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text), '{2}'::integer[])))
+   Output: log_id, (concat_ws('+'::text, VARIADIC array_fill(pdb.window_agg('{"aggregates":[{"CountAny":{"filter":null,"indexrelid":0}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text), '{2}'::integer[])))
    ->  Custom Scan (ParadeDB Base Scan) on public.fn_wrapped_agg_logs
-         Output: log_id, concat_ws('+'::text, VARIADIC array_fill(pdb.window_agg('{"entries":[{"Aggregate":{"CountAny":{"filter":null,"indexrelid":0}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text), '{2}'::integer[]))
+         Output: log_id, concat_ws('+'::text, VARIADIC array_fill(pdb.window_agg('{"aggregates":[{"CountAny":{"filter":null,"indexrelid":0}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text), '{2}'::integer[]))
          Table: fn_wrapped_agg_logs
          Index: fn_wrapped_agg_logs_idx
          Worker Selection: Cost model

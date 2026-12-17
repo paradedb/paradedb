@@ -455,6 +455,9 @@ unsafe fn paradedb_planner_hook_impl(
     crate::api::v1::warn_query(parse, extension);
     replace_window_functions(parse);
     let result = search_operator_relations::record_during(parse, plan);
+    if !result.is_null() {
+        crate::postgres::customscan::aggregatescan::clean_explain_filters(result);
+    }
     emit_planner_warnings();
     result
 }

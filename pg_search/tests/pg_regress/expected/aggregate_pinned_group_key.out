@@ -1531,7 +1531,7 @@ SELECT * FROM grouped WHERE account_id = 2 ORDER BY kind;
    Sort Key: grouped.kind
    CTE grouped
      ->  Custom Scan (ParadeDB Aggregate Scan) on public.pinned_key_items
-           Output: account_id, kind, pdb.agg_fn('COUNT(*)'::text)
+           Output: account_id, kind, (count(*))
            Index: pinned_key_items_idx
            Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
              Applies to Aggregates: COUNT(*)

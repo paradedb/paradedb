@@ -48,7 +48,7 @@ ORDER BY price, kind;
                                                                                                             QUERY PLAN                                                                                                             
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.dependent_col_items
-   Output: price, kind, pdb.agg_fn('COUNT(*)'::text)
+   Output: price, kind, (count(*))
    Index: dependent_col_items_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: COUNT(*)

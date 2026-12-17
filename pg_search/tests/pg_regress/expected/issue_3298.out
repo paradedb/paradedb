@@ -22,7 +22,7 @@ SELECT COUNT(*) FROM mock_items WHERE category === ARRAY(SELECT category FROM al
                                                                               QUERY PLAN                                                                              
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.mock_items
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: search_idx
    Tantivy Query: {"postgres_expression":{"expr":{"expr_desc":"paradedb.with_index('search_idx'::regclass, paradedb.term_set('category'::paradedb.fieldname, $1))"}}}
      Applies to Aggregates: COUNT(*)
@@ -49,7 +49,7 @@ FROM mock_items;
                                                                                                                                                                                                                                                  QUERY PLAN                                                                                                                                                                                                                                                 
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.mock_items
-   Output: pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*)), (count(*) FILTER (WHERE (category @@@ paradedb.term_set('category'::paradedb.fieldname, (InitPlan array_1).col1)))), (count(*) FILTER (WHERE (category @@@ paradedb.term_set('category'::paradedb.fieldname, (InitPlan array_2).col1))))
    Index: search_idx
    Tantivy Query: "all"
      Applies to Aggregates: COUNT(*), COUNT(*), COUNT(*)

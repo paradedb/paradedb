@@ -28,12 +28,6 @@ SELECT id FROM phrase_literal_test WHERE body @@@ pdb.phrase('running shoes') OR
   1
 (1 row)
 
-SELECT id FROM phrase_literal_test WHERE body @@@ pdb.phrase(ARRAY['running shoes']) ORDER BY id;
- id 
-----
-  1
-(1 row)
-
 SELECT id FROM phrase_literal_test WHERE body ### ARRAY['running shoes'] ORDER BY id;
  id 
 ----

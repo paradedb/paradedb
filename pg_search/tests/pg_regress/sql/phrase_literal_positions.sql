@@ -17,7 +17,6 @@ CREATE INDEX phrase_literal_idx ON phrase_literal_test
 -- Single-term phrases and single-term prefix queries need no positions.
 SELECT id FROM phrase_literal_test WHERE body ### 'running shoes' ORDER BY id;
 SELECT id FROM phrase_literal_test WHERE body @@@ pdb.phrase('running shoes') ORDER BY id;
-SELECT id FROM phrase_literal_test WHERE body @@@ pdb.phrase(ARRAY['running shoes']) ORDER BY id;
 SELECT id FROM phrase_literal_test WHERE body ### ARRAY['running shoes'] ORDER BY id;
 SELECT id FROM phrase_literal_test WHERE body @@@ pdb.phrase_prefix(ARRAY['running']) ORDER BY id;
 

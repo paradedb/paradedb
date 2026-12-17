@@ -721,14 +721,14 @@ impl pdb::Query {
                 synonyms,
             )?,
 
-            pdb::Query::Phrase { phrases, slop } => phrase(
+            pdb::Query::Phrase { phrases, slop } => Box::new(phrase(
                 &field,
                 schema,
                 index_created_by_version,
                 searcher,
                 phrases,
                 slop,
-            )?,
+            )?),
             pdb::Query::PhraseArray { tokens, slop } => {
                 phrase_array(&field, schema, index_created_by_version, tokens, slop)?
             }
@@ -2195,11 +2195,11 @@ fn phrase(
     searcher: &Searcher,
     phrases: Vec<String>,
     slop: Option<u32>,
-) -> anyhow::Result<Box<dyn TantivyQuery>> {
+) -> anyhow::Result<PhraseQuery> {
     let search_field = schema
         .search_field(field.root())
         .ok_or(QueryError::NonIndexedField(field.clone()))?
-        .with_phrase_positions(false)?;
+        .with_positions()?;
     let field_type = search_field.field_entry().field_type();
 
     let mut terms = Vec::new();
@@ -2234,8 +2234,6 @@ fn phrase(
         }
     }
 
-    search_field.with_phrase_positions(terms.len() > 1)?;
-
     // When tokenizers produce more than one token per phrase, their position may not
     // correctly represent the original query.
     // For example, NgramTokenizer can produce many tokens per word and all of them will
@@ -2246,20 +2244,10 @@ fn phrase(
         );
     }
 
-    if terms.is_empty() {
-        return Ok(Box::new(EmptyQuery));
-    }
-    if terms.len() == 1 {
-        return Ok(Box::new(TermQuery::new(
-            terms.remove(0).1,
-            IndexRecordOption::WithFreqs.into(),
-        )));
-    }
-
-    Ok(Box::new(PhraseQuery::new_with_offset_and_slop(
+    Ok(PhraseQuery::new_with_offset_and_slop(
         terms,
         slop.unwrap_or(0),
-    )))
+    ))
 }
 
 fn phrase_array(

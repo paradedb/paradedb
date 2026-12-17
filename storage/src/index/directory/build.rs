@@ -337,6 +337,23 @@ impl FileHandle for BuildFileReader {
         file.read_exact_at(&mut data, range.start)?;
         Ok(OwnedBytes::new(data))
     }
+
+    fn read_byte(&self, offset: usize) -> io::Result<u8> {
+        if offset >= self.len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "byte offset is outside the file",
+            ));
+        }
+        let mut data = [0u8; 1];
+        let file = self.file.lock();
+        file.read_exact_at(&mut data, offset)?;
+        Ok(data[0])
+    }
+
+    fn storage_block_len(&self) -> Option<usize> {
+        Some(pg_sys::BLCKSZ as usize)
+    }
 }
 
 #[cfg(any(test, feature = "pg_test"))]
@@ -349,19 +366,40 @@ mod tests {
     fn test_build_directory_interleaved_io_and_delete() {
         let directory = BuildDirectory::new();
         let path = Path::new("component.fast");
-        let data: Vec<_> = (0..pg_sys::BLCKSZ as usize * 3).map(|i| i as u8).collect();
+        let block_len = pg_sys::BLCKSZ as usize;
+        let data: Vec<_> = (1..=255).cycle().take(block_len * 3).collect();
         let mut writer = directory.open_write(path).unwrap();
         writer.write_all(&data).unwrap();
         writer.flush().unwrap();
         let reader = directory.clone().open_read(path).unwrap();
+        assert_eq!(reader.storage_block_len(), Some(block_len));
+        for offset in [0, block_len - 1, block_len, data.len() - 1] {
+            assert_eq!(reader.read_byte(offset).unwrap(), data[offset]);
+        }
+        let cross_block = block_len - 2..block_len + 2;
         assert_eq!(
-            reader.read_bytes_slice(8000..9000).unwrap().as_ref(),
-            &data[8000..9000]
+            reader
+                .read_bytes_slice(cross_block.clone())
+                .unwrap()
+                .as_ref(),
+            &data[cross_block]
         );
         writer.write_all(b"tail").unwrap();
         writer.terminate().unwrap();
+        assert_eq!(
+            reader.read_byte(data.len()).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert_eq!(reader.read_bytes().unwrap().as_ref(), data);
         let final_reader = directory.open_read(path).unwrap();
+        assert_eq!(final_reader.read_byte(data.len()).unwrap(), b't');
+        assert_eq!(
+            final_reader
+                .read_byte(final_reader.len())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert_eq!(
             final_reader
                 .read_bytes_slice(data.len()..data.len() + 4)

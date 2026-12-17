@@ -844,4 +844,98 @@ mod tests {
             500
         );
     }
+
+    #[pg_test]
+    fn test_vector_assignment_mode_gucs() {
+        use tantivy::vector::clustering::{AssignmentMode, DEFAULT_APPROXIMATE_MESO_PROBES};
+
+        assert_eq!(
+            Spi::get_one::<String>("SHOW paradedb.vector_assignment_mode")
+                .unwrap()
+                .as_deref(),
+            Some("approximate")
+        );
+        assert_eq!(
+            Spi::get_one::<String>("SHOW paradedb.vector_assignment_meso_probes")
+                .unwrap()
+                .as_deref(),
+            Some(DEFAULT_APPROXIMATE_MESO_PROBES.to_string().as_str())
+        );
+        assert_eq!(
+            gucs::vector_assignment_mode(),
+            AssignmentMode::Approximate {
+                meso_probes: DEFAULT_APPROXIMATE_MESO_PROBES,
+            }
+        );
+
+        Spi::run(
+            r#"
+            SET LOCAL paradedb.vector_clustering_threshold = 100;
+            CREATE TABLE vector_assignment_guc_test (id BIGINT, emb pdb.vector(4));
+            INSERT INTO vector_assignment_guc_test
+            SELECT
+                i,
+                ARRAY[
+                    ((i % 8) * 10)::real,
+                    (((i / 8) % 8) * 10)::real,
+                    ((i % 5) * 0.25)::real,
+                    ((i % 7) * 0.1)::real
+                ]::pdb.vector
+            FROM generate_series(1, 300) i;
+            CREATE INDEX vector_assignment_guc_idx
+                ON vector_assignment_guc_test USING paradedb (id, emb pdb.vector_l2_ops);
+            "#,
+        )
+        .unwrap();
+
+        let assert_ivf_valid = || {
+            assert_eq!(
+                Spi::get_one::<bool>(
+                    "SELECT bool_and(vector_format = 'ivf')
+                     FROM pdb.vector_info('vector_assignment_guc_idx', 'emb')"
+                )
+                .unwrap(),
+                Some(true)
+            );
+            assert_eq!(
+                Spi::get_one::<i64>(
+                    "SELECT count(*) FROM vector_assignment_guc_test WHERE id @@@ pdb.all()"
+                )
+                .unwrap(),
+                Some(300)
+            );
+            assert_eq!(
+                Spi::get_one::<i64>(
+                    "SELECT count(*) FROM (
+                        SELECT id FROM vector_assignment_guc_test
+                        ORDER BY emb <-> '[0,0,0,0]'::pdb.vector
+                        LIMIT 10
+                     ) q"
+                )
+                .unwrap(),
+                Some(10)
+            );
+        };
+
+        assert_ivf_valid();
+
+        Spi::run(
+            "SET LOCAL paradedb.vector_assignment_meso_probes = 2;
+             REINDEX INDEX vector_assignment_guc_idx;",
+        )
+        .unwrap();
+        assert_eq!(
+            gucs::vector_assignment_mode(),
+            AssignmentMode::Approximate { meso_probes: 2 }
+        );
+        assert_ivf_valid();
+
+        Spi::run(
+            "SET LOCAL paradedb.vector_assignment_mode = 'exact';
+             REINDEX INDEX vector_assignment_guc_idx;",
+        )
+        .unwrap();
+        assert_eq!(gucs::vector_assignment_mode(), AssignmentMode::Exact);
+        assert_ivf_valid();
+    }
 }

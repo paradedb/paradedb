@@ -497,6 +497,36 @@ pub fn vector_clustering_threshold() -> usize {
     VECTOR_CLUSTERING_THRESHOLD.get().max(1) as usize
 }
 
+/// How IVF vector assignment searches fine centroids during index build and merge.
+#[derive(pgrx::PostgresGucEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum VectorAssignmentMode {
+    /// Two-stage meso-to-fine approximate assignment inside SuperKMeans.
+    #[default]
+    #[name = c"approximate"]
+    Approximate,
+    /// Exact nearest-centroid search across all fine centroids.
+    #[name = c"exact"]
+    Exact,
+}
+
+static VECTOR_ASSIGNMENT_MODE: GucSetting<VectorAssignmentMode> =
+    GucSetting::<VectorAssignmentMode>::new(VectorAssignmentMode::Approximate);
+
+static VECTOR_ASSIGNMENT_MESO_PROBES: GucSetting<i32> =
+    GucSetting::<i32>::new(tantivy::vector::clustering::DEFAULT_APPROXIMATE_MESO_PROBES as i32);
+
+/// Returns the SuperKMeans assignment mode configured for IVF index builds and merges.
+pub fn vector_assignment_mode() -> tantivy::vector::clustering::AssignmentMode {
+    match VECTOR_ASSIGNMENT_MODE.get() {
+        VectorAssignmentMode::Approximate => {
+            tantivy::vector::clustering::AssignmentMode::Approximate {
+                meso_probes: VECTOR_ASSIGNMENT_MESO_PROBES.get().max(1) as usize,
+            }
+        }
+        VectorAssignmentMode::Exact => tantivy::vector::clustering::AssignmentMode::Exact,
+    }
+}
+
 /// Allows the user to toggle caching read-time indexed mutable segments in shared memory.
 static ENABLE_MUTABLE_SEGMENT_CACHE: GucSetting<bool> = GucSetting::<bool>::new(true);
 
@@ -984,6 +1014,26 @@ pub fn init() {
         c"Doc-count boundary at which merged segments switch from flat to IVF vector storage",
         c"A merge whose target segment has at least this many docs writes clustered (IVF) vector storage; below it, flat. Captured into the index's stored settings at CREATE INDEX time.",
         &VECTOR_CLUSTERING_THRESHOLD,
+        1,
+        i32::MAX,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_enum_guc(
+        c"paradedb.vector_assignment_mode",
+        c"Vector assignment mode used by SuperKMeans during IVF index build and merge",
+        c"When 'approximate' (default), SuperKMeans routes each vector through the nearest meso clusters (controlled by paradedb.vector_assignment_meso_probes) before scoring fine centroids. When 'exact', every vector is scored against all fine centroids.",
+        &VECTOR_ASSIGNMENT_MODE,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"paradedb.vector_assignment_meso_probes",
+        c"Number of nearest meso clusters probed per vector during approximate IVF assignment",
+        c"Applies when paradedb.vector_assignment_mode is 'approximate'. Higher values probe more meso clusters and approach exact assignment; values at or above the meso cluster count fall back to exact search.",
+        &VECTOR_ASSIGNMENT_MESO_PROBES,
         1,
         i32::MAX,
         GucContext::Userset,

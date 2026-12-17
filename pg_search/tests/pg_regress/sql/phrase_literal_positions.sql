@@ -39,7 +39,7 @@ DROP INDEX phrase_literal_idx;
 
 -- Multi-token search_tokenizer on a record=basic literal_normalized field.
 CREATE INDEX phrase_literal_idx ON phrase_literal_test
-    USING paradedb (id, (body::pdb.literal_normalized('search_tokenizer=simple')));
+    USING paradedb (id, (body::pdb.literal_normalized)) WITH (search_tokenizer = 'simple');
 
 SELECT id FROM phrase_literal_test WHERE body ### 'running shoes' ORDER BY id;
 SELECT id FROM phrase_literal_test WHERE body ### 'running' ORDER BY id;

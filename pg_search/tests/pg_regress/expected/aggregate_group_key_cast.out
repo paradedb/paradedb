@@ -411,17 +411,15 @@ ANALYZE cast_indexed;
 EXPLAIN (COSTS OFF)
 SELECT label::int AS n, COUNT(*) FROM cast_indexed
 WHERE id @@@ pdb.all() GROUP BY label::int ORDER BY 1;
-                                                  QUERY PLAN                                                   
----------------------------------------------------------------------------------------------------------------
- Sort
-   Sort Key: ((label)::integer)
-   ->  Custom Scan (ParadeDB Aggregate Scan) on cast_indexed
-         Index: cast_indexed_idx
-         Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
-           Applies to Aggregates: COUNT(*)
-           Group By: label_int
-           Aggregate Definition: {"grouped":{"terms":{"field":"label_int","segment_size":65000,"size":65000}}}
-(8 rows)
+                                                           QUERY PLAN                                                           
+--------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on cast_indexed
+   Index: cast_indexed_idx
+   Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
+     Applies to Aggregates: COUNT(*)
+     Group By: label_int
+     Aggregate Definition: {"grouped":{"terms":{"field":"label_int","order":{"_key":"asc"},"segment_size":65000,"size":65000}}}
+(6 rows)
 
 SELECT label::int AS n, COUNT(*) FROM cast_indexed
 WHERE id @@@ pdb.all() GROUP BY label::int ORDER BY 1;

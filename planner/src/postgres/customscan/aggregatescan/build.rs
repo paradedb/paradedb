@@ -18,7 +18,7 @@
 
 use crate::api::SortDirection;
 use crate::api::version::Version;
-use crate::api::{CTID_FIELD_NAME, FieldName, HashSet, MvccVisibility, OrderByFeature};
+use crate::api::{CTID_FIELD_NAME, HashSet, MvccVisibility};
 use crate::gucs;
 use crate::postgres::PgSearchRelation;
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
@@ -370,7 +370,7 @@ impl AggregateCSClause {
 
     pub fn planner_should_replace_aggrefs(&self) -> bool {
         self.targetlist.grouping_columns().is_empty()
-            && self.orderby.orderby_info().is_empty()
+            && !self.orderby.has_pushed_orders()
             && !self.orderby.has_orderby()
     }
 
@@ -406,22 +406,14 @@ impl AggregateCSClause {
     /// 1. Sort is ASC and we want NULLs LAST (any value < +Infinity).
     /// 2. Sort is DESC and we want NULLs FIRST (+Infinity > any value, so +Infinity comes first in DESC).
     pub fn use_min_sentinel_fields(&self) -> HashSet<String> {
-        use crate::api::{OrderByFeature, SortDirection};
         self.orderby
-            .orderby_info()
+            .pushed_orders()
             .iter()
-            .filter(|info| match info.direction {
+            .filter(|order| match order.direction {
                 SortDirection::AscNullsFirst | SortDirection::DescNullsLast => true,
                 SortDirection::AscNullsLast | SortDirection::DescNullsFirst => false,
             })
-            .filter_map(|info| match &info.feature {
-                OrderByFeature::Field { name, .. } => Some(name.to_string()),
-                OrderByFeature::Score { .. }
-                | OrderByFeature::ScoreSum { .. }
-                | OrderByFeature::Var { .. }
-                | OrderByFeature::NullTest { .. }
-                | OrderByFeature::VectorDistance { .. } => None,
-            })
+            .map(|order| order.field_name.clone())
             .collect()
     }
 }
@@ -500,21 +492,7 @@ impl CustomScanClause for AggregateCSClause {
         }
 
         let targetlist = TargetList::from_pg(args, context)?;
-        // OrderBy is optional - if we can't extract it but there IS a sort clause,
-        // use unpushable() to remember that ordering exists
-        let orderby = match OrderByClause::from_pg(args, context) {
-            Ok(o) => o,
-            Err(_) => {
-                let has_sort_clause = unsafe {
-                    !args.root().parse.is_null() && !(*args.root().parse).sortClause.is_null()
-                };
-                if has_sort_clause {
-                    OrderByClause::unpushable()
-                } else {
-                    OrderByClause::default()
-                }
-            }
-        };
+        let orderby = OrderByClause::from_groupby(args, targetlist.groupby());
         // `None` without a LIMIT, or when a DISTINCT or window stage above the
         // grouping needs every bucket.
         let limit_offset = args.grouping_limit_offset();
@@ -530,7 +508,7 @@ impl CustomScanClause for AggregateCSClause {
         }
 
         // Detect ORDER BY on aggregate for TopK optimization
-        let aggregate_orderby = if orderby.has_orderby() && orderby.orderby_info().is_empty() {
+        let aggregate_orderby = if orderby.has_orderby() && !orderby.has_pushed_orders() {
             unsafe { detect_aggregate_orderby(args, &targetlist) }
         } else {
             None
@@ -666,7 +644,7 @@ unsafe fn detect_aggregate_orderby(
 
 impl CollectNested<GroupedKey> for AggregateCSClause {
     fn iter_leaves(&self) -> Result<impl Iterator<Item = AggregationVariants>> {
-        let orderby_info = self.orderby.orderby_info();
+        let pushed_orders = self.orderby.pushed_orders().to_vec();
         let grouping_columns = self.targetlist.grouping_columns();
 
         let max_buckets = gucs::max_term_agg_buckets() as u32;
@@ -709,43 +687,40 @@ impl CollectNested<GroupedKey> for AggregateCSClause {
             None
         };
 
-        Ok(grouping_columns.into_iter().map(move |column| {
-            let orderby = orderby_info.iter().find(|info| {
-                if let OrderByFeature::Field {
-                    name: field_name, ..
-                } = &info.feature
-                {
-                    field_name == &FieldName::from(column.field_name.clone())
-                } else {
-                    false
+        Ok(grouping_columns
+            .into_iter()
+            .enumerate()
+            .map(move |(idx, column)| {
+                let pushed_order = pushed_orders.get(idx);
+                if let Some(order) = pushed_order {
+                    debug_assert_eq!(order.field_name, column.field_name);
                 }
-            });
 
-            let mut terms_agg = TermsAggregation {
-                field: column.field_name.clone(),
-                size: Some(size),
-                // Always collect all buckets per segment for accurate counts.
-                // Only the final merge output is limited to `size`.
-                segment_size: Some(max_buckets),
-                ..Default::default()
-            };
+                let mut terms_agg = TermsAggregation {
+                    field: column.field_name.clone(),
+                    size: Some(size),
+                    // Always collect all buckets per segment for accurate counts.
+                    // Only the final merge output is limited to `size`.
+                    segment_size: Some(max_buckets),
+                    ..Default::default()
+                };
 
-            if let Some(ref agg_order) = aggregate_orderby {
-                // Only COUNT-based ordering is pushed down (detect_aggregate_orderby
-                // rejects non-COUNT targets due to Tantivy/Postgres NULL semantics mismatch).
-                terms_agg.order = Some(CustomOrder {
-                    target: OrderTarget::Count,
-                    order: agg_order.direction.into(),
-                });
-            } else if let Some(orderby) = orderby {
-                terms_agg.order = Some(CustomOrder {
-                    target: OrderTarget::Key,
-                    order: orderby.direction.into(),
-                });
-            }
+                if let Some(ref agg_order) = aggregate_orderby {
+                    // Only COUNT-based ordering is pushed down (detect_aggregate_orderby
+                    // rejects non-COUNT targets due to Tantivy/Postgres NULL semantics mismatch).
+                    terms_agg.order = Some(CustomOrder {
+                        target: OrderTarget::Count,
+                        order: agg_order.direction.into(),
+                    });
+                } else if let Some(order) = pushed_order {
+                    terms_agg.order = Some(CustomOrder {
+                        target: OrderTarget::Key,
+                        order: order.direction.into(),
+                    });
+                }
 
-            AggregationVariants::Terms(terms_agg)
-        }))
+                AggregationVariants::Terms(terms_agg)
+            }))
     }
 }
 

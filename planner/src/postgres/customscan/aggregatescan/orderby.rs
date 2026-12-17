@@ -15,33 +15,44 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-use crate::api::{HashSet, OrderByFeature, OrderByInfo};
-use crate::customscan::builders::custom_path::{CustomPathBuilder, OrderByStyle};
+use crate::api::SortDirection;
+use crate::customscan::builders::custom_path::{CustomPathBuilder, pathkey_direction};
 use crate::customscan::{CreateUpperPathsHookArgs, CustomScan};
-use crate::postgres::customscan::aggregatescan::{CustomScanBuildError, CustomScanClause};
-use crate::postgres::customscan::orderby::{
-    PathKeyInfo, extract_pathkey_styles_with_sortability_check,
-};
-use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
-use crate::postgres::var::{VarContext, find_one_fieldname};
-use pgrx::PgList;
-use pgrx::pg_sys;
+use crate::postgres::customscan::aggregatescan::GroupByClause;
+use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
+use pgrx::{PgList, pg_sys};
+
+/// A single leading `GROUP BY` level whose Tantivy `TermsAggregation` is sorted
+/// by `_key` to satisfy `root->sort_pathkeys`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PushedGroupOrder {
+    pub field_name: String,
+    pub direction: SortDirection,
+}
 
 #[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct OrderByClause {
+    /// The `root->sort_pathkeys` entries pushed down to Tantivy's
+    /// `TermsAggregation` and declared on `CustomPath.path.pathkeys`.
+    ///
+    /// Aligned 1-to-1 with `pushed_orders` and the leading prefix of
+    /// `GroupByClause::grouping_columns`, so the declared path order and the
+    /// executed bucket order agree by construction (#6616).
     #[serde(skip)]
-    pathkeys: Option<PathKeyInfo>,
-    orderby_info: Vec<OrderByInfo>,
+    pushed_pathkeys: Vec<*mut pg_sys::PathKey>,
+    pushed_orders: Vec<PushedGroupOrder>,
     has_orderby: bool,
 }
 
 impl OrderByClause {
-    /// Creates an OrderByClause that indicates there is an ORDER BY clause,
-    /// but we couldn't extract it for pushdown (e.g., ORDER BY on aggregates)
+    /// Creates an `OrderByClause` indicating there is an `ORDER BY` clause that
+    /// cannot be pushed down to Tantivy's `TermsAggregation` key ordering
+    /// (e.g., `ORDER BY` on aggregates, an unsafe collation, or a key order that
+    /// does not match the leading grouping columns).
     pub fn unpushable() -> Self {
         Self {
-            pathkeys: None,
-            orderby_info: Vec::new(),
+            pushed_pathkeys: Vec::new(),
+            pushed_orders: Vec::new(),
             has_orderby: true,
         }
     }
@@ -50,86 +61,106 @@ impl OrderByClause {
         self.has_orderby
     }
 
-    pub fn orderby_info(&self) -> Vec<OrderByInfo> {
-        self.orderby_info.clone()
+    pub fn has_pushed_orders(&self) -> bool {
+        !self.pushed_orders.is_empty()
     }
-}
 
-impl CustomScanClause for OrderByClause {
-    type Args = CreateUpperPathsHookArgs;
+    pub fn pushed_orders(&self) -> &[PushedGroupOrder] {
+        &self.pushed_orders
+    }
 
-    fn add_to_custom_path<CS: CustomScan<Args = Self::Args>>(
+    pub fn add_to_custom_path<CS: CustomScan<Args = CreateUpperPathsHookArgs>>(
         &self,
         mut builder: CustomPathBuilder<CS>,
     ) -> CustomPathBuilder<CS> {
-        if let Some(pathkeys) = self.pathkeys.as_ref().and_then(|pki| pki.pathkeys()) {
-            for pathkey_style in pathkeys {
-                builder = builder.add_path_key(pathkey_style);
-            }
-        };
+        for &pathkey in &self.pushed_pathkeys {
+            builder = builder.add_path_key(pathkey);
+        }
 
         builder
     }
 
-    fn from_pg(args: &Self::Args, context: &SourceContext) -> Result<Self, CustomScanBuildError> {
+    /// Match `root->sort_pathkeys` directly against the leading grouping columns
+    /// of `groupby`.
+    ///
+    /// Unlike `root->query_pathkeys` (which holds `group_pathkeys` for a grouped
+    /// query, plus aggregate-internal sort keys past `num_groupby_pathkeys` on
+    /// PG 16+), `root->sort_pathkeys` represents only the query's `ORDER BY`.
+    /// Matching all of `root->sort_pathkeys` against a prefix of `groupby`'s
+    /// sortable columns ensures Tantivy only sorts and declares pathkeys that
+    /// directly satisfy the query's `ORDER BY` (#6616).
+    pub fn from_groupby(args: &CreateUpperPathsHookArgs, groupby: &GroupByClause) -> Self {
         let parse = args.root().parse;
-
-        let sort_clause =
-            unsafe { PgList::<pg_sys::SortGroupClause>::from_pg((*parse).sortClause) };
-
-        let sort_fields = unsafe {
-            sort_clause
-                .iter_ptr()
-                .filter_map(|sort_clause| {
-                    let expr = pg_sys::get_sortgroupclause_expr(sort_clause, (*parse).targetList);
-                    let var_context = VarContext::from_planner(args.root);
-                    find_one_fieldname(var_context, expr)
-                        .map(|f| f.into_inner())
-                        .or_else(|| {
-                            context
-                                .resolve_fast_field(ResTarget::Expr(expr), Access::Scalar)
-                                .map(|r| r.field.name())
-                        })
-                })
-                .collect::<HashSet<String>>()
-        };
-
-        let pathkeys = unsafe {
-            extract_pathkey_styles_with_sortability_check(
-                args.root,
-                context,
-                |f| f.is_fast(),
-                |_| false,
-            )
-        };
-
-        let orderby_info = OrderByStyle::extract_orderby_info(pathkeys.pathkeys())
-            .into_iter()
-            .filter(|info| {
-                if let OrderByFeature::Field {
-                    name: field_name, ..
-                } = &info.feature
-                {
-                    sort_fields.contains(field_name.as_ref())
-                } else {
-                    false
-                }
-            })
-            .collect::<Vec<_>>();
-
         let has_orderby = unsafe { !parse.is_null() && !(*parse).sortClause.is_null() };
-
-        if unsafe { !(*parse).groupClause.is_null() } && orderby_info.len() != sort_clause.len() {
-            return Err(
-                "could not extract all ORDER BY clauses (fields might not be sortable or fast)"
-                    .into(),
-            );
+        if !has_orderby {
+            return Self::default();
         }
 
-        Ok(Self {
-            pathkeys: Some(pathkeys),
-            orderby_info,
+        let sort_pathkeys =
+            unsafe { PgList::<pg_sys::PathKey>::from_pg(args.root().sort_pathkeys) };
+        if sort_pathkeys.is_empty() {
+            // Every sort key was proven redundant (e.g. `ORDER BY 'const'`).
+            return Self {
+                pushed_pathkeys: Vec::new(),
+                pushed_orders: Vec::new(),
+                has_orderby,
+            };
+        }
+
+        let group_count = groupby.grouping_columns().len();
+        if group_count == 0 || sort_pathkeys.len() > group_count {
+            return Self::unpushable();
+        }
+
+        let mut pushed_pathkeys = Vec::with_capacity(sort_pathkeys.len());
+        let mut pushed_orders = Vec::with_capacity(sort_pathkeys.len());
+
+        for (sort_pk, (column, group_pk)) in
+            sort_pathkeys.iter_ptr().zip(groupby.sortable_columns())
+        {
+            let Some(group_pk) = group_pk else {
+                return Self::unpushable();
+            };
+            if !unsafe { sort_pathkey_matches_group_pathkey(sort_pk, group_pk) } {
+                return Self::unpushable();
+            }
+            let direction = pathkey_direction(sort_pk);
+            pushed_pathkeys.push(sort_pk);
+            pushed_orders.push(PushedGroupOrder {
+                field_name: column.field_name.clone(),
+                direction,
+            });
+        }
+
+        Self {
+            pushed_pathkeys,
+            pushed_orders,
             has_orderby,
-        })
+        }
     }
+}
+
+/// Returns true when `sort_pk` (from `root->sort_pathkeys`) orders the same
+/// equivalence class and btree opfamily as `group_pk` (from
+/// `args.group_by_pathkeys()`), is non-volatile, and has a byte-orderable
+/// collation.
+unsafe fn sort_pathkey_matches_group_pathkey(
+    sort_pk: *mut pg_sys::PathKey,
+    group_pk: *mut pg_sys::PathKey,
+) -> bool {
+    if sort_pk.is_null() || group_pk.is_null() {
+        return false;
+    }
+    let sort_ec = (*sort_pk).pk_eclass;
+    let group_ec = (*group_pk).pk_eclass;
+    if sort_ec.is_null() || group_ec.is_null() {
+        return false;
+    }
+    if (*sort_ec).ec_has_volatile {
+        return false;
+    }
+    if sort_ec != group_ec || (*sort_pk).pk_opfamily != (*group_pk).pk_opfamily {
+        return false;
+    }
+    collation_supports((*sort_ec).ec_collation, CollationOperation::Ordering)
 }

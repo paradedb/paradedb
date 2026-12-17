@@ -148,22 +148,19 @@ EXPLAIN (COSTS OFF, VERBOSE)
 SELECT 'x', score, COUNT(*)
 FROM issue_7028_logs WHERE description @@@ 'error'
 GROUP BY score ORDER BY 1, score LIMIT 2;
-                                                                            QUERY PLAN                                                                            
-------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                         QUERY PLAN                                                                         
+------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: 'x'::text, score, (pdb.agg_fn('COUNT(*)'::text))
-   ->  Sort
-         Output: 'x'::text, score, (pdb.agg_fn('COUNT(*)'::text))
-         Sort Key: issue_7028_logs.score
-         ->  Custom Scan (ParadeDB Aggregate Scan) on public.issue_7028_logs
-               Output: 'x'::text, score, pdb.agg_fn('COUNT(*)'::text)
-               Index: issue_7028_logs_idx
-               Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"description","query_string":"error","lenient":null,"conjunction_mode":null}}}}
-                 Applies to Aggregates: COUNT(*)
-                 Group By: score
-                 Limit: 2
-                 Aggregate Definition: {"grouped":{"terms":{"field":"score","segment_size":65000,"size":65000}}}
-(13 rows)
+   ->  Custom Scan (ParadeDB Aggregate Scan) on public.issue_7028_logs
+         Output: 'x'::text, score, pdb.agg_fn('COUNT(*)'::text)
+         Index: issue_7028_logs_idx
+         Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"description","query_string":"error","lenient":null,"conjunction_mode":null}}}}
+           Applies to Aggregates: COUNT(*)
+           Group By: score
+           Limit: 2
+           Aggregate Definition: {"grouped":{"terms":{"field":"score","order":{"_key":"asc"},"segment_size":65000,"size":65000}}}
+(10 rows)
 
 SELECT 'x', score, COUNT(*)
 FROM issue_7028_logs WHERE description @@@ 'error'

@@ -17,7 +17,9 @@
 
 use crate::customscan::aggregatescan::{GroupByClause, GroupingColumn};
 use crate::postgres::customscan::aggregatescan::aggregate_type::AggregateType;
-use crate::postgres::customscan::aggregatescan::groupby::resolve_grouping_cast;
+use crate::postgres::customscan::aggregatescan::groupby::{
+    GroupingCastResolution, resolve_grouping_cast,
+};
 use crate::postgres::customscan::aggregatescan::{CustomScanBuildError, CustomScanClause};
 use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;
 use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
@@ -136,7 +138,9 @@ impl CustomScanClause for TargetList {
             };
 
             let cast_resolution = resolve_grouping_cast(expr.cast(), actual_expr, context, access);
-            let maybe_field_name = if let Ok(Some(resolved)) = &cast_resolution {
+            let maybe_field_name = if let Ok(GroupingCastResolution::IndexedExpr(resolved)) =
+                &cast_resolution
+            {
                 Some(resolved.field.name())
             } else {
                 let (resolved, maybe_field_name) = unsafe {

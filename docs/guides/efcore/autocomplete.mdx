@@ -1,0 +1,50 @@
+---
+title: Autocomplete with EF Core and ParadeDB
+sidebarTitle: Autocomplete
+description: Build a EF Core search box with phrase prefix matching, short-input handling, and in-stock product suggestions.
+canonical: https://www.paradedb.com/docs/guides/efcore/autocomplete
+---
+
+When a shopper types `running sh`, suggest “Running shoes” and “Running shorts”. As the shopper types, refine the last word while keeping the earlier words in order.
+
+Use the five sample products and index from [Getting Started with EF Core](/guides/efcore/getting-started).
+
+## Turn Input into a Phrase Prefix
+
+For these English titles, trim whitespace, lowercase the input, and split it into words. Require a complete first word and at least two characters of the next word before querying. This keeps a broad one-letter prefix from filling the suggestion list.
+
+Run this in an async method with `dbContext` in scope. Keep the imports from Getting Started. The query returns the five highest-rated titles in stock. The ID breaks ties between equally rated products.
+
+```cs
+async Task<List<string>> Suggest(string text)
+{
+    var words = text.ToLowerInvariant().Split(
+        (char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+    if (words.Length < 2 || words[^1].Length < 2) return [];
+
+    return await dbContext.Set<Product>()
+        .Where(p => p.InStock && EF.Functions.PhrasePrefix(p.Title, words))
+        .OrderByDescending(p => p.Rating)
+        .ThenBy(p => p.Id)
+        .Select(p => p.Title)
+        .Take(5)
+        .ToListAsync();
+}
+
+foreach (var title in await Suggest("Running sh")) Console.WriteLine(title);
+```
+
+## Check the Search Box
+
+| Input           | Expected suggestions          |
+| --------------- | ----------------------------- |
+| `running s`     | None yet                      |
+| `Running sh`    | Running shoes, Running shorts |
+| `running shoe`  | Running shoes                 |
+| `running shoel` | None                          |
+
+“Running shoes pro” matches the prefix, but it's out of stock. “Trail trainers” mentions running shoes only in its description. This query searches titles.
+
+## Tune Suggestions
+
+[Phrase prefix](/reference/full-text/phrase-prefix) expands the final token into matching terms. If many words share a prefix, increase the minimum prefix length or tune `max_expansions`. For a typo in a completed word, try [fuzzy matching](/reference/full-text/fuzzy). In a search box, discard responses that arrive after a newer query.

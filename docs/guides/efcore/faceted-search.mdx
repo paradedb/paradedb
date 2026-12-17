@@ -1,0 +1,51 @@
+---
+title: Faceted Search with EF Core and ParadeDB
+sidebarTitle: Faceted Search
+description: Count matching products by category and filter search results in EF Core with ParadeDB and PostgreSQL GROUP BY.
+canonical: https://www.paradedb.com/docs/guides/efcore/faceted-search
+---
+
+A shopper searches for `running`. Show the number of matching products in each category, then show the products under Footwear. Keep Clothing visible so the shopper can switch categories.
+
+Use the five sample products and index from [Getting Started with EF Core](/guides/efcore/getting-started).
+
+## Count Matches by Category
+
+Search titles and descriptions and require the product to be in stock. Reuse that predicate in two queries. The first counts every match by category. The second applies the selected category and limits the list of products.
+
+Run this in an async method with `dbContext` in scope. Keep the imports from Getting Started.
+
+```cs
+var matches = dbContext.Set<Product>().Where(p =>
+    p.InStock && (EF.Functions.MatchAny(p.Title, "running") ||
+                  EF.Functions.MatchAny(p.Description, "running")));
+
+var counts = await matches.GroupBy(p => p.Category)
+    .Select(g => new { Category = g.Key, Total = g.Count() })
+    .ToDictionaryAsync(row => row.Category, row => row.Total);
+
+var titles = await matches.Where(p => p.Category == "Footwear")
+    .OrderByDescending(p => p.Rating)
+    .ThenBy(p => p.Id)
+    .Select(p => p.Title)
+    .Take(10)
+    .ToListAsync();
+
+foreach (var bucket in counts) Console.WriteLine(bucket);
+foreach (var title in titles) Console.WriteLine(title);
+```
+
+## Verify the Counts
+
+| Category | Count | Products                      |
+| -------- | ----- | ----------------------------- |
+| Footwear | 2     | Running shoes, Trail trainers |
+| Clothing | 1     | Running shorts                |
+
+The filtered list contains “Running shoes” followed by “Trail trainers”, ordered by rating. The description of “Trail trainers” contains `running`. The stock filter excludes “Running shoes pro” from both queries.
+
+## Keep Counts Useful
+
+Apply shared filters, such as availability, before grouping. Apply pagination only when fetching products. Applying the selected category to the count query would hide every other category.
+
+This approach makes two database calls. If both results must reflect the same snapshot while products change, use a repeatable-read transaction or return [facets and rows in one query](/reference/aggregates/facets).

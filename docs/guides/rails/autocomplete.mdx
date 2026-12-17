@@ -1,0 +1,47 @@
+---
+title: Autocomplete with Ruby on Rails and ParadeDB
+sidebarTitle: Autocomplete
+description: Build a Ruby on Rails search box with phrase prefix matching, short-input handling, and in-stock product suggestions.
+canonical: https://www.paradedb.com/docs/guides/rails/autocomplete
+---
+
+When a shopper types `running sh`, suggest “Running shoes” and “Running shorts”. As the shopper types, refine the last word while keeping the earlier words in order.
+
+Use the five sample products and index from [Getting Started with Ruby on Rails](/guides/rails/getting-started).
+
+## Turn Input into a Phrase Prefix
+
+For these English titles, trim whitespace, lowercase the input, and split it into words. Require a complete first word and at least two characters of the next word before querying. This keeps a broad one-letter prefix from filling the suggestion list.
+
+Run the example in `bin/rails console`. The query returns the five highest-rated titles in stock. The ID breaks ties between equally rated products.
+
+```ruby
+def suggest(text)
+  words = text.downcase.split
+  return [] if words.length < 2 || words.last.length < 2
+
+  Product.search(:title)
+    .phrase_prefix(*words)
+    .where(in_stock: true)
+    .order(rating: :desc, id: :asc)
+    .limit(5)
+    .pluck(:title)
+end
+
+puts suggest("Running sh")
+```
+
+## Check the Search Box
+
+| Input           | Expected suggestions          |
+| --------------- | ----------------------------- |
+| `running s`     | None yet                      |
+| `Running sh`    | Running shoes, Running shorts |
+| `running shoe`  | Running shoes                 |
+| `running shoel` | None                          |
+
+“Running shoes pro” matches the prefix, but it's out of stock. “Trail trainers” mentions running shoes only in its description. This query searches titles.
+
+## Tune Suggestions
+
+[Phrase prefix](/reference/full-text/phrase-prefix) expands the final token into matching terms. If many words share a prefix, increase the minimum prefix length or tune `max_expansions`. For a typo in a completed word, try [fuzzy matching](/reference/full-text/fuzzy). In a search box, discard responses that arrive after a newer query.

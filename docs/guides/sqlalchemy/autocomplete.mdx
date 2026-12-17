@@ -1,0 +1,55 @@
+---
+title: Autocomplete with SQLAlchemy and ParadeDB
+sidebarTitle: Autocomplete
+description: Build a SQLAlchemy search box with phrase prefix matching, short-input handling, and in-stock product suggestions.
+canonical: https://www.paradedb.com/docs/guides/sqlalchemy/autocomplete
+---
+
+When a shopper types `running sh`, suggest “Running shoes” and “Running shorts”. As the shopper types, refine the last word while keeping the earlier words in order.
+
+Use the five sample products and index from [Getting Started with SQLAlchemy](/guides/sqlalchemy/getting-started).
+
+## Turn Input into a Phrase Prefix
+
+For these English titles, trim whitespace, lowercase the input, and split it into words. Require a complete first word and at least two characters of the next word before querying. This keeps a broad one-letter prefix from filling the suggestion list.
+
+Run this with your SQLAlchemy `engine` in scope. The query returns the five highest-rated titles in stock. The ID breaks ties between equally rated products.
+
+```python
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import search
+from models import Product
+
+
+def suggest(text):
+    words = text.lower().split()
+    if len(words) < 2 or len(words[-1]) < 2:
+        return []
+    stmt = (
+        select(Product.title)
+        .where(Product.in_stock.is_(True), search.phrase_prefix(Product.title, words))
+        .order_by(Product.rating.desc(), Product.id)
+        .limit(5)
+    )
+    with Session(engine) as session:
+        return session.scalars(stmt).all()
+
+
+print(suggest("Running sh"))
+```
+
+## Check the Search Box
+
+| Input           | Expected suggestions          |
+| --------------- | ----------------------------- |
+| `running s`     | None yet                      |
+| `Running sh`    | Running shoes, Running shorts |
+| `running shoe`  | Running shoes                 |
+| `running shoel` | None                          |
+
+“Running shoes pro” matches the prefix, but it's out of stock. “Trail trainers” mentions running shoes only in its description. This query searches titles.
+
+## Tune Suggestions
+
+[Phrase prefix](/reference/full-text/phrase-prefix) expands the final token into matching terms. If many words share a prefix, increase the minimum prefix length or tune `max_expansions`. For a typo in a completed word, try [fuzzy matching](/reference/full-text/fuzzy). In a search box, discard responses that arrive after a newer query.

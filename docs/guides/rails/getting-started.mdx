@@ -1,0 +1,141 @@
+---
+title: Full-Text Search with Ruby on Rails and ParadeDB
+sidebarTitle: Getting Started
+description: Use rails-paradedb to add a BM25 index in an Active Record migration and build ranked search, typo tolerance, and autocomplete in Rails.
+canonical: https://www.paradedb.com/docs/guides/rails/getting-started
+---
+
+Add ranked search to an existing Rails product catalog. An Active Record migration creates a ParadeDB index on the `products` table. You can then chain search queries with familiar methods like `where`, `order`, and `limit`.
+
+## Prerequisites
+
+- [Install ParadeDB](/start/install) 0.28.0 or later on PostgreSQL 15–19. The migration needs permission to enable `pg_search` if it isn't already enabled.
+- Use Ruby 3.4 or later and a Rails 7.2 or later application connected to PostgreSQL.
+
+## Install the Gem
+
+Add [rails-paradedb](https://rubygems.org/gems/rails-paradedb) to your Gemfile and run `bundle install`.
+
+```ruby Gemfile
+gem "rails-paradedb", "0.18.0", require: "parade_db"
+```
+
+<Note>
+  `pg_search` is the name of the PostgreSQL extension. The Ruby gem named
+  `pg_search` uses PostgreSQL's built-in search features. Use `rails-paradedb`
+  for the ParadeDB API below.
+</Note>
+
+## Create and Apply the Migration
+
+This example assumes your `products` table already has an integer primary key, text columns for `title`, `description`, and `category`, a boolean `in_stock`, and an integer `rating`.
+
+Run `bin/rails generate migration AddSearchIndexToProducts`. Keep the generated migration version and add the following methods inside the class.
+
+```ruby db/migrate/*_add_search_index_to_products.rb
+  def up
+    enable_extension "pg_search" unless extension_enabled?("pg_search")
+
+    add_paradedb_index(
+      :products,
+      fields: {
+        id: {},
+        title: {
+          tokenizer: ParadeDB::Tokenizer.unicode_words(options: { pnorms: true }),
+        },
+        description: {
+          tokenizer: ParadeDB::Tokenizer.simple(options: { stemmer: "english", pnorms: true }),
+        },
+        category: {},
+        in_stock: {},
+        rating: {},
+      },
+      name: :products_search_idx
+    )
+  end
+
+  def down
+    remove_paradedb_index(:products, name: :products_search_idx)
+  end
+```
+
+The index includes the fields used for search, filtering, and sorting. Enabling [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on both text fields can speed up ranking at the cost of a larger index.
+
+Run `bin/rails db:migrate` and commit the updated schema. The gem adds support for `add_paradedb_index` to the Rails schema dumper so you can keep using `db/schema.rb`.
+
+## Sample Products
+
+Use an empty `products` table in a development database to reproduce the results. If you're working with your own data, skip this insert and adjust the search terms.
+
+```sql Sample products
+INSERT INTO products (title, description, category, in_stock, rating) VALUES
+  ('Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+  ('Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+  ('Running shorts', 'Quick drying', 'Clothing', true, 2),
+  ('Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+  ('Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+```
+
+## Search the Catalog
+
+Include `ParadeDB::Model` in your existing model.
+
+```ruby app/models/product.rb
+class Product < ApplicationRecord
+  include ParadeDB::Model
+end
+```
+
+Open `bin/rails console` and run these queries. The ranked query matches any word in the title or all words in the description. It doubles the weight of title matches and keeps only in-stock products rated at least three. The fuzzy query accepts a transposed pair of letters. Autocomplete matches the phrase as the user types the second word.
+
+```ruby
+# BM25-ranked search with Active Record filters
+ranked = Product.search(:title)
+  .match_any(ParadeDB.boost("running shoes", 2))
+  .or(Product.search(:description).match_all("running shoes"))
+  .where(in_stock: true)
+  .where("rating >= ?", 3)
+  .with_score
+  .select(:id, :title, :category)
+  .order(search_score: :desc, id: :asc)
+  .limit(20)
+
+# Typo-tolerant term match ("shose" -> "shoes")
+fuzzy = Product.search(:title)
+  .term(ParadeDB.fuzzy("shose", 1, transposition_cost_one: true))
+  .where(in_stock: true)
+  .select(:id, :title)
+  .limit(10)
+
+# Strict phrase prefix autocomplete ("running sh")
+suggestions = Product.search(:title)
+  .phrase_prefix("running", "sh")
+  .where(in_stock: true)
+  .select(:id, :title)
+  .limit(10)
+
+puts ranked.map { |product| [product.title, product.search_score] }.inspect
+puts fuzzy.map(&:title).inspect
+puts suggestions.map(&:title).inspect
+```
+
+The ranked query exposes the BM25 score as `search_score`.
+
+With the sample products, you should see these results.
+
+| Query                             | Matching titles               | Why                                                                                                                                                               |
+| --------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ranked search for `running shoes` | Running shoes, Trail trainers | The first matches the title. The second matches both words in the description. The rating filter excludes the shorts and the stock filter excludes the pro shoes. |
+| Fuzzy lookup for `shose`          | Running shoes                 | Swapping the last two letters corrects the typo. The pro shoes are out of stock.                                                                                  |
+| Autocomplete for `running sh`     | Running shoes, Running shorts | Both titles start with the same word and prefix. Autocomplete checks stock without a rating cutoff.                                                               |
+
+## Troubleshooting
+
+- If the `paradedb` access method is missing, verify that the migration enabled `pg_search` in the Rails environment you're using.
+- If the index disappears in a test database, check that `db/schema.rb` contains `add_paradedb_index`. For indexes you manage with raw SQL, use Rails' SQL schema format to preserve the full index definition.
+- If a filtered query is slow, inspect its plan with `.explain` and check that the index covers the columns used in `.where`.
+
+## Next Steps
+
+- [Build autocomplete](/guides/rails/autocomplete) for a search box.
+- [Add category facets](/guides/rails/faceted-search) to the results.

@@ -1,0 +1,59 @@
+---
+title: Faceted Search with SQLAlchemy and ParadeDB
+sidebarTitle: Faceted Search
+description: Count matching products by category and filter search results in SQLAlchemy with ParadeDB and PostgreSQL GROUP BY.
+canonical: https://www.paradedb.com/docs/guides/sqlalchemy/faceted-search
+---
+
+A shopper searches for `running`. Show the number of matching products in each category, then show the products under Footwear. Keep Clothing visible so the shopper can switch categories.
+
+Use the five sample products and index from [Getting Started with SQLAlchemy](/guides/sqlalchemy/getting-started).
+
+## Count Matches by Category
+
+Search titles and descriptions and require the product to be in stock. Reuse that predicate in two queries. The first counts every match by category. The second applies the selected category and limits the list of products.
+
+Run this with your SQLAlchemy `engine` in scope.
+
+```python
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import search
+from models import Product
+
+matches = (
+    Product.in_stock.is_(True),
+    or_(
+        search.match_any(Product.title, "running"),
+        search.match_any(Product.description, "running"),
+    ),
+)
+with Session(engine) as session:
+    counts = dict(session.execute(
+        select(Product.category, func.count())
+        .where(*matches)
+        .group_by(Product.category)
+    ).all())
+    titles = session.scalars(
+        select(Product.title)
+        .where(*matches, Product.category == "Footwear")
+        .order_by(Product.rating.desc(), Product.id)
+        .limit(10)
+    ).all()
+    print(counts, titles)
+```
+
+## Verify the Counts
+
+| Category | Count | Products                      |
+| -------- | ----- | ----------------------------- |
+| Footwear | 2     | Running shoes, Trail trainers |
+| Clothing | 1     | Running shorts                |
+
+The filtered list contains “Running shoes” followed by “Trail trainers”, ordered by rating. The description of “Trail trainers” contains `running`. The stock filter excludes “Running shoes pro” from both queries.
+
+## Keep Counts Useful
+
+Apply shared filters, such as availability, before grouping. Apply pagination only when fetching products. Applying the selected category to the count query would hide every other category.
+
+This approach makes two database calls. If both results must reflect the same snapshot while products change, use a repeatable-read transaction or return [facets and rows in one query](/reference/aggregates/facets).

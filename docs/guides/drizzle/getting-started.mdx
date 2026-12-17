@@ -1,0 +1,201 @@
+---
+title: Full-Text Search with Drizzle ORM and ParadeDB
+sidebarTitle: Getting Started
+description: Use Drizzle Kit and @paradedb/drizzle-paradedb to index a PostgreSQL table and run ranked, fuzzy, and autocomplete queries in TypeScript.
+canonical: https://www.paradedb.com/docs/guides/drizzle/getting-started
+---
+
+Add BM25 search to a TypeScript product catalog using Drizzle ORM. Define the index beside your existing table, generate a migration with Drizzle Kit, and combine search predicates with ordinary Drizzle filters.
+
+## Prerequisites
+
+- [Install ParadeDB](/start/install) 0.28.0 or later on PostgreSQL 15–19. The migration needs permission to enable `pg_search` if it isn't already enabled.
+- Use Node.js 22.12 or later. This example assumes Drizzle Kit already tracks your `products` table and that `db.ts` exports a connected Drizzle client named `db`.
+
+Install [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) and the matching Drizzle packages.
+
+```bash Install
+npm install drizzle-orm@1.0.0-rc.6 postgres @paradedb/drizzle-paradedb@0.10.0
+npm install -D drizzle-kit@1.0.0-rc.6 tsx
+```
+
+## Define the Index
+
+Add `indexing.paradedbIndex` to your table's index callback. Keep your existing columns and other indexes. Here the callback indexes both text fields alongside the ID, category, stock flag, and rating.
+
+```ts db/schema.ts
+import {
+  boolean,
+  integer,
+  pgTable,
+  serial,
+  text,
+  varchar,
+} from "drizzle-orm/pg-core";
+import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
+
+export const products = pgTable(
+  "products",
+  {
+    id: serial("id").primaryKey(),
+    title: varchar("title", { length: 255 }).notNull(),
+    description: text("description").notNull(),
+    category: varchar("category", { length: 120 }).notNull(),
+    inStock: boolean("in_stock").notNull().default(true),
+    rating: integer("rating").notNull().default(0),
+  },
+  (table) => [
+    indexing
+      .paradedbIndex("products_search_idx")
+      .on(
+        table.id,
+        indexing.paradedbField(
+          table.title,
+          tokenizer.unicodeWords({ pnorms: true }),
+        ),
+        indexing.paradedbField(
+          table.description,
+          tokenizer.simple({ stemmer: "english", pnorms: true }),
+        ),
+        table.category,
+        table.inStock,
+        table.rating,
+      ),
+  ],
+);
+```
+
+The English stemmer lets a description containing “runs” match “running”. Enabling [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on both text fields can speed up ranking at the cost of a larger index.
+
+## Generate and Apply the Migration
+
+Generate a migration from the schema change so Drizzle Kit records the index in its snapshot.
+
+```bash Generate
+npx drizzle-kit generate --name=add_paradedb_search
+```
+
+Open the new migration's SQL file. Add these lines above the generated `CREATE INDEX` statement to enable the extension before the database needs the `paradedb` access method.
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+--> statement-breakpoint
+```
+
+Check that the generated statement uses `USING paradedb` and includes both tokenizer casts. Apply the migration once.
+
+```bash Migrate
+npx drizzle-kit migrate
+```
+
+## Sample Products
+
+Use an empty `products` table in a development database to reproduce the results. If you're working with your own data, skip this insert and adjust the search terms.
+
+```sql Sample products
+INSERT INTO products (title, description, category, in_stock, rating) VALUES
+  ('Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+  ('Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+  ('Running shorts', 'Quick drying', 'Clothing', true, 2),
+  ('Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+  ('Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+```
+
+## Search the Catalog
+
+Save these helpers in `search.ts`. Adjust the imports if your database connection and schema live elsewhere. The ranked query matches any word in the title or all words in the description. It doubles the weight of title matches and filters out products that are out of stock or rated below three.
+
+```ts search.ts
+import { and, desc, eq, gte, or } from "drizzle-orm";
+import { search } from "@paradedb/drizzle-paradedb";
+import { db } from "./db";
+import { products } from "./db/schema";
+
+// BM25-ranked search with title boosting and Drizzle WHERE filters
+export async function searchProducts(query: string) {
+  return db
+    .select({
+      id: products.id,
+      title: products.title,
+      category: products.category,
+      score: search.score(products.id),
+    })
+    .from(products)
+    .where(
+      and(
+        or(
+          search.matchAny(products.title, search.boost(query, 2)),
+          search.matchAll(products.description, query),
+        ),
+        eq(products.inStock, true),
+        gte(products.rating, 3),
+      ),
+    )
+    .orderBy(desc(search.score(products.id)), products.id)
+    .limit(20);
+}
+
+// Typo-tolerant term query ("shose" -> "shoes")
+export async function fuzzySearchProducts(term: string) {
+  return db
+    .select({
+      id: products.id,
+      title: products.title,
+    })
+    .from(products)
+    .where(
+      and(
+        search.term(products.title, search.fuzzy(term, 1, false, true)),
+        eq(products.inStock, true),
+      ),
+    )
+    .limit(10);
+}
+
+// Multi-word autocomplete ("running sh" -> "running shoes")
+export async function autocompleteProducts(words: string[]) {
+  return db
+    .select({
+      id: products.id,
+      title: products.title,
+    })
+    .from(products)
+    .where(
+      and(
+        search.phrasePrefix(products.title, words),
+        eq(products.inStock, true),
+      ),
+    )
+    .limit(10);
+}
+```
+
+## Check the Results
+
+Try these calls in an async function that imports the helpers from `search.ts`.
+
+```ts
+const ranked = await searchProducts("running shoes");
+const fuzzy = await fuzzySearchProducts("shose");
+const suggestions = await autocompleteProducts(["running", "sh"]);
+console.log(ranked, fuzzy, suggestions);
+```
+
+With the sample products, you should see these results.
+
+| Query                             | Matching titles               | Why                                                                                                                                                               |
+| --------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ranked search for `running shoes` | Running shoes, Trail trainers | The first matches the title. The second matches both words in the description. The rating filter excludes the shorts and the stock filter excludes the pro shoes. |
+| Fuzzy lookup for `shose`          | Running shoes                 | Swapping the last two letters corrects the typo. The pro shoes are out of stock.                                                                                  |
+| Autocomplete for `running sh`     | Running shoes, Running shorts | Both titles start with the same word and prefix. Autocomplete checks stock without a rating cutoff.                                                               |
+
+## Troubleshooting
+
+- If the `paradedb` access method is missing in CI, check that the database server has ParadeDB installed and that the extension statement precedes the index in the migration.
+- If Drizzle Kit tries to create `products` again, check that your configuration points to the existing migration history and schema before applying the migration.
+- If a filtered search is slow, check that the index includes the columns used by `eq()`, `gte()`, and `orderBy()`.
+
+## Next Steps
+
+- [Build autocomplete](/guides/drizzle/autocomplete) for a search box.
+- [Add category facets](/guides/drizzle/faceted-search) to the results.

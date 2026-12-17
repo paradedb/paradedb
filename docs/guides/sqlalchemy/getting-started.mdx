@@ -1,0 +1,135 @@
+---
+title: Full-Text Search with SQLAlchemy and ParadeDB
+sidebarTitle: Getting Started
+description: Add a BM25 index in an Alembic migration and use sqlalchemy-paradedb to rank, filter, and autocomplete product searches in Python.
+canonical: https://www.paradedb.com/docs/guides/sqlalchemy/getting-started
+---
+
+Add search to a PostgreSQL product catalog using SQLAlchemy and Alembic. You'll rank matches across the product title and description and keep applying stock and rating filters in SQL.
+
+## Prerequisites
+
+- [Install ParadeDB](/start/install) 0.28.0 or later on PostgreSQL 15–19. The migration needs permission to enable `pg_search` if it isn't already enabled.
+- Use Python 3.11 or later with an existing SQLAlchemy project. Configure Alembic and your application's `engine` to use the same database.
+
+Install [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/) and create a revision.
+
+```bash Install
+pip install "sqlalchemy>=2.1" "psycopg[binary]" alembic sqlalchemy-paradedb==0.19.0
+alembic revision -m "Add product search"
+```
+
+## Check the Mapping
+
+The examples use this existing `Product` mapping in `models.py`. Keep your project's declarative `Base` and adapt the field names to your table.
+
+```python models.py
+from sqlalchemy import Boolean, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+
+class Product(Base):
+    __tablename__ = "products"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(255))
+    description: Mapped[str] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(120))
+    in_stock: Mapped[bool] = mapped_column(Boolean)
+    rating: Mapped[int] = mapped_column(Integer)
+```
+
+## Apply the Migration
+
+Keep the generated revision identifiers. Replace `upgrade` and `downgrade` with the functions below. The index includes both search fields and the columns you'll use to filter, sort, and display results.
+
+```python Migration
+def upgrade() -> None:
+    op.execute("CREATE EXTENSION IF NOT EXISTS pg_search")
+    op.execute("""
+        CREATE INDEX products_search_idx ON products USING paradedb (
+          id,
+          (title::pdb.unicode_words('pnorms=true')),
+          (description::pdb.simple('stemmer=english', 'pnorms=true')),
+          category, in_stock, rating
+        )
+    """)
+
+
+def downgrade() -> None:
+    op.drop_index("products_search_idx", table_name="products")
+```
+
+Apply the revision. The downgrade removes only the index so other tables can keep using the extension.
+
+```bash Migrate
+alembic upgrade head
+```
+
+## Sample Products
+
+Use an empty `products` table in a development database to reproduce the results. If you're working with your own data, skip this insert and adjust the search terms.
+
+```sql Sample products
+INSERT INTO products (title, description, category, in_stock, rating) VALUES
+  ('Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+  ('Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+  ('Running shorts', 'Quick drying', 'Clothing', true, 2),
+  ('Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+  ('Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+```
+
+## Search the Catalog
+
+Run this example with your application's `engine` in scope. The first query doubles the weight of title matches and also accepts descriptions containing both words. It keeps in-stock products rated at least three. The other queries use the stock filter alone.
+
+```python
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import pdb, search
+from models import Product
+
+query = "running shoes"
+score = pdb.score(Product.id)
+available = select(Product.id, Product.title).where(Product.in_stock.is_(True))
+
+with Session(engine) as session:
+    ranked = session.execute(
+        available.add_columns(Product.category, score.label("score"))
+        .where(
+            or_(
+                search.match_any(Product.title, search.boost(query, 2.0)),
+                search.match_all(Product.description, query),
+            ),
+            Product.rating >= 3,
+        )
+        .order_by(score.desc(), Product.id)
+        .limit(20)
+    ).all()
+    fuzzy = session.execute(
+        available.where(
+            search.term(Product.title, search.fuzzy("shose", 1, transpose_cost_one=True))
+        ).limit(10)
+    ).all()
+    suggestions = session.execute(
+        available.where(search.phrase_prefix(Product.title, ["running", "sh"])).limit(10)
+    ).all()
+    print(ranked, fuzzy, suggestions)
+```
+
+With the sample products, you should see these results.
+
+| Query                             | Matching titles               | Why                                                                                                                                                               |
+| --------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ranked search for `running shoes` | Running shoes, Trail trainers | The first matches the title. The second matches both words in the description. The rating filter excludes the shorts and the stock filter excludes the pro shoes. |
+| Fuzzy lookup for `shose`          | Running shoes                 | Swapping the last two letters corrects the typo. The pro shoes are out of stock.                                                                                  |
+| Autocomplete for `running sh`     | Running shoes, Running shorts | Both titles start with the same word and prefix. Autocomplete checks stock without a rating cutoff.                                                               |
+
+## Troubleshooting
+
+If a later autogenerated migration proposes dropping the index, review the revision before applying it. Configure Alembic's `include_object` hook to exclude the manually managed `products_search_idx` from autogeneration. The [SQLAlchemy setup](/start/configure-your-environment) shows this pattern for `search_idx`.
+
+## Next Steps
+
+- [Build autocomplete](/guides/sqlalchemy/autocomplete) for a search box.
+- [Add category facets](/guides/sqlalchemy/faceted-search) to the results.

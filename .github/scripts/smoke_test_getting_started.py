@@ -5,6 +5,7 @@ The individual snippet harnesses supply working connections, models, tables and
 indexes. They can pass even when the documented installation, configuration or
 migrations are broken. This runner covers that gap by executing each tutorial's
 actual setup instructions before checking its first index and query results.
+The ORM guides then use the same applications with a separate products table.
 
 File contents and commands come from the docs, not the shared snippet models.
 Interactive REPL launch commands run headlessly; only connection placeholders,
@@ -25,6 +26,8 @@ from extract_code_snippets import (
     COVERAGE_PATH,
     DOCS_ROOT,
     FENCE_PATTERN,
+    GUIDE_TARGETS,
+    GUIDE_TOPICS,
     classify,
     fence_digest,
     inventory,
@@ -184,6 +187,7 @@ def setup_drizzle(cwd, env):
     )
     (cwd / "setup.ts").write_text(source)
     run(["npx", "tsx", "setup.ts"], cwd, env)
+    guide_drizzle(cwd, env)
 
 
 def setup_django(cwd, env):
@@ -208,6 +212,7 @@ def setup_django(cwd, env):
         + f"\nassert [row['description'] for row in tutorial_rows] == {EXPECTED_DESCRIPTIONS!r}\n"
     )
     run(["python3", "manage.py", "shell", "-c", source], cwd, env)
+    guide_django(cwd, env)
 
 
 def setup_sqlalchemy(cwd, env):
@@ -245,6 +250,7 @@ def setup_sqlalchemy(cwd, env):
         + f"\nassert [row.description for row in tutorial_rows] == {EXPECTED_DESCRIPTIONS!r}\n"
     )
     run(["python3", "-c", source], cwd, env)
+    guide_sqlalchemy(cwd, env)
 
 
 def setup_rails(cwd, env):
@@ -295,6 +301,7 @@ def setup_rails(cwd, env):
         )
     )
     run(["bundle", "exec", "rails", "runner", source], app, env)
+    guide_rails(app, env)
 
 
 def setup_efcore(cwd, env):
@@ -343,6 +350,357 @@ def setup_efcore(cwd, env):
     )
     program.write_text(source)
     shell(block("efcore", "bash", command="dotnet run"), cwd, env)
+    guide_efcore(cwd, env)
+
+
+def guide_block(target, info, topic="getting-started"):
+    """Read a uniquely labelled code block from an ORM guide."""
+    text = (DOCS_ROOT / f"guides/{target}/{topic}.mdx").read_text()
+    (body,) = [body for label, body in FENCE_PATTERN.findall(text) if label == info]
+    CONSUMED_FENCES.add(fence_digest(info, body))
+    return body
+
+
+def seed_products(cwd, env):
+    """Use the same documented catalog in every framework."""
+    samples = {guide_block(target, "sql Sample products") for target in GUIDE_TARGETS}
+    if len(samples) != 1:
+        raise ValueError("The ORM guides must use the same sample products")
+    run(
+        ["psql", "-v", "ON_ERROR_STOP=1"],
+        cwd,
+        env,
+        samples.pop()
+        + """
+DO $$ BEGIN
+    IF NOT EXISTS (
+        SELECT FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+        JOIN pg_am am ON am.oid = c.relam
+        WHERE i.indrelid = 'products'::regclass AND c.relname = 'products_search_idx'
+          AND am.amname = 'paradedb' AND i.indisvalid AND i.indisready
+    ) THEN RAISE EXCEPTION 'Missing products ParadeDB index'; END IF;
+END $$;""",
+    )
+
+
+def guide_django(cwd, env):
+    """Migrate an existing Django model and evaluate the guide's querysets."""
+    shell(guide_block("django", "bash Install"), cwd, env)
+    shell("python3 manage.py startapp catalog", cwd, env)
+    with (cwd / "myproject/settings.py").open("a") as file:
+        file.write("\nINSTALLED_APPS.append('catalog')\n")
+    models = cwd / "catalog/models.py"
+    source = guide_block("django", "python catalog/models.py")
+    # Establish the existing table before introducing the index.
+    models.write_text(source.split("indexes =", 1)[0].rstrip() + "\n")
+    shell(
+        "python3 manage.py makemigrations catalog && python3 manage.py migrate",
+        cwd,
+        env,
+    )
+    models.write_text(source)
+    shell(guide_block("django", "bash Generate"), cwd, env)
+    migration = next((cwd / "catalog/migrations").glob("0002_*.py"))
+    migration.write_text(
+        migration.read_text().replace(
+            "operations = [",
+            "operations = [\n" + guide_block("django", "python Migration"),
+        )
+    )
+    shell(guide_block("django", "bash Migrate"), cwd, env)
+    seed_products(cwd, env)
+    (cwd / "catalog/search.py").write_text(
+        guide_block("django", "python catalog/search.py")
+    )
+    checks = (
+        guide_block("django", "python")
+        + """
+assert [row['id'] for row in ranked] == [1, 2] and ranked[0]['score'] > 0
+assert sorted(row['id'] for row in fuzzy) == [1]
+assert sorted(row['id'] for row in suggestions) == [1, 3]
+"""
+    )
+    run(["python3", "manage.py", "shell", "-c", checks], cwd, env)
+    check_search_guides("django", cwd, env)
+
+
+def guide_drizzle(cwd, env):
+    """Generate the existing table first, then apply the documented index diff."""
+    shell(guide_block("drizzle", "bash Install"), cwd, env)
+    (cwd / "drizzle.config.ts").write_text(
+        'export default { dialect: "postgresql", schema: "./db/schema.ts", '
+        "dbCredentials: { url: process.env.DATABASE_URL } };"
+    )
+    schema = cwd / "db/schema.ts"
+    schema.parent.mkdir()
+    source = guide_block("drizzle", "ts db/schema.ts")
+    schema.write_text(source.split("(table) =>", 1)[0] + ");\n")
+    shell(
+        "npx drizzle-kit generate --name=initial && npx drizzle-kit migrate", cwd, env
+    )
+    schema.write_text(source)
+    shell(guide_block("drizzle", "bash Generate"), cwd, env)
+    migration = next((cwd / "drizzle").glob("*_add_paradedb_search/migration.sql"))
+    migration.write_text(guide_block("drizzle", "sql") + migration.read_text())
+    shell(guide_block("drizzle", "bash Migrate"), cwd, env)
+    seed_products(cwd, env)
+    checks = (
+        guide_block("drizzle", "ts search.ts")
+        + guide_block("drizzle", "ts")
+        + """
+import assert from "node:assert/strict";
+import { client } from "./db";
+assert.deepEqual(ranked.map(row => row.id), [1, 2]);
+assert.ok(ranked[0].score > 0);
+assert.deepEqual(fuzzy.map(row => row.id), [1]);
+assert.deepEqual(suggestions.map(row => row.id).sort(), [1, 3]);
+await client.end();
+"""
+    )
+    (cwd / "search.ts").write_text(checks)
+    run(["npx", "tsx", "search.ts"], cwd, env)
+    check_search_guides("drizzle", cwd, env)
+
+
+def guide_rails(app, env):
+    """Run the guide in the Rails app generated by the setup tutorial."""
+    if guide_block("rails", "ruby Gemfile") not in (app / "Gemfile").read_text():
+        raise ValueError(
+            "Install the guide's rails-paradedb version in the setup tutorial"
+        )
+    run(
+        ["psql", "-v", "ON_ERROR_STOP=1"],
+        app,
+        env,
+        """CREATE TABLE products (id serial PRIMARY KEY, title text, description text,
+        category text, in_stock boolean, rating integer);""",
+    )
+    shell("bin/rails generate migration AddSearchIndexToProducts", app, env)
+    migration = next((app / "db/migrate").glob("*_add_search_index_to_products.rb"))
+    migration.write_text(
+        migration.read_text().split("  def change")[0]
+        + guide_block("rails", "ruby db/migrate/*_add_search_index_to_products.rb")
+        + "end\n"
+    )
+    shell("bin/rails db:migrate", app, env)
+    seed_products(app, env)
+    (app / "app/models/product.rb").write_text(
+        guide_block("rails", "ruby app/models/product.rb")
+    )
+    checks = (
+        guide_block("rails", "ruby")
+        + """
+raise unless ranked.map(&:id) == [1, 2] && ranked.first.search_score > 0
+raise unless fuzzy.map(&:id) == [1]
+raise unless suggestions.map(&:id).sort == [1, 3]
+"""
+    )
+    run(["bin/rails", "runner", checks], app, env)
+    check_search_guides("rails", app, env)
+
+
+def guide_sqlalchemy(cwd, env):
+    """Create the existing product table, migrate with Alembic, and query it."""
+    with (cwd / "models.py").open("a") as file:
+        file.write("\n" + guide_block("sqlalchemy", "python models.py"))
+    connection = connection_text(block("sqlalchemy", "python", 2), env)
+    run(
+        [
+            "python3",
+            "-c",
+            connection
+            + "\nfrom models import Product\nProduct.__table__.create(engine)",
+        ],
+        cwd,
+        env,
+    )
+    shell(guide_block("sqlalchemy", "bash Install"), cwd, env)
+    revision = next((cwd / "migrations/versions").glob("*_add_product_search.py"))
+    revision.write_text(
+        revision.read_text().split("def upgrade()")[0]
+        + guide_block("sqlalchemy", "python Migration")
+    )
+    shell(guide_block("sqlalchemy", "bash Migrate"), cwd, env)
+    seed_products(cwd, env)
+    checks = (
+        connection
+        + "\n"
+        + guide_block("sqlalchemy", "python")
+        + """
+assert [row.id for row in ranked] == [1, 2] and ranked[0].score > 0
+assert [row.id for row in fuzzy] == [1]
+assert sorted(row.id for row in suggestions) == [1, 3]
+"""
+    )
+    run(["python3", "-c", checks], cwd, env)
+    check_search_guides("sqlalchemy", cwd, env, connection=connection)
+
+
+def guide_efcore(cwd, env):
+    """Apply the EF Core guide on top of a previously mapped products table."""
+    shell(guide_block("efcore", "bash Install"), cwd, env)
+    program = cwd / "Program.cs"
+    setup = connection_text(block("efcore", "cs Program.cs"), env)
+    imports = setup.split("// Replace this")[0]
+    context = setup[setup.index("public sealed class AppDbContext") :]
+    connection = context.split('options.UseNpgsql("', 1)[1].split('"', 1)[0]
+    context = context.replace(
+        f'options.UseNpgsql("{connection}", npgsql => npgsql.UseParadeDb());',
+        guide_block("efcore", "cs Configuration").replace(
+            "connectionString", f'"{connection}"'
+        ),
+    )
+    context += """
+public sealed class Product
+{
+    public int Id { get; set; }
+    public string Title { get; set; } = "";
+    public string Description { get; set; } = "";
+    public string Category { get; set; } = "";
+    public bool InStock { get; set; }
+    public int Rating { get; set; }
+}
+"""
+    context = context.replace(
+        "modelBuilder.Entity<MockItem>",
+        """
+        var product = modelBuilder.Entity<Product>();
+        product.ToTable("products");
+        product.Property(p => p.Id).HasColumnName("id");
+        product.Property(p => p.Title).HasColumnName("title");
+        product.Property(p => p.Description).HasColumnName("description");
+        product.Property(p => p.Category).HasColumnName("category");
+        product.Property(p => p.InStock).HasColumnName("in_stock");
+        product.Property(p => p.Rating).HasColumnName("rating");
+        // Product index
+        modelBuilder.Entity<MockItem>""",
+    )
+    program.write_text(imports + context)
+    shell(
+        "dotnet ef migrations add CreateProducts && dotnet ef database update", cwd, env
+    )
+    context = context.replace("// Product index", guide_block("efcore", "cs Index"))
+    program.write_text(imports + context)
+    shell(guide_block("efcore", "bash Migrate"), cwd, env)
+    seed_products(cwd, env)
+    checks = (
+        guide_block("efcore", "cs")
+        + """
+if (!ranked.Select(p => p.Id).SequenceEqual(new[] {1, 2}) || ranked[0].Score <= 0 ||
+    !fuzzy.Select(p => p.Id).SequenceEqual(new[] {1}) ||
+    !suggestions.Select(p => p.Id).Order().SequenceEqual(new[] {1, 3}))
+    throw new Exception("Unexpected product results");
+"""
+    )
+    program.write_text(imports + checks + context)
+    shell("dotnet run", cwd, env)
+    check_search_guides("efcore", cwd, env, connection=imports, context=context)
+
+
+def guide_expressions(language):
+    """Collect comparable results from each framework's native objects."""
+    inputs = ["", "running s", "Running sh", "running shoe", "running shoel"]
+    return {
+        "python": [
+            f"[suggest(s) for s in {inputs!r}]",
+            "[counts, titles]",
+        ],
+        "ruby": [
+            f"{json.dumps(inputs)}.map {{ |s| suggest(s) }}",
+            "[counts, titles]",
+        ],
+        "ts": [
+            f"await Promise.all({json.dumps(inputs)}.map(suggest))",
+            "[counts, titles]",
+        ],
+        "cs": [
+            "await CheckSuggestions(new string[] {"
+            + ", ".join(map(json.dumps, inputs))
+            + "})",
+            "new object[] { counts, titles }",
+        ],
+    }[language]
+
+
+def check_search_guides(target, cwd, env, *, connection="", context=""):
+    """Execute the worked examples and compare their outputs across ORMs."""
+    language = {
+        "django": "python",
+        "sqlalchemy": "python",
+        "rails": "ruby",
+        "drizzle": "ts",
+        "efcore": "cs",
+    }[target]
+    expected = {
+        "autocomplete": [
+            [],
+            [],
+            ["Running shoes", "Running shorts"],
+            ["Running shoes"],
+            [],
+        ],
+        "faceted-search": [
+            {"Footwear": 2, "Clothing": 1},
+            ["Running shoes", "Trail trainers"],
+        ],
+    }
+    for topic, expression in zip(expected, guide_expressions(language), strict=True):
+        body = guide_block(target, language, topic)
+        if language == "python":
+            code = (
+                connection
+                + "\n"
+                + body
+                + f"\nimport json\nprint('GUIDE_RESULT=' + json.dumps({expression}))"
+            )
+            cmd = (
+                ["python3", "manage.py", "shell", "-c", code]
+                if target == "django"
+                else ["python3", "-c", code]
+            )
+        elif language == "ts":
+            code = (
+                body
+                + f"""\nimport {{ client }} from "./db";
+console.log("GUIDE_RESULT=" + JSON.stringify({expression}));
+await client.end();
+"""
+            )
+            (cwd / "guide.ts").write_text(code)
+            cmd = ["npx", "tsx", "guide.ts"]
+        elif language == "ruby":
+            code = body + f'\nputs "GUIDE_RESULT=" + ({expression}).to_json'
+            cmd = ["bin/rails", "runner", code]
+        else:
+            if topic == "autocomplete":
+                body += """
+async Task<List<List<string>>> CheckSuggestions(string[] inputs) {
+    var rows = new List<List<string>>();
+    foreach (var input in inputs) rows.Add(await Suggest(input));
+    return rows;
+}
+"""
+            code = (
+                connection
+                + "\n"
+                + body
+                + '\nConsole.WriteLine("GUIDE_RESULT=" + '
+                + f"JsonSerializer.Serialize({expression}));\n"
+                + context
+            )
+            (cwd / "Program.cs").write_text(code)
+            cmd = ["dotnet", "run"]
+        output = subprocess.run(
+            cmd, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, check=False
+        )
+        print(output.stdout, flush=True)
+        output.check_returncode()
+        actual = json.loads(output.stdout.split("GUIDE_RESULT=")[-1].splitlines()[0])
+        if actual != expected[topic]:
+            raise ValueError(
+                f"{target} {topic}: expected {expected[topic]}, got {actual}"
+            )
+        print(f"PASS: {target} {topic}", flush=True)
 
 
 def validate_setup_coverage(target):
@@ -352,6 +710,14 @@ def validate_setup_coverage(target):
         fence_digest(info, body)
         for info, body in FENCE_PATTERN.findall(TABS[LABELS[target]])
     }
+    if target in GUIDE_TARGETS:
+        tab_digests.update(
+            fence_digest(info, body)
+            for topic in GUIDE_TOPICS
+            for info, body in FENCE_PATTERN.findall(
+                (DOCS_ROOT / f"guides/{target}/{topic}.mdx").read_text()
+            )
+        )
     missing = [
         key
         for key, entry in resolve_coverage(

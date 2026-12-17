@@ -1,0 +1,119 @@
+---
+title: Full-Text Search with EF Core and ParadeDB
+sidebarTitle: Getting Started
+description: Use ParadeDB.EntityFrameworkCore and Npgsql to add a BM25 index through an EF Core migration and run full-text search, fuzzy matching, and autocomplete with LINQ.
+canonical: https://www.paradedb.com/docs/guides/efcore/getting-started
+---
+
+Add search to an existing .NET product catalog. Configure the PostgreSQL provider, create a ParadeDB index in a migration, and compose search predicates with LINQ.
+
+## Prerequisites
+
+- [Install ParadeDB](/start/install) 0.28.0 or later on PostgreSQL 15–19. The migration needs permission to enable `pg_search` if it isn't already enabled.
+- Use .NET 11, EF Core 11, Npgsql 11, and a project with `dotnet ef` and migrations configured. See [Configure Your Environment](/start/configure-your-environment) for project setup.
+
+Install the [ParadeDB EF Core provider](https://www.nuget.org/packages/ParadeDB.EntityFrameworkCore).
+
+```bash Install
+dotnet add package ParadeDB.EntityFrameworkCore --version 0.8.0
+```
+
+## Configure the Index
+
+Import `Microsoft.EntityFrameworkCore`, `ParadeDB.EntityFrameworkCore`, and `ParadeDB.EntityFrameworkCore.Extensions`. Add `UseParadeDb` to the existing Npgsql configuration, using your PostgreSQL connection string.
+
+```cs Configuration
+options.UseNpgsql(connectionString, npgsql => npgsql.UseParadeDb());
+```
+
+This example assumes your context maps `Product` to `products` and the properties below to `id`, `title`, `description`, `category`, `in_stock`, and `rating`. Use an integer key and rating, a boolean stock flag, and strings for the remaining fields.
+
+In `OnModelCreating`, register the extension and index. The title uses word tokenization, and the description uses English stemming.
+
+```cs Index
+modelBuilder.HasPostgresExtension("pg_search");
+modelBuilder.Entity<Product>()
+    .HasParadeDbIndex("products_search_idx", p => p.Id)
+    .HasField(p => p.Title, Tokenizer.Unicode(new() { ["pnorms"] = true }))
+    .HasField(p => p.Description, Tokenizer.Simple(new()
+    {
+        ["stemmer"] = "english",
+        ["pnorms"] = true
+    }))
+    .HasField(p => p.Category)
+    .HasField(p => p.InStock)
+    .HasField(p => p.Rating);
+```
+
+## Create and Apply the Migration
+
+Generate a migration and review it before applying it to your development database.
+
+```bash Migrate
+dotnet ef migrations add AddProductSearch
+dotnet ef database update
+```
+
+## Sample Products
+
+Use an empty `products` table in a development database to reproduce the results. If you're working with your own data, skip this insert and adjust the search terms.
+
+```sql Sample products
+INSERT INTO products (title, description, category, in_stock, rating) VALUES
+  ('Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+  ('Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+  ('Running shorts', 'Quick drying', 'Clothing', true, 2),
+  ('Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+  ('Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+```
+
+## Search the Catalog
+
+Run these queries in an async method with your context `dbContext`. The ranked search doubles the weight of matches in the title and also accepts descriptions containing both words. Only in-stock items rated at least three qualify. The fuzzy and prefix queries apply just the stock filter.
+
+```cs
+var query = "running shoes";
+var available = dbContext.Set<Product>().Where(p => p.InStock);
+var ranked = await available
+    .Where(p => p.Rating >= 3 && (
+        EF.Functions.MatchAny(p.Title, Pdb.Boost(query, 2)) ||
+        EF.Functions.MatchAll(p.Description, query)))
+    .OrderByDescending(p => EF.Functions.Score(p.Id))
+    .ThenBy(p => p.Id)
+    .Select(p => new { p.Id, p.Title, p.Category, Score = EF.Functions.Score(p.Id) })
+    .Take(20)
+    .ToListAsync();
+
+var fuzzy = await available
+    .Where(p => EF.Functions.Term(p.Title, Pdb.Fuzzy("shose", 1, false, true)))
+    .Select(p => new { p.Id, p.Title })
+    .Take(10)
+    .ToListAsync();
+
+var suggestions = await available
+    .Where(p => EF.Functions.PhrasePrefix(p.Title, new[] { "running", "sh" }))
+    .Select(p => new { p.Id, p.Title })
+    .Take(10)
+    .ToListAsync();
+
+foreach (var row in ranked) Console.WriteLine($"{row.Title}: {row.Score}");
+foreach (var row in fuzzy) Console.WriteLine(row.Title);
+foreach (var row in suggestions) Console.WriteLine(row.Title);
+```
+
+With the sample products, you should see these results.
+
+| Query                             | Matching titles               | Why                                                                                                                                                               |
+| --------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ranked search for `running shoes` | Running shoes, Trail trainers | The first matches the title. The second matches both words in the description. The rating filter excludes the shorts and the stock filter excludes the pro shoes. |
+| Fuzzy lookup for `shose`          | Running shoes                 | Swapping the last two letters corrects the typo. The pro shoes are out of stock.                                                                                  |
+| Autocomplete for `running sh`     | Running shoes, Running shorts | Both titles start with the same word and prefix. Autocomplete checks stock without a rating cutoff.                                                               |
+
+## Troubleshooting
+
+If LINQ translation fails, verify that the context executing the query uses `UseParadeDb()`. Keep the search and sorting expressions on `IQueryable` until the final `ToListAsync()` so PostgreSQL evaluates them.
+
+## Next Steps
+
+- [Build autocomplete](/guides/efcore/autocomplete) for a search box.
+- [Add category facets](/guides/efcore/faceted-search) to the results.

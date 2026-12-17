@@ -1,0 +1,51 @@
+---
+title: Faceted Search with Django and ParadeDB
+sidebarTitle: Faceted Search
+description: Count matching products by category and filter search results in Django with ParadeDB and PostgreSQL GROUP BY.
+canonical: https://www.paradedb.com/docs/guides/django/faceted-search
+---
+
+A shopper searches for `running`. Show the number of matching products in each category, then show the products under Footwear. Keep Clothing visible so the shopper can switch categories.
+
+Use the five sample products and index from [Getting Started with Django](/guides/django/getting-started).
+
+## Count Matches by Category
+
+Search titles and descriptions and require the product to be in stock. Reuse that predicate in two queries. The first counts every match by category. The second applies the selected category and limits the list of products.
+
+Run the example in `python3 manage.py shell`.
+
+```python
+from django.db.models import Count, Q
+from paradedb import MatchAny, ParadeDB
+from catalog.models import Product
+
+term = ParadeDB(MatchAny("running"))
+matches = Product.objects.filter(
+    Q(title=term) | Q(description=term), in_stock=True
+)
+counts = dict(
+    matches.order_by().values_list("category").annotate(total=Count("id"))
+)
+titles = list(
+    matches.filter(category="Footwear")
+    .order_by("-rating", "id")
+    .values_list("title", flat=True)[:10]
+)
+print(counts, titles)
+```
+
+## Verify the Counts
+
+| Category | Count | Products                      |
+| -------- | ----- | ----------------------------- |
+| Footwear | 2     | Running shoes, Trail trainers |
+| Clothing | 1     | Running shorts                |
+
+The filtered list contains “Running shoes” followed by “Trail trainers”, ordered by rating. The description of “Trail trainers” contains `running`. The stock filter excludes “Running shoes pro” from both queries.
+
+## Keep Counts Useful
+
+Apply shared filters, such as availability, before grouping. Apply pagination only when fetching products. Applying the selected category to the count query would hide every other category.
+
+This approach makes two database calls. If both results must reflect the same snapshot while products change, use a repeatable-read transaction or return [facets and rows in one query](/reference/aggregates/facets).

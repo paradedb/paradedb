@@ -866,6 +866,15 @@ WHERE p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
 LIMIT 2;
 
+-- 10. Keyless sibling inner join reordered below the vector table's equi-join
+SELECT c.id, p.id, p2.id
+FROM vsp_children c
+JOIN vsp_parents p ON p.id = c.parent_id
+JOIN vsp_parents p2 ON p.id < p2.id
+WHERE c.id @@@ pdb.all() AND p.category @@@ 'alpha' AND p2.category @@@ 'beta'
+ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
+LIMIT 2;
+
 RESET paradedb.ForceCustomScan;
 
 -- Edge Case 6: IVF segment (>= 200 rows) where matching child rows (22) exceed initial

@@ -1736,6 +1736,21 @@ WARNING:  JoinScan not used: vector distance ORDER BY is only supported on the p
   3 | 30
 (2 rows)
 
+-- 10. Keyless sibling inner join reordered below the vector table's equi-join
+SELECT c.id, p.id, p2.id
+FROM vsp_children c
+JOIN vsp_parents p ON p.id = c.parent_id
+JOIN vsp_parents p2 ON p.id < p2.id
+WHERE c.id @@@ pdb.all() AND p.category @@@ 'alpha' AND p2.category @@@ 'beta'
+ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
+LIMIT 2;
+WARNING:  JoinScan not used: vector distance ORDER BY is only supported on the preserved side of INNER and SEMI equi-joins (tables: c, p, p2)
+ id | id | id 
+----+----+----
+ 10 |  1 |  3
+ 20 |  2 |  3
+(2 rows)
+
 RESET paradedb.ForceCustomScan;
 -- Edge Case 6: IVF segment (>= 200 rows) where matching child rows (22) exceed initial
 -- LazySort window under HashJoinExec (exercises InList pushdown on IVF and verifies whether

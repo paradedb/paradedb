@@ -406,6 +406,12 @@ EXPLAIN (COSTS OFF)
 SELECT c.doc_id, MIN(c.vec <-> '[1,0,0]') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id AND c.id > p.id
 WHERE p.category @@@ 'keep' GROUP BY c.doc_id ORDER BY d LIMIT 3;
 
+-- A keyless inner join on a sibling branch (if pushed, DataFusion's EliminateCrossJoin would
+-- lift it above the vector scan).
+\set q 'SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id JOIN vdj_docs o ON p.id < o.id WHERE c.id @@@ pdb.all() AND p.category @@@ ''drop'' AND p.id <= 5 AND o.category @@@ ''drop'' AND o.id <= 5 GROUP BY c.doc_id ORDER BY d, c.doc_id LIMIT 3'
+EXPLAIN (COSTS OFF) :q;
+SELECT * FROM vdp_compare(:'q');
+
 -- An array key.
 EXPLAIN (COSTS OFF)
 SELECT tags, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY tags ORDER BY d, tags LIMIT 3;

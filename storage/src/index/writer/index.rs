@@ -246,14 +246,14 @@ pub struct BuiltSegment {
     pub vector: Option<VectorBuildReport>,
 }
 
-fn maybe_cancelled_due_to_mem_budget(err: TantivyError) -> anyhow::Error {
-    if let TantivyError::Cancelled = err {
+fn maybe_cancelled_due_to_mem_budget(err: anyhow::Error) -> anyhow::Error {
+    if let Some(&TantivyError::Cancelled) = err.downcast_ref::<TantivyError>() {
         // on cancellation, check if the merge was cancelled due to exceeding the budget
         if let Err(budget_err) = maybe_memory_budget_exceeded() {
             return anyhow::anyhow!(budget_err);
         }
     }
-    anyhow::anyhow!(err)
+    err
 }
 
 /// Unlike Tantivy's IndexWriter, the SerialIndexWriter does not spin up any threads.
@@ -418,6 +418,15 @@ impl SerialIndexWriter {
         metas: &[SegmentMeta],
         progress: &mut dyn FnMut(MergePhase<'_>),
     ) -> Result<Option<BuiltSegment>> {
+        self.persist_build_segments_inner(metas, progress)
+            .map_err(maybe_cancelled_due_to_mem_budget)
+    }
+
+    fn persist_build_segments_inner(
+        &mut self,
+        metas: &[SegmentMeta],
+        progress: &mut dyn FnMut(MergePhase<'_>),
+    ) -> Result<Option<BuiltSegment>> {
         if metas.is_empty() {
             return Ok(None);
         }
@@ -451,7 +460,7 @@ impl SerialIndexWriter {
                 self.index.schema(),
                 self.index.settings().clone(),
                 &segments,
-                Box::new(move || directory.wants_cancel()),
+                Box::new(move || directory.wants_cancel() || memory_budget_has_been_exceeded()),
                 true,
             )?;
             let num_docs = merger.write_with_progress(&target, Some(rows), progress)?;
@@ -493,12 +502,9 @@ impl SerialIndexWriter {
                 &segments,
                 Box::new(move || directory.wants_cancel() || memory_budget_has_been_exceeded()),
                 true,
-            )
-            .map_err(maybe_cancelled_due_to_mem_budget)?;
+            )?;
             let target = self.index.new_segment();
-            let num_docs = merger
-                .write_with_progress(&target, None, progress)
-                .map_err(maybe_cancelled_due_to_mem_budget)?;
+            let num_docs = merger.write_with_progress(&target, None, progress)?;
             (
                 target.with_max_doc(num_docs),
                 merger.take_vector_build_report(),

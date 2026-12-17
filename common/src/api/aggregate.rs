@@ -22,12 +22,6 @@ use serde::{Deserialize, Serialize};
 use crate::nodecast;
 use crate::postgres::utils::lookup_pdb_function;
 
-/// Get the OID of the pdb.agg_fn() placeholder function
-/// Returns InvalidOid if the function doesn't exist yet (e.g., during extension creation)
-pub fn agg_fn_oid() -> pgrx::pg_sys::Oid {
-    lookup_pdb_function("agg_fn", &[pgrx::pg_sys::TEXTOID])
-}
-
 /// Get the OID of the pdb.combine_agg(jsonb) aggregate function.
 /// Returns InvalidOid if the function doesn't exist yet (e.g., during extension creation).
 pub fn combine_agg_funcoid() -> pgrx::pg_sys::Oid {

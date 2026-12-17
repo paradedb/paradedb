@@ -178,13 +178,13 @@ GROUP BY group_id;
                                                      QUERY PLAN                                                     
 --------------------------------------------------------------------------------------------------------------------
  WindowAgg
-   Output: group_id, (pdb.agg_fn('COUNT(*)'::text)), row_number() OVER w1
+   Output: group_id, (count(*)), row_number() OVER w1
    Window: w1 AS (ORDER BY groupby_pathkeys_items.group_id ROWS UNBOUNDED PRECEDING)
    ->  Sort
-         Output: group_id, (pdb.agg_fn('COUNT(*)'::text))
+         Output: group_id, (count(*))
          Sort Key: groupby_pathkeys_items.group_id
          ->  Custom Scan (ParadeDB Aggregate Scan) on public.groupby_pathkeys_items
-               Output: group_id, pdb.agg_fn('COUNT(*)'::text)
+               Output: group_id, (count(*))
                Index: groupby_pathkeys_items_idx
                Tantivy Query: {"with_index":{"query":{"term":{"field":"tag","value":"blue"}}}}
                  Applies to Aggregates: COUNT(*)
@@ -216,10 +216,10 @@ ORDER BY group_id;
                                                   QUERY PLAN                                                  
 --------------------------------------------------------------------------------------------------------------
  Sort
-   Output: groupby_pathkeys_items.group_id, (pdb.agg_fn('COUNT(*)'::text))
+   Output: groupby_pathkeys_items.group_id, (count(*))
    Sort Key: groupby_pathkeys_items.group_id
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.groupby_pathkeys_items
-         Output: groupby_pathkeys_items.group_id, pdb.agg_fn('COUNT(*)'::text)
+         Output: groupby_pathkeys_items.group_id, (count(*))
          Index: groupby_pathkeys_items_idx
          Tantivy Query: {"with_index":{"query":{"term":{"field":"tag","value":"blue"}}}}
            Applies to Aggregates: COUNT(*)
@@ -257,11 +257,11 @@ ORDER BY group_id, sub_id;
                                                                                                       QUERY PLAN                                                                                                       
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Incremental Sort
-   Output: groupby_pathkeys_items.group_id, groupby_pathkeys_items.sub_id, (pdb.agg_fn('COUNT(*)'::text))
+   Output: groupby_pathkeys_items.group_id, groupby_pathkeys_items.sub_id, (count(*))
    Sort Key: groupby_pathkeys_items.group_id, groupby_pathkeys_items.sub_id
    Presorted Key: groupby_pathkeys_items.group_id
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.groupby_pathkeys_items
-         Output: groupby_pathkeys_items.group_id, groupby_pathkeys_items.sub_id, pdb.agg_fn('COUNT(*)'::text)
+         Output: groupby_pathkeys_items.group_id, groupby_pathkeys_items.sub_id, (count(*))
          Index: groupby_pathkeys_items_idx
          Tantivy Query: {"with_index":{"query":{"term":{"field":"tag","value":"blue"}}}}
            Applies to Aggregates: COUNT(*)
@@ -297,7 +297,7 @@ ORDER BY group_id;
                                                           QUERY PLAN                                                           
 -------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.groupby_pathkeys_items
-   Output: group_id, pdb.agg_fn('COUNT(*)'::text)
+   Output: group_id, (count(*))
    Index: groupby_pathkeys_items_idx
    Tantivy Query: {"with_index":{"query":{"term":{"field":"tag","value":"blue"}}}}
      Applies to Aggregates: COUNT(*)
@@ -327,7 +327,7 @@ ORDER BY alias_col;
                                                            QUERY PLAN                                                           
 --------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.groupby_pathkeys_items
-   Output: alias_col, pdb.agg_fn('COUNT(*)'::text)
+   Output: alias_col, (count(*))
    Index: groupby_pathkeys_items_idx
    Tantivy Query: {"with_index":{"query":{"term":{"field":"tag","value":"blue"}}}}
      Applies to Aggregates: COUNT(*)

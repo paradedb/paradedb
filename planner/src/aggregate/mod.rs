@@ -956,13 +956,26 @@ fn set_missing_on_terms(
 ) {
     use crate::schema::SearchFieldType;
 
-    for Aggregation {
-        agg,
-        sub_aggregation,
-    } in aggs.values_mut()
+    for (
+        name,
+        Aggregation {
+            agg,
+            sub_aggregation,
+        },
+    ) in aggs.iter_mut()
     {
+        let is_sql_groupby_terms =
+            name == crate::postgres::customscan::aggregatescan::build::GroupedKey::NAME;
         if let AggregationVariants::Terms(terms) = agg
             && terms.missing.is_none()
+            // SQL GROUP BY on an array column always groups on `UNNEST(col)`. In PostgreSQL,
+            // `UNNEST(NULL)` and `UNNEST('{}')` produce zero rows rather than a NULL group,
+            // so do not synthesize a missing bucket for SQL GROUP BY array fields.
+            // User-provided `pdb.agg()` terms aggregations keep their existing missing behavior.
+            && !(is_sql_groupby_terms
+                && schema
+                    .search_field_with_data(&terms.field)
+                    .is_some_and(|(_, data)| data.is_array))
         {
             // use_min determines if we use MIN sentinels (sort first) or MAX sentinels (sort last)
             let use_min = use_min_sentinel_fields.contains(&terms.field);
@@ -974,13 +987,11 @@ fn set_missing_on_terms(
             // theoretically collide with valid data values, though this is unlikely in practice.
             // TODO: Consider improving Tantivy's NULL handling in aggregates to avoid this.
             let sentinel = match schema.get_field_type(&terms.field) {
-                Some(SearchFieldType::I64(_)) => {
-                    if use_min {
-                        Key::I64(i64::MIN)
-                    } else {
-                        Key::I64(i64::MAX)
-                    }
-                }
+                Some(SearchFieldType::I64(_)) => Some(if use_min {
+                    Key::I64(i64::MIN)
+                } else {
+                    Key::I64(i64::MAX)
+                }),
                 Some(SearchFieldType::Date(_)) => {
                     // DateTime fields: Tantivy's terms aggregation doesn't accept Key::I64
                     // for DateTime columns (it validates the Key type against column type).
@@ -992,40 +1003,36 @@ fn set_missing_on_terms(
                     // As of v0.24.1 (DATETIME_I64_STORAGE_VERSION), this is a legacy-only
                     // codepath: new indexes store datetime values as i64 and so use the
                     // I64 sentinel arm above.
-                    continue;
+                    None
                 }
                 Some(SearchFieldType::U64(_)) => {
                     // For U64, 0 is a common value so we use string for MIN
-                    if use_min {
+                    Some(if use_min {
                         Key::Str(NULL_SENTINEL_MIN.to_string())
                     } else {
                         Key::U64(u64::MAX)
-                    }
+                    })
                 }
-                Some(SearchFieldType::F64(_)) => {
-                    if use_min {
-                        Key::F64(f64::MIN)
-                    } else {
-                        Key::F64(f64::MAX)
-                    }
-                }
-                Some(SearchFieldType::Bool(_)) => {
-                    if use_min {
-                        Key::Str(NULL_SENTINEL_MIN.to_string())
-                    } else {
-                        Key::Str(NULL_SENTINEL_MAX.to_string())
-                    }
-                }
+                Some(SearchFieldType::F64(_)) => Some(if use_min {
+                    Key::F64(f64::MIN)
+                } else {
+                    Key::F64(f64::MAX)
+                }),
+                Some(SearchFieldType::Bool(_)) => Some(if use_min {
+                    Key::Str(NULL_SENTINEL_MIN.to_string())
+                } else {
+                    Key::Str(NULL_SENTINEL_MAX.to_string())
+                }),
                 _ => {
                     // Default for text/json/etc - string sentinels are safe here
-                    if use_min {
+                    Some(if use_min {
                         Key::Str(NULL_SENTINEL_MIN.to_string())
                     } else {
                         Key::Str(NULL_SENTINEL_MAX.to_string())
-                    }
+                    })
                 }
             };
-            terms.missing = Some(sentinel);
+            terms.missing = sentinel;
         }
         set_missing_on_terms(sub_aggregation, schema, use_min_sentinel_fields);
     }

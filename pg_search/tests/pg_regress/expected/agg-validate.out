@@ -46,7 +46,7 @@ WHERE id @@@ pdb.all();
                                 QUERY PLAN                                 
 ---------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.mock_items
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"avg": {"field": "rating"}}'::jsonb))
    Index: mock_items_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: CUSTOM_AGG({"avg":{"field":"rating"}})
@@ -73,7 +73,7 @@ SELECT sort_agg_buckets(agg) FROM (
  Subquery Scan on sub
    Output: sort_agg_buckets(sub.agg)
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.mock_items
-         Output: pdb.agg_fn('pdb.agg'::text)
+         Output: (pdb.agg('{"terms": {"field": "rating"}}'::jsonb))
          Index: mock_items_idx
          Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
            Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"rating"}})
@@ -98,7 +98,7 @@ WHERE id @@@ pdb.all();
                                                                                                                      QUERY PLAN                                                                                                                     
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.mock_items
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"date_histogram": {"field": "created_at", "fixed_interval": "30d"}}'::jsonb))
    Index: mock_items_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: CUSTOM_AGG({"date_histogram":{"field":"created_at","fixed_interval":"30d"}})
@@ -119,12 +119,12 @@ SELECT *, pdb.agg('{"avg": {"field": "rating"}}'::jsonb) OVER ()
 FROM mock_items
 WHERE id @@@ pdb.all()
 ORDER BY id DESC LIMIT 3;
-                                                                                                                                      QUERY PLAN                                                                                                                                      
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                QUERY PLAN                                                                                                                                 
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: id, description, rating, created_at, (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"rating"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: id, description, rating, created_at, (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"rating"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.mock_items
-         Output: id, description, rating, created_at, pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"rating"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: id, description, rating, created_at, pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"rating"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: mock_items
          Index: mock_items_idx
          Worker Selection: Cost model
@@ -204,7 +204,7 @@ SELECT sort_agg_buckets(agg) FROM (
  Subquery Scan on sub
    Output: sort_agg_buckets(sub.agg)
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.mock_items
-         Output: pdb.agg_fn('pdb.agg'::text)
+         Output: (pdb.agg('{"aggs": {"avg_rating": {"avg": {"field": "rating"}}}, "terms": {"field": "rating"}}'::jsonb))
          Index: mock_items_idx
          Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
            Applies to Aggregates: CUSTOM_AGG({"aggs":{"avg_rating":{"avg":{"field":"rating"}}},"terms":{"field":"rating"}})

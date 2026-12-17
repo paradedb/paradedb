@@ -30,7 +30,7 @@ ORDER BY account_id, kind;
                                                                                                                QUERY PLAN                                                                                                               
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.having_items
-   Output: account_id, kind, pdb.agg_fn('COUNT(*)'::text)
+   Output: account_id, kind, (count(*))
    Index: having_items_idx
    Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"account_id","lower_bound":{"excluded":1},"upper_bound":null}}]}}
      Applies to Aggregates: COUNT(*)
@@ -71,10 +71,10 @@ ORDER BY account_id, kind;
                                                                                            QUERY PLAN                                                                                           
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: having_items.account_id, having_items.kind, (pdb.agg_fn('COUNT(*)'::text))
+   Output: having_items.account_id, having_items.kind, (count(*))
    Sort Key: having_items.account_id, having_items.kind
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.having_items
-         Output: having_items.account_id, having_items.kind, pdb.agg_fn('COUNT(*)'::text)
+         Output: having_items.account_id, having_items.kind, (count(*))
          Index: having_items_idx
          Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"account_id","lower_bound":{"excluded":1},"upper_bound":null}}]}}
            Applies to Aggregates: COUNT(*)
@@ -116,10 +116,10 @@ SELECT * FROM grouped WHERE kind >= 'c' ORDER BY account_id, kind;
                                                                                            QUERY PLAN                                                                                           
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: having_items.account_id, having_items.kind, (pdb.agg_fn('COUNT(*)'::text))
+   Output: having_items.account_id, having_items.kind, (count(*))
    Sort Key: having_items.account_id, having_items.kind
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.having_items
-         Output: having_items.account_id, having_items.kind, pdb.agg_fn('COUNT(*)'::text)
+         Output: having_items.account_id, having_items.kind, (count(*))
          Index: having_items_idx
          Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"kind","lower_bound":{"included":"c"},"upper_bound":null}}]}}
            Applies to Aggregates: COUNT(*)

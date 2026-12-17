@@ -83,6 +83,36 @@ impl TantivyValue {
         }
     }
 
+    /// Returns true if [`Self::try_into_datum`] handles converting a value to `oid`.
+    pub fn supports_oid(oid: PgOid) -> bool {
+        match oid {
+            PgOid::BuiltIn(builtin) => matches!(
+                builtin,
+                PgBuiltInOids::BOOLOID
+                    | PgBuiltInOids::INT2OID
+                    | PgBuiltInOids::INT4OID
+                    | PgBuiltInOids::INT8OID
+                    | PgBuiltInOids::OIDOID
+                    | PgBuiltInOids::FLOAT4OID
+                    | PgBuiltInOids::FLOAT8OID
+                    | PgBuiltInOids::NUMERICOID
+                    | PgBuiltInOids::TEXTOID
+                    | PgBuiltInOids::VARCHAROID
+                    | PgBuiltInOids::JSONOID
+                    | PgBuiltInOids::JSONBOID
+                    | PgBuiltInOids::DATEOID
+                    | PgBuiltInOids::TIMESTAMPOID
+                    | PgBuiltInOids::TIMESTAMPTZOID
+                    | PgBuiltInOids::TIMEOID
+                    | PgBuiltInOids::TIMETZOID
+                    | PgBuiltInOids::UUIDOID
+                    | PgBuiltInOids::INETOID
+            ),
+            PgOid::Custom(custom) => is_citext_oid(custom) || is_ltree_oid(custom),
+            _ => false,
+        }
+    }
+
     pub unsafe fn try_into_datum(self, oid: PgOid) -> Result<Option<Datum>, TantivyValueError> {
         if matches!(self.0, PdbOwnedValue::Null) {
             return Ok(None);

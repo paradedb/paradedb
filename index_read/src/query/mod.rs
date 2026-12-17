@@ -1183,6 +1183,29 @@ impl SearchQueryInput {
         indexes
     }
 
+    /// Remove dynamic OIDs (`WithIndex` wrappers and synonym index references)
+    /// so `SearchQueryInput` constants deparsed in `EXPLAIN` output stay
+    /// deterministic across database instances.
+    pub fn strip_explain_oids(&mut self) {
+        self.visit(&mut |input| {
+            while let SearchQueryInput::WithIndex { query, .. } = input {
+                *input = std::mem::take(query);
+            }
+            if let SearchQueryInput::FieldedQuery { query, .. } = input {
+                let mut query = query;
+                while let pdb::Query::ScoreAdjusted { query: inner, .. } = query {
+                    query = inner;
+                }
+                if let pdb::Query::Match { synonyms, .. }
+                | pdb::Query::TokenizedPhrase { synonyms, .. }
+                | pdb::Query::ParseWithField { synonyms, .. } = query
+                {
+                    *synonyms = None;
+                }
+            }
+        });
+    }
+
     pub fn canonical_query_string(&self) -> String {
         let mut cleaned_query = serde_json::to_value(self)
             .unwrap_or_else(|_| serde_json::Value::String("Error serializing query".to_string()));

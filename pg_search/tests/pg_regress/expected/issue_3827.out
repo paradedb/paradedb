@@ -65,9 +65,9 @@ LIMIT 1;
                                                           QUERY PLAN                                                          
 ------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: n, (pdb.agg_fn('COUNT(*)'::text))
+   Output: n, (count(*))
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.issue_3827_t
-         Output: n, pdb.agg_fn('COUNT(*)'::text)
+         Output: n, (count(*))
          Index: issue_3827_t_idx
          Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
            Applies to Aggregates: COUNT(*)

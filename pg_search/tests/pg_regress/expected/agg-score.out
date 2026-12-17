@@ -115,7 +115,7 @@ SELECT count(*) FROM mock_items WHERE description ||| 'keyboard' AND pdb.score(i
                                                                                                                                             QUERY PLAN                                                                                                                                            
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.mock_items
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: search_idx
    Tantivy Query: {"score_filter":{"bounds":[[{"Excluded":0.0},"Unbounded"]],"query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}}}
      Applies to Aggregates: COUNT(*)

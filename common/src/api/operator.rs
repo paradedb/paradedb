@@ -138,6 +138,23 @@ impl SearchPredicate {
         })
     }
 
+    /// Return the preserved `original_lhs` expression from the trailing metadata `RowExpr`
+    /// of a `search_with_query_input_ctid*` call, if one was recorded during simplification.
+    pub unsafe fn original_lhs(node: *mut pg_sys::Node) -> Option<*mut pg_sys::Node> {
+        let function = nodecast!(FuncExpr, node)?;
+        if !is_search_with_query_input_exec_procoid((*function).funcid) {
+            return None;
+        }
+        let args = PgList::<pg_sys::Node>::from_pg((*function).args);
+        let row = nodecast!(RowExpr, args.iter_ptr().last()?)?;
+        let names = PgList::<pg_sys::String>::from_pg((*row).colnames);
+        let position = names.iter_ptr().position(|colname| {
+            !(*colname).sval.is_null()
+                && core::ffi::CStr::from_ptr((*colname).sval) == c"original_lhs"
+        })?;
+        PgList::<pg_sys::Node>::from_pg((*row).args).get_ptr(position)
+    }
+
     pub unsafe fn into_opexpr(self) -> *mut pg_sys::OpExpr {
         let operator = pg_sys::make_opclause(
             anyelement_query_input_opoid(),

@@ -51,7 +51,7 @@ GROUP BY category;
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"terms": {"field": "severity"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"severity"}})
@@ -77,12 +77,12 @@ SELECT *, pdb.agg('{"avg": {"field": "response_time"}}'::jsonb) OVER ()
 FROM logs
 WHERE description ||| 'error'
 ORDER BY timestamp DESC LIMIT 10;
-                                                                                                                                                                       QUERY PLAN                                                                                                                                                                       
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                 QUERY PLAN                                                                                                                                                                  
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.logs
-         Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: logs
          Index: logs_idx
          Worker Selection: Cost model
@@ -119,7 +119,7 @@ GROUP BY category;
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('pdb.agg'::text)
+   Output: category, (count(*)), (pdb.agg('{"terms": {"field": "severity"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: COUNT(*), CUSTOM_AGG({"terms":{"field":"severity"}})
@@ -150,7 +150,7 @@ WHERE description ||| 'error';
                                                                                                          QUERY PLAN                                                                                                          
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"avg": {"field": "response_time"}}'::jsonb) FILTER (WHERE (status_code >= 500)))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"avg":{"field":"response_time"}})
@@ -195,7 +195,7 @@ GROUP BY category;
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('pdb.agg'::text)
+   Output: category, (count(*)), (pdb.agg('{"max": {"field": "response_time"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: COUNT(*), CUSTOM_AGG({"max":{"field":"response_time"}})
@@ -224,12 +224,12 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
 SELECT *, pdb.agg('{"avg": {"field": "response_time"}}'::jsonb) OVER ()
 FROM logs
 ORDER BY timestamp DESC LIMIT 10;
-                                                                                                                                                                       QUERY PLAN                                                                                                                                                                       
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                 QUERY PLAN                                                                                                                                                                  
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.logs
-         Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: logs
          Index: logs_idx
          Worker Selection: Cost model
@@ -267,12 +267,12 @@ SELECT *, pdb.agg('{"avg": {"field": "response_time"}}'::jsonb) OVER ()
 FROM logs
 WHERE status_code >= 500
 ORDER BY timestamp DESC LIMIT 10;
-                                                                                                                                                                       QUERY PLAN                                                                                                                                                                       
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                 QUERY PLAN                                                                                                                                                                  
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.logs
-         Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: logs
          Index: logs_idx
          Worker Selection: Cost model
@@ -338,7 +338,7 @@ GROUP BY category;
                                                                                                                 QUERY PLAN                                                                                                                
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"range": {"field": "response_time", "ranges": [{"to": 100}, {"to": 1000, "from": 100}, {"from": 1000}]}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"range":{"field":"response_time","ranges":[{"to":100},{"to":1000,"from":100},{"from":1000}]}})
@@ -366,7 +366,7 @@ WHERE description ||| 'error';
                                                                                                    QUERY PLAN                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"histogram": {"field": "response_time", "interval": 100}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"histogram":{"field":"response_time","interval":100}})
@@ -390,7 +390,7 @@ GROUP BY category;
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"stats": {"field": "response_time"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"stats":{"field":"response_time"}})
@@ -418,7 +418,7 @@ WHERE description ||| 'error';
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"min": {"field": "response_time"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"min":{"field":"response_time"}})
@@ -441,7 +441,7 @@ WHERE description ||| 'error';
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"max": {"field": "status_code"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"max":{"field":"status_code"}})
@@ -465,7 +465,7 @@ GROUP BY category;
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"value_count": {"field": "status_code"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"value_count":{"field":"status_code"}})
@@ -499,7 +499,7 @@ GROUP BY category;
                                                                                                QUERY PLAN                                                                                                
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"avg": {"field": "response_time"}}'::jsonb)), (pdb.agg('{"terms": {"field": "severity"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"avg":{"field":"response_time"}}), CUSTOM_AGG({"terms":{"field":"severity"}})
@@ -530,7 +530,7 @@ WHERE description ||| 'error';
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"avg": {"field": "response_time"}}'::jsonb)), (pdb.agg('{"max": {"field": "status_code"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"avg":{"field":"response_time"}}), CUSTOM_AGG({"max":{"field":"status_code"}})
@@ -559,7 +559,7 @@ GROUP BY category;
                                                                                                                                       QUERY PLAN                                                                                                                                      
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('SUM'::text), pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('pdb.agg'::text)
+   Output: category, (count(*)), (sum(response_time)), (pdb.agg('{"avg": {"field": "response_time"}}'::jsonb)), (pdb.agg('{"terms": {"field": "severity"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: COUNT(*), SUM(response_time), CUSTOM_AGG({"avg":{"field":"response_time"}}), CUSTOM_AGG({"terms":{"field":"severity"}})
@@ -594,7 +594,7 @@ WHERE description ||| 'error' AND status_code >= 500;
                                                                                                                                                   QUERY PLAN                                                                                                                                                  
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"terms": {"field": "category"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"status_code","lower_bound":{"included":500},"upper_bound":null}}]}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"category"}})
@@ -617,7 +617,7 @@ WHERE description ||| 'error' OR description ||| 'timeout';
                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                   
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"avg": {"field": "response_time"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"timeout","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"avg":{"field":"response_time"}})
@@ -641,7 +641,7 @@ GROUP BY category;
                                                                                                                                                                                                                                                                                                                QUERY PLAN                                                                                                                                                                                                                                                                                                               
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"terms": {"field": "severity"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"boolean":{"should":[{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"status_code","lower_bound":{"included":500},"upper_bound":null}}]}},{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"description","value":"timeout","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"response_time","lower_bound":{"excluded":1000},"upper_bound":null}}]}}]}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"severity"}})
@@ -672,7 +672,7 @@ WHERE description ||| 'nonexistent_term_xyz';
                                                                                                     QUERY PLAN                                                                                                    
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"terms": {"field": "category"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"nonexistent_term_xyz","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"category"}})
@@ -696,7 +696,7 @@ GROUP BY category;
                                                                                                     QUERY PLAN                                                                                                    
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"avg": {"field": "response_time"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"nonexistent_term_xyz","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"avg":{"field":"response_time"}})
@@ -725,7 +725,7 @@ ORDER BY category, severity;
                                                                                                                                                QUERY PLAN                                                                                                                                               
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, severity, pdb.agg_fn('pdb.agg'::text)
+   Output: category, severity, (pdb.agg('{"avg": {"field": "response_time"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"avg":{"field":"response_time"}})
@@ -757,7 +757,7 @@ ORDER BY category;
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text), category
+   Output: (pdb.agg('{"terms": {"field": "severity"}}'::jsonb)), category
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"severity"}})
@@ -789,12 +789,12 @@ SELECT *,
 FROM logs
 WHERE description ||| 'error'
 ORDER BY timestamp DESC LIMIT 10;
-                                                                                                                                                                                                                                                                                          QUERY PLAN                                                                                                                                                                                                                                                                                          
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                               QUERY PLAN                                                                                                                                                                                                                                                                               
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)), (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"max":{"field":"status_code"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)), (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"max":{"field":"status_code"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.logs
-         Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text), pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"max":{"field":"status_code"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text), pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"max":{"field":"status_code"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: logs
          Index: logs_idx
          Worker Selection: Cost model
@@ -830,12 +830,12 @@ SELECT *,
 FROM logs
 WHERE description ||| 'error'
 ORDER BY timestamp DESC LIMIT 10;
-                                                                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                                                                    
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                         QUERY PLAN                                                                                                                                                                                                                                         
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", (pdb.window_agg('{"entries":[{"Aggregate":{"CountAny":{"filter":null,"indexrelid":0}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)), (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", (pdb.window_agg('{"aggregates":[{"CountAny":{"filter":null,"indexrelid":0}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)), (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.logs
-         Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", pdb.window_agg('{"entries":[{"Aggregate":{"CountAny":{"filter":null,"indexrelid":0}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text), pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", pdb.window_agg('{"aggregates":[{"CountAny":{"filter":null,"indexrelid":0}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text), pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: logs
          Index: logs_idx
          Worker Selection: Cost model
@@ -870,12 +870,12 @@ SELECT *,
 FROM logs
 WHERE description ||| 'error'
 ORDER BY response_time DESC LIMIT 5;
-                                                                                                                                                                       QUERY PLAN                                                                                                                                                                       
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                 QUERY PLAN                                                                                                                                                                  
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.logs
-         Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"response_time"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: logs
          Index: logs_idx
          Worker Selection: Cost model
@@ -913,7 +913,7 @@ ORDER BY category DESC;
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"avg": {"field": "response_time"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"avg":{"field":"response_time"}})
@@ -944,7 +944,7 @@ ORDER BY category ASC, severity DESC;
                                                                                                                                                QUERY PLAN                                                                                                                                                
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, severity, pdb.agg_fn('pdb.agg'::text)
+   Output: category, severity, (pdb.agg('{"avg": {"field": "response_time"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"avg":{"field":"response_time"}})
@@ -979,7 +979,7 @@ GROUP BY category;
                                                                                                                                                                                                                                                                                                                                                                                                 QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                                                
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"avg": {"field": "response_time"}}'::jsonb) FILTER (WHERE (id @@@ '{"match":{"field":"severity","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}'::paradedb.searchqueryinput)))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"avg":{"field":"response_time"}})
@@ -1010,7 +1010,7 @@ GROUP BY category;
                                                                                                                                                                                                                                                                                                                                  QUERY PLAN                                                                                                                                                                                                                                                                                                                                 
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"terms": {"field": "severity"}}'::jsonb) FILTER (WHERE (status_code >= 500)))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"severity"}})
@@ -1042,7 +1042,7 @@ GROUP BY category;
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"avg": {"field": "response_time"}}'::jsonb) FILTER (WHERE (status_code >= 500))), (pdb.agg('{"avg": {"field": "response_time"}}'::jsonb) FILTER (WHERE (status_code < 500)))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"avg":{"field":"response_time"}}), CUSTOM_AGG({"avg":{"field":"response_time"}})
@@ -1075,7 +1075,7 @@ WHERE (description ||| 'error') AND (NOT (description ||| 'error'));
                                                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                                                      
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"terms": {"field": "category"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"boolean":{"must":["all"],"must_not":[{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}]}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"category"}})
@@ -1098,7 +1098,7 @@ WHERE (description ||| 'error') OR (NOT (description ||| 'error'));
                                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                                       
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"avg": {"field": "response_time"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"boolean":{"must":["all"],"must_not":[{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}]}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"avg":{"field":"response_time"}})
@@ -1121,7 +1121,7 @@ WHERE id @@@ pdb.all();
                               QUERY PLAN                               
 -----------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"terms": {"field": "category"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"category"}})
@@ -1146,7 +1146,7 @@ ORDER BY category;
                                                                                          QUERY PLAN                                                                                          
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"avg": {"field": "response_time"}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: CUSTOM_AGG({"avg":{"field":"response_time"}})
@@ -1185,7 +1185,7 @@ WHERE description ||| 'error';
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"range": {"field": "response_time", "ranges": [{"to": 100, "key": "fast"}, {"to": 1000, "key": "medium", "from": 100}, {"key": "slow", "from": 1000}]}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"range":{"field":"response_time","ranges":[{"to":100,"key":"fast"},{"to":1000,"key":"medium","from":100},{"key":"slow","from":1000}]}})
@@ -1220,7 +1220,7 @@ ORDER BY category;
                                                                                                                                                 QUERY PLAN                                                                                                                                                
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"range": {"field": "response_time", "ranges": [{"to": 100, "key": "fast"}, {"to": 1000, "key": "medium", "from": 100}, {"key": "slow", "from": 1000}]}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"range":{"field":"response_time","ranges":[{"to":100,"key":"fast"},{"to":1000,"key":"medium","from":100},{"key":"slow","from":1000}]}})
@@ -1260,7 +1260,7 @@ WHERE id @@@ pdb.all();
                                                                                                                      QUERY PLAN                                                                                                                     
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"range": {"field": "status_code", "ranges": [{"to": 300, "key": "2xx", "from": 200}, {"to": 400, "key": "3xx", "from": 300}, {"to": 500, "key": "4xx", "from": 400}, {"to": 600, "key": "5xx", "from": 500}]}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: CUSTOM_AGG({"range":{"field":"status_code","ranges":[{"to":300,"key":"2xx","from":200},{"to":400,"key":"3xx","from":300},{"to":500,"key":"4xx","from":400},{"to":600,"key":"5xx","from":500}]}})
@@ -1294,10 +1294,10 @@ SELECT pdb.agg('{"range": {"field": "response_time", "ranges": [
        ]}}'::jsonb) AS status_code_buckets
 FROM logs
 WHERE description ||| 'error';
-                                                                                                                                                                QUERY PLAN                                                                                                                                                                
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                 QUERY PLAN                                                                                                                                                                  
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"range": {"field": "response_time", "ranges": [{"to": 100, "key": "fast"}, {"to": 1000, "key": "medium", "from": 100}, {"key": "slow", "from": 1000}]}}'::jsonb)), (pdb.agg('{"range": {"field": "status_code", "ranges": [{"to": 500, "key": "4xx", "from": 400}, {"to": 600, "key": "5xx", "from": 500}]}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"range":{"field":"response_time","ranges":[{"to":100,"key":"fast"},{"to":1000,"key":"medium","from":100},{"key":"slow","from":1000}]}}), CUSTOM_AGG({"range":{"field":"status_code","ranges":[{"to":500,"key":"4xx","from":400},{"to":600,"key":"5xx","from":500}]}})
@@ -1332,12 +1332,12 @@ SELECT *,
 FROM logs
 WHERE description ||| 'error'
 ORDER BY timestamp DESC LIMIT 10;
-                                                                                                                                                                                                                          QUERY PLAN                                                                                                                                                                                                                          
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                                     
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"range":{"field":"response_time","ranges":[{"to":100,"key":"fast"},{"to":1000,"key":"medium","from":100},{"key":"slow","from":1000}]}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"range":{"field":"response_time","ranges":[{"to":100,"key":"fast"},{"to":1000,"key":"medium","from":100},{"key":"slow","from":1000}]}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.logs
-         Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"range":{"field":"response_time","ranges":[{"to":100,"key":"fast"},{"to":1000,"key":"medium","from":100},{"key":"slow","from":1000}]}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: id, description, severity, category, response_time, unindexed_metric, status_code, "timestamp", pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"range":{"field":"response_time","ranges":[{"to":100,"key":"fast"},{"to":1000,"key":"medium","from":100},{"key":"slow","from":1000}]}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: logs
          Index: logs_idx
          Worker Selection: Cost model
@@ -1562,7 +1562,7 @@ WHERE description ||| 'error';
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"composite": {"size": 10, "sources": [{"my_category": {"terms": {"field": "category"}}}]}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"composite":{"size":10,"sources":[{"my_category":{"terms":{"field":"category"}}}]}})
@@ -1585,7 +1585,7 @@ WHERE description ||| 'error';
                                                                                                                                             QUERY PLAN                                                                                                                                            
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.logs
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"composite": {"size": 2, "sources": [{"my_category": {"terms": {"field": "category"}}}, {"my_severity": {"terms": {"field": "severity"}}}]}}'::jsonb))
    Index: logs_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"error","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"composite":{"size":2,"sources":[{"my_category":{"terms":{"field":"category"}}},{"my_severity":{"terms":{"field":"severity"}}}]}})
@@ -1644,7 +1644,7 @@ ORDER BY category, brand;
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, brand, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('AVG'::text)
+   Output: category, brand, (count(*)), (avg(price))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: COUNT(*), AVG(price)
@@ -1677,7 +1677,7 @@ ORDER BY category, brand, rating;
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, brand, rating, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('AVG'::text)
+   Output: category, brand, rating, (count(*)), (avg(price))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: COUNT(*), AVG(price)
@@ -1709,7 +1709,7 @@ WHERE (description ||| 'laptop' OR description ||| 'keyboard');
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"aggs": {"brand_breakdown": {"terms": {"field": "brand"}}}, "terms": {"field": "category"}}'::jsonb))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"aggs":{"brand_breakdown":{"terms":{"field":"brand"}}},"terms":{"field":"category"}})
@@ -1732,7 +1732,7 @@ WHERE (description ||| 'laptop' OR description ||| 'keyboard');
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"aggs": {"brand_breakdown": {"aggs": {"rating_breakdown": {"terms": {"field": "rating"}}}, "terms": {"field": "brand"}}}, "terms": {"field": "category"}}'::jsonb))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"aggs":{"brand_breakdown":{"aggs":{"rating_breakdown":{"terms":{"field":"rating"}}},"terms":{"field":"brand"}}},"terms":{"field":"category"}})
@@ -1759,7 +1759,7 @@ WHERE (description ||| 'laptop' OR description ||| 'keyboard');
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"terms": {"field": "category"}}'::jsonb)), (pdb.agg('{"terms": {"field": "brand"}}'::jsonb))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"category"}}), CUSTOM_AGG({"terms":{"field":"brand"}})
@@ -1787,7 +1787,7 @@ WHERE (description ||| 'laptop' OR description ||| 'keyboard');
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"terms": {"field": "category"}}'::jsonb)), (pdb.agg('{"terms": {"field": "brand"}}'::jsonb)), (pdb.agg('{"avg": {"field": "price"}}'::jsonb))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"category"}}), CUSTOM_AGG({"terms":{"field":"brand"}}), CUSTOM_AGG({"avg":{"field":"price"}})
@@ -1819,7 +1819,7 @@ ORDER BY category;
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('COUNT(*)'::text)
+   Output: category, (pdb.agg('{"terms": {"field": "brand"}}'::jsonb)), (count(*))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"brand"}}), COUNT(*)
@@ -1856,7 +1856,7 @@ ORDER BY category;
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('COUNT(*)'::text)
+   Output: category, (pdb.agg('{"terms": {"field": "brand"}}'::jsonb)), (pdb.agg('{"avg": {"field": "rating"}}'::jsonb)), (count(*))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"brand"}}), CUSTOM_AGG({"avg":{"field":"rating"}}), COUNT(*)
@@ -1887,7 +1887,7 @@ WHERE (description ||| 'laptop' OR description ||| 'keyboard');
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"aggs": {"avg_price": {"avg": {"field": "price"}}, "max_rating": {"max": {"field": "rating"}}}, "terms": {"field": "category"}}'::jsonb))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"aggs":{"avg_price":{"avg":{"field":"price"}},"max_rating":{"max":{"field":"rating"}}},"terms":{"field":"category"}})
@@ -1913,7 +1913,7 @@ ORDER BY category, brand;
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, brand, pdb.agg_fn('AVG'::text), pdb.agg_fn('MAX'::text)
+   Output: category, brand, (avg(price)), (max(rating))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: AVG(price), MAX(rating)
@@ -1944,7 +1944,7 @@ WHERE (description ||| 'laptop' OR description ||| 'keyboard');
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"aggs": {"brand_breakdown": {"aggs": {"avg_price": {"avg": {"field": "price"}}, "max_rating": {"max": {"field": "rating"}}}, "terms": {"field": "brand"}}}, "terms": {"field": "category"}}'::jsonb))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"aggs":{"brand_breakdown":{"aggs":{"avg_price":{"avg":{"field":"price"}},"max_rating":{"max":{"field":"rating"}}},"terms":{"field":"brand"}}},"terms":{"field":"category"}})
@@ -1971,7 +1971,7 @@ WHERE (description ||| 'laptop' OR description ||| 'keyboard');
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"terms": {"field": "category"}}'::jsonb)), (pdb.agg('{"terms": {"field": "brand"}}'::jsonb)), (pdb.agg('{"terms": {"field": "rating"}}'::jsonb))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"category"}}), CUSTOM_AGG({"terms":{"field":"brand"}}), CUSTOM_AGG({"terms":{"field":"rating"}})
@@ -1997,7 +1997,7 @@ WHERE (description ||| 'laptop' OR description ||| 'keyboard');
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"aggs": {"brands": {"aggs": {"ratings": {"terms": {"field": "rating"}}}, "terms": {"field": "brand"}}}, "terms": {"field": "category"}}'::jsonb))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"aggs":{"brands":{"aggs":{"ratings":{"terms":{"field":"rating"}}},"terms":{"field":"brand"}}},"terms":{"field":"category"}})
@@ -2058,12 +2058,12 @@ SELECT *, pdb.agg('{"avg": {"field": "value"}}'::jsonb) OVER () AS avg_value
 FROM mvcc_test
 WHERE description ||| 'test'
 ORDER BY id DESC LIMIT 3;
-                                                                                                                                    QUERY PLAN                                                                                                                                    
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                              QUERY PLAN                                                                                                                               
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: id, description, category, value, (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: id, description, category, value, (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.mvcc_test
-         Output: id, description, category, value, pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: id, description, category, value, pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: mvcc_test
          Index: mvcc_test_idx
          Worker Selection: Cost model
@@ -2092,12 +2092,12 @@ SELECT *, pdb.agg('{"avg": {"field": "value"}}'::jsonb, true) OVER () AS avg_val
 FROM mvcc_test
 WHERE description ||| 'test'
 ORDER BY id DESC LIMIT 3;
-                                                                                                                                    QUERY PLAN                                                                                                                                    
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                              QUERY PLAN                                                                                                                               
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: id, description, category, value, (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: id, description, category, value, (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.mvcc_test
-         Output: id, description, category, value, pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: id, description, category, value, pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: mvcc_test
          Index: mvcc_test_idx
          Worker Selection: Cost model
@@ -2126,12 +2126,12 @@ SELECT *, pdb.agg('{"avg": {"field": "value"}}'::jsonb, false) OVER () AS avg_va
 FROM mvcc_test
 WHERE description ||| 'test'
 ORDER BY id DESC LIMIT 3;
-                                                                                                                                QUERY PLAN                                                                                                                                
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                          QUERY PLAN                                                                                                                           
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: id, description, category, value, (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: id, description, category, value, (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.mvcc_test
-         Output: id, description, category, value, pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: id, description, category, value, pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: mvcc_test
          Index: mvcc_test_idx
          Worker Selection: Cost model
@@ -2159,12 +2159,12 @@ SELECT *, pdb.agg('{"terms": {"field": "category"}}'::jsonb, false) OVER () AS c
 FROM mvcc_test
 WHERE description ||| 'test'
 ORDER BY id DESC LIMIT 3;
-                                                                                                                                  QUERY PLAN                                                                                                                                   
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                             QUERY PLAN                                                                                                                             
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: id, description, category, value, (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: id, description, category, value, (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.mvcc_test
-         Output: id, description, category, value, pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: id, description, category, value, pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: mvcc_test
          Index: mvcc_test_idx
          Worker Selection: Cost model
@@ -2195,12 +2195,12 @@ SELECT *,
 FROM mvcc_test
 WHERE description ||| 'test'
 ORDER BY id DESC LIMIT 3;
-                                                                                                                                                                                                                                              QUERY PLAN                                                                                                                                                                                                                                               
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                                                    
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: id, description, category, value, (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)), (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: id, description, category, value, (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)), (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.mvcc_test
-         Output: id, description, category, value, pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text), pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: id, description, category, value, pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"avg":{"field":"value"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text), pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"terms":{"field":"category"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: mvcc_test
          Index: mvcc_test_idx
          Worker Selection: Cost model
@@ -2276,7 +2276,7 @@ GROUP BY category;
                                                                                             QUERY PLAN                                                                                            
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.mvcc_test
-   Output: category, pdb.agg_fn('AGG'::text)
+   Output: category, (pdb.agg('{"avg": {"field": "value"}}'::jsonb, true))
    Index: mvcc_test_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"test","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"avg":{"field":"value"}})
@@ -2311,12 +2311,12 @@ SELECT *, pdb.agg('{"range": {"field": "value", "ranges": [{"to": 200}, {"from":
 FROM mvcc_test
 WHERE description ||| 'test'
 ORDER BY id DESC LIMIT 3;
-                                                                                                                                                             QUERY PLAN                                                                                                                                                              
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                        QUERY PLAN                                                                                                                                                        
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: id, description, category, value, (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"range":{"field":"value","ranges":[{"to":200},{"to":400,"from":200},{"from":400}]}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: id, description, category, value, (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"range":{"field":"value","ranges":[{"to":200},{"to":400,"from":200},{"from":400}]}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.mvcc_test
-         Output: id, description, category, value, pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"range":{"field":"value","ranges":[{"to":200},{"to":400,"from":200},{"from":400}]}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: id, description, category, value, pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"range":{"field":"value","ranges":[{"to":200},{"to":400,"from":200},{"from":400}]}},"filter":null,"indexrelid":0,"mvcc_visibility":"Raw"}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: mvcc_test
          Index: mvcc_test_idx
          Worker Selection: Cost model

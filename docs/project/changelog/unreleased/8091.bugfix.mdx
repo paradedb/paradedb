@@ -1,5 +1,0 @@
----
-header: stability
----
-
-- Fixed errors when wrapping aggregates in expressions that return arrays, composites, enums, or `bytea` (such as `ARRAY[COUNT(*)::text]`), when using `SELECT DISTINCT` or window functions over aggregates (such as `SELECT DISTINCT COUNT(*)` or `SUM(COUNT(*)) OVER ()`, #6617), and when running `GROUP BY UNNEST(...)` on tables with `NULL` arrays. Expressions and casts over `GROUP BY` columns now run directly in Aggregate Scan, and `EXPLAIN VERBOSE` prints the actual SQL expressions instead of `pdb.agg_fn(...)` placeholders.

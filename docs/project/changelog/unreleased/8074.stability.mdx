@@ -2,4 +2,4 @@
 header: stability
 ---
 
-Fixed wrong results from Aggregate Scan for a `GROUP BY` without its own `ORDER BY` under a node that needs sorted input, such as `INTERSECT`, a merge join or an `ORDER BY` outside a grouped subquery. The scan declared the `GROUP BY` order but returned its groups in doc-count order, so PostgreSQL added no Sort (#6616).
+Fixed wrong results from Aggregate Scan for a `GROUP BY` without a matching `ORDER BY` under a node that needs sorted input, such as `INTERSECT`, a merge join, a window function, or an `ORDER BY` outside a grouped subquery. The scan declared `GROUP BY` pathkeys on its path instead of matching `sort_pathkeys`, so PostgreSQL omitted a needed Sort (#6616).

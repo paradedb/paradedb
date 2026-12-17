@@ -64,7 +64,7 @@ impl Budget {
     fn charge(&self, size: usize) {
         let used = self.scope_used.get() + size as i64;
         self.scope_used.set(used);
-        self.peak.update(|peak| peak.max(used as usize));
+        self.peak.update(|peak| peak.max(used.max(0) as usize));
     }
 
     #[inline(always)]

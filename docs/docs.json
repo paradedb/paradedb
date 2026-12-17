@@ -10,7 +10,7 @@
   },
   "favicon": "/favicon.png",
   "banner": {
-    "content": "[Try ParadeDB Cloud](https://www.paradedb.com/cloud)",
+    "content": "[Sign up for ParadeDB Cloud](https://auth.paradedb.com/sign-up)",
     "dismissible": false
   },
   "navigation": {

@@ -62,6 +62,8 @@ jobs:
         id: compute
         run: |
           set -euo pipefail
+          # v0.25.0 is the first stable release with vector indexes and also
+          # preserves legacy tokenizer coverage.
           ENTRIES=()
           while IFS= read -r TAG; do
             [ -n "$TAG" ] || continue
@@ -72,23 +74,14 @@ jobs:
             fi
             echo "Resolved upgrade starting point tag=$TAG pgrx=$PGRX"
             ENTRIES+=("$(jq -nc --arg v "$TAG" --arg p "$PGRX" '{ "pg_search_version": $v, "pgrx_version": $p }')")
-          done < <(./scripts/release.sh upgrade-starting-versions --since v0.26.0)
+          done < <(./scripts/release.sh upgrade-starting-versions --since v0.25.0)
 
           if [ "${#ENTRIES[@]}" -eq 0 ]; then
             echo "Could not determine any upgrade starting points" >&2
             exit 1
           fi
 
-<<<<<<< HEAD
-          # v0.25.0 is the first stable release with vector indexes and also
-          # preserves legacy tokenizer coverage. Dedup if it is the latest tag.
-          MATRIX=$(jq -nc --arg p "$LATEST_TAG" --arg pgrx "$LATEST_PGRX" '[
-            { "pg_search_version": "v0.25.0", "pgrx_version": "0.19.0" },
-            { "pg_search_version": $p, "pgrx_version": $pgrx }
-          ] | unique_by(.pg_search_version)')
-=======
           MATRIX=$(printf '%s\n' "${ENTRIES[@]}" | jq -sc 'unique_by(.pg_search_version)')
->>>>>>> 75f433a (fix: Fix the upgrade path from `0.27.2` to `0.28.x` releases. (#8098))
           echo "prior_matrix=$MATRIX" >> $GITHUB_OUTPUT
 
   test-pg_search-upgrade:

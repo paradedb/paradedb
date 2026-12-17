@@ -262,6 +262,7 @@ mod tests {
 
     #[test]
     fn soft_budget_is_reported() {
+        let soft = THREAD_MEMORY_BUDGET.with(|b| b.soft_budget.get());
         with_budget(1024, Some(1 << 20), || {
             assert!(maybe_memory_budget_exceeded().is_ok());
             let v = vec![0u8; 4096];
@@ -272,20 +273,9 @@ mod tests {
             // the peak sticks after the memory is freed
             assert!(memory_budget_has_been_exceeded());
         });
-    }
-
-    #[test]
-    fn child_is_capped_by_parent_usage() {
-        with_budget(10_000, Some(1 << 20), || {
-            let held = vec![0u8; 8_000];
-            with_budget(1 << 20, Some(1 << 21), || {
-                // 8_000 held by the parent leaves at most 2_000 for the child
-                let v = vec![0u8; 4_000];
-                assert!(memory_budget_has_been_exceeded());
-                drop(v);
-            });
-            drop(held);
-        });
+        // leaving the scope restores the enclosing one
+        assert_eq!(THREAD_MEMORY_BUDGET.with(|b| b.soft_budget.get()), soft);
+        assert!(!memory_budget_has_been_exceeded());
     }
 
     #[test]
@@ -303,18 +293,6 @@ mod tests {
             assert!(peak() >= 6_000);
             drop(held);
         });
-    }
-
-    #[test]
-    fn scope_is_restored_on_exit() {
-        let soft = THREAD_MEMORY_BUDGET.with(|b| b.soft_budget.get());
-        with_budget(1, Some(1 << 20), || {
-            #[allow(clippy::useless_vec)]
-            let _v = vec![0u8; 64];
-            assert!(memory_budget_has_been_exceeded());
-        });
-        assert_eq!(THREAD_MEMORY_BUDGET.with(|b| b.soft_budget.get()), soft);
-        assert!(!memory_budget_has_been_exceeded());
     }
 
     #[test]

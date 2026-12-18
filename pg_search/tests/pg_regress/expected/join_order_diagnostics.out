@@ -80,7 +80,7 @@ JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s.country LIMIT 10;
 WARNING:  JoinScan not used: ORDER BY column s.country is not in index "jod_suppliers_idx". Add the column to the index as shown in the HINT. (tables: p, s)
-HINT:  Recreate index "jod_suppliers_idx" with (country::pdb.unicode_words('columnar=true')) in the index column list.
+HINT:  Recreate index "jod_suppliers_idx" with (country::pdb.literal). If you also need full-text search, use a tokenizer with 'columnar=true' instead.
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -106,7 +106,7 @@ JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s.country LIMIT 10;
 ERROR:  JoinScan not used: ORDER BY column s.country is not in index "jod_suppliers_idx". Add the column to the index as shown in the HINT. (tables: p, s)
-HINT:  Recreate index "jod_suppliers_idx" with (country::pdb.unicode_words('columnar=true')) in the index column list.
+HINT:  Recreate index "jod_suppliers_idx" with (country::pdb.literal). If you also need full-text search, use a tokenizer with 'columnar=true' instead.
 RESET paradedb.planner_warnings;
 -- Columns that JoinScan cannot sort by, in the index or not: a JSON value, an array and a
 -- range. They get no hint.
@@ -247,7 +247,7 @@ ORDER BY p.id, s.name LIMIT 10;
 SET paradedb.enable_join_custom_scan = on;
 DROP INDEX jod_suppliers_idx;
 CREATE INDEX jod_suppliers_idx ON jod_suppliers
-USING paradedb (id, (name::pdb.unicode_words('columnar=true')), tags);
+USING paradedb (id, (name::pdb.unicode_words('columnar=true')), tags, (country::pdb.literal));
 EXPLAIN (COSTS OFF)
 SELECT p.id, s.name FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
@@ -285,6 +285,31 @@ ORDER BY p.id, s.name LIMIT 10;
  207 | GlobalSupply
  207 | TechCorp
 (4 rows)
+
+-- The literal tokenizer enables columnar sorting on the newly indexed column.
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY s.country LIMIT 10;
+                                                                                                                   QUERY PLAN                                                                                                                   
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: p INNER s
+   Join Cond: p.supplier_id = s.id
+   Limit: 10
+   Order By: s.country asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[NULL as col_1, country@2 as col_2, ctid_0@0 as ctid_0, ctid_1@1 as ctid_1]
+     :   TantivyDecodeExec: decode=[country]
+     :     SegmentedTopKExec: expr=[country@2 ASC NULLS LAST], k=10
+     :       VisibilityFilterExec: tables=[p, s]
+     :         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(supplier_id@1, id@1)], projection=[ctid_0@0, ctid_1@2, country@4]
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           CooperativeExec
+     :             PgSearchScan: table=s, segments=1, fetch=[country], dynamic_filters=2, query="all"
+(15 rows)
 
 -- A partition of a partitioned table: the warning names the partitioned index, as the HINT does.
 CREATE TABLE jod_part (id int, name text, supplier_id int) PARTITION BY RANGE (id);

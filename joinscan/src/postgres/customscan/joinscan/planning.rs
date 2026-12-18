@@ -2477,23 +2477,23 @@ fn order_by_column_decline(
     }
     let index_name = root_index_name(index);
     let Some(hf) = source.resolve_heap_field(ResTarget::Attno(varattno)) else {
+        let name = quote_identifier(&attname);
+        let hint = if matches!(
+            unsafe { pg_sys::getBaseType(typid) },
+            pg_sys::TEXTOID | pg_sys::VARCHAROID
+        ) {
+            format!(
+                "Recreate index \"{index_name}\" with ({name}::pdb.literal). \
+                 If you also need full-text search, use a tokenizer with 'columnar=true' instead."
+            )
+        } else {
+            format!("Recreate index \"{index_name}\" with {name} in the index column list.")
+        };
         return JoinDeclineReason::new(format!(
-            "JoinScan not used: ORDER BY column {column} is not in index \"{index_name}\". Add the column to the index as shown in the HINT."
+            "JoinScan not used: ORDER BY column {column} is not in index \"{index_name}\". \
+             Add the column to the index as shown in the HINT."
         ))
-        .with_hint(format!(
-            "Recreate index \"{index_name}\" with {} in the index column list.",
-            if matches!(
-                unsafe { pg_sys::getBaseType(typid) },
-                pg_sys::TEXTOID | pg_sys::VARCHAROID
-            ) {
-                format!(
-                    "({}::pdb.unicode_words('columnar=true'))",
-                    quote_identifier(&attname)
-                )
-            } else {
-                quote_identifier(&attname).to_string()
-            }
-        ));
+        .with_hint(hint);
     };
     if hf.field.is_fast() {
         return unsortable_type();

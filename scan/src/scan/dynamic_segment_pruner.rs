@@ -203,23 +203,26 @@ struct Bounds {
     nullable: bool,
 }
 
+/// One column's bounds, one entry per segment.
+type ColumnBounds = Arc<[Option<Bounds>]>;
+
 /// `.stats` of a set of segments, one container per segment.
 struct SegmentStatistics<'a> {
     reader: &'a SearchIndexReader,
     segments: &'a [SegmentOrdinal],
     schema: &'a Schema,
     /// Decoded once per column: `min_values`, `max_values` and `null_counts` share it.
-    bounds: RefCell<Vec<(usize, Arc<[Option<Bounds>]>)>>,
+    bounds: RefCell<Vec<(usize, ColumnBounds)>>,
 }
 
 impl SegmentStatistics<'_> {
-    fn bounds(&self, column: &Column) -> Option<(&Field, Arc<[Option<Bounds>]>)> {
+    fn bounds(&self, column: &Column) -> Option<(&Field, ColumnBounds)> {
         let index = self.schema.index_of(&column.name).ok()?;
         let field = self.schema.field(index);
         if let Some((_, bounds)) = self.bounds.borrow().iter().find(|(i, _)| *i == index) {
             return Some((field, Arc::clone(bounds)));
         }
-        let bounds: Arc<[_]> = self
+        let bounds: ColumnBounds = self
             .segments
             .iter()
             .map(|segment| segment_bounds(self.reader, *segment, field))
@@ -270,8 +273,8 @@ fn bound(value: &PdbOwnedValue, data_type: &DataType, upper: bool) -> Option<Sca
     match value.to_scalar(data_type)? {
         ScalarValue::Float64(Some(v)) if v.is_nan() => None,
         ScalarValue::Float32(Some(v)) if v.is_nan() => None,
-        ScalarValue::Float64(Some(v)) if v == 0.0 => Some(ScalarValue::Float64(Some(zero))),
-        ScalarValue::Float32(Some(v)) if v == 0.0 => Some(ScalarValue::Float32(Some(zero as f32))),
+        ScalarValue::Float64(Some(0.0)) => Some(ScalarValue::Float64(Some(zero))),
+        ScalarValue::Float32(Some(0.0)) => Some(ScalarValue::Float32(Some(zero as f32))),
         other => Some(other),
     }
 }

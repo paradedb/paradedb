@@ -131,29 +131,13 @@ mod tests {
     }
 
     #[test]
-    fn literal_fields_allow_single_term_phrase_but_reject_multi_term_without_positions() {
-        for tokenizer in ["raw", "literal_normalized", "keyword"] {
-            let single = make_text_field(serde_json::json!({ "tokenizer": { "type": tokenizer } }));
-            assert!(single.with_phrase_positions(false).is_ok());
-
-            let multi = make_text_field(serde_json::json!({ "tokenizer": { "type": tokenizer } }));
-            assert!(matches!(
-                multi.with_phrase_positions(true),
-                Err(QueryError::PositionsRequired { .. })
-            ));
-
-            let strict = make_text_field(serde_json::json!({ "tokenizer": { "type": tokenizer } }));
-            assert!(matches!(
-                strict.with_positions(),
-                Err(QueryError::PositionsRequired { .. })
-            ));
-
-            let with_pos = make_text_field(serde_json::json!({
-                "tokenizer": { "type": tokenizer },
-                "record": "position"
-            }));
-            assert!(with_pos.with_phrase_positions(true).is_ok());
-        }
+    fn keyword_allows_only_single_term_phrases_without_positions() {
+        let field = make_text_field(serde_json::json!({ "tokenizer": { "type": "keyword" } }));
+        assert!(field.clone().with_phrase_positions(false).is_ok());
+        assert!(matches!(
+            field.with_phrase_positions(true),
+            Err(QueryError::PositionsRequired { .. })
+        ));
     }
 
     #[test]

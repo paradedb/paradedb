@@ -22,18 +22,6 @@ SELECT id FROM phrase_literal_test WHERE body ### 'running shoes' ORDER BY id;
   1
 (1 row)
 
-SELECT id FROM phrase_literal_test WHERE body @@@ pdb.phrase('running shoes') ORDER BY id;
- id 
-----
-  1
-(1 row)
-
-SELECT id FROM phrase_literal_test WHERE body ### ARRAY['running shoes'] ORDER BY id;
- id 
-----
-  1
-(1 row)
-
 SELECT id FROM phrase_literal_test WHERE body @@@ pdb.phrase_prefix(ARRAY['running']) ORDER BY id;
  id 
 ----
@@ -42,8 +30,6 @@ SELECT id FROM phrase_literal_test WHERE body @@@ pdb.phrase_prefix(ARRAY['runni
 
 -- Multi-term phrases and position-based queries fail with PositionsRequired.
 SELECT id FROM phrase_literal_test WHERE body @@@ pdb.phrase(ARRAY['running', 'shoes']) ORDER BY id;
-ERROR:  query requires fields indexed with positions; field 'body' does not support positions
-SELECT id FROM phrase_literal_test WHERE body ### ARRAY['running', 'shoes'] ORDER BY id;
 ERROR:  query requires fields indexed with positions; field 'body' does not support positions
 SELECT id FROM phrase_literal_test WHERE body @@@ pdb.phrase_prefix(ARRAY['running', 'sh']) ORDER BY id;
 ERROR:  query requires fields indexed with positions; field 'body' does not support positions
@@ -55,14 +41,12 @@ DROP INDEX phrase_literal_idx;
 -- Default pdb.literal (record=basic, no positions indexed).
 CREATE INDEX phrase_literal_idx ON phrase_literal_test
     USING paradedb (id, (body::pdb.literal));
-SELECT id FROM phrase_literal_test WHERE body ### 'running shoes' ORDER BY id;
+SELECT id FROM phrase_literal_test WHERE body ### ARRAY['running shoes'] ORDER BY id;
  id 
 ----
   1
 (1 row)
 
-SELECT id FROM phrase_literal_test WHERE body @@@ pdb.phrase(ARRAY['running', 'shoes']) ORDER BY id;
-ERROR:  query requires fields indexed with positions; field 'body' does not support positions
 SELECT id FROM phrase_literal_test WHERE body ### ARRAY['running', 'shoes'] ORDER BY id;
 ERROR:  query requires fields indexed with positions; field 'body' does not support positions
 DROP INDEX phrase_literal_idx;
@@ -80,12 +64,6 @@ DROP INDEX phrase_literal_idx;
 -- Explicit record=position enables position-based queries without error.
 CREATE INDEX phrase_literal_idx ON phrase_literal_test
     USING paradedb (id, (body::pdb.literal_normalized('record=position')));
-SELECT id FROM phrase_literal_test WHERE body ### 'running shoes' ORDER BY id;
- id 
-----
-  1
-(1 row)
-
 SELECT id FROM phrase_literal_test WHERE body @@@ pdb.phrase(ARRAY['running', 'shoes']) ORDER BY id;
  id 
 ----

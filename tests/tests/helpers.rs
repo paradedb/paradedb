@@ -222,3 +222,31 @@ fn test_index_fields(mut conn: PgConnection) {
     // Cleanup
     r#"DROP TABLE test_fields CASCADE;"#.execute(&mut conn);
 }
+
+#[rstest]
+#[case::ngram_positions(
+    r#"{"type":"ngram","min_gram":2,"max_gram":2,"prefix_only":false,"positions":"true"}"#,
+    "abcd",
+    "positions"
+)]
+#[case::edge_ngram_min_gram(r#"{"type":"edge_ngram","min_gram":"2"}"#, "abcd", "min_gram")]
+#[case::edge_ngram_max_gram(r#"{"type":"edge_ngram","max_gram":"3"}"#, "abcd", "max_gram")]
+#[case::edge_ngram_token_chars(
+    r#"{"type":"edge_ngram","token_chars":["letter",3]}"#,
+    "a-1",
+    "token_chars"
+)]
+fn tokenize_rejects_invalid_ngram_json_options(
+    mut conn: PgConnection,
+    #[case] config_json: &str,
+    #[case] text: &str,
+    #[case] expected_option: &str,
+) {
+    let err = format!("SELECT * FROM paradedb.tokenize('{config_json}', '{text}');")
+        .execute_result(&mut conn)
+        .expect_err("expected invalid tokenizer option type to error");
+    assert!(
+        err.to_string().contains(expected_option),
+        "expected error to mention '{expected_option}', got: {err}"
+    );
+}

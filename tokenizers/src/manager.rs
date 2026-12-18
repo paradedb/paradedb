@@ -550,10 +550,12 @@ impl SearchTokenizer {
                     .map_err(|_| {
                         anyhow::anyhow!("ngram tokenizer requires a boolean 'prefix_only' field")
                     })?;
-                let positions: bool = value
-                    .get("positions")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
+                let positions: bool = match value.get("positions") {
+                    None | Some(serde_json::Value::Null) => false,
+                    Some(v) => v.as_bool().ok_or_else(|| {
+                        anyhow::anyhow!("ngram tokenizer requires a boolean 'positions' field")
+                    })?,
+                };
                 Ok(SearchTokenizer::Ngram {
                     min_gram,
                     max_gram,
@@ -563,14 +565,28 @@ impl SearchTokenizer {
                 })
             }
             "edge_ngram" => {
-                let min_gram: usize =
-                    value.get("min_gram").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
-                let max_gram: usize =
-                    value.get("max_gram").and_then(|v| v.as_u64()).unwrap_or(2) as usize;
-                let token_chars: Vec<String> = value
-                    .get("token_chars")
-                    .and_then(|v| serde_json::from_value(v.clone()).ok())
-                    .unwrap_or_else(|| vec!["letter".to_string(), "digit".to_string()]);
+                let min_gram: usize = match value.get("min_gram") {
+                    None | Some(serde_json::Value::Null) => 1,
+                    Some(v) => serde_json::from_value(v.clone()).map_err(|_| {
+                        anyhow::anyhow!("edge_ngram tokenizer requires an integer 'min_gram' field")
+                    })?,
+                };
+                let max_gram: usize = match value.get("max_gram") {
+                    None | Some(serde_json::Value::Null) => 2,
+                    Some(v) => serde_json::from_value(v.clone()).map_err(|_| {
+                        anyhow::anyhow!("edge_ngram tokenizer requires an integer 'max_gram' field")
+                    })?,
+                };
+                let token_chars: Vec<String> = match value.get("token_chars") {
+                    None | Some(serde_json::Value::Null) => {
+                        vec!["letter".to_string(), "digit".to_string()]
+                    }
+                    Some(v) => serde_json::from_value(v.clone()).map_err(|_| {
+                        anyhow::anyhow!(
+                            "edge_ngram tokenizer requires an array of strings 'token_chars' field"
+                        )
+                    })?,
+                };
                 Ok(SearchTokenizer::EdgeNgram {
                     min_gram,
                     max_gram,
@@ -1909,5 +1925,87 @@ mod tests {
             tokens.push(token_stream.token().text.clone());
         }
         assert_eq!(tokens, expected);
+    }
+
+    #[rstest]
+    #[case::ngram_positions_string(
+        r#"{"type":"ngram","min_gram":2,"max_gram":2,"prefix_only":false,"positions":"true"}"#,
+        "positions"
+    )]
+    #[case::ngram_positions_int(
+        r#"{"type":"ngram","min_gram":2,"max_gram":2,"prefix_only":false,"positions":1}"#,
+        "positions"
+    )]
+    #[case::edge_ngram_min_gram_string(r#"{"type":"edge_ngram","min_gram":"2"}"#, "min_gram")]
+    #[case::edge_ngram_min_gram_negative(r#"{"type":"edge_ngram","min_gram":-1}"#, "min_gram")]
+    #[case::edge_ngram_min_gram_float(r#"{"type":"edge_ngram","min_gram":1.5}"#, "min_gram")]
+    #[case::edge_ngram_max_gram_string(r#"{"type":"edge_ngram","max_gram":"3"}"#, "max_gram")]
+    #[case::edge_ngram_max_gram_bool(r#"{"type":"edge_ngram","max_gram":true}"#, "max_gram")]
+    #[case::edge_ngram_token_chars_non_string_entry(
+        r#"{"type":"edge_ngram","token_chars":["letter",3]}"#,
+        "token_chars"
+    )]
+    #[case::edge_ngram_token_chars_string(
+        r#"{"type":"edge_ngram","token_chars":"letter"}"#,
+        "token_chars"
+    )]
+    fn test_ngram_and_edge_ngram_reject_invalid_json_option_types(
+        #[case] json: &str,
+        #[case] expected_option: &str,
+    ) {
+        let err = SearchTokenizer::from_json_value(&serde_json::from_str(json).unwrap())
+            .expect_err("expected invalid option type to fail");
+        assert!(
+            err.to_string().contains(expected_option),
+            "expected error to mention '{expected_option}', got: {err}"
+        );
+    }
+
+    #[rstest]
+    fn test_ngram_and_edge_ngram_null_and_omitted_options_use_defaults() {
+        let ngram_omitted = SearchTokenizer::from_json_value(
+            &serde_json::from_str(
+                r#"{"type":"ngram","min_gram":2,"max_gram":2,"prefix_only":false}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let ngram_null = SearchTokenizer::from_json_value(
+            &serde_json::from_str(
+                r#"{"type":"ngram","min_gram":2,"max_gram":2,"prefix_only":false,"positions":null}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ngram_omitted, ngram_null);
+        assert!(matches!(
+            ngram_null,
+            SearchTokenizer::Ngram {
+                positions: false,
+                ..
+            }
+        ));
+
+        let edge_omitted = SearchTokenizer::from_json_value(
+            &serde_json::from_str(r#"{"type":"edge_ngram"}"#).unwrap(),
+        )
+        .unwrap();
+        let edge_null = SearchTokenizer::from_json_value(
+            &serde_json::from_str(
+                r#"{"type":"edge_ngram","min_gram":null,"max_gram":null,"token_chars":null}"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(edge_omitted, edge_null);
+        assert!(matches!(
+            edge_null,
+            SearchTokenizer::EdgeNgram {
+                min_gram: 1,
+                max_gram: 2,
+                ref token_chars,
+                ..
+            } if token_chars == &vec!["letter".to_string(), "digit".to_string()]
+        ));
     }
 }

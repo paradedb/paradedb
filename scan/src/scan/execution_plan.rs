@@ -64,8 +64,8 @@ use datafusion_proto::physical_plan::{
 };
 use futures::Stream;
 use pgrx::pg_sys;
-use tantivy::Score;
 use tantivy::vector::{Nulls, VectorFilterStrategy};
+use tantivy::{Score, SegmentOrdinal};
 
 use crate::api::{HashMap, OrderByFeature, OrderByInfo};
 use crate::index::fast_fields_helper::FFHelper;
@@ -85,6 +85,7 @@ use crate::query::SearchQueryInput;
 use crate::scan::Scanner;
 use crate::scan::deferred_encode::is_deferred_field;
 use crate::scan::deferred_lookup::decoded_data_type;
+use crate::scan::dynamic_segment_pruner::DynamicSegmentPruner;
 use crate::scan::filter_passthrough_exec::FilterPassthroughExec;
 use crate::scan::late_materialization::DeferredField;
 use crate::scan::lazy_sort::build_lazy_sort_stream;
@@ -93,8 +94,8 @@ pub use crate::scan::lazy_sort::{
 };
 use crate::scan::pre_filter::{
     DynamicFilterPushdownEligibility, DynamicFilterPushdownOutcome, DynamicFilterStrategySinks,
-    DynamicSegmentPruner, InListLinearFallback, PreFilter, classify_dynamic_filter_pushdown,
-    collect_filters, try_dynamic_filter_pushdown,
+    InListLinearFallback, PreFilter, classify_dynamic_filter_pushdown, collect_filters,
+    try_dynamic_filter_pushdown,
 };
 use crate::scan::range_partitioning::{
     RangePartitioning, RangeSplitPoints, RangeSplitPointsDataFusionExt,
@@ -2428,7 +2429,11 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
         let (mut filter_metrics, mut segment_pruner) =
             crate::postgres::customscan::mpp::try_run_on_main_thread(|token| -> Result<_> {
                 let ss = scan_state.get_mut(token);
-                let segment_pruner = DynamicSegmentPruner::new(&dynamic_filters);
+                let segment_pruner = DynamicSegmentPruner::new(
+                    &dynamic_filters,
+                    &schema,
+                    &ss.scanner_config.which_fast_fields,
+                );
                 let filter_metrics = FilterStepMetrics::init(
                     &mut ss.reader,
                     &schema,
@@ -2495,6 +2500,9 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
                 Ok((filter_metrics, segment_pruner))
             })?;
         let mut segments_pruned_dynamic = None;
+        // The segment being read was kept by the current snapshot: re-check it only after a
+        // rebuild. A rejected segment is dropped by the scanner and never offered again.
+        let mut kept_segment: Option<SegmentOrdinal> = None;
 
         // Rebuild `PreFilter`s only on the first batch or when an incomplete dynamic filter
         // publishes a new expression. Reusing `pre_filters` across batches while filters are
@@ -2561,28 +2569,39 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
                     if scanner.can_pushdown_score_threshold() {
                         scanner.set_score_threshold(score_threshold);
                     }
+                    let rebuilt = segment_pruner
+                        .as_mut()
+                        .is_some_and(DynamicSegmentPruner::refresh);
+                    let mut skipped = 0;
                     let next_batch = scanner.next(
                         &ss.ffhelper,
                         &mut ss.visibility,
                         pre_filters_wrapper.as_ref(),
                         |segment| {
-                            segment_pruner
-                                .as_mut()
-                                .is_none_or(|pruner| pruner.can_match(&ss.reader, segment, &schema))
+                            let Some(pruner) = segment_pruner.as_ref() else {
+                                return true;
+                            };
+                            if !rebuilt && kept_segment == Some(segment) {
+                                return true;
+                            }
+                            let keep = pruner.can_match(&ss.reader, segment);
+                            if keep {
+                                kept_segment = Some(segment);
+                            } else {
+                                skipped += 1;
+                            }
+                            keep
                         },
                     )?;
                     timer.done();
                     // Publish before yielding, so a parent LIMIT cannot hide skips.
-                    if let Some(pruner) = segment_pruner.as_mut() {
-                        let skipped = pruner.take_skipped();
-                        if skipped > 0 {
-                            segments_pruned_dynamic
-                                .get_or_insert_with(|| {
-                                    MetricBuilder::new(&plan_metrics)
-                                        .counter("segments_pruned_dynamic", target_partition)
-                                })
-                                .add(skipped);
-                        }
+                    if skipped > 0 {
+                        segments_pruned_dynamic
+                            .get_or_insert_with(|| {
+                                MetricBuilder::new(&plan_metrics)
+                                    .counter("segments_pruned_dynamic", target_partition)
+                            })
+                            .add(skipped);
                     }
                     check_for_cancel()?;
 

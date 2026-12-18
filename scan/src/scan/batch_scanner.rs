@@ -438,7 +438,14 @@ impl Scanner {
         debug_assert!(self.batch_size > 0);
         let can_pushdown = self.can_pushdown_score_threshold();
         loop {
-            let segment_ord = self.search_results.current_segment()?.segment_ord();
+            let scorer_iter = self.search_results.current_segment()?;
+            // A batch that ends on the segment's last doc leaves it queued: drop it here, so
+            // `can_match` never sees (and a skip count never includes) a finished segment.
+            if scorer_iter.is_exhausted() {
+                self.search_results.current_segment_pop();
+                continue;
+            }
+            let segment_ord = scorer_iter.segment_ord();
             if !can_match(segment_ord) {
                 self.search_results.current_segment_pop();
                 continue;

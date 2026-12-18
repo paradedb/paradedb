@@ -263,6 +263,9 @@ impl PdbOwnedValueScalarExt for PdbOwnedValue {
             (DataType::Timestamp(TimeUnit::Microsecond, None), PdbOwnedValue::I64(v)) => {
                 Some(ScalarValue::TimestampMicrosecond(Some(*v), None))
             }
+            (DataType::Timestamp(TimeUnit::Microsecond, None), PdbOwnedValue::Date(v)) => Some(
+                ScalarValue::TimestampMicrosecond(Some(v.into_inner()), None),
+            ),
             _ => None,
         }
     }

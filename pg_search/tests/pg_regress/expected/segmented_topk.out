@@ -682,8 +682,8 @@ WHERE f.document_id IN (
 )
 ORDER BY f.title ASC
 LIMIT 5;
-                                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                                    
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                              QUERY PLAN                                                                                                                                                                                                                              
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=5.00 loops=1)
    Relation Tree: f INNER d
    Join Cond: f.document_id = d.id
@@ -694,11 +694,11 @@ LIMIT 5;
      :   TantivyDecodeExec: decode=[title], metrics=[output_rows=5, output_bytes=248.0 B, output_batches=1]
      :     SegmentedTopKExec: expr=[title@1 ASC NULLS LAST], k=5, metrics=[rows_input=14.42 K, rows_output=5, segments_seen=2]
      :       VisibilityFilterExec: tables=[f, d], pruned=[d], metrics=[output_rows=14.42 K, output_bytes=240.6 KB, output_batches=2, ctids_fetched=14.42 K, ctids_lazy=0]
-     :         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, document_id@1)], projection=[ctid_0@2, title@4, ctid_1@1], metrics=[output_rows=14.42 K, output_bytes=384.0 KB, output_batches=2, build_mem_used=248.0 B, array_map_created_count=0, build_input_batches=1, build_input_rows=3, input_batches=4, input_rows=14.42 K, avg_fanout=100% (14.42 K/14.42 K), output_rows_skew=0%, probe_hit_rate=100% (14.42 K/14.42 K)]
+     :         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, document_id@1)], projection=[ctid_0@2, title@4, ctid_1@1], metrics=[output_rows=14.42 K, output_bytes=384.0 KB, output_batches=2, build_mem_used=248.0 B, array_map_created_count=0, build_input_batches=1, build_input_rows=3, input_batches=2, input_rows=14.42 K, avg_fanout=100% (14.42 K/14.42 K), output_rows_skew=0%, probe_hit_rate=100% (14.42 K/14.42 K)]
      :           CooperativeExec
      :             PgSearchScan: table=d, segments=1, query={"with_index":{"query":{"match":{"field":"category","value":"PROJECT_ALPHA","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=3, output_bytes=104.0 B, output_batches=1]
      :           CooperativeExec
-     :             PgSearchScan: table=f, segments=4, fetch=[title], dynamic_filters=[DynamicFilter [ document_id@1 >= doc-01 AND document_id@1 <= doc-05 AND document_id@1 IN (SET) ([doc-01, doc-03, doc-05]) ], DynamicFilter [ title@2 < File Title 00008 ]], query="all", metrics=[output_rows=14.42 K, output_bytes=450.6 KB, output_batches=4, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=15.58 K, rows_scanned=30.00 K]
+     :             PgSearchScan: table=f, segments=4, fetch=[title], dynamic_filters=[DynamicFilter [ document_id@1 >= doc-01 AND document_id@1 <= doc-05 AND document_id@1 IN (SET) ([doc-01, doc-03, doc-05]) ], DynamicFilter [ title@2 < File Title 00008 ]], query="all", metrics=[output_rows=14.42 K, output_bytes=450.6 KB, output_batches=2, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=14.42 K, segments_pruned_dynamic=2]
 (15 rows)
 
 SELECT f.id, f.title

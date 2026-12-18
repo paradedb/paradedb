@@ -17,8 +17,8 @@
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::storage::block::{FileEntry, SegmentFileDetails};
-use crate::postgres::storage::{LinkedBytesList, LinkedBytesListWriter};
+use crate::postgres::storage::block::{FileEntry, SegmentFileDetails, bm25_max_free_space};
+use crate::postgres::storage::{LinkedBytesList, LinkedBytesListWriter, XLOG_FPI_BATCH_SIZE};
 use pgrx::pg_sys;
 use std::io::{BufWriter, Result, Write};
 use std::path::{Path, PathBuf};
@@ -162,10 +162,17 @@ struct PanicSafeBufWriter<W: Write> {
     inner: Option<BufWriter<W>>,
 }
 
+/// Buffer one full `LinkedBytesListWriter::write()` chunk (`XLOG_FPI_BATCH_SIZE - 1` new pages)
+/// so small/streaming writes from Tantivy component writers flush as 32-page `XLOG_FPI` batches.
+const SEGMENT_COMPONENT_BUF_CAPACITY: usize = (XLOG_FPI_BATCH_SIZE - 1) * bm25_max_free_space();
+
 impl<W: Write> PanicSafeBufWriter<W> {
     fn new(writer: W) -> Self {
         Self {
-            inner: Some(BufWriter::new(writer)),
+            inner: Some(BufWriter::with_capacity(
+                SEGMENT_COMPONENT_BUF_CAPACITY,
+                writer,
+            )),
         }
     }
 

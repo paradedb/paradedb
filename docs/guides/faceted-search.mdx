@@ -1,26 +1,27 @@
 ---
 title: Build Faceted Navigation
-description: Return a page of search results and counts for each filter option in one query.
+description: Return a page of results and category counts for all matching products in one query.
 canonical: https://www.paradedb.com/docs/guides/faceted-search
 ---
 
-This guide shows how to build a category filter that displays match counts and lets users narrow their search, switch categories, or clear a selection.
-
-Counting only the results on the current page hides categories that appear on later pages. A [window aggregate](/reference/aggregates/facets) counts matches across all pages before the query limits the results for display.
+This guide shows how to build a category filter that includes matches on later pages. For example, the first page of results for `running` contains only footwear. The filter should still offer **Clothing (1)** because “Running shorts” appears on page 2.
 
 ## Before You Start
 
-The results page uses six columns from the [ORM migration](/guides/orm-migrations#2-create-the-search-index).
+To reproduce the results below, use the [ORM migration](/guides/orm-migrations#2-create-the-search-index) and load the [sample products](/guides/orm-migrations#4-choose-records-to-test). If you use an existing index, check that it includes these fields.
 
-- Index `category` with the [`literal` tokenizer](/reference/tokenizers/available-tokenizers/literal). It preserves each label as a single value and enables columnar storage for aggregation. Use `category` for both the counts and the selected filter.
-- Index `title` and `description` with [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode). Filter on `in_stock` to exclude unavailable products from both the results and the counts.
-- Sort by descending `rating` and then by ascending `id` so products with the same rating keep a consistent order across pages.
+- `category` indexed with [`literal`](/reference/tokenizers/available-tokenizers/literal) to count and filter by whole category labels
+- `title` and `description` indexed with [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode)
+- `in_stock` for filtering
+- `rating` and `id` for sorting
 
 ## 1. Fetch a Page and Its Category Counts
 
-Pass the search term, an optional category, and a page number starting at 1. The query applies the search and filters first. Then [`pdb.agg(...) OVER ()`](/reference/aggregates/facets) counts matches in each category before the page limit takes effect.
+Search for `running` in either `title` or `description`. Start on page 1 with no category selected. Include only products in stock and sort by descending `rating`, then by ascending `id` to keep the order consistent across pages.
 
-Use `rating` for sorting only. The minimum rating of 3 from [ranked search](/guides/full-text-search) would exclude “Running shorts” (rated 2) and hide Clothing from the category filter.
+Use [`pdb.agg(...) OVER ()`](/reference/aggregates/facets) to count matches by category after applying the filters and before limiting the page to two products. The `size` setting in `terms` limits the number of categories to ten.
+
+Use `rating` for sorting only. The minimum rating of 3 from [ranked search](/guides/full-text-search) would exclude “Running shorts” (rated 2) and hide Clothing from the filter.
 
 <Tabs>
 <Tab title="Drizzle">
@@ -106,12 +107,14 @@ print(first)
 </Tab>
 <Tab title="SQLAlchemy">
 
-Run the example in a Python session with your application’s SQLAlchemy `engine`. Pass the category aggregation to `pdb.agg(...).over()`.
+Run the example from your project directory. Adjust the import paths for `engine` and `Product` to match your application. Pass the category aggregation to `pdb.agg(...).over()`.
 
 ```python
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, pdb, search
+
+from db import engine
 from models import Product
 
 
@@ -174,7 +177,15 @@ p first
 </Tab>
 <Tab title="EF Core">
 
-Run this code in an async method with access to `dbContext`. Use the imports from the [index configuration](/guides/orm-migrations#2-create-the-search-index). Project `EF.Functions.AggOver` before you call `ToListAsync()` so PostgreSQL computes the counts.
+Add these `using` directives at the top of your file.
+
+```cs Imports
+using Microsoft.EntityFrameworkCore;
+using ParadeDB.EntityFrameworkCore;
+using ParadeDB.EntityFrameworkCore.Extensions;
+```
+
+Run the example in an async method with access to your configured `dbContext`. Project `EF.Functions.AggOver` before you call `ToListAsync()` so PostgreSQL computes the counts.
 
 ```cs
 async Task<(Dictionary<string, long> Counts, List<string> Titles)> Browse(
@@ -222,20 +233,22 @@ foreach (var title in first.Titles) Console.WriteLine(title);
 
 ## 2. Build the Category Filter
 
-For a new search, leave the category unset. Display the returned titles in order and use the counts to populate the filter options. Each row carries the same counts, so read the buckets once from the first row. Use each bucket’s `key` as the label and `doc_count` as the number beside it.
-
-With the [sample products](/guides/orm-migrations#4-choose-records-to-test), a search for `running` returns two Footwear products on the first page. The category filter also shows Clothing because “Running shorts” matches on page 2.
+Display the titles in the order returned. Use the category names and counts from the first response to label the filter options. With the sample products, the filter should show both options below.
 
 | Category option | Products counted              |
 | --------------- | ----------------------------- |
 | Footwear (2)    | Running shoes, Trail trainers |
 | Clothing (1)    | Running shorts                |
 
-Keep the original options until the search term or another filter changes. Selecting Clothing narrows the next query to a single category. Replacing the options with that response would hide Footwear.
+Each row carries the same category counts. The function reads the counts from the first row and pairs each category name (`key`) with its count (`doc_count`).
+
+Keep both options visible when the user selects a category. The next query returns counts only for the selected category, so replacing the options would prevent the user from switching categories.
 
 ## 3. Apply, Switch, and Clear a Category
 
-Keep the search term and reset the page to 1 whenever the category changes. Run these calls in the same session or append them to the previous example.
+Keep the search term and reset the page to 1 whenever the user selects, switches, or clears a category. If the search term or stock filter changes, clear the selection and rebuild the options from page 1 of the new search.
+
+Run these calls in the same session or append them to the example from step 1.
 
 <Tabs>
 <Tab title="Drizzle">
@@ -284,6 +297,8 @@ p second, clothing, footwear, cleared
 </Tab>
 <Tab title="EF Core">
 
+These calls print the titles. Inspect each result’s `Counts` property in the debugger to compare the category counts.
+
 ```cs Navigation
 var second = await Browse("running", page: 2);
 var clothing = await Browse("running", category: "Clothing");
@@ -298,6 +313,8 @@ foreach (var result in new[] { second, clothing, footwear, cleared })
 
 ## Check the Results
 
+Compare each response with the table. The last column shows the counts returned by that query. The filter should continue to display **Footwear (2)** and **Clothing (1)** throughout.
+
 | Action              | Products on the page          | Counts returned by the query |
 | ------------------- | ----------------------------- | ---------------------------- |
 | Open page 1         | Running shoes, Trail trainers | Footwear 2, Clothing 1       |
@@ -306,6 +323,13 @@ foreach (var result in new[] { second, clothing, footwear, cleared })
 | Switch to Footwear  | Running shoes, Trail trainers | Footwear 2                   |
 | Clear the selection | Running shoes, Trail trainers | Footwear 2, Clothing 1       |
 
-“Running shoes pro” is out of stock, so it never appears in the results or counts. The page size limits the number of products to two. The `size` setting inside `terms` limits the number of categories to ten.
+“Running shoes pro” is out of stock, so it never appears in the results or counts.
 
-When the search term or stock filter changes, clear the selection, return to page 1, and rebuild the options from that response. An empty page has no row to carry counts. If page 1 is empty, clear the options. If a later page is empty, keep the options and let the user return to the previous page.
+## Troubleshooting
+
+- **Clothing is missing on page 1.** Check that you count matches with the window aggregate before pagination. Remove any minimum rating filter carried over from ranked search.
+- **An empty page has no counts.** The query needs a row to carry the counts. If the first page of a new search is empty, clear the filter options. If a later page is empty, keep the options and let the user return to the previous page.
+
+## Next Steps
+
+Use [full-text search](/guides/full-text-search) to rank matches by relevance or [add autocomplete](/guides/autocomplete) to the search box.

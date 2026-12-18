@@ -531,13 +531,12 @@ def guide_sqlalchemy(cwd, env):
     """Create the existing product table, migrate with Alembic, and query it."""
     with (cwd / "models.py").open("a") as file:
         file.write("\n" + guide_block("sqlalchemy", "python models.py"))
-    connection = connection_text(block("sqlalchemy", "python", 2), env)
+    (cwd / "db.py").write_text(connection_text(block("sqlalchemy", "python", 2), env))
     run(
         [
             "python3",
             "-c",
-            connection
-            + "\nfrom models import Product\nProduct.__table__.create(engine)",
+            "from db import engine\nfrom models import Product\nProduct.__table__.create(engine)",
         ],
         cwd,
         env,
@@ -551,16 +550,14 @@ def guide_sqlalchemy(cwd, env):
     shell(guide_block("sqlalchemy", "bash Migrate"), cwd, env)
     seed_products(cwd, env)
     checks = (
-        connection
-        + "\n"
-        + guide_block("sqlalchemy", "python", "full-text-search")
+        guide_block("sqlalchemy", "python", "full-text-search")
         + """
 assert [row.id for row in ranked] == [1, 2] and ranked[0].score > 0
 assert [row.id for row in fuzzy] == [1]
 """
     )
     run(["python3", "-c", checks], cwd, env)
-    check_search_guides("sqlalchemy", cwd, env, connection=connection)
+    check_search_guides("sqlalchemy", cwd, env)
 
 
 def guide_efcore(cwd, env):
@@ -568,8 +565,13 @@ def guide_efcore(cwd, env):
     shell(guide_block("efcore", "bash Install"), cwd, env)
     program = cwd / "Program.cs"
     setup = connection_text(block("efcore", "cs Program.cs"), env)
-    imports = setup.split("// Replace this")[0]
-    context = setup[setup.index("public sealed class AppDbContext") :]
+    # Compile the context separately so its imports cannot mask missing query imports.
+    context_file = cwd / "AppDbContext.cs"
+    context = (
+        guide_block("efcore", "cs Imports")
+        + "using System.Text.Json;\nusing NpgsqlTypes;\n"  # MockItem fields
+        + setup[setup.index("public sealed class AppDbContext") :]
+    )
     connection = context.split('options.UseNpgsql("', 1)[1].split('"', 1)[0]
     context = context.replace(
         f'options.UseNpgsql("{connection}", npgsql => npgsql.UseParadeDb());',
@@ -602,25 +604,26 @@ public sealed class Product
         // Product index
         modelBuilder.Entity<MockItem>""",
     )
-    program.write_text(imports + context)
+    program.write_text("await using var dbContext = new AppDbContext();\n")
+    context_file.write_text(context)
     shell(
         "dotnet ef migrations add CreateProducts && dotnet ef database update", cwd, env
     )
     context = context.replace("// Product index", guide_block("efcore", "cs Index"))
-    program.write_text(imports + context)
+    context_file.write_text(context)
     shell(guide_block("efcore", "bash Migrate"), cwd, env)
     seed_products(cwd, env)
     checks = (
-        guide_block("efcore", "cs", "full-text-search")
+        guide_program("efcore", "cs", "full-text-search")
         + """
 if (!ranked.Select(p => p.Id).SequenceEqual(new[] {1, 2}) || ranked[0].Score <= 0 ||
     !fuzzy.Select(p => p.Id).SequenceEqual(new[] {1}))
     throw new Exception("Unexpected product results");
 """
     )
-    program.write_text(imports + checks + context)
+    program.write_text(checks)
     shell("dotnet run", cwd, env)
-    check_search_guides("efcore", cwd, env, connection=imports, context=context)
+    check_search_guides("efcore", cwd, env)
 
 
 SUGGESTIONS = {
@@ -698,14 +701,20 @@ def check_guide_sql(target, topic, output):
 
 
 def guide_program(target, language, topic):
-    """Run the navigation calls in the same session as the page query."""
+    """Combine each guide’s imports, query and navigation calls in one program."""
     body = guide_block(target, language, topic)
+    if target == "efcore":
+        body = (
+            guide_block(target, "cs Imports", topic)
+            + "await using var dbContext = new AppDbContext();\n"
+            + body
+        )
     if topic == "faceted-search":
         body += "\n" + guide_block(target, f"{language} Navigation", topic)
     return body
 
 
-def check_search_guides(target, cwd, env, *, connection="", context=""):
+def check_search_guides(target, cwd, env):
     """Execute the worked examples and compare their outputs across ORMs."""
     language = {
         "django": "python",
@@ -727,28 +736,30 @@ def check_search_guides(target, cwd, env, *, connection="", context=""):
             )
         )
     elif target == "efcore":
-        context = context.replace(
-            "options.UseNpgsql(",
-            "options.LogTo(Console.WriteLine, "
-            "Microsoft.Extensions.Logging.LogLevel.Information).UseNpgsql(",
+        db = cwd / "AppDbContext.cs"
+        db.write_text(
+            db.read_text().replace(
+                "options.UseNpgsql(",
+                "options.LogTo(Console.WriteLine, "
+                "Microsoft.Extensions.Logging.LogLevel.Information).UseNpgsql(",
+            )
         )
     elif target == "sqlalchemy":
-        connection += "\nengine.echo = True\n"
-    elif target == "django":
-        connection += (
-            "\nfrom django.db import connection\nconnection.force_debug_cursor = True\n"
-        )
+        with (cwd / "db.py").open("a") as file:
+            file.write("\nengine.echo = True\n")
     for topic, expression in zip(expected, guide_expressions(language), strict=True):
         body = guide_program(target, language, topic)
         if language == "python":
             code = (
-                connection
-                + "\n"
-                + body
+                body
                 + f"\nimport json\nprint('GUIDE_RESULT=' + json.dumps({expression}))"
             )
             if target == "django":
-                code += "\nfor query in connection.queries: print(query['sql'])"
+                code = (
+                    "from django.db import connection\nconnection.force_debug_cursor = True\n"
+                    + code
+                    + "\nfor query in connection.queries: print(query['sql'])"
+                )
             cmd = (
                 ["python3", "manage.py", "shell", "-c", code]
                 if target == "django"
@@ -781,12 +792,9 @@ async Task<List<List<string>>> CheckSuggestions(string[] inputs) {
 }
 """
             code = (
-                connection
-                + "\n"
-                + body
+                body
                 + '\nConsole.WriteLine("GUIDE_RESULT=" + '
-                + f"JsonSerializer.Serialize({expression}));\n"
-                + context
+                + f"System.Text.Json.JsonSerializer.Serialize({expression}));\n"
             )
             (cwd / "Program.cs").write_text(code)
             cmd = ["dotnet", "run"]

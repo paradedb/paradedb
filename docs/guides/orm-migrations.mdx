@@ -1,36 +1,32 @@
 ---
 title: Create a Search Index with an ORM Migration
 sidebarTitle: ORM Migrations
-description: Add a ParadeDB index to an existing PostgreSQL table with Drizzle, Django, SQLAlchemy, Rails, or EF Core.
+description: Use one ParadeDB index for ranked search, autocomplete, and category counts.
 canonical: https://www.paradedb.com/docs/guides/orm-migrations
 ---
 
-This guide shows how to use your ORM’s migration system to add a search index to an existing table. The migration enables `pg_search` and creates one index that supports ranked search, autocomplete, and category counts.
+This guide shows how to add a search index to an existing table and deploy it with the rest of your application schema. The migration enables `pg_search` and creates the index, so each environment uses the same fields and tokenizer settings.
 
-Adapt the product catalog example to your model, or use the [five sample products](#4-choose-records-to-test) to reproduce the results in all three feature guides. If you already have a ParadeDB index, [check its fields](#3-check-the-index) before creating another one.
+If your table already has a ParadeDB index, [check its definition](#3-check-the-index) before creating another one.
 
 ## Before You Start
 
-This guide assumes your application already uses PostgreSQL and an ORM. If you’re setting up ParadeDB for the first time, follow [Getting Started](/start/install).
+- Use a development database with [ParadeDB](/start/install) 0.28.0 or later on PostgreSQL 15–19.
+- Use a migration role that can create an index on the table and enable `pg_search` if necessary.
+- Start with an existing table and its ORM model. The examples assume a `products` table with the columns below. If you use your own table, substitute the corresponding table and field names throughout.
 
-- Use ParadeDB 0.28.0 or later on PostgreSQL 15–19.
-- Work in a development database. The migration role needs permission to index the table and enable `pg_search` if necessary.
-- Map the example columns below to the fields your application uses for search, filtering, grouping, and sorting.
+### How the Example Catalog Works
 
-## How the Example Catalog Works
-
-The `products` table stores one row per product. The queries search two text columns, `title` and `description`. They use the other four columns to identify, filter, sort, and group the matches.
+Each row represents one product. The six columns let you test which products match, where they appear in the results, and which ones contribute to category counts.
 
 | Column        | How the queries use it                                                                                                            |
 | ------------- | --------------------------------------------------------------------------------------------------------------------------------- |
 | `id`          | Identify each product and break ties when two results have the same score or rating.                                              |
-| `title`       | Boost title matches by a factor of two in ranked search. Use the same text for autocomplete and typo-tolerant search.             |
+| `title`       | Boost title matches by a factor of two in ranked search. Use the same text for autocomplete and fuzzy search.                     |
 | `description` | Find products whose titles omit the search terms. For example, “Trail trainers” mentions “running shoes” only in its description. |
 | `category`    | Count matches in each category and filter results when a user selects Footwear or Clothing.                                       |
 | `in_stock`    | Exclude unavailable products from results, suggestions, and category counts.                                                      |
 | `rating`      | Apply a minimum rating in ranked search. Show higher-rated products first in autocomplete and faceted navigation.                 |
-
-The migration indexes `title` twice. It stores whole words under `title` for full-text search and [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams) under `title_prefix` for autocomplete. The alias `title_prefix` exists only in the index, so your application writes the title once.
 
 ## 1. Install the ParadeDB Package
 
@@ -62,7 +58,7 @@ pip install "django>=4.2" "psycopg[binary]" django-paradedb==0.21.0
 </Tab>
 <Tab title="SQLAlchemy">
 
-- Use Python 3.11 or later. Configure Alembic and the SQLAlchemy `engine` to connect to the same database.
+- Use Python 3.11 or later. Configure Alembic and your SQLAlchemy `engine` to connect to the same database. The query examples assume `db.py` exports `engine`.
 - Check that your `Product` model maps to the existing `products` table.
 
 In your project’s virtual environment, install [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/) and create an Alembic revision for the index.
@@ -103,12 +99,14 @@ dotnet add package ParadeDB.EntityFrameworkCore --version 0.9.0
 
 ## 2. Create the Search Index
 
-Add `products_search_idx` to the existing table. Keep your model’s current columns and other indexes. If your migration tool generates a new `CREATE TABLE products` statement, check its migration history before applying the change.
+Add `products_search_idx` to `products`. Keep the existing columns and indexes. If your migration tool generates a new `CREATE TABLE products` statement, check its migration history before applying the change.
+
+Index `title` twice. Store whole words under `title` for full-text search and [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams) under `title_prefix` for autocomplete. The alias `title_prefix` exists only in the index, so your application writes the title once.
 
 <Tabs>
 <Tab title="Drizzle">
 
-In `db/schema.ts`, add `indexing.paradedbIndex` to the callback for the `products` table. Keep the existing columns and any other indexes in the callback.
+In `db/schema.ts`, add `indexing.paradedbIndex` to the callback for the `products` table.
 
 ```ts db/schema.ts
 import {
@@ -156,7 +154,7 @@ export const products = pgTable(
 );
 ```
 
-**Generate and Apply the Migration**
+**Create and Apply the Migration**
 
 Generate the migration so Drizzle Kit records the index in its schema snapshot.
 
@@ -276,7 +274,7 @@ class Product(Base):
     rating: Mapped[int] = mapped_column(Integer)
 ```
 
-**Define and Apply the Index Migration**
+**Create and Apply the Migration**
 
 Open the revision you created in step 1. Keep the generated revision identifiers and the import for `op`. Replace `upgrade` and `downgrade` with the following functions.
 
@@ -360,7 +358,15 @@ Run `bin/rails db:migrate`. If you use the default Ruby schema format, check tha
 </Tab>
 <Tab title="EF Core">
 
-Import `Microsoft.EntityFrameworkCore`, `ParadeDB.EntityFrameworkCore`, and `ParadeDB.EntityFrameworkCore.Extensions`. Add `UseParadeDb` to your existing `UseNpgsql` call. Set `connectionString` to the connection string for your development database.
+Add these `using` directives at the top of the file that defines your `DbContext`.
+
+```cs Imports
+using Microsoft.EntityFrameworkCore;
+using ParadeDB.EntityFrameworkCore;
+using ParadeDB.EntityFrameworkCore.Extensions;
+```
+
+Add `UseParadeDb` to your existing `UseNpgsql` call. Use your development database’s connection string for `connectionString`.
 
 ```cs Configuration
 options.UseNpgsql(connectionString, npgsql => npgsql.UseParadeDb());
@@ -382,7 +388,7 @@ modelBuilder.Entity<Product>()
 
 **Create and Apply the Migration**
 
-Generate the migration with `dotnet ef migrations add`. Check that it creates `products_search_idx` on `products` before you run `dotnet ef database update`.
+Run the commands separately. After the first command, open the generated migration and check that it creates `products_search_idx` on `products`. Run the second command to apply it.
 
 ```bash Migrate
 dotnet ef migrations add AddProductSearch
@@ -394,19 +400,19 @@ dotnet ef database update
 
 ## 3. Check the Index
 
-Compare the definition of `products_search_idx` with the [catalog fields](#how-the-example-catalog-works). Check the tokenizer settings for the features you plan to use.
+In your database client, open the definition of `products_search_idx` on `products`. Look for `USING paradedb` and confirm that the index lists `id` first and includes `in_stock` and `rating`. Then check the tokenizer settings for each feature you plan to use.
 
 - **Full-text search** uses `unicode_words` on both `title` and `description`.
 - **Autocomplete** uses `edge_ngram` on `title` with the alias `title_prefix` and prefix lengths from 2 to 10 characters.
 - **Faceted navigation** uses the [literal tokenizer](/reference/tokenizers/available-tokenizers/literal) on `category` so a multiword label counts as one category.
 
-Enabling [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on `title` and `description` can speed up ranking but increases the index size.
+To speed up BM25 scoring, enable [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on `title` and `description` as shown in the migration. This increases the index size.
 
 ## 4. Choose Records to Test
 
-If your table already contains data, skip the insert. Choose a term that appears in one record’s title and another’s description. Include a matching record that a filter should exclude.
+If your table already contains products, skip the insert. Choose a term that appears in one product’s title and another’s description. Include a matching product that a filter should exclude.
 
-To reproduce the examples, run this statement once against an empty `products` table in your development database. Run it separately from the migration so other environments don’t receive the sample data. The example assumes PostgreSQL generates each `id`.
+To reproduce the results in the feature guides, run the following statement once against an empty `products` table that generates its own `id` values. Run it separately from the migration to keep the sample products in your development database.
 
 ```sql Sample products
 INSERT INTO products (title, description, category, in_stock, rating) VALUES
@@ -417,11 +423,17 @@ INSERT INTO products (title, description, category, in_stock, rating) VALUES
   ('Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
 ```
 
-Use the five products to check three behaviors.
+## Check the Results
 
-- **[Ranked search](/guides/full-text-search)** for `running shoes` should put “Running shoes” ahead of “Trail trainers”. The first matches in the title and the second matches only in the description. The minimum rating of 3 excludes “Running shorts”, which has a rating of 2.
-- **[Autocomplete](/guides/autocomplete)** for `sh` should suggest “Running shoes” and “Running shorts”. “Running shoes pro” also matches the prefix and has a rating of 5, but it’s out of stock.
-- **[Faceted navigation](/guides/faceted-search)** for `running` uses no minimum rating. With two results per page, “Running shorts” appears on page 2, so page 1 should still show **Clothing (1)**. “Rain jacket” is also in Clothing, but it doesn’t match `running`.
+If you inserted the sample products, check that `products` contains five rows. Each product tests a different part of the search.
+
+| Product           | What to check in the feature guides                                                                       |
+| ----------------- | --------------------------------------------------------------------------------------------------------- |
+| Running shoes     | A title match for `running shoes` ranks first.                                                            |
+| Trail trainers    | The query matches both words in the description and ranks this product second.                            |
+| Running shorts    | Its rating of 2 excludes it from ranked search. It contributes to **Clothing (1)** in faceted navigation. |
+| Running shoes pro | Autocomplete excludes this out-of-stock product even though `sh` matches its title.                       |
+| Rain jacket       | This product belongs to Clothing but doesn’t count toward the results for `running`.                      |
 
 ## Troubleshooting
 
@@ -440,7 +452,7 @@ Use the five products to check three behaviors.
 </Tab>
 <Tab title="SQLAlchemy">
 
-If Alembic generates a later revision that drops `products_search_idx`, review it before applying it. Use the `include_object` hook to exclude the manually managed index from autogeneration. The [SQLAlchemy setup guide](/start/configure-your-environment) shows how to exclude an index named `search_idx`. Use `products_search_idx` for this catalog.
+- **Alembic proposes dropping `products_search_idx` in a later revision.** Exclude the index from autogeneration with the `include_object` hook and regenerate the revision. In the [SQLAlchemy setup example](/start/configure-your-environment), replace `search_idx` with `products_search_idx`.
 
 </Tab>
 <Tab title="Rails">
@@ -451,11 +463,11 @@ If Alembic generates a later revision that drops `products_search_idx`, review i
 </Tab>
 <Tab title="EF Core">
 
-If the generated migration omits `products_search_idx`, check that you added the index in `OnModelCreating` on the context used by `dotnet ef`. Confirm that the context calls `UseParadeDb()`.
+- **The migration omits `products_search_idx`.** Check which context `dotnet ef` uses. Define the index in that context’s `OnModelCreating` method and confirm that the context calls `UseParadeDb()`.
 
 </Tab>
 </Tabs>
 
 ## Next Steps
 
-Use the same index and sample products to [rank matches and handle typos](/guides/full-text-search), [build an autocomplete dropdown](/guides/autocomplete), or [add faceted navigation](/guides/faceted-search).
+Use the index to [rank matches and handle typos](/guides/full-text-search), [suggest titles as users type](/guides/autocomplete), or [filter results by category](/guides/faceted-search).

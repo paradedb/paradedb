@@ -1,29 +1,28 @@
 ---
 title: Advanced Full-Text Search
-description: Search titles and descriptions, boost title matches, filter by stock and rating, and suggest alternatives for misspellings.
+description: Rank results by relevance and find matches for misspelled search terms.
 canonical: https://www.paradedb.com/docs/guides/full-text-search
 ---
 
-This guide shows how to rank results across multiple fields, apply filters, and use fuzzy search to suggest matches for misspelled words.
-
-For example, a search for `running shoes` should find “Trail trainers” because its description mentions running shoes. Giving title matches more weight puts “Running shoes” first.
+This guide shows how to give title matches more weight while still finding products that mention the search terms only in their descriptions. For example, a search for `running shoes` should put “Running shoes” first and still find “Trail trainers”. A separate fuzzy search can find “Running shoes” even when a user types `shose`.
 
 ## Before You Start
 
-Use the [ORM migration guide](/guides/orm-migrations) to create `products_search_idx` and load the [sample products](/guides/orm-migrations#4-choose-records-to-test). If you already have an index, check how it handles these fields.
+To reproduce the results below, use the [ORM migration](/guides/orm-migrations#2-create-the-search-index) and load the [sample products](/guides/orm-migrations#4-choose-records-to-test). If you use an existing index, check that it includes these fields.
 
-- Index `title` and `description` separately with [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode) so you can boost title matches. The migration also enables [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on both fields to speed up BM25 scoring.
-- Both queries use `in_stock` to exclude unavailable products. Only the ranked query applies a minimum `rating`.
-- Both queries return `id` and `title`. The ranked query also returns `category` and uses `id` to break ties between equal scores.
+- `title` and `description` indexed separately with [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode)
+- `in_stock` and `rating` for filtering
+- `id` as the product key and `category` for the results list
 
-## Rank Matches and Handle Typos
+## 1. Set the Matching Rules
 
-Pass the search box text to the ranked query and display the results in the order returned. Use the record ID to link each result to its detail page. If a single-word search returns no matches, use the fuzzy lookup to offer spelling suggestions.
+For **ranked search**, match at least one query word in `title` or all query words in `description`. Give title matches twice the weight. Keep only products in stock with a rating of at least 3. Sort by descending BM25 score, then by ascending `id` to break ties.
 
-The examples show two requests with different rating filters.
+For **fuzzy search**, look for a single word in `title` and allow one edit. Swapping the last two letters of `shose` to get `shoes` counts as one edit. This example includes all products in stock, regardless of rating.
 
-- **Ranked search** for `running shoes` with a minimum rating of 3. Match at least one query word in the title or all query words in the description. Double the weight of title matches and sort by BM25 score, using the product ID to break ties.
-- **Fuzzy lookup** for `shose` with no rating filter. Search only `title` and allow one edit so that swapping the last two letters matches “shoes”.
+## 2. Run the Queries
+
+Run the two searches independently. If you use fuzzy search as a fallback when a ranked search returns no matches, apply the same filters to both queries. Otherwise, the fallback can suggest products the user excluded.
 
 <Tabs>
 <Tab title="Drizzle">
@@ -146,12 +145,14 @@ print(ranked, fuzzy)
 </Tab>
 <Tab title="SQLAlchemy">
 
-Run the example in a Python session where you can import `Product` from `models.py`. Use your application’s SQLAlchemy `engine`.
+Run the example from your project directory. Adjust the import paths for `engine` and `Product` to match your application.
 
 ```python
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
+
+from db import engine
 from models import Product
 
 query = "running shoes"
@@ -212,7 +213,15 @@ In Rails, `search_score` holds the BM25 score for each ranked result.
 </Tab>
 <Tab title="EF Core">
 
-Run these queries in an async method with access to `dbContext`. Use the imports from the [index configuration](/guides/orm-migrations#2-create-the-search-index).
+Add these `using` directives at the top of your file.
+
+```cs Imports
+using Microsoft.EntityFrameworkCore;
+using ParadeDB.EntityFrameworkCore;
+using ParadeDB.EntityFrameworkCore.Extensions;
+```
+
+Run the example in an async method with access to your configured `dbContext`.
 
 ```cs
 var query = "running shoes";
@@ -240,25 +249,24 @@ foreach (var row in fuzzy) Console.WriteLine(row.Title);
 </Tab>
 </Tabs>
 
+Display the ranked results in the order returned. Show the title and category, and use `id` to link each result to its product page.
+
 ## Check the Results
 
-With the sample data, expect these titles.
+Compare the titles from each query with the expected results for the sample products.
 
 | Search                            | Expected titles in order      |
 | --------------------------------- | ----------------------------- |
 | Ranked search for `running shoes` | Running shoes, Trail trainers |
 | Fuzzy search for `shose`          | Running shoes                 |
 
-“Running shoes” ranks first because the query gives title matches extra weight. “Trail trainers” matches both words in its description. The ranked search excludes “Running shorts” because its rating is 2. Both searches exclude “Running shoes pro” because it’s out of stock.
-
-If you use the fuzzy lookup as a fallback for a filtered search, apply the same filters to both queries. Otherwise, the suggestions can include records the user already excluded.
+“Trail trainers” matches both words in its description. The ranked search excludes “Running shorts” because its rating is 2. Both searches exclude “Running shoes pro” because it’s out of stock.
 
 ## Troubleshooting
 
-If a filtered search is slow, check that the index includes the fields you filter and sort by. Inspect the query plan for a ParadeDB scan. In Django, run `search_products("running shoes").explain()`. In Rails, call `.explain` on the ranked relation.
-
-If EF Core cannot translate the LINQ query, check that `dbContext` uses `UseParadeDb()`. Keep the filters and sort order on `IQueryable`. Call `ToListAsync()` only after you have built the query so PostgreSQL can evaluate it.
+- **A filtered search is slow.** Check that the index includes the fields you filter and sort by. Inspect the query plan for a ParadeDB scan. In Django, run `search_products("running shoes").explain()`. In Rails, call `.explain` on the ranked relation.
+- **EF Core cannot translate the LINQ query.** Check that `dbContext` uses `UseParadeDb()`. Apply the filters and sort order to `IQueryable` before calling `ToListAsync()` so PostgreSQL can evaluate the query.
 
 ## Next Steps
 
-Use the same index to [suggest completions as users type](/guides/autocomplete) or [let users filter their results by category](/guides/faceted-search).
+Use the same index to [suggest titles as users type](/guides/autocomplete) or [let users filter results by category](/guides/faceted-search).

@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797579229608,
+  "lastUpdate": 1797599156109,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -133488,6 +133488,104 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17003575604-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "21448bf06bd6ba81d6ac25e962ccbd3e4b15f32c",
+          "message": "test: stabilize prepared_statement_parallel across generic replans (#8116)\n\n## What\nDisable ParadeDB planner warnings only for the generic join in\n`prepared_statement_parallel`. The custom plans still check the warning.\n\n## Why\nPostgreSQL can invalidate the cached plan between executions. Replanning\nemits the same warning again even when the results are unchanged, as\nseen in\n[CI](https://github.com/paradedb/paradedb/actions/runs/50204661680/job/154834207714).\n\n## How\nSet `paradedb.planner_warnings` to off for that block and reset it after\ndeallocation. Keep all result checks.\n\n## Tests\nBoth `prepared_statement_parallel` and `planner_warning_enforcement`\npassed on PG18 with the #8096 build. In a separate run with `DISCARD\nPLANS` before the third generic execution, the original test failed on\nthe extra warning and the new test passed. Both returned 72.",
+          "timestamp": "2026-12-18T06:43:50Z",
+          "url": "https://github.com/paradedb/paradedb/commit/21448bf06bd6ba81d6ac25e962ccbd3e4b15f32c"
+        },
+        "date": 1797599153610,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r90) p50 latency",
+            "value": 9.78,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r90) p95 latency",
+            "value": 14.313,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r90) p99 latency",
+            "value": 20.515,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r95) p50 latency",
+            "value": 30.566,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r95) p95 latency",
+            "value": 45.846,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r95) p99 latency",
+            "value": 50.149,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r90) p50 latency",
+            "value": 3.185,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r90) p95 latency",
+            "value": 5.042,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r90) p99 latency",
+            "value": 6.787,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r95) p50 latency",
+            "value": 14.333,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r95) p95 latency",
+            "value": 20.067,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r95) p99 latency",
+            "value": 25.057,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r99) p50 latency",
+            "value": 248.08,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r99) p95 latency",
+            "value": 345.377,
+            "unit": "ms"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r99) p99 latency",
+            "value": 371.304,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "17228508437-latency"
       }
     ],
     "benchmarker msmarco-113m-pg_vectorsearch-8cpu-32gb (throughput)": [
@@ -134266,6 +134364,54 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17003575604-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "21448bf06bd6ba81d6ac25e962ccbd3e4b15f32c",
+          "message": "test: stabilize prepared_statement_parallel across generic replans (#8116)\n\n## What\nDisable ParadeDB planner warnings only for the generic join in\n`prepared_statement_parallel`. The custom plans still check the warning.\n\n## Why\nPostgreSQL can invalidate the cached plan between executions. Replanning\nemits the same warning again even when the results are unchanged, as\nseen in\n[CI](https://github.com/paradedb/paradedb/actions/runs/50204661680/job/154834207714).\n\n## How\nSet `paradedb.planner_warnings` to off for that block and reset it after\ndeallocation. Keep all result checks.\n\n## Tests\nBoth `prepared_statement_parallel` and `planner_warning_enforcement`\npassed on PG18 with the #8096 build. In a separate run with `DISCARD\nPLANS` before the third generic execution, the original test failed on\nthe extra warning and the new test passed. Both returned 72.",
+          "timestamp": "2026-12-18T06:43:50Z",
+          "url": "https://github.com/paradedb/paradedb/commit/21448bf06bd6ba81d6ac25e962ccbd3e4b15f32c"
+        },
+        "date": 1797599155061,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r90) QPS",
+            "value": 98.24677681307757,
+            "unit": "queries/s"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top100_unfiltered@r95) QPS",
+            "value": 31.888773942027093,
+            "unit": "queries/s"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r90) QPS",
+            "value": 293.320993265841,
+            "unit": "queries/s"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r95) QPS",
+            "value": 68.16013163938979,
+            "unit": "queries/s"
+          },
+          {
+            "name": "pg_vectorsearch (knn_top10_unfiltered@r99) QPS",
+            "value": 3.8620535262734235,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "17228508437-throughput"
       }
     ],
     "benchmarker msmarco-113m-pg_vectorsearch-8cpu-32gb (buffers)": [
@@ -135044,6 +135190,54 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17003575604-buffers"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Philippe No\u00ebl",
+            "username": "philippemnoel",
+            "email": "21990816+philippemnoel@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "21448bf06bd6ba81d6ac25e962ccbd3e4b15f32c",
+          "message": "test: stabilize prepared_statement_parallel across generic replans (#8116)\n\n## What\nDisable ParadeDB planner warnings only for the generic join in\n`prepared_statement_parallel`. The custom plans still check the warning.\n\n## Why\nPostgreSQL can invalidate the cached plan between executions. Replanning\nemits the same warning again even when the results are unchanged, as\nseen in\n[CI](https://github.com/paradedb/paradedb/actions/runs/50204661680/job/154834207714).\n\n## How\nSet `paradedb.planner_warnings` to off for that block and reset it after\ndeallocation. Keep all result checks.\n\n## Tests\nBoth `prepared_statement_parallel` and `planner_warning_enforcement`\npassed on PG18 with the #8096 build. In a separate run with `DISCARD\nPLANS` before the third generic execution, the original test failed on\nthe extra warning and the new test passed. Both returned 72.",
+          "timestamp": "2026-12-18T06:43:50Z",
+          "url": "https://github.com/paradedb/paradedb/commit/21448bf06bd6ba81d6ac25e962ccbd3e4b15f32c"
+        },
+        "date": 1797599156080,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top100_unfiltered@r90 shared hits/query",
+            "value": 5618.83,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top100_unfiltered@r95 shared hits/query",
+            "value": 11847.66,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 shared hits/query",
+            "value": 1396.87,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 shared hits/query",
+            "value": 4643.44,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 shared hits/query",
+            "value": 26818.79,
+            "unit": "hits/query"
+          }
+        ],
+        "publication_id": "17228508437-buffers"
       }
     ],
     "benchmarker msmarco-113m-pg_vectorsearch-8cpu-32gb (index build)": [

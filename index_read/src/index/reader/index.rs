@@ -56,7 +56,7 @@ use crate::query::estimate::{EstimateContext, PgColumnStats, QueryEstimate};
 use crate::query::estimate_tree::QueryWithEstimates;
 use crate::query::proximity::ProximityClause;
 use crate::query::proximity::highlight::{
-    Expansions, FieldFilter, Highlighter, leaves, split_proximity,
+    Expansions, FieldFilter, Highlighter, leaves, split_proximity, without_exclusions,
 };
 use crate::query::segment_pruning::SegmentPruner;
 use crate::scan::info::RowEstimate;
@@ -1949,14 +1949,15 @@ impl SearchIndexReader {
     /// addressed at all. So the fields come from the index settings, and the generator selects
     /// fragments over the union of their matches.
     ///
-    /// In a text field that a proximity clause searches, only the occurrences the clause
-    /// matches are highlighted: see [`FieldFilter`].
+    /// Nothing under a `must_not` is highlighted. In a text field that a proximity clause
+    /// searches, only the occurrences the clause matches are: see [`FieldFilter`].
     pub fn highlighter(
         &self,
         field_name: impl AsRef<str> + Display,
         query: &SearchQueryInput,
         expr_context: Option<NonNull<pgrx::pg_sys::ExprContext>>,
     ) -> Highlighter {
+        let query = &without_exclusions(query);
         let fields = self.snippet_fields(&field_name);
         let generator = SnippetGenerator::create_for_fields(
             &self.searcher,

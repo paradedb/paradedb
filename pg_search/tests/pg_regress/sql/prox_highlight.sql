@@ -61,6 +61,14 @@ WHERE text @@@ ('red' ##1## 'shoes') AND text @@@ pdb.term('red') ORDER BY id;
 -- a proximity under NOT matches nothing in the rows returned: `boots` stays plain in 1
 SELECT id, pdb.snippet(text) FROM prox_highlight
 WHERE text @@@ pdb.term('shoes') AND NOT text @@@ ('no' ##0## 'boots') ORDER BY id;
+-- nothing under NOT is highlighted, even in a row it does not exclude: `red boots` stays plain
+-- in 1, `red` in 1 and `no` in 2
+SELECT id, pdb.snippet(text) FROM prox_highlight
+WHERE text @@@ pdb.term('shoes') OR NOT text @@@ ('red' ##0## 'boots') ORDER BY id;
+SELECT id, pdb.snippet(text) FROM prox_highlight
+WHERE text @@@ pdb.term('shoes') AND NOT (text @@@ ('red' ##0## 'boots') AND text @@@ pdb.term('no')) ORDER BY id;
+SELECT id, pdb.snippet(text) FROM prox_highlight
+WHERE text @@@ pdb.term('shoes') OR NOT text @@@ pdb.term('red') ORDER BY id;
 
 -- a regex: only the expansions the index kept, here `shoe`, the first term of the dictionary
 SELECT id, pdb.snippet(text) FROM prox_highlight
@@ -94,3 +102,13 @@ RESET plan_cache_mode;
 DEALLOCATE prox_highlight_prepared;
 
 DROP TABLE prox_highlight;
+
+-- n-grams share a position: `rus` is a leaf of the clause that does not match, and is not
+-- highlighted where `ru` of the clause that matches is
+CREATE TABLE prox_highlight_ngram (id serial8, text text);
+INSERT INTO prox_highlight_ngram (text) VALUES ('rust foo');
+CREATE INDEX idxprox_highlight_ngram ON prox_highlight_ngram
+USING paradedb (id, (text::pdb.edge_ngram(2, 4)));
+SELECT id, pdb.snippet(text) FROM prox_highlight_ngram
+WHERE text @@@ ('ru' ##>0##> 'foo') OR text @@@ ('rus' ##>0##> 'bar') ORDER BY id;
+DROP TABLE prox_highlight_ngram;

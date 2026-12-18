@@ -125,6 +125,43 @@ WHERE text @@@ pdb.term('shoes') AND NOT text @@@ ('no' ##0## 'boots') ORDER BY 
   4 | shoe shop sells <b>shoes</b>, red ones
 (3 rows)
 
+-- nothing under NOT is highlighted, even in a row it does not exclude: `red boots` stays plain
+-- in 1, `red` in 1 and `no` in 2
+SELECT id, pdb.snippet(text) FROM prox_highlight
+WHERE text @@@ pdb.term('shoes') OR NOT text @@@ ('red' ##0## 'boots') ORDER BY id;
+ id |                       snippet                        
+----+------------------------------------------------------
+  1 | red running <b>shoes</b> and then red boots
+  2 | no red <b>shoes</b> here, but red <b>shoes</b> there
+  3 | 
+  4 | shoe shop sells <b>shoes</b>, red ones
+  5 | 
+  6 | 
+  7 | 
+(7 rows)
+
+SELECT id, pdb.snippet(text) FROM prox_highlight
+WHERE text @@@ pdb.term('shoes') AND NOT (text @@@ ('red' ##0## 'boots') AND text @@@ pdb.term('no')) ORDER BY id;
+ id |                       snippet                        
+----+------------------------------------------------------
+  1 | red running <b>shoes</b> and then red boots
+  2 | no red <b>shoes</b> here, but red <b>shoes</b> there
+  4 | shoe shop sells <b>shoes</b>, red ones
+(3 rows)
+
+SELECT id, pdb.snippet(text) FROM prox_highlight
+WHERE text @@@ pdb.term('shoes') OR NOT text @@@ pdb.term('red') ORDER BY id;
+ id |                       snippet                        
+----+------------------------------------------------------
+  1 | red running <b>shoes</b> and then red boots
+  2 | no red <b>shoes</b> here, but red <b>shoes</b> there
+  3 | 
+  4 | shoe shop sells <b>shoes</b>, red ones
+  5 | 
+  6 | 
+  7 | 
+(7 rows)
+
 -- a regex: only the expansions the index kept, here `shoe`, the first term of the dictionary
 SELECT id, pdb.snippet(text) FROM prox_highlight
 WHERE text @@@ (pdb.prox_regex('sho.*', 1) ##3## 'red') ORDER BY id;
@@ -197,3 +234,17 @@ EXECUTE prox_highlight_prepared(0);
 RESET plan_cache_mode;
 DEALLOCATE prox_highlight_prepared;
 DROP TABLE prox_highlight;
+-- n-grams share a position: `rus` is a leaf of the clause that does not match, and is not
+-- highlighted where `ru` of the clause that matches is
+CREATE TABLE prox_highlight_ngram (id serial8, text text);
+INSERT INTO prox_highlight_ngram (text) VALUES ('rust foo');
+CREATE INDEX idxprox_highlight_ngram ON prox_highlight_ngram
+USING paradedb (id, (text::pdb.edge_ngram(2, 4)));
+SELECT id, pdb.snippet(text) FROM prox_highlight_ngram
+WHERE text @@@ ('ru' ##>0##> 'foo') OR text @@@ ('rus' ##>0##> 'bar') ORDER BY id;
+ id |        snippet         
+----+------------------------
+  1 | <b>ru</b>st <b>foo</b>
+(1 row)
+
+DROP TABLE prox_highlight_ngram;

@@ -20,10 +20,10 @@
 //! A snippet generator highlights every occurrence of the terms a query reports. A proximity
 //! clause matches only some of them. A [`FieldFilter`] replays each proximity clause on the
 //! values of a field, at the positions the index gives their tokens, and keeps the occurrences
-//! of its leaves that take part in one of its matches: see [`SpanTree`]. A `Not` highlights its
-//! `include` only.
+//! of its leaves that take part in one of its matches, as `SpanTree` finds them. A `Not`
+//! highlights its `include` only.
 
-use crate::api::FieldName;
+use crate::api::{FieldName, Regex};
 use crate::query::SearchQueryInput;
 use crate::query::pdb_query::pdb;
 use crate::query::proximity::ProximityClause;
@@ -155,20 +155,44 @@ impl FieldFilter {
     /// The tokens to highlight in `values` joined by a space.
     fn matches(&self, values: &[String]) -> Matches {
         let tokens = self.tokens(values);
-        let mut matched = HashSet::new();
+        let mut matched = Vec::new();
         for clause in &self.clauses {
-            self.evaluate(clause, &tokens)
-                .matched_positions(&mut matched);
+            self.evaluate(clause, &tokens).matched_leaves(&mut matched);
         }
+        // at its position, a leaf keeps only the tokens it matches
+        let leaf_tokens = matched.into_iter().flat_map(|(leaf, position)| {
+            tokens
+                .leaves
+                .get(&position)
+                .into_iter()
+                .flatten()
+                .filter(move |(_, text)| self.leaf_matches(leaf, text))
+        });
         let mut matches = Matches::new();
-        let leaf_tokens = matched
-            .iter()
-            .filter_map(|position| tokens.leaves.get(position))
-            .flatten();
         for (offset, text) in tokens.open.iter().chain(leaf_tokens) {
             matches.entry(*offset).or_default().insert(text.clone());
         }
         matches
+    }
+
+    /// Whether the `Term` or `Regex` leaf `leaf` matches a token whose text is `text`.
+    fn leaf_matches(&self, leaf: &ProximityClause, text: &str) -> bool {
+        match leaf {
+            ProximityClause::Term(term) => term == text,
+            ProximityClause::Regex {
+                pattern,
+                max_expansions,
+            } => self
+                .expansions(pattern, *max_expansions)
+                .is_some_and(|terms| terms.contains(text)),
+            _ => unreachable!("a leaf is a `Term` or a `Regex`"),
+        }
+    }
+
+    /// The terms a `Regex` leaf expands to on the index.
+    fn expansions(&self, pattern: &Regex, max_expansions: usize) -> Option<&HashSet<String>> {
+        self.expansions
+            .get(&(pattern.as_str().to_string(), max_expansions))
     }
 
     /// `clause` evaluated on `tokens`.
@@ -188,8 +212,7 @@ impl FieldFilter {
                 pattern,
                 max_expansions,
             } => self
-                .expansions
-                .get(&(pattern.as_str().to_string(), *max_expansions))
+                .expansions(pattern, *max_expansions)
                 .into_iter()
                 .flatten()
                 .filter_map(|term| tokens.positions.get(term.as_str()))
@@ -271,6 +294,18 @@ pub fn leaves(clause: &ProximityClause) -> Vec<&ProximityClause> {
     }
 }
 
+/// `query` without the operands of its `must_not`s, at any depth, replaced by `Empty`: a
+/// snippet highlights nothing a row must not match.
+pub fn without_exclusions(query: &SearchQueryInput) -> SearchQueryInput {
+    let mut query = query.clone();
+    query.visit(&mut |query| {
+        if let SearchQueryInput::Boolean { must_not, .. } = query {
+            must_not.fill(SearchQueryInput::Empty);
+        }
+    });
+    query
+}
+
 /// Splits `query` into its proximity clauses, with their fields, and the rest of the query, in
 /// which each of them is replaced by `Empty`. Only the terms of the rest are read, so its shape
 /// does not need to keep its meaning.
@@ -305,12 +340,20 @@ fn proximity_clause(query: &pdb::Query) -> Option<ProximityClause> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::Regex;
-    use crate::query::proximity::ProximityDistance;
+    use crate::query::proximity::ProximityDistance::{self, AnyOrder, InOrder};
+    use crate::query::proximity::spans::tests::{WORDS, arbitrary_clause};
+    use proptest::prelude::*;
     use tantivy::tokenizer::{NgramTokenizer, SimpleTokenizer};
 
     fn term(text: &str) -> ProximityClause {
         ProximityClause::Term(text.to_string())
+    }
+
+    fn regex(pattern: &str, max_expansions: usize) -> ProximityClause {
+        ProximityClause::Regex {
+            pattern: Regex::new(pattern).unwrap(),
+            max_expansions,
+        }
     }
 
     fn near(
@@ -339,24 +382,6 @@ mod tests {
         }
     }
 
-    fn filter(clauses: Vec<ProximityClause>, open_terms: &[&str]) -> FieldFilter {
-        filter_with(clauses, Expansions::new(), open_terms)
-    }
-
-    fn filter_with(
-        clauses: Vec<ProximityClause>,
-        expansions: Expansions,
-        open_terms: &[&str],
-    ) -> FieldFilter {
-        FieldFilter::new(
-            Field::from_field_id(0),
-            TextAnalyzer::from(SimpleTokenizer::default()),
-            clauses,
-            expansions,
-            open_terms.iter().map(|t| t.to_string()).collect(),
-        )
-    }
-
     /// `values` joined by a space, with the words `field` highlights in brackets.
     fn highlighted(field: &FieldFilter, values: &[&str]) -> String {
         let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
@@ -381,287 +406,332 @@ mod tests {
         words.join(" ")
     }
 
-    #[test]
-    fn an_excluded_occurrence_is_not_highlighted() {
-        let clause = not(
-            term("timeout"),
-            near(term("no"), ProximityDistance::InOrder(0), term("more")),
-            Some(0),
-            None,
-        );
-        assert_eq!(
-            highlighted(
-                &filter(vec![clause], &[]),
-                &["no more timeout then timeout on node"]
-            ),
-            "no more timeout then [timeout] on node"
-        );
-    }
+    /// A clause, its regex expansions, the terms of the rest of the query, the values, and the
+    /// values with the words highlighted in brackets.
+    type Case = (
+        ProximityClause,
+        Expansions,
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static str,
+    );
 
     #[test]
-    fn a_term_that_pairs_with_nothing_is_not_highlighted() {
-        // the token between the two is inside the span, but is not a leaf
-        let clause = near(term("red"), ProximityDistance::AnyOrder(1), term("shoes"));
-        assert_eq!(
-            highlighted(&filter(vec![clause], &[]), &["red x shoes and then red"]),
-            "[red] x [shoes] and then red"
-        );
-    }
-
-    #[test]
-    fn a_term_of_the_rest_of_the_query_is_highlighted_everywhere() {
-        let clause = near(term("red"), ProximityDistance::AnyOrder(1), term("shoes"));
-        assert_eq!(
-            highlighted(
-                &filter(vec![clause], &["red"]),
-                &["red x shoes and then Red"]
-            ),
-            "[red] x [shoes] and then [Red]"
-        );
-    }
-
-    #[test]
-    fn a_nested_exclusion_holds_inside_the_outer_span() {
-        // `no` excludes the second `timeout`, inside the span the first one makes with `node`
-        let clause = near(
-            not(term("timeout"), term("no"), Some(0), None),
-            ProximityDistance::AnyOrder(3),
-            term("node"),
-        );
-        assert_eq!(
-            highlighted(&filter(vec![clause], &[]), &["timeout no timeout node"]),
-            "[timeout] no timeout [node]"
-        );
-    }
-
-    #[test]
-    fn a_nested_pair_holds_inside_the_outer_span() {
-        // the second `a` pairs with no `b`
-        let clause = near(
-            near(term("a"), ProximityDistance::AnyOrder(0), term("b")),
-            ProximityDistance::AnyOrder(10),
-            term("c"),
-        );
-        assert_eq!(
-            highlighted(&filter(vec![clause], &[]), &["a b z a z c"]),
-            "[a] [b] z a z [c]"
-        );
-    }
-
-    #[test]
-    fn a_leaf_inside_the_outer_span_must_pair() {
-        // the first `c` is inside the match `[0, 5)`, but follows nothing
-        let clause = near(
-            near(term("a"), ProximityDistance::InOrder(3), term("b")),
-            ProximityDistance::InOrder(0),
-            term("c"),
-        );
-        assert_eq!(
-            highlighted(&filter(vec![clause], &[]), &["a c x b c"]),
-            "[a] c x [b] [c]"
-        );
-    }
-
-    #[test]
-    fn a_nested_match_inside_the_outer_span_must_pair() {
-        // `b c` is inside the match `[0, 5)`, but `e` does not follow it
-        let clause = near(
-            ProximityClause::Clauses(vec![
-                near(term("a"), ProximityDistance::InOrder(2), term("d")),
-                near(term("b"), ProximityDistance::InOrder(0), term("c")),
-            ]),
-            ProximityDistance::InOrder(0),
-            term("e"),
-        );
-        assert_eq!(
-            highlighted(&filter(vec![clause], &[]), &["a b c d e"]),
-            "[a] b c [d] [e]"
-        );
-    }
-
-    #[test]
-    fn values_are_apart_as_on_the_index() {
-        // on the index: red 0, shoes 2, red 4, shoes 5
-        let values = ["red", "shoes", "red shoes"];
-        let clause = near(term("red"), ProximityDistance::AnyOrder(0), term("shoes"));
-        assert_eq!(
-            highlighted(&filter(vec![clause], &[]), &values),
-            "red shoes [red] [shoes]"
-        );
-        // one token between the first two values on the index
-        let clause = near(term("red"), ProximityDistance::InOrder(1), term("shoes"));
-        assert_eq!(
-            highlighted(&filter(vec![clause], &[]), &values),
-            "[red] [shoes] [red] [shoes]"
-        );
-    }
-
-    #[test]
-    fn an_open_term_is_found_in_any_value() {
-        let clause = near(term("x"), ProximityDistance::AnyOrder(0), term("y"));
-        assert_eq!(
-            highlighted(&filter(vec![clause], &["red"]), &["", "a", "red"]),
-            " a [red]"
-        );
-    }
-
-    #[test]
-    fn a_regex_matches_its_index_expansions_only() {
-        let regex = ProximityClause::Regex {
-            pattern: Regex::new("sho.*").unwrap(),
-            max_expansions: 1,
+    fn highlights_the_occurrences_a_clause_keeps() {
+        // `sho.*` capped to one expansion on the index: `shoes`
+        let shoes = || {
+            Expansions::from([(
+                ("sho.*".to_string(), 1),
+                HashSet::from(["shoes".to_string()]),
+            )])
         };
-        // on the index, the cap kept `shoes` alone
-        let expansions = Expansions::from([(
-            ("sho.*".to_string(), 1),
-            HashSet::from(["shoes".to_string()]),
-        )]);
-        let field = filter_with(
-            vec![near(regex, ProximityDistance::AnyOrder(2), term("red"))],
-            expansions,
-            &[],
-        );
-        assert_eq!(
-            highlighted(&field, &["shoe shoes red"]),
-            "shoe [shoes] [red]"
-        );
+        let cases: Vec<Case> = vec![
+            // an excluded occurrence
+            (
+                not(
+                    term("timeout"),
+                    near(term("no"), InOrder(0), term("more")),
+                    Some(0),
+                    None,
+                ),
+                Expansions::new(),
+                &[],
+                &["no more timeout then timeout on node"],
+                "no more timeout then [timeout] on node",
+            ),
+            // a term that pairs with nothing; the token between is inside the span, not a leaf
+            (
+                near(term("red"), AnyOrder(1), term("shoes")),
+                Expansions::new(),
+                &[],
+                &["red x shoes and then red"],
+                "[red] x [shoes] and then red",
+            ),
+            // a term of the rest of the query, everywhere and in any case
+            (
+                near(term("red"), AnyOrder(1), term("shoes")),
+                Expansions::new(),
+                &["red"],
+                &["red x shoes and then Red"],
+                "[red] x [shoes] and then [Red]",
+            ),
+            // `no` excludes the second `timeout`, inside the span the first one makes with `node`
+            (
+                near(
+                    not(term("timeout"), term("no"), Some(0), None),
+                    AnyOrder(3),
+                    term("node"),
+                ),
+                Expansions::new(),
+                &[],
+                &["timeout no timeout node"],
+                "[timeout] no timeout [node]",
+            ),
+            // the second `a` pairs with no `b`
+            (
+                near(
+                    near(term("a"), AnyOrder(0), term("b")),
+                    AnyOrder(10),
+                    term("c"),
+                ),
+                Expansions::new(),
+                &[],
+                &["a b z a z c"],
+                "[a] [b] z a z [c]",
+            ),
+            // the first `c` is inside the match `[0, 5)`, but follows nothing
+            (
+                near(
+                    near(term("a"), InOrder(3), term("b")),
+                    InOrder(0),
+                    term("c"),
+                ),
+                Expansions::new(),
+                &[],
+                &["a c x b c"],
+                "[a] c x [b] [c]",
+            ),
+            // `b c` is inside the match `[0, 5)`, but `e` does not follow it
+            (
+                near(
+                    ProximityClause::Clauses(vec![
+                        near(term("a"), InOrder(2), term("d")),
+                        near(term("b"), InOrder(0), term("c")),
+                    ]),
+                    InOrder(0),
+                    term("e"),
+                ),
+                Expansions::new(),
+                &[],
+                &["a b c d e"],
+                "[a] b c [d] [e]",
+            ),
+            // values are apart as on the index: red 0, shoes 2, red 4, shoes 5
+            (
+                near(term("red"), AnyOrder(0), term("shoes")),
+                Expansions::new(),
+                &[],
+                &["red", "shoes", "red shoes"],
+                "red shoes [red] [shoes]",
+            ),
+            // one token between the first two values on the index
+            (
+                near(term("red"), InOrder(1), term("shoes")),
+                Expansions::new(),
+                &[],
+                &["red", "shoes", "red shoes"],
+                "[red] [shoes] [red] [shoes]",
+            ),
+            // a term of the rest of the query is found in any value
+            (
+                near(term("x"), AnyOrder(0), term("y")),
+                Expansions::new(),
+                &["red"],
+                &["", "a", "red"],
+                " a [red]",
+            ),
+            // a regex matches its index expansions only
+            (
+                near(regex("sho.*", 1), AnyOrder(2), term("red")),
+                shoes(),
+                &[],
+                &["shoe shoes red"],
+                "shoe [shoes] [red]",
+            ),
+            // the same pattern with another cap expands to other terms
+            (
+                near(regex("sho.*", 2), AnyOrder(2), term("red")),
+                shoes(),
+                &[],
+                &["shoe shoes red"],
+                "shoe shoes red",
+            ),
+        ];
+        for (clause, expansions, open_terms, values, expected) in cases {
+            let field = FieldFilter::new(
+                Field::from_field_id(0),
+                TextAnalyzer::from(SimpleTokenizer::default()),
+                vec![clause.clone()],
+                expansions,
+                open_terms.iter().map(|t| t.to_string()).collect(),
+            );
+            assert_eq!(highlighted(&field, values), expected, "{clause:?}");
+        }
     }
 
     #[test]
-    fn a_regex_expands_by_its_cap() {
-        // the same pattern with another cap expands to other terms
-        let regex = ProximityClause::Regex {
-            pattern: Regex::new("sho.*").unwrap(),
-            max_expansions: 2,
-        };
-        let expansions = Expansions::from([(
-            ("sho.*".to_string(), 1),
-            HashSet::from(["shoes".to_string()]),
-        )]);
-        let field = filter_with(
-            vec![near(regex, ProximityDistance::AnyOrder(2), term("red"))],
-            expansions,
-            &[],
-        );
-        assert_eq!(highlighted(&field, &["shoe shoes red"]), "shoe shoes red");
-    }
-
-    #[test]
-    fn tokens_at_one_position_share_it() {
-        // an n-gram tokenizer gives every gram of a value the same position
-        let field = FieldFilter::new(
-            Field::from_field_id(0),
-            TextAnalyzer::from(NgramTokenizer::new(3, 3, false).unwrap()),
-            vec![near(
-                term("sho"),
-                ProximityDistance::AnyOrder(0),
-                term("hoe"),
-            )],
-            Expansions::new(),
-            HashSet::new(),
-        );
-        assert_eq!(
-            field.matches(&["shoes".to_string()]),
-            Matches::from([
-                (0, HashSet::from(["sho".to_string()])),
-                (1, HashSet::from(["hoe".to_string()])),
-            ])
-        );
-    }
-
-    #[test]
-    fn tokens_at_one_offset_are_told_apart() {
-        // `ru` and `rus` both start at byte 0, and the clause matches `ru` only
-        let analyzer = || TextAnalyzer::from(NgramTokenizer::prefix_only(2, 3).unwrap());
+    fn tokens_at_one_position_or_offset_are_told_apart() {
         let field = Field::from_field_id(0);
+        let filter = |analyzer: TextAnalyzer, clauses| {
+            FieldFilter::new(field, analyzer, clauses, Expansions::new(), HashSet::new())
+        };
+        let text = |texts: &[&str]| -> HashSet<String> {
+            texts.iter().map(|text| text.to_string()).collect()
+        };
+
+        // an n-gram tokenizer gives every gram of a value the same position
+        let trigrams = || TextAnalyzer::from(NgramTokenizer::new(3, 3, false).unwrap());
+        let grams = filter(
+            trigrams(),
+            vec![near(term("sho"), AnyOrder(0), term("hoe"))],
+        );
+        assert_eq!(
+            grams.matches(&["shoes".to_string()]),
+            Matches::from([(0, text(&["sho"])), (1, text(&["hoe"]))])
+        );
+
+        // `ru` and `rus` both start at byte 0, at position 0: `ru` matches, `rus` pairs with no
+        // `bar`, so a filter on the position or the offset alone would keep `rus` too
+        let prefixes = || TextAnalyzer::from(NgramTokenizer::prefix_only(2, 3).unwrap());
+        let clauses = vec![term("ru"), near(term("rus"), InOrder(0), term("bar"))];
+        assert_eq!(
+            filter(prefixes(), clauses.clone()).matches(&["rust".to_string()]),
+            Matches::from([(0, text(&["ru"]))])
+        );
         let generator = SnippetGenerator::new(
             [("ru".to_string(), 1.0), ("rus".to_string(), 1.0)].into(),
-            analyzer(),
+            prefixes(),
             field,
             150,
         );
-        let filter = FieldFilter::new(
-            field,
-            analyzer(),
-            vec![term("ru")],
-            Expansions::new(),
-            HashSet::new(),
-        );
-        let highlighter = Highlighter::new(generator, vec![filter]);
-        // a filter on the offset alone would keep `rus` too, and give `<b>rus</b>`
+        let highlighter = Highlighter::new(generator, vec![filter(prefixes(), clauses)]);
         assert_eq!(
             highlighter.snippet(&["rust".to_string()]).to_html(),
             "<b>ru</b>s"
         );
     }
 
-    #[test]
-    fn a_replayed_clause_matches_as_on_the_index() {
-        use crate::query::proximity::spans::SpanSource;
-        use tantivy::schema::{Schema, TEXT};
-        use tantivy::{DocSet, Index, TERMINATED, TantivyDocument};
-
-        let values = [
-            "Red running shoes, and red boots: no red shoes here, not cheap shoes",
-            "red",
-            "shoes and red",
-        ]
-        .map(String::from);
-        let mut schema = Schema::builder();
-        let field = schema.add_text_field("body", TEXT);
-        let index = Index::create_in_ram(schema.build());
-        let mut writer = index
-            .writer_with_num_threads::<TantivyDocument>(1, 50_000_000)
-            .unwrap();
-        let mut doc = TantivyDocument::new();
-        for value in &values {
-            doc.add_text(field, value);
+    /// The `Term` and `Regex` leaves of `clause` that can take part in a match: every leaf but
+    /// those of an `exclude`.
+    fn positive_leaves(clause: &ProximityClause) -> Vec<&ProximityClause> {
+        match clause {
+            ProximityClause::Not { include, .. } => positive_leaves(include),
+            ProximityClause::Clauses(clauses) => clauses.iter().flat_map(positive_leaves).collect(),
+            ProximityClause::Proximity { left, right, .. } => positive_leaves(left)
+                .into_iter()
+                .chain(positive_leaves(right))
+                .collect(),
+            _ => leaves(clause),
         }
-        writer.add_document(doc).unwrap();
-        writer.commit().unwrap();
+    }
+
+    /// Checks, on a row of `values` indexed in RAM, that each clause replayed finds the spans
+    /// the index finds, and that the clauses together highlight some occurrences if and only if
+    /// one of them matches, each an occurrence of a leaf of a matching clause.
+    fn check_replay(
+        clauses: &[ProximityClause],
+        values: &[String],
+        analyzer: Option<TextAnalyzer>,
+    ) {
+        use crate::query::proximity::spans::SpanSource;
+        use crate::query::proximity::spans::tests::ram_index;
+        use tantivy::DocSet;
+
+        let (index, field) = ram_index(&[values.to_vec()], analyzer);
         let searcher = index.reader().unwrap().searcher();
         let segment = searcher.segment_reader(0);
 
-        let regex = ProximityClause::Regex {
-            pattern: Regex::new("sho.*").unwrap(),
-            max_expansions: 1,
-        };
-        let clauses = vec![
-            near(term("red"), ProximityDistance::AnyOrder(1), term("shoes")),
-            near(term("red"), ProximityDistance::InOrder(0), term("shoes")),
-            // across the gap between the first two values
-            near(term("shoes"), ProximityDistance::InOrder(1), term("red")),
-            not(term("shoes"), term("red"), Some(0), None),
-            not(
-                near(term("red"), ProximityDistance::AnyOrder(1), term("shoes")),
-                term("no"),
-                Some(0),
-                None,
-            ),
-            not(term("shoes"), term("zzz"), None, None),
-            near(
-                regex.clone(),
-                ProximityDistance::AnyOrder(2),
-                ProximityClause::Clauses(vec![term("red"), term("cheap")]),
-            ),
-        ];
-        let expansions = Expansions::from([(
-            ("sho.*".to_string(), 1),
-            regex
-                .terms(field, Some(segment))
-                .unwrap()
-                .map(|term| term.into_owned())
-                .collect(),
-        )]);
+        let mut expansions = Expansions::new();
+        for leaf in clauses.iter().flat_map(leaves) {
+            if let ProximityClause::Regex {
+                pattern,
+                max_expansions,
+            } = leaf
+            {
+                expansions
+                    .entry((pattern.as_str().to_string(), *max_expansions))
+                    .or_default()
+                    .extend(
+                        leaf.terms(field, Some(segment))
+                            .unwrap()
+                            .map(|t| t.into_owned()),
+                    );
+            }
+        }
         let analyzer = index.tokenizer_for_field(field).unwrap();
-        let replay = FieldFilter::new(field, analyzer, clauses.clone(), expansions, HashSet::new());
-        let tokens = replay.tokens(&values);
-
-        for clause in &clauses {
+        let replay = FieldFilter::new(
+            field,
+            analyzer,
+            clauses.to_vec(),
+            expansions,
+            HashSet::new(),
+        );
+        let tokens = replay.tokens(values);
+        let mut matching = Vec::new();
+        for clause in clauses {
             let mut source = SpanSource::build(field, segment, clause, false).unwrap();
-            assert_ne!(source.doc(), TERMINATED, "{clause:?} should match");
+            let indexed = if source.seek(0) == 0 {
+                source.spans().to_vec()
+            } else {
+                Vec::new()
+            };
             let replayed = replay.evaluate(clause, &tokens);
-            assert_eq!(replayed.spans(), source.spans(), "{clause:?}");
+            assert_eq!(replayed.spans(), &indexed[..], "{clause:?} on {values:?}");
+            if !indexed.is_empty() {
+                matching.extend(positive_leaves(clause));
+            }
+        }
+
+        let matches = replay.matches(values);
+        assert_eq!(
+            matches.is_empty(),
+            matching.is_empty(),
+            "{clauses:?} on {values:?}"
+        );
+        let text = values.join(SEPARATOR);
+        for (offset, texts) in &matches {
+            for token in texts {
+                assert_eq!(&text[*offset..*offset + token.len()], token);
+                assert!(
+                    matching.iter().any(|leaf| replay.leaf_matches(leaf, token)),
+                    "{token} in {clauses:?} on {values:?}"
+                );
+            }
+        }
+    }
+
+    /// A row of 1 to 3 values of 1 to 8 words of `WORDS`.
+    fn arbitrary_values() -> impl Strategy<Value = Vec<String>> {
+        prop::collection::vec(
+            prop::collection::vec(prop::sample::select(&WORDS[..]), 1..8)
+                .prop_map(|words| words.join(" ")),
+            1..4,
+        )
+    }
+
+    /// A tokenizer that gives several grams one position: every gram of a value of 1 or 2
+    /// letters, or only its prefixes.
+    fn ngrams(prefix_only: bool) -> TextAnalyzer {
+        TextAnalyzer::from(NgramTokenizer::new(1, 2, prefix_only).unwrap())
+    }
+
+    /// A row of 1 to 3 values of 1 to 3 words of 1 to 3 letters of `WORDS`.
+    fn arbitrary_grams() -> impl Strategy<Value = Vec<String>> {
+        let word = prop::collection::vec(prop::sample::select(&WORDS[..]), 1..4)
+            .prop_map(|letters| letters.concat());
+        prop::collection::vec(
+            prop::collection::vec(word, 1..4).prop_map(|words| words.join(" ")),
+            1..4,
+        )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+        #[test]
+        fn a_replayed_clause_matches_as_on_the_index(
+            clauses in prop::collection::vec(arbitrary_clause(), 1..3),
+            values in arbitrary_values(),
+        ) {
+            check_replay(&clauses, &values, None);
+        }
+
+        #[test]
+        fn a_replayed_clause_matches_as_on_an_ngram_index(
+            clauses in prop::collection::vec(arbitrary_clause(), 1..3),
+            values in arbitrary_grams(),
+            prefix_only in any::<bool>(),
+        ) {
+            check_replay(&clauses, &values, Some(ngrams(prefix_only)));
         }
     }
 }

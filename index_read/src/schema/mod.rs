@@ -18,6 +18,7 @@
 pub use storage::schema::*;
 
 use crate::query::{QueryError, SearchQueryInput, pdb_query::pdb};
+use tokenizers::SearchTokenizer;
 
 pub trait SearchIndexSchemaQueryExt {
     fn null_guard(&self, query: &SearchQueryInput) -> Option<SearchQueryInput>;
@@ -102,7 +103,10 @@ impl SearchFieldQueryExt for SearchField {
     fn with_phrase_positions(self, needs_positions: bool) -> Result<Self, QueryError> {
         if !needs_positions
             && (self.is_text() || self.is_json())
-            && self.is_single_token_tokenizer()
+            && self
+                .field_config()
+                .tokenizer()
+                .is_some_and(SearchTokenizer::is_single_token)
         {
             return Ok(self);
         }

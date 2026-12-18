@@ -600,18 +600,6 @@ impl SearchField {
         matches!(self.field_type, SearchFieldType::NumericBytes(..))
     }
 
-    /// Whether this field's tokenizer emits at most one token per value.
-    #[allow(deprecated)]
-    pub fn is_single_token_tokenizer(&self) -> bool {
-        matches!(
-            self.field_config.tokenizer(),
-            Some(SearchTokenizer::Keyword)
-                | Some(SearchTokenizer::KeywordDeprecated)
-                | Some(SearchTokenizer::Raw(..))
-                | Some(SearchTokenizer::LiteralNormalized(..))
-        )
-    }
-
     pub fn supports_positions(&self) -> bool {
         let tokenizer = self.field_config.tokenizer();
 

@@ -167,8 +167,6 @@ def setup_sql(cwd, env):
 
 def setup_prisma(cwd, env):
     """Build the documented contract and exercise the Prisma REPL examples."""
-    env = env.copy()
-    env.pop("npm_config_legacy_peer_deps", None)  # Prisma requires its peers.
     shell(block("prisma", "bash", 0), cwd, env)
     for name in ("mock-items.ts", "prisma.config.ts", "db.ts"):
         (cwd / name).write_text(connection_text(block("prisma", f"ts {name}"), env))
@@ -434,8 +432,6 @@ def main():
         env.setdefault("PGPORT", "28819")
         env.setdefault("PGUSER", os.environ.get("USER", "postgres"))
         env.setdefault("PGDATABASE", "postgres")
-        # Dependencies follow the docs' commands; optional unused npm peers are ignored.
-        env["npm_config_legacy_peer_deps"] = "true"
         with tempfile.TemporaryDirectory(prefix=f"docs-setup-{target}-") as directory:
             cwd = Path(directory)
             run(

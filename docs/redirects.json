@@ -1,5 +1,65 @@
 [
   {
+    "source": "/guides/drizzle/getting-started",
+    "destination": "/guides/orm-migrations#drizzle"
+  },
+  {
+    "source": "/guides/drizzle/autocomplete",
+    "destination": "/guides/autocomplete#drizzle"
+  },
+  {
+    "source": "/guides/drizzle/faceted-search",
+    "destination": "/guides/faceted-search#drizzle"
+  },
+  {
+    "source": "/guides/django/getting-started",
+    "destination": "/guides/orm-migrations#django"
+  },
+  {
+    "source": "/guides/django/autocomplete",
+    "destination": "/guides/autocomplete#django"
+  },
+  {
+    "source": "/guides/django/faceted-search",
+    "destination": "/guides/faceted-search#django"
+  },
+  {
+    "source": "/guides/sqlalchemy/getting-started",
+    "destination": "/guides/orm-migrations#sqlalchemy"
+  },
+  {
+    "source": "/guides/sqlalchemy/autocomplete",
+    "destination": "/guides/autocomplete#sqlalchemy"
+  },
+  {
+    "source": "/guides/sqlalchemy/faceted-search",
+    "destination": "/guides/faceted-search#sqlalchemy"
+  },
+  {
+    "source": "/guides/rails/getting-started",
+    "destination": "/guides/orm-migrations#rails"
+  },
+  {
+    "source": "/guides/rails/autocomplete",
+    "destination": "/guides/autocomplete#rails"
+  },
+  {
+    "source": "/guides/rails/faceted-search",
+    "destination": "/guides/faceted-search#rails"
+  },
+  {
+    "source": "/guides/efcore/getting-started",
+    "destination": "/guides/orm-migrations#ef-core"
+  },
+  {
+    "source": "/guides/efcore/autocomplete",
+    "destination": "/guides/autocomplete#ef-core"
+  },
+  {
+    "source": "/guides/efcore/faceted-search",
+    "destination": "/guides/faceted-search#ef-core"
+  },
+  {
     "source": "/reference/full-text/synonyms",
     "destination": "/reference/full-text/synonyms/getting-started"
   },

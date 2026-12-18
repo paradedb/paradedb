@@ -43,6 +43,17 @@
             ]
           },
           {
+            "tab": "Guides",
+            "icon": "book",
+            "pages": [
+              "guides/overview",
+              "guides/orm-migrations",
+              "guides/full-text-search",
+              "guides/autocomplete",
+              "guides/faceted-search"
+            ]
+          },
+          {
             "tab": "Reference",
             "icon": "book-open",
             "pages": [

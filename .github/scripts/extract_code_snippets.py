@@ -68,6 +68,9 @@ CODEGROUP_SETUP = {
         EXTERNAL_INDEXES + "012"
     ],
 }
+GUIDE_TARGETS = ("django", "drizzle", "efcore", "rails", "sqlalchemy")
+GUIDE_TOPICS = ("orm-migrations", "full-text-search", "autocomplete", "faceted-search")
+ORM_GUIDES = {f"guides/{topic}.mdx" for topic in GUIDE_TOPICS}
 SCRIPT_DIR = Path(__file__).resolve().parent
 DOCS_ROOT = SCRIPT_DIR.parent.parent / "docs"
 OUTPUT_ROOT = SCRIPT_DIR / "verify"
@@ -219,7 +222,8 @@ def resolve_coverage(outside, exceptions):
     for key, fence in outside.items():
         if key in coverage:
             continue
-        if key.startswith("start/configure-your-environment.mdx::"):
+        page = key.split("::", 1)[0]
+        if page == "start/configure-your-environment.mdx" or page in ORM_GUIDES:
             mode = "setup"
         elif fence["info"].split()[0].lower() == "sql":
             mode = "sql"

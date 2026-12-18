@@ -1,0 +1,272 @@
+---
+title: Advanced Full-Text Search
+description: Rank results by relevance and find matches for misspelled search terms.
+canonical: https://www.paradedb.com/docs/guides/full-text-search
+---
+
+This guide shows how to give title matches more weight while still finding products that mention the search terms only in their descriptions. For example, a search for `running shoes` should put “Running shoes” first and still find “Trail trainers”. A separate fuzzy search can find “Running shoes” even when a user types `shose`.
+
+## Before You Start
+
+To reproduce the results below, use the [ORM migration](/guides/orm-migrations#2-create-the-search-index) and load the [sample products](/guides/orm-migrations#4-choose-records-to-test). If you use an existing index, check that it includes these fields.
+
+- `title` and `description` indexed separately with [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode)
+- `in_stock` and `rating` for filtering
+- `id` as the product key and `category` for the results list
+
+## 1. Set the Matching Rules
+
+For **ranked search**, match at least one query word in `title` or all query words in `description`. Give title matches twice the weight. Keep only products in stock with a rating of at least 3. Sort by descending BM25 score, then by ascending `id` to break ties.
+
+For **fuzzy search**, look for a single word in `title` and allow one edit. Swapping the last two letters of `shose` to get `shoes` counts as one edit. This example includes all products in stock, regardless of rating.
+
+## 2. Run the Queries
+
+Run the two searches independently. If you use fuzzy search as a fallback when a ranked search returns no matches, apply the same filters to both queries. Otherwise, the fallback can suggest products the user excluded.
+
+<Tabs>
+<Tab title="Drizzle">
+
+Save both functions in `search.ts` alongside `db.ts`. Adjust the import paths if your project uses a different directory structure.
+
+```ts search.ts
+import { and, desc, eq, gte, or } from "drizzle-orm";
+import { search } from "@paradedb/drizzle-paradedb";
+import { db } from "./db";
+import { products } from "./db/schema";
+
+// BM25-ranked search with title boosting and Drizzle WHERE filters
+export async function searchProducts(query: string) {
+  return db
+    .select({
+      id: products.id,
+      title: products.title,
+      category: products.category,
+      score: search.score(products.id),
+    })
+    .from(products)
+    .where(
+      and(
+        or(
+          search.matchAny(products.title, search.boost(query, 2)),
+          search.matchAll(products.description, query),
+        ),
+        eq(products.inStock, true),
+        gte(products.rating, 3),
+      ),
+    )
+    .orderBy(desc(search.score(products.id)), products.id)
+    .limit(20);
+}
+
+// Typo-tolerant term query ("shose" -> "shoes")
+export async function fuzzySearchProducts(term: string) {
+  return db
+    .select({
+      id: products.id,
+      title: products.title,
+    })
+    .from(products)
+    .where(
+      and(
+        search.term(products.title, search.fuzzy(term, 1, false, true)),
+        eq(products.inStock, true),
+      ),
+    )
+    .limit(10);
+}
+```
+
+To test the functions, append these calls to `search.ts` and run `npx tsx search.ts`.
+
+```ts
+const ranked = await searchProducts("running shoes");
+const fuzzy = await fuzzySearchProducts("shose");
+console.log(ranked, fuzzy);
+```
+
+</Tab>
+<Tab title="Django">
+
+Save both functions in `catalog/search.py`.
+
+```python catalog/search.py
+from django.db.models import Q
+from paradedb import (
+    Boost,
+    Fuzzy,
+    MatchAll,
+    MatchAny,
+    ParadeDB,
+    Score,
+    Term,
+)
+from catalog.models import Product
+
+
+# BM25-ranked search with title boost and ORM filters
+def search_products(query: str):
+    return (
+        Product.objects.filter(
+            Q(title=ParadeDB(MatchAny(Boost(query, 2))))
+            | Q(description=ParadeDB(MatchAll(query))),
+            in_stock=True,
+            rating__gte=3,
+        )
+        .annotate(score=Score())
+        .values("id", "title", "category", "score")
+        .order_by("-score", "id")[:20]
+    )
+
+
+# Typo-tolerant lookup ("shose" -> "shoes")
+def fuzzy_lookup(term: str):
+    return (
+        Product.objects.filter(
+            title=ParadeDB(
+                Fuzzy(Term(term), 1, prefix=False, transposition_cost_one=True)
+            ),
+            in_stock=True,
+        )
+        .values("id", "title")[:10]
+    )
+```
+
+Run `python3 manage.py shell`. In the Django shell, call both functions.
+
+```python
+from catalog.search import fuzzy_lookup, search_products
+
+ranked = list(search_products("running shoes"))
+fuzzy = list(fuzzy_lookup("shose"))
+print(ranked, fuzzy)
+```
+
+</Tab>
+<Tab title="SQLAlchemy">
+
+Run the example from your project directory. Adjust the import paths for `engine` and `Product` to match your application.
+
+```python
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import pdb, search
+
+from db import engine
+from models import Product
+
+query = "running shoes"
+score = pdb.score(Product.id)
+available = select(Product.id, Product.title).where(Product.in_stock.is_(True))
+
+with Session(engine) as session:
+    ranked = session.execute(
+        available.add_columns(Product.category, score.label("score"))
+        .where(
+            or_(
+                search.match_any(Product.title, search.boost(query, 2.0)),
+                search.match_all(Product.description, query),
+            ),
+            Product.rating >= 3,
+        )
+        .order_by(score.desc(), Product.id)
+        .limit(20)
+    ).all()
+    fuzzy = session.execute(
+        available.where(
+            search.term(Product.title, search.fuzzy("shose", 1, transpose_cost_one=True))
+        ).limit(10)
+    ).all()
+    print(ranked, fuzzy)
+```
+
+</Tab>
+<Tab title="Rails">
+
+In the application directory, run `bin/rails console` and enter the following code.
+
+```ruby
+# BM25-ranked search with Active Record filters
+ranked = Product.search(:title)
+  .match_any(ParadeDB.boost("running shoes", 2))
+  .or(Product.search(:description).match_all("running shoes"))
+  .where(in_stock: true)
+  .where("rating >= ?", 3)
+  .with_score
+  .select(:id, :title, :category)
+  .order(search_score: :desc, id: :asc)
+  .limit(20)
+
+# Typo-tolerant term match ("shose" -> "shoes")
+fuzzy = Product.search(:title)
+  .term(ParadeDB.fuzzy("shose", 1, transposition_cost_one: true))
+  .where(in_stock: true)
+  .select(:id, :title)
+  .limit(10)
+
+puts ranked.map { |product| [product.title, product.search_score] }.inspect
+puts fuzzy.map(&:title).inspect
+```
+
+In Rails, `search_score` holds the BM25 score for each ranked result.
+
+</Tab>
+<Tab title="EF Core">
+
+Add these `using` directives at the top of your file.
+
+```cs Imports
+using Microsoft.EntityFrameworkCore;
+using ParadeDB.EntityFrameworkCore;
+using ParadeDB.EntityFrameworkCore.Extensions;
+```
+
+Run the example in an async method with access to your configured `dbContext`.
+
+```cs
+var query = "running shoes";
+var available = dbContext.Set<Product>().Where(p => p.InStock);
+var ranked = await available
+    .Where(p => p.Rating >= 3 && (
+        EF.Functions.MatchAny(p.Title, Pdb.Boost(query, 2)) ||
+        EF.Functions.MatchAll(p.Description, query)))
+    .OrderByDescending(p => EF.Functions.Score(p.Id))
+    .ThenBy(p => p.Id)
+    .Select(p => new { p.Id, p.Title, p.Category, Score = EF.Functions.Score(p.Id) })
+    .Take(20)
+    .ToListAsync();
+
+var fuzzy = await available
+    .Where(p => EF.Functions.Term(p.Title, Pdb.Fuzzy("shose", 1, false, true)))
+    .Select(p => new { p.Id, p.Title })
+    .Take(10)
+    .ToListAsync();
+
+foreach (var row in ranked) Console.WriteLine($"{row.Title}: {row.Score}");
+foreach (var row in fuzzy) Console.WriteLine(row.Title);
+```
+
+</Tab>
+</Tabs>
+
+Display the ranked results in the order returned. Show the title and category, and use `id` to link each result to its product page.
+
+## Check the Results
+
+Compare the titles from each query with the expected results for the sample products.
+
+| Search                            | Expected titles in order      |
+| --------------------------------- | ----------------------------- |
+| Ranked search for `running shoes` | Running shoes, Trail trainers |
+| Fuzzy search for `shose`          | Running shoes                 |
+
+“Trail trainers” matches both words in its description. The ranked search excludes “Running shorts” because its rating is 2. Both searches exclude “Running shoes pro” because it’s out of stock.
+
+## Troubleshooting
+
+- **A filtered search is slow.** Check that the index includes the fields you filter and sort by. Inspect the query plan for a ParadeDB scan. In Django, run `search_products("running shoes").explain()`. In Rails, call `.explain` on the ranked relation.
+- **EF Core cannot translate the LINQ query.** Check that `dbContext` uses `UseParadeDb()`. Apply the filters and sort order to `IQueryable` before calling `ToListAsync()` so PostgreSQL can evaluate the query.
+
+## Next Steps
+
+Use the same index to [suggest titles as users type](/guides/autocomplete) or [let users filter results by category](/guides/faceted-search).

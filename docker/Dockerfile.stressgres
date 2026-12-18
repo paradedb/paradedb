@@ -49,7 +49,7 @@ RUN cargo fetch --manifest-path /home/app/Cargo.toml && \
 # out of the image that actually runs. Besides making the image much smaller,
 # this avoids reporting build-only packages such as linux-libc-dev as runtime
 # vulnerabilities.
-FROM cgr.dev/chainguard/wolfi-base@sha256:cc7d4006ee760d035bbfb8475cabbed324d2ee400bfce8972742a318608d31fd AS runtime
+FROM cgr.dev/chainguard/wolfi-base@sha256:a3d83c66a74e1b56efd55040a69a92e1f7b6d23176636e404379be291b7902f2 AS runtime
 
 # Keep psql and flock for DST. Install the native client through apk so
 # its version and dependencies are included in the runtime package inventory.

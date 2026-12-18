@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797437120872,
+  "lastUpdate": 1797579172330,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -26962,6 +26962,224 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16972534809-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Bilal Atique",
+            "username": "BilalAtique",
+            "email": "74999164+BilalAtique@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "e360ffb0da5b234f334009482974bd22cc9c4dba",
+          "message": "fix: require indexed positions for multi-term phrases on literal fields (#8096)\n\n# Ticket(s) Closed\n\n- Closes #7972\n\n## What\n\nMulti-term phrase, phrase prefix, regex phrase, and proximity queries on\n`pdb.literal` and `pdb.literal_normalized` fields indexed without\npositions now return the standard positions-required error (`query\nrequires fields indexed with positions; field '<field>' does not support\npositions`) instead of failing inside Tantivy's `weight()` with `weight\nshould be constructable: SchemaError(...)`.\n\nSingle-term phrases (`body ### 'running shoes'`, `body @@@\npdb.phrase('running shoes')`, `body ### ARRAY['running shoes']`) and\nsingle-term `pdb.phrase_prefix(ARRAY['running'])` continue to work on\n`pdb.literal` and `pdb.literal_normalized` fields without positions\nbecause they execute as a `TermQuery` or single-term prefix range.\nFields explicitly created with `record=position` allow multi-term phrase\nqueries as expected.\n\n## Why\n\n`SearchField::supports_positions()` returned `true` unconditionally for\nsingle-token tokenizers (`Keyword`, `KeywordDeprecated`, `Raw`,\n`LiteralNormalized`), even though `pdb.literal` and\n`pdb.literal_normalized` default to `record = basic` (no positions\nstored). As a result, queries that construct a `PhraseQuery`, multi-term\n`PhrasePrefixQuery`, `RegexPhraseQuery`, or `ProximityQuery` passed\n`.with_positions()?` and then hit Tantivy's `SchemaError` inside\n`.expect(\"weight should be constructable\")`.\n\n## How\n\n- `storage/src/schema/mod.rs`: Added\n`SearchField::is_single_token_tokenizer()` and updated\n`SearchField::supports_positions()` to check the field's actual\n`IndexRecordOption::has_positions()` instead of short-circuiting to\n`true` for single-token tokenizers.\n- `index_read/src/schema/mod.rs`: Added\n`SearchFieldQueryExt::with_phrase_positions(self, needs_positions:\nbool)` so single-term phrases on single-token text/JSON fields still\nsucceed without indexed positions, while any query requiring positions\ndelegates to `with_positions()` and returns\n`QueryError::PositionsRequired`.\n- `index_read/src/query/pdb_query.rs`:\n- `tokenized_phrase` validates the field upfront with\n`with_phrase_positions(false)` and validates again with\n`with_phrase_positions(needs_positions)` once tokenization and synonym\nexpansion determine whether any variant has more than one term (which\nalso catches multi-token `search_tokenizer` overrides on `record=basic`\nliteral fields).\n- `phrase_array` and `phrase_prefix` pass `tokens.len() > 1` /\n`phrases.len() > 1` to `with_phrase_positions` (and `phrase_array`\nreturns `EmptyQuery` on an empty token array).\n- `phrase` (`pdb.phrase(text[])`), `regex_phrase`, `proximity`, and\nsynonym `check_phrase_positions` continue calling `with_positions()` /\n`supports_positions()`, which now enforce real indexed positions.\n\n## Tests\n\n- Unit tests in `storage/src/schema/mod.rs`\n(`test_supports_positions_reflects_indexed_record_option`) covering\n`raw`, `literal_normalized`, `keyword`, `default` (`simple`), and\n`ngram` with `record=basic` and `record=position`.\n- Unit tests in `index_read/src/schema/mod.rs`\n(`literal_fields_allow_single_term_phrase_but_reject_multi_term_without_positions`\nand\n`non_literal_fields_still_reject_single_term_phrase_without_positions`).\n- New `pg_regress` test\n`pg_search/tests/pg_regress/sql/phrase_literal_positions.sql` (and\nexpected output) covering `pdb.literal_normalized`, `pdb.literal`, `WITH\n(search_tokenizer = 'simple')` on a `record=basic` literal field, and\n`record=position`.\n\n## Verification\n\n| Check | Result |\n| --- | --- |\n| `cargo test -p storage --lib --no-default-features --features pg16\nschema::tests::` (with fix) | Pass (21/21) |\n| `cargo test -p index_read --lib --no-default-features --features pg16\nschema::tests::` (with fix) | Pass (2/2) |\n| Negative control (reverted `supports_positions()`): `storage` (3/8\nfail) and `index_read` (1/1 fail) | Confirmed |\n| `rustfmt --edition 2024 --check` on changed Rust files | Pass |\n| Upstream CI on `c4debacdd`: PG15, PG16, PG17, PG18, PG19 (`pgrx` / all\n509 `pg_regress` tests, `amd64`, `arm64`), `Lint Rust Files (19)`,\n`SchemaBot (18)`, docs smoke tests, and `ALTER EXTENSION` upgrade tests\n| Pass (24/24 code & test checks) |\n\n---------\n\nCo-authored-by: Philippe No\u00ebl <philippemnoel@gmail.com>",
+          "timestamp": "2026-12-18T06:02:12Z",
+          "url": "https://github.com/paradedb/paradedb/commit/e360ffb0da5b234f334009482974bd22cc9c4dba"
+        },
+        "date": 1797579170120,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p50 latency",
+            "value": 27.754,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p95 latency",
+            "value": 94.773,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p99 latency",
+            "value": 264.666,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction-concurrent-updates) p50 latency",
+            "value": 59.671,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction-concurrent-updates) p95 latency",
+            "value": 165.315,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction-concurrent-updates) p99 latency",
+            "value": 213.177,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-conjunction-concurrent-updates) p50 latency",
+            "value": 0.302,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-conjunction-concurrent-updates) p95 latency",
+            "value": 0.39,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-conjunction-concurrent-updates) p99 latency",
+            "value": 0.432,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p50 latency",
+            "value": 49.59,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p95 latency",
+            "value": 151.322,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p99 latency",
+            "value": 198.135,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction-concurrent-updates) p50 latency",
+            "value": 97.787,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction-concurrent-updates) p95 latency",
+            "value": 215.85,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction-concurrent-updates) p99 latency",
+            "value": 259.748,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-disjunction-concurrent-updates) p50 latency",
+            "value": 0.296,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-disjunction-concurrent-updates) p95 latency",
+            "value": 0.39,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-disjunction-concurrent-updates) p99 latency",
+            "value": 0.428,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p50 latency",
+            "value": 62.704,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p95 latency",
+            "value": 176.809,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p99 latency",
+            "value": 227.106,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed-concurrent-updates) p50 latency",
+            "value": 51.853,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed-concurrent-updates) p95 latency",
+            "value": 186.076,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed-concurrent-updates) p99 latency",
+            "value": 278.204,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-mixed-concurrent-updates) p50 latency",
+            "value": 0.298,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-mixed-concurrent-updates) p95 latency",
+            "value": 0.392,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-mixed-concurrent-updates) p99 latency",
+            "value": 0.433,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p50 latency",
+            "value": 31.948,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p95 latency",
+            "value": 147.468,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p99 latency",
+            "value": 220.329,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase-concurrent-updates) p50 latency",
+            "value": 28.196,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase-concurrent-updates) p95 latency",
+            "value": 105.819,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase-concurrent-updates) p99 latency",
+            "value": 198.595,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-phrase-concurrent-updates) p50 latency",
+            "value": 0.292,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-phrase-concurrent-updates) p95 latency",
+            "value": 0.385,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-phrase-concurrent-updates) p99 latency",
+            "value": 0.42,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p50 latency",
+            "value": 31.289,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p95 latency",
+            "value": 92.133,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p99 latency",
+            "value": 175.551,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "17204648966-latency"
       }
     ],
     "benchmarker wikipedia (latency)": [
@@ -59241,6 +59459,94 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16972534809-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Bilal Atique",
+            "username": "BilalAtique",
+            "email": "74999164+BilalAtique@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "e360ffb0da5b234f334009482974bd22cc9c4dba",
+          "message": "fix: require indexed positions for multi-term phrases on literal fields (#8096)\n\n# Ticket(s) Closed\n\n- Closes #7972\n\n## What\n\nMulti-term phrase, phrase prefix, regex phrase, and proximity queries on\n`pdb.literal` and `pdb.literal_normalized` fields indexed without\npositions now return the standard positions-required error (`query\nrequires fields indexed with positions; field '<field>' does not support\npositions`) instead of failing inside Tantivy's `weight()` with `weight\nshould be constructable: SchemaError(...)`.\n\nSingle-term phrases (`body ### 'running shoes'`, `body @@@\npdb.phrase('running shoes')`, `body ### ARRAY['running shoes']`) and\nsingle-term `pdb.phrase_prefix(ARRAY['running'])` continue to work on\n`pdb.literal` and `pdb.literal_normalized` fields without positions\nbecause they execute as a `TermQuery` or single-term prefix range.\nFields explicitly created with `record=position` allow multi-term phrase\nqueries as expected.\n\n## Why\n\n`SearchField::supports_positions()` returned `true` unconditionally for\nsingle-token tokenizers (`Keyword`, `KeywordDeprecated`, `Raw`,\n`LiteralNormalized`), even though `pdb.literal` and\n`pdb.literal_normalized` default to `record = basic` (no positions\nstored). As a result, queries that construct a `PhraseQuery`, multi-term\n`PhrasePrefixQuery`, `RegexPhraseQuery`, or `ProximityQuery` passed\n`.with_positions()?` and then hit Tantivy's `SchemaError` inside\n`.expect(\"weight should be constructable\")`.\n\n## How\n\n- `storage/src/schema/mod.rs`: Added\n`SearchField::is_single_token_tokenizer()` and updated\n`SearchField::supports_positions()` to check the field's actual\n`IndexRecordOption::has_positions()` instead of short-circuiting to\n`true` for single-token tokenizers.\n- `index_read/src/schema/mod.rs`: Added\n`SearchFieldQueryExt::with_phrase_positions(self, needs_positions:\nbool)` so single-term phrases on single-token text/JSON fields still\nsucceed without indexed positions, while any query requiring positions\ndelegates to `with_positions()` and returns\n`QueryError::PositionsRequired`.\n- `index_read/src/query/pdb_query.rs`:\n- `tokenized_phrase` validates the field upfront with\n`with_phrase_positions(false)` and validates again with\n`with_phrase_positions(needs_positions)` once tokenization and synonym\nexpansion determine whether any variant has more than one term (which\nalso catches multi-token `search_tokenizer` overrides on `record=basic`\nliteral fields).\n- `phrase_array` and `phrase_prefix` pass `tokens.len() > 1` /\n`phrases.len() > 1` to `with_phrase_positions` (and `phrase_array`\nreturns `EmptyQuery` on an empty token array).\n- `phrase` (`pdb.phrase(text[])`), `regex_phrase`, `proximity`, and\nsynonym `check_phrase_positions` continue calling `with_positions()` /\n`supports_positions()`, which now enforce real indexed positions.\n\n## Tests\n\n- Unit tests in `storage/src/schema/mod.rs`\n(`test_supports_positions_reflects_indexed_record_option`) covering\n`raw`, `literal_normalized`, `keyword`, `default` (`simple`), and\n`ngram` with `record=basic` and `record=position`.\n- Unit tests in `index_read/src/schema/mod.rs`\n(`literal_fields_allow_single_term_phrase_but_reject_multi_term_without_positions`\nand\n`non_literal_fields_still_reject_single_term_phrase_without_positions`).\n- New `pg_regress` test\n`pg_search/tests/pg_regress/sql/phrase_literal_positions.sql` (and\nexpected output) covering `pdb.literal_normalized`, `pdb.literal`, `WITH\n(search_tokenizer = 'simple')` on a `record=basic` literal field, and\n`record=position`.\n\n## Verification\n\n| Check | Result |\n| --- | --- |\n| `cargo test -p storage --lib --no-default-features --features pg16\nschema::tests::` (with fix) | Pass (21/21) |\n| `cargo test -p index_read --lib --no-default-features --features pg16\nschema::tests::` (with fix) | Pass (2/2) |\n| Negative control (reverted `supports_positions()`): `storage` (3/8\nfail) and `index_read` (1/1 fail) | Confirmed |\n| `rustfmt --edition 2024 --check` on changed Rust files | Pass |\n| Upstream CI on `c4debacdd`: PG15, PG16, PG17, PG18, PG19 (`pgrx` / all\n509 `pg_regress` tests, `amd64`, `arm64`), `Lint Rust Files (19)`,\n`SchemaBot (18)`, docs smoke tests, and `ALTER EXTENSION` upgrade tests\n| Pass (24/24 code & test checks) |\n\n---------\n\nCo-authored-by: Philippe No\u00ebl <philippemnoel@gmail.com>",
+          "timestamp": "2026-12-18T06:02:12Z",
+          "url": "https://github.com/paradedb/paradedb/commit/e360ffb0da5b234f334009482974bd22cc9c4dba"
+        },
+        "date": 1797579172303,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (count_mixed) (count-mixed) QPS",
+            "value": 20.2,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction-concurrent-updates) QPS",
+            "value": 14.08,
+            "unit": "queries/s"
+          },
+          {
+            "name": "updates (random_updates) (topk-conjunction-concurrent-updates) updates/sec",
+            "value": 997.44,
+            "unit": "updates/s"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) QPS",
+            "value": 16.64,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction-concurrent-updates) QPS",
+            "value": 8.96,
+            "unit": "queries/s"
+          },
+          {
+            "name": "updates (random_updates) (topk-disjunction-concurrent-updates) updates/sec",
+            "value": 997.36,
+            "unit": "updates/s"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) QPS",
+            "value": 12.96,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed-concurrent-updates) QPS",
+            "value": 13.96,
+            "unit": "queries/s"
+          },
+          {
+            "name": "updates (random_updates) (topk-mixed-concurrent-updates) updates/sec",
+            "value": 997.36,
+            "unit": "updates/s"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) QPS",
+            "value": 19.92,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase-concurrent-updates) QPS",
+            "value": 24.28,
+            "unit": "queries/s"
+          },
+          {
+            "name": "updates (random_updates) (topk-phrase-concurrent-updates) updates/sec",
+            "value": 996.64,
+            "unit": "updates/s"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) QPS",
+            "value": 25.6,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "17204648966-throughput"
       }
     ],
     "benchmarker cohere-1m (latency)": [

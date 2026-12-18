@@ -123,7 +123,6 @@ runs:
         cache_prefix_key: "v2-benchmarks-rust-cache"
         cache_save: "true"
 
-    # Ubuntu 26.04 ships pgBackRest 2.58, which cannot restore PostgreSQL 19 snapshots.
     - name: Configure PGDG APT Repository
       if: inputs.snapshot_format == 'pgbackrest'
       uses: ./.github/actions/setup-postgres/pgdg

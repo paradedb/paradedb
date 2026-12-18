@@ -420,17 +420,9 @@ Note that to receive this [Top K optimization](/reference/filtering-and-sorting/
 
 ## Top K Pruning
 
-Run `EXPLAIN ANALYZE` on a query ordered by BM25 score to see which pruning strategy ParadeDB used.
-
-```sql
-EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF)
-SELECT id FROM mock_items
-WHERE description ||| 'running shoes'
-ORDER BY pdb.score(id) DESC
-LIMIT 5;
-```
-
-Look for `TopK Pruning` next to `TopK Order By` in the custom scan.
+To see which pruning strategy ParadeDB used, prefix the SQL query above with
+`EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF)`. Look for `TopK Pruning` next to
+`TopK Order By` in the custom scan.
 
 | Value            | Meaning                                                                  |
 | ---------------- | ------------------------------------------------------------------------ |

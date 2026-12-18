@@ -91,7 +91,7 @@ ORDER BY p.id, s.name LIMIT 10;
 SET paradedb.enable_join_custom_scan = on;
 DROP INDEX jod_suppliers_idx;
 CREATE INDEX jod_suppliers_idx ON jod_suppliers
-USING paradedb (id, (name::pdb.unicode_words('columnar=true')), tags);
+USING paradedb (id, (name::pdb.unicode_words('columnar=true')), tags, (country::pdb.literal));
 EXPLAIN (COSTS OFF)
 SELECT p.id, s.name FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
@@ -101,6 +101,13 @@ SELECT p.id, s.name FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
 WHERE p.description ||| 'wireless'
 ORDER BY p.id, s.name LIMIT 10;
+
+-- The literal tokenizer enables columnar sorting on the newly indexed column.
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY s.country LIMIT 10;
 
 -- A partition of a partitioned table: the warning names the partitioned index, as the HINT does.
 CREATE TABLE jod_part (id int, name text, supplier_id int) PARTITION BY RANGE (id);

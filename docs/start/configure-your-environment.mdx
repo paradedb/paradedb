@@ -55,9 +55,7 @@ To get started, create a TypeScript project with [Prisma](https://www.prisma.io/
 ```bash
 npm init -y
 npm pkg set type=module
-npm install @paradedb/prisma-paradedb@0.4.0 pg \
-  @prisma/orm-postgres@8.0.0-rc.29 @prisma/orm-family-sql@8.0.0-rc.29 \
-  @prisma/orm-target-postgres@8.0.0-rc.29
+npm install @paradedb/prisma-paradedb@0.4.0 pg
 npm install -D prisma@8.0.0-rc.45 @prisma/cli-engine@0.12.2 @types/pg typescript@7.0.2
 ```
 
@@ -204,7 +202,7 @@ To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.t
 ```bash
 npm init -y
 npm pkg set type=module
-npm install drizzle-orm@1.0.0-rc.6 postgres @paradedb/drizzle-paradedb@0.11.0 tsx
+npm install postgres @paradedb/drizzle-paradedb@0.11.0 tsx
 ```
 
 Create a `db.ts` file with your database connection and a schema for ParadeDB's built-in test table:
@@ -293,7 +291,7 @@ To get started, create a [Django](https://www.djangoproject.com/) project with [
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "django>=4.2" "psycopg[binary]" django-paradedb==0.21.0
+pip install "psycopg[binary]" django-paradedb==0.21.0
 python3 -m django startproject myproject .
 python3 manage.py startapp myapp
 ```
@@ -382,7 +380,7 @@ To get started, create a [SQLAlchemy](https://www.sqlalchemy.org/) project with 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "sqlalchemy>=2.1" "psycopg[binary]" alembic sqlalchemy-paradedb==0.20.0
+pip install "psycopg[binary]" alembic sqlalchemy-paradedb==0.20.0
 ```
 
 Initialize Alembic:
@@ -641,7 +639,6 @@ dotnet new console --framework net11.0
 dotnet new tool-manifest
 dotnet tool install dotnet-ef --version 11.0.0
 dotnet add package Microsoft.EntityFrameworkCore.Design --version 11.0.0
-dotnet add package Npgsql.EntityFrameworkCore.PostgreSQL --version 11.0.0
 dotnet add package ParadeDB.EntityFrameworkCore --version 0.9.0
 ```
 

@@ -1,50 +1,51 @@
 ---
 title: Autocomplete with EF Core and ParadeDB
 sidebarTitle: Autocomplete
-description: Build a EF Core search box with phrase prefix matching, short-input handling, and in-stock product suggestions.
+description: Use edge n-grams to match the start of any word in a product title and suggest up to five in-stock products, highest rated first.
 canonical: https://www.paradedb.com/docs/guides/efcore/autocomplete
 ---
 
-When a shopper types `running sh`, suggest “Running shoes” and “Running shorts”. As the shopper types, refine the last word while keeping the earlier words in order.
+You’ll write an asynchronous C# function called `Suggest` for the product search box. Reuse the index and five products from [Full-Text Search with EF Core](/guides/efcore/getting-started). The function looks up a single prefix in `title_prefix` and returns matching titles in order of rating. Test it with `sh` to find “Running shoes” and “Running shorts”, then with `shoe` to narrow the list to “Running shoes”.
 
-Use the five sample products and index from [Getting Started with EF Core](/guides/efcore/getting-started).
+## Before You Start
 
-## Turn Input into a Phrase Prefix
+Check that the index defines the `title_prefix` alias on `title`.
 
-For these English titles, trim whitespace, lowercase the input, and split it into words. Require a complete first word and at least two characters of the next word before querying. This keeps a broad one-letter prefix from filling the suggestion list.
+ParadeDB indexes the first 2 to 10 characters of each title word as [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams). For “shoes”, it stores `sh`, `sho`, `shoe`, and `shoes`.
 
-Run this in an async method with `dbContext` in scope. Keep the imports from Getting Started. The query returns the five highest-rated titles in stock. The ID breaks ties between equally rated products.
+## Look Up a Prefix
+
+Use `EF.Functions.Term` to look up `ru` in `title_prefix`. ParadeDB already stored `ru` when it indexed “Running”, so the [term operator](/reference/full-text/term) (`===`) can look it up directly.
+
+Run the following code in an async method with access to `dbContext`. Use the namespace imports from the full-text search guide.
 
 ```cs
-async Task<List<string>> Suggest(string text)
-{
-    var words = text.ToLowerInvariant().Split(
-        (char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-    if (words.Length < 2 || words[^1].Length < 2) return [];
-
-    return await dbContext.Set<Product>()
-        .Where(p => p.InStock && EF.Functions.PhrasePrefix(p.Title, words))
+Task<List<string>> Suggest(string prefix) =>
+    dbContext.Set<Product>()
+        .Where(p => p.InStock &&
+            EF.Functions.Term(EF.Functions.Alias(p.Title, "title_prefix"), prefix))
         .OrderByDescending(p => p.Rating)
         .ThenBy(p => p.Id)
         .Select(p => p.Title)
         .Take(5)
         .ToListAsync();
-}
 
-foreach (var title in await Suggest("Running sh")) Console.WriteLine(title);
+foreach (var title in await Suggest("ru")) Console.WriteLine(title);
 ```
 
-## Check the Search Box
+## Check the Suggestions
 
-| Input           | Expected suggestions          |
-| --------------- | ----------------------------- |
-| `running s`     | None yet                      |
-| `Running sh`    | Running shoes, Running shorts |
-| `running shoe`  | Running shoes                 |
-| `running shoel` | None                          |
+Pass one lowercase prefix to the function. Replace `ru` in the last line to test the other inputs.
 
-“Running shoes pro” matches the prefix, but it's out of stock. “Trail trainers” mentions running shoes only in its description. This query searches titles.
+| Prefix   | Expected suggestions in order |
+| -------- | ----------------------------- |
+| `r`      | No matches                    |
+| `ru`     | Running shoes, Running shorts |
+| `sh`     | Running shoes, Running shorts |
+| `shoe`   | Running shoes                 |
+| `train`  | Trail trainers                |
+| `unning` | No matches                    |
 
-## Tune Suggestions
+The index starts at two characters, so `r` has no matches. The prefix `unning` starts inside a word and also has no matches.
 
-[Phrase prefix](/reference/full-text/phrase-prefix) expands the final token into matching terms. If many words share a prefix, increase the minimum prefix length or tune `max_expansions`. For a typo in a completed word, try [fuzzy matching](/reference/full-text/fuzzy). In a search box, discard responses that arrive after a newer query.
+The query returns up to five in-stock products by descending rating, then by ascending ID. It excludes “Running shoes pro” because it’s out of stock.

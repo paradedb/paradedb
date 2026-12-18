@@ -1,26 +1,30 @@
 ---
 title: Full-Text Search with Django and ParadeDB
-sidebarTitle: Getting Started
-description: Add a BM25 index with a Django migration and use django-paradedb for ranked search, filters, fuzzy matching, and autocomplete.
+sidebarTitle: Full-Text Search
+description: Create a BM25 index with a Django migration, then combine relevance ranking with stock and rating filters in a queryset.
 canonical: https://www.paradedb.com/docs/guides/django/getting-started
 ---
 
-Add ranked search to an existing Django product catalog. A single migration indexes the `products` table, and your views can keep using Django querysets to filter and sort results.
+You’ll add full-text search to an existing Django product catalog. Define a BM25 index on the `Product` model, apply the migration, and write two functions that search the catalog using Django querysets. Use five sample products to check how title matches affect the ranking for `running shoes`. Then try a fuzzy search for `shose` to find “Running shoes” despite the typo.
 
-## Prerequisites
+## Before You Start
 
-- [Install ParadeDB](/start/install) 0.28.0 or later on PostgreSQL 15–19. The migration needs permission to enable `pg_search` if it isn't already enabled.
-- Use Python 3.11 or later and a Django project with the `django.db.backends.postgresql` backend. Add `django.contrib.postgres` to `INSTALLED_APPS`.
+- [Install ParadeDB](/start/install) 0.28.0 or later on PostgreSQL 15–19.
+- Use a development database. Check that the migration role can index `products` and enable `pg_search` if necessary.
+- Use Python 3.11 or later. Set the Django database backend to `django.db.backends.postgresql` and add `django.contrib.postgres` to `INSTALLED_APPS`.
+- Check that the `Product` model in the `catalog` app maps to the existing `products` table.
 
-Install [django-paradedb](https://pypi.org/project/django-paradedb/) in your project's virtual environment.
+## 1. Install the Django Package
+
+Activate your project’s virtual environment and install [django-paradedb](https://pypi.org/project/django-paradedb/).
 
 ```bash Install
-pip install "django>=4.2" "psycopg[binary]" django-paradedb==0.20.0
+pip install "django>=4.2" "psycopg[binary]" django-paradedb==0.21.0
 ```
 
-## Define the Index
+## 2. Define the Index
 
-This example uses a `Product` model in the `catalog` app. Keep your existing fields and indexes. Add the manager and the `ParadeDBIndex` entry to your model, adjusting the field names to match your table.
+In `catalog/models.py`, add `ParadeDBManager` and the `ParadeDBIndex` entry to `Product`. Keep your existing fields, indexes, and any custom manager methods your application uses.
 
 ```python catalog/models.py
 from django.db import models
@@ -45,14 +49,23 @@ class Product(models.Model):
                 fields={
                     "id": {},
                     "title": {
-                        "tokenizer": Tokenizer.unicode_words(options={"pnorms": True}),
+                        "tokenizers": [
+                            {
+                                "tokenizer": Tokenizer.unicode_words(
+                                    options={"pnorms": True}
+                                ),
+                            },
+                            {
+                                "tokenizer": Tokenizer.edge_ngram(
+                                    2, 10, options={"alias": "title_prefix"}
+                                ),
+                            },
+                        ],
                     },
                     "description": {
-                        "tokenizer": Tokenizer.simple(
-                            options={"stemmer": "english", "pnorms": True},
-                        ),
+                        "tokenizer": Tokenizer.unicode_words(options={"pnorms": True}),
                     },
-                    "category": {},
+                    "category": {"tokenizer": Tokenizer.literal()},
                     "in_stock": {},
                     "rating": {},
                 },
@@ -61,15 +74,27 @@ class Product(models.Model):
         ]
 ```
 
-The index covers both search fields, the product ID, and the columns used for filtering or displaying results. The English stemmer lets a description containing “runs” match “running”. Enabling [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on both text fields can speed up ranking at the cost of a larger index.
+Check that `products_search_idx` includes these fields.
 
-## Create and Apply the Migration
+| Field                      | Purpose                                                                                                                      |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `title`                    | Search whole words in titles.                                                                                                |
+| `title_prefix`             | Store [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams) for autocomplete. This alias refers to `title`. |
+| `description`              | Match whole words in product descriptions.                                                                                   |
+| `category`                 | Keep each label intact for facet counts with the [literal tokenizer](/reference/tokenizers/available-tokenizers/literal).    |
+| `id`, `in_stock`, `rating` | Identify products, filter matches, and sort results.                                                                         |
+
+Enabling [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on `title` and `description` can speed up ranking but increases the index size.
+
+## 3. Create and Apply the Migration
+
+From the directory that contains `manage.py`, generate the migration.
 
 ```bash Generate
 python3 manage.py makemigrations catalog
 ```
 
-Open the generated migration. Insert this operation at the start of the `operations` list, before `migrations.AddIndex(...)`. Keep the generated dependencies and index definition.
+Open the generated migration in `catalog/migrations/`. Add this operation at the start of `operations`, before `migrations.AddIndex(...)`. Keep the generated dependencies and index definition.
 
 ```python Migration
 migrations.RunSQL(
@@ -78,15 +103,19 @@ migrations.RunSQL(
 ),
 ```
 
-This enables the extension in fresh databases, including the ones Django creates for tests. Rolling back the migration removes the index and leaves the extension available to other tables.
+Apply the migration. Django enables `pg_search` before creating the index, including when it sets up a test database.
 
 ```bash Migrate
 python3 manage.py migrate
 ```
 
-## Sample Products
+If you roll back this migration, Django removes the index and leaves the extension enabled.
 
-Use an empty `products` table in a development database to reproduce the results. If you're working with your own data, skip this insert and adjust the search terms.
+## 4. Load the Sample Products
+
+If `products` already contains data, skip this step and adapt the search terms to your catalog.
+
+To reproduce the results in all three guides, start with an empty `products` table. Run this statement once in a SQL client connected to your development database.
 
 ```sql Sample products
 INSERT INTO products (title, description, category, in_stock, rating) VALUES
@@ -97,9 +126,14 @@ INSERT INTO products (title, description, category, in_stock, rating) VALUES
   ('Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
 ```
 
-## Search the Catalog
+## 5. Search the Catalog
 
-Save these helpers in `catalog/search.py`. The ranked query matches any query word in the title or all query words in the description. A title match gets twice its usual weight. Only products in stock with a rating of at least three qualify.
+Both queries search only products in stock.
+
+- **Ranked search** requires at least one query word in the title or all query words in the description. It doubles the weight of title matches and excludes ratings below 3.
+- **Fuzzy search** matches title words within one edit of the search term. It accepts any rating.
+
+Save both functions in `catalog/search.py`.
 
 ```python catalog/search.py
 from django.db.models import Q
@@ -109,7 +143,6 @@ from paradedb import (
     MatchAll,
     MatchAny,
     ParadeDB,
-    PhrasePrefix,
     Score,
     Term,
 )
@@ -142,47 +175,37 @@ def fuzzy_lookup(term: str):
         )
         .values("id", "title")[:10]
     )
+```
 
+Run `python3 manage.py shell`. In the Django shell, call both functions.
 
-# Multi-word autocomplete ("running sh" -> "running shoes")
-def autocomplete(words: list[str]):
-    return (
-        Product.objects.filter(
-            title=ParadeDB(PhrasePrefix(*words)),
-            in_stock=True,
-        )
-        .values("id", "title")[:10]
-    )
+```python
+from catalog.search import fuzzy_lookup, search_products
+
+ranked = list(search_products("running shoes"))
+fuzzy = list(fuzzy_lookup("shose"))
+print(ranked, fuzzy)
 ```
 
 ## Check the Results
 
-Run `python3 manage.py shell` and try these calls.
+With the sample data, expect these titles.
 
-```python
-from catalog.search import autocomplete, fuzzy_lookup, search_products
+| Search                            | Expected titles in order      |
+| --------------------------------- | ----------------------------- |
+| Ranked search for `running shoes` | Running shoes, Trail trainers |
+| Fuzzy search for `shose`          | Running shoes                 |
 
-ranked = list(search_products("running shoes"))
-fuzzy = list(fuzzy_lookup("shose"))
-suggestions = list(autocomplete(["running", "sh"]))
-print(ranked, fuzzy, suggestions)
-```
+“Running shoes” ranks first because the query gives title matches extra weight. “Trail trainers” matches both words in its description. The ranked search excludes “Running shorts” because its rating is 2. Both searches exclude “Running shoes pro” because it’s out of stock.
 
-With the sample products, you should see these results.
-
-| Query                             | Matching titles               | Why                                                                                                                                                               |
-| --------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Ranked search for `running shoes` | Running shoes, Trail trainers | The first matches the title. The second matches both words in the description. The rating filter excludes the shorts and the stock filter excludes the pro shoes. |
-| Fuzzy lookup for `shose`          | Running shoes                 | Swapping the last two letters corrects the typo. The pro shoes are out of stock.                                                                                  |
-| Autocomplete for `running sh`     | Running shoes, Running shorts | Both titles start with the same word and prefix. Autocomplete checks stock without a rating cutoff.                                                               |
+Swapping the last two letters of `shose` gives `shoes`. The fuzzy search counts this swap as one edit.
 
 ## Troubleshooting
 
-- If Django reports that the `paradedb` access method is missing, check the order of the migration operations and the database role's permission to enable `pg_search`.
-- If a custom manager already provides methods your app needs, preserve those methods when adding `ParadeDBManager`. Django's default manager lacks ParadeDB helpers such as `.facets()`.
-- For a slow filtered search, inspect `search_products("running shoes").explain()` and check that the index includes your filter and sort fields.
+- **Django reports that the `paradedb` access method is missing.** Check that `migrations.RunSQL` precedes `migrations.AddIndex` and that the migration role can enable `pg_search`.
+- **A custom manager method is missing.** Check whether replacing `Product.objects` removed your custom manager. Preserve its methods when you add `ParadeDBManager`.
+- **A filtered search is slow.** Run `search_products("running shoes").explain()` in the Django shell. Check that the index includes the fields you filter and sort by.
 
 ## Next Steps
 
-- [Build autocomplete](/guides/django/autocomplete) for a search box.
-- [Add category facets](/guides/django/faceted-search) to the results.
+Use the same index and sample products to [suggest titles as shoppers type](/guides/django/autocomplete) or [count matches by category](/guides/django/faceted-search).

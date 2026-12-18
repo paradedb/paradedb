@@ -1,62 +1,75 @@
 ---
 title: Full-Text Search with EF Core and ParadeDB
-sidebarTitle: Getting Started
-description: Use ParadeDB.EntityFrameworkCore and Npgsql to add a BM25 index through an EF Core migration and run full-text search, fuzzy matching, and autocomplete with LINQ.
+sidebarTitle: Full-Text Search
+description: Create a BM25 index with an EF Core migration, then combine relevance ranking with stock and rating filters in a LINQ query.
 canonical: https://www.paradedb.com/docs/guides/efcore/getting-started
 ---
 
-Add search to an existing .NET product catalog. Configure the PostgreSQL provider, create a ParadeDB index in a migration, and compose search predicates with LINQ.
+You’ll add full-text search to an existing .NET product catalog. Configure a BM25 index for the `Product` entity in `OnModelCreating`, apply the EF Core migration, and write two LINQ queries. Use five sample products to check how title matches affect the ranking for `running shoes`. Then try a fuzzy search for `shose` to find “Running shoes” despite the typo.
 
-## Prerequisites
+## Before You Start
 
-- [Install ParadeDB](/start/install) 0.28.0 or later on PostgreSQL 15–19. The migration needs permission to enable `pg_search` if it isn't already enabled.
-- Use .NET 11, EF Core 11, Npgsql 11, and a project with `dotnet ef` and migrations configured. See [Configure Your Environment](/start/configure-your-environment) for project setup.
+- [Install ParadeDB](/start/install) 0.28.0 or later on PostgreSQL 15–19.
+- Use a development database. Check that the migration role can index `products` and enable `pg_search` if necessary.
+- Use .NET 11, EF Core 11, and Npgsql 11. [Configure `dotnet ef` and migrations](/start/configure-your-environment) for your project.
+- Map `Product` to the existing `products` table. Map `Id` and `Rating` to the integer columns `id` and `rating`, and `InStock` to the Boolean column `in_stock`. Map `Title`, `Description`, and `Category` to the corresponding lowercase text columns.
 
-Install the [ParadeDB EF Core provider](https://www.nuget.org/packages/ParadeDB.EntityFrameworkCore).
+## 1. Install the EF Core Provider
+
+From the project directory, install the [ParadeDB EF Core provider](https://www.nuget.org/packages/ParadeDB.EntityFrameworkCore).
 
 ```bash Install
-dotnet add package ParadeDB.EntityFrameworkCore --version 0.8.0
+dotnet add package ParadeDB.EntityFrameworkCore --version 0.9.0
 ```
 
-## Configure the Index
+## 2. Configure the Provider and Define the Index
 
-Import `Microsoft.EntityFrameworkCore`, `ParadeDB.EntityFrameworkCore`, and `ParadeDB.EntityFrameworkCore.Extensions`. Add `UseParadeDb` to the existing Npgsql configuration, using your PostgreSQL connection string.
+Import `Microsoft.EntityFrameworkCore`, `ParadeDB.EntityFrameworkCore`, and `ParadeDB.EntityFrameworkCore.Extensions`. Add `UseParadeDb` to your existing `UseNpgsql` call. Set `connectionString` to the connection string for your development database.
 
 ```cs Configuration
 options.UseNpgsql(connectionString, npgsql => npgsql.UseParadeDb());
 ```
 
-This example assumes your context maps `Product` to `products` and the properties below to `id`, `title`, `description`, `category`, `in_stock`, and `rating`. Use an integer key and rating, a boolean stock flag, and strings for the remaining fields.
-
-In `OnModelCreating`, register the extension and index. The title uses word tokenization, and the description uses English stemming.
+In `OnModelCreating`, register the `pg_search` extension and define the index on `Product`.
 
 ```cs Index
 modelBuilder.HasPostgresExtension("pg_search");
 modelBuilder.Entity<Product>()
     .HasParadeDbIndex("products_search_idx", p => p.Id)
     .HasField(p => p.Title, Tokenizer.Unicode(new() { ["pnorms"] = true }))
-    .HasField(p => p.Description, Tokenizer.Simple(new()
-    {
-        ["stemmer"] = "english",
-        ["pnorms"] = true
-    }))
-    .HasField(p => p.Category)
+    .HasField(p => p.Title, Tokenizer.EdgeNgram(2, 10, new() { ["alias"] = "title_prefix" }))
+    .HasField(p => p.Description, Tokenizer.Unicode(new() { ["pnorms"] = true }))
+    .HasField(p => p.Category, Tokenizer.Literal())
     .HasField(p => p.InStock)
     .HasField(p => p.Rating);
 ```
 
-## Create and Apply the Migration
+Check that `products_search_idx` includes these fields.
 
-Generate a migration and review it before applying it to your development database.
+| Field                      | Purpose                                                                                                                      |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `title`                    | Search whole words in titles.                                                                                                |
+| `title_prefix`             | Store [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams) for autocomplete. This alias refers to `title`. |
+| `description`              | Match whole words in product descriptions.                                                                                   |
+| `category`                 | Keep each label intact for facet counts with the [literal tokenizer](/reference/tokenizers/available-tokenizers/literal).    |
+| `id`, `in_stock`, `rating` | Identify products, filter matches, and sort results.                                                                         |
+
+Enabling [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on `title` and `description` can speed up ranking but increases the index size.
+
+## 3. Create and Apply the Migration
+
+Generate the migration with `dotnet ef migrations add`. Check that it creates `products_search_idx` on `products` before you run `dotnet ef database update`.
 
 ```bash Migrate
 dotnet ef migrations add AddProductSearch
 dotnet ef database update
 ```
 
-## Sample Products
+## 4. Load the Sample Products
 
-Use an empty `products` table in a development database to reproduce the results. If you're working with your own data, skip this insert and adjust the search terms.
+If `products` already contains data, skip this step and adapt the search terms to your catalog.
+
+To reproduce the results in all three guides, start with an empty `products` table. Run this statement once in a SQL client connected to your development database.
 
 ```sql Sample products
 INSERT INTO products (title, description, category, in_stock, rating) VALUES
@@ -67,9 +80,14 @@ INSERT INTO products (title, description, category, in_stock, rating) VALUES
   ('Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
 ```
 
-## Search the Catalog
+## 5. Search the Catalog
 
-Run these queries in an async method with your context `dbContext`. The ranked search doubles the weight of matches in the title and also accepts descriptions containing both words. Only in-stock items rated at least three qualify. The fuzzy and prefix queries apply just the stock filter.
+Both queries search only products in stock.
+
+- **Ranked search** requires at least one query word in the title or all query words in the description. It doubles the weight of title matches and excludes ratings below 3.
+- **Fuzzy search** matches title words within one edit of the search term. It accepts any rating.
+
+Run these queries in an async method with access to `dbContext`. Use the imports from step 2.
 
 ```cs
 var query = "running shoes";
@@ -90,30 +108,27 @@ var fuzzy = await available
     .Take(10)
     .ToListAsync();
 
-var suggestions = await available
-    .Where(p => EF.Functions.PhrasePrefix(p.Title, new[] { "running", "sh" }))
-    .Select(p => new { p.Id, p.Title })
-    .Take(10)
-    .ToListAsync();
-
 foreach (var row in ranked) Console.WriteLine($"{row.Title}: {row.Score}");
 foreach (var row in fuzzy) Console.WriteLine(row.Title);
-foreach (var row in suggestions) Console.WriteLine(row.Title);
 ```
 
-With the sample products, you should see these results.
+## Check the Results
 
-| Query                             | Matching titles               | Why                                                                                                                                                               |
-| --------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Ranked search for `running shoes` | Running shoes, Trail trainers | The first matches the title. The second matches both words in the description. The rating filter excludes the shorts and the stock filter excludes the pro shoes. |
-| Fuzzy lookup for `shose`          | Running shoes                 | Swapping the last two letters corrects the typo. The pro shoes are out of stock.                                                                                  |
-| Autocomplete for `running sh`     | Running shoes, Running shorts | Both titles start with the same word and prefix. Autocomplete checks stock without a rating cutoff.                                                               |
+With the sample data, expect these titles.
+
+| Search                            | Expected titles in order      |
+| --------------------------------- | ----------------------------- |
+| Ranked search for `running shoes` | Running shoes, Trail trainers |
+| Fuzzy search for `shose`          | Running shoes                 |
+
+“Running shoes” ranks first because the query gives title matches extra weight. “Trail trainers” matches both words in its description. The ranked search excludes “Running shorts” because its rating is 2. Both searches exclude “Running shoes pro” because it’s out of stock.
+
+Swapping the last two letters of `shose` gives `shoes`. The fuzzy search counts this swap as one edit.
 
 ## Troubleshooting
 
-If LINQ translation fails, verify that the context executing the query uses `UseParadeDb()`. Keep the search and sorting expressions on `IQueryable` until the final `ToListAsync()` so PostgreSQL evaluates them.
+If EF Core cannot translate the LINQ query, check that `dbContext` uses `UseParadeDb()`. Keep the filters and sort order on `IQueryable`. Call `ToListAsync()` only after you have built the query so PostgreSQL can evaluate it.
 
 ## Next Steps
 
-- [Build autocomplete](/guides/efcore/autocomplete) for a search box.
-- [Add category facets](/guides/efcore/faceted-search) to the results.
+Use the same index and sample products to [suggest titles as shoppers type](/guides/efcore/autocomplete) or [count matches by category](/guides/efcore/faceted-search).

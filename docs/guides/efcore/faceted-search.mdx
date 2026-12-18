@@ -1,51 +1,68 @@
 ---
 title: Faceted Search with EF Core and ParadeDB
 sidebarTitle: Faceted Search
-description: Count matching products by category and filter search results in EF Core with ParadeDB and PostgreSQL GROUP BY.
+description: Use a window aggregate to return a page of products and count matches by category across all pages in one EF Core query.
 canonical: https://www.paradedb.com/docs/guides/efcore/faceted-search
 ---
 
-A shopper searches for `running`. Show the number of matching products in each category, then show the products under Footwear. Keep Clothing visible so the shopper can switch categories.
+You’ll write a LINQ query that returns a page of products and counts all matches by category. Reuse the index and five products from [Full-Text Search with EF Core](/guides/efcore/getting-started) to search for `running`. The two highest-rated matches both belong to Footwear. You’ll check that the category counts also include “Running shorts” in Clothing, even though it appears on the next page.
 
-Use the five sample products and index from [Getting Started with EF Core](/guides/efcore/getting-started).
+## Before You Start
 
-## Count Matches by Category
+Check that `category` uses the [literal tokenizer](/reference/tokenizers/available-tokenizers/literal). It preserves each label and enables columnar storage for aggregation.
 
-Search titles and descriptions and require the product to be in stock. Reuse that predicate in two queries. The first counts every match by category. The second applies the selected category and limits the list of products.
+## Get the First Page and Category Counts
 
-Run this in an async method with `dbContext` in scope. Keep the imports from Getting Started.
+Search for `running` in the title or description and exclude products that are out of stock. Use `EF.Functions.AggOver` to generate [`pdb.agg(...) OVER ()`](/reference/aggregates/facets). The window includes every match before the query limits the page to two products.
+
+Run the following code in an async method with access to `dbContext`. Use the namespace imports from the full-text search guide.
 
 ```cs
-var matches = dbContext.Set<Product>().Where(p =>
-    p.InStock && (EF.Functions.MatchAny(p.Title, "running") ||
-                  EF.Functions.MatchAny(p.Description, "running")));
-
-var counts = await matches.GroupBy(p => p.Category)
-    .Select(g => new { Category = g.Key, Total = g.Count() })
-    .ToDictionaryAsync(row => row.Category, row => row.Total);
-
-var titles = await matches.Where(p => p.Category == "Footwear")
+var rows = await dbContext.Set<Product>()
+    .Where(p => p.InStock && (EF.Functions.MatchAny(p.Title, "running") ||
+                              EF.Functions.MatchAny(p.Description, "running")))
     .OrderByDescending(p => p.Rating)
     .ThenBy(p => p.Id)
-    .Select(p => p.Title)
-    .Take(10)
+    .Select(p => new
+    {
+        p.Title,
+        Categories = EF.Functions.AggOver(new
+        {
+            terms = new { field = "category", size = 10 }
+        })
+    })
+    .Take(2)
     .ToListAsync();
 
+var counts = new Dictionary<string, long>();
+if (rows.FirstOrDefault()?.Categories is { } categories)
+{
+    foreach (var bucket in categories.GetProperty("buckets").EnumerateArray())
+        counts[bucket.GetProperty("key").GetString()!] =
+            bucket.GetProperty("doc_count").GetInt64();
+}
+var titles = rows.Select(row => row.Title).ToList();
 foreach (var bucket in counts) Console.WriteLine(bucket);
 foreach (var title in titles) Console.WriteLine(title);
 ```
 
-## Verify the Counts
+## Check the Results
 
-| Category | Count | Products                      |
-| -------- | ----- | ----------------------------- |
-| Footwear | 2     | Running shoes, Trail trainers |
-| Clothing | 1     | Running shorts                |
+The first page lists **Running shoes** and **Trail trainers**, in that order. Both belong to Footwear. Check that the counts also include Clothing.
 
-The filtered list contains “Running shoes” followed by “Trail trainers”, ordered by rating. The description of “Trail trainers” contains `running`. The stock filter excludes “Running shoes pro” from both queries.
+| Category | Expected count | Products counted              |
+| -------- | -------------- | ----------------------------- |
+| Footwear | 2              | Running shoes, Trail trainers |
+| Clothing | 1              | Running shorts                |
 
-## Keep Counts Useful
+“Trail trainers” matches because its description contains `running`. “Running shorts” ranks third, so it contributes to the Clothing count on page 1 and appears on page 2. The stock filter excludes “Running shoes pro” from both the results and the counts.
 
-Apply shared filters, such as availability, before grouping. Apply pagination only when fetching products. Applying the selected category to the count query would hide every other category.
+## Read the Counts
 
-This approach makes two database calls. If both results must reflect the same snapshot while products change, use a repeatable-read transaction or return [facets and rows in one query](/reference/aggregates/facets).
+Each row contains the same counts. Read them once from the first row. If the search finds no products, the example returns an empty list and no counts.
+
+The page limit controls how many **products** you display. The `size` setting in `terms` controls how many **categories** you return, up to 10 here. Each `key` is a category name and `doc_count` is its count.
+
+## Filter by Category
+
+If you filter by Clothing, the window counts only “Running shorts”. To keep both category options visible, save the original counts before applying the category filter. Refresh them when the search text or stock filter changes.

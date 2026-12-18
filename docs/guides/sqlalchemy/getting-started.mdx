@@ -1,27 +1,31 @@
 ---
 title: Full-Text Search with SQLAlchemy and ParadeDB
-sidebarTitle: Getting Started
-description: Add a BM25 index in an Alembic migration and use sqlalchemy-paradedb to rank, filter, and autocomplete product searches in Python.
+sidebarTitle: Full-Text Search
+description: Create a BM25 index with an Alembic migration, then combine relevance ranking with stock and rating filters in a SQLAlchemy query.
 canonical: https://www.paradedb.com/docs/guides/sqlalchemy/getting-started
 ---
 
-Add search to a PostgreSQL product catalog using SQLAlchemy and Alembic. You'll rank matches across the product title and description and keep applying stock and rating filters in SQL.
+You’ll add full-text search to an existing Python product catalog. Create a BM25 index on the `products` table with an Alembic migration, then write two SQLAlchemy queries using your `Product` model. Use five sample products to check how title matches affect the ranking for `running shoes`. Then try a fuzzy search for `shose` to find “Running shoes” despite the typo.
 
-## Prerequisites
+## Before You Start
 
-- [Install ParadeDB](/start/install) 0.28.0 or later on PostgreSQL 15–19. The migration needs permission to enable `pg_search` if it isn't already enabled.
-- Use Python 3.11 or later with an existing SQLAlchemy project. Configure Alembic and your application's `engine` to use the same database.
+- [Install ParadeDB](/start/install) 0.28.0 or later on PostgreSQL 15–19.
+- Use a development database. Check that the migration role can index `products` and enable `pg_search` if necessary.
+- Use Python 3.11 or later. Configure Alembic and the SQLAlchemy `engine` to connect to the same database.
+- Check that your `Product` model maps to the existing `products` table.
 
-Install [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/) and create a revision.
+## 1. Install the Package and Create a Revision
+
+In your project’s virtual environment, install [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/) and create an Alembic revision for the index.
 
 ```bash Install
-pip install "sqlalchemy>=2.1" "psycopg[binary]" alembic sqlalchemy-paradedb==0.19.0
+pip install "sqlalchemy>=2.1" "psycopg[binary]" alembic sqlalchemy-paradedb==0.20.0
 alembic revision -m "Add product search"
 ```
 
-## Check the Mapping
+## 2. Check the Product Mapping
 
-The examples use this existing `Product` mapping in `models.py`. Keep your project's declarative `Base` and adapt the field names to your table.
+Compare your `Product` model in `models.py` with this mapping. Keep your existing declarative `Base`. If your column names differ, use your names in the migration and queries.
 
 ```python models.py
 from sqlalchemy import Boolean, Integer, String, Text
@@ -39,9 +43,9 @@ class Product(Base):
     rating: Mapped[int] = mapped_column(Integer)
 ```
 
-## Apply the Migration
+## 3. Define and Apply the Index Migration
 
-Keep the generated revision identifiers. Replace `upgrade` and `downgrade` with the functions below. The index includes both search fields and the columns you'll use to filter, sort, and display results.
+Open the revision you created in step 1. Keep the generated revision identifiers and the import for `op`. Replace `upgrade` and `downgrade` with the following functions.
 
 ```python Migration
 def upgrade() -> None:
@@ -50,8 +54,9 @@ def upgrade() -> None:
         CREATE INDEX products_search_idx ON products USING paradedb (
           id,
           (title::pdb.unicode_words('pnorms=true')),
-          (description::pdb.simple('stemmer=english', 'pnorms=true')),
-          category, in_stock, rating
+          (title::pdb.edge_ngram(2, 10, 'alias=title_prefix')),
+          (description::pdb.unicode_words('pnorms=true')),
+          (category::pdb.literal), in_stock, rating
         )
     """)
 
@@ -60,15 +65,29 @@ def downgrade() -> None:
     op.drop_index("products_search_idx", table_name="products")
 ```
 
-Apply the revision. The downgrade removes only the index so other tables can keep using the extension.
+Check that `products_search_idx` includes these fields.
+
+| Field                      | Purpose                                                                                                                      |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `title`                    | Search whole words in titles.                                                                                                |
+| `title_prefix`             | Store [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams) for autocomplete. This alias refers to `title`. |
+| `description`              | Match whole words in product descriptions.                                                                                   |
+| `category`                 | Keep each label intact for facet counts with the [literal tokenizer](/reference/tokenizers/available-tokenizers/literal).    |
+| `id`, `in_stock`, `rating` | Identify products, filter matches, and sort results.                                                                         |
+
+Enabling [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on `title` and `description` can speed up ranking but increases the index size.
+
+Apply the revision. If you downgrade it later, Alembic removes the index and leaves `pg_search` enabled.
 
 ```bash Migrate
 alembic upgrade head
 ```
 
-## Sample Products
+## 4. Load the Sample Products
 
-Use an empty `products` table in a development database to reproduce the results. If you're working with your own data, skip this insert and adjust the search terms.
+If `products` already contains data, skip this step and adapt the search terms to your catalog.
+
+To reproduce the results in all three guides, start with an empty `products` table. Run this statement once in a SQL client connected to your development database.
 
 ```sql Sample products
 INSERT INTO products (title, description, category, in_stock, rating) VALUES
@@ -79,9 +98,14 @@ INSERT INTO products (title, description, category, in_stock, rating) VALUES
   ('Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
 ```
 
-## Search the Catalog
+## 5. Search the Catalog
 
-Run this example with your application's `engine` in scope. The first query doubles the weight of title matches and also accepts descriptions containing both words. It keeps in-stock products rated at least three. The other queries use the stock filter alone.
+Both queries search only products in stock.
+
+- **Ranked search** requires at least one query word in the title or all query words in the description. It doubles the weight of title matches and excludes ratings below 3.
+- **Fuzzy search** matches title words within one edit of the search term. It accepts any rating.
+
+Run the example in a Python session where you can import `Product` from `models.py`. Use your application’s SQLAlchemy `engine`.
 
 ```python
 from sqlalchemy import or_, select
@@ -111,25 +135,26 @@ with Session(engine) as session:
             search.term(Product.title, search.fuzzy("shose", 1, transpose_cost_one=True))
         ).limit(10)
     ).all()
-    suggestions = session.execute(
-        available.where(search.phrase_prefix(Product.title, ["running", "sh"])).limit(10)
-    ).all()
-    print(ranked, fuzzy, suggestions)
+    print(ranked, fuzzy)
 ```
 
-With the sample products, you should see these results.
+## Check the Results
 
-| Query                             | Matching titles               | Why                                                                                                                                                               |
-| --------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Ranked search for `running shoes` | Running shoes, Trail trainers | The first matches the title. The second matches both words in the description. The rating filter excludes the shorts and the stock filter excludes the pro shoes. |
-| Fuzzy lookup for `shose`          | Running shoes                 | Swapping the last two letters corrects the typo. The pro shoes are out of stock.                                                                                  |
-| Autocomplete for `running sh`     | Running shoes, Running shorts | Both titles start with the same word and prefix. Autocomplete checks stock without a rating cutoff.                                                               |
+With the sample data, expect these titles.
+
+| Search                            | Expected titles in order      |
+| --------------------------------- | ----------------------------- |
+| Ranked search for `running shoes` | Running shoes, Trail trainers |
+| Fuzzy search for `shose`          | Running shoes                 |
+
+“Running shoes” ranks first because the query gives title matches extra weight. “Trail trainers” matches both words in its description. The ranked search excludes “Running shorts” because its rating is 2. Both searches exclude “Running shoes pro” because it’s out of stock.
+
+Swapping the last two letters of `shose` gives `shoes`. The fuzzy search counts this swap as one edit.
 
 ## Troubleshooting
 
-If a later autogenerated migration proposes dropping the index, review the revision before applying it. Configure Alembic's `include_object` hook to exclude the manually managed `products_search_idx` from autogeneration. The [SQLAlchemy setup](/start/configure-your-environment) shows this pattern for `search_idx`.
+If Alembic generates a later revision that drops `products_search_idx`, review it before applying it. Use the `include_object` hook to exclude the manually managed index from autogeneration. The [SQLAlchemy setup guide](/start/configure-your-environment) shows how to exclude an index named `search_idx`. Use `products_search_idx` for this catalog.
 
 ## Next Steps
 
-- [Build autocomplete](/guides/sqlalchemy/autocomplete) for a search box.
-- [Add category facets](/guides/sqlalchemy/faceted-search) to the results.
+Use the same index and sample products to [suggest titles as shoppers type](/guides/sqlalchemy/autocomplete) or [count matches by category](/guides/sqlalchemy/faceted-search).

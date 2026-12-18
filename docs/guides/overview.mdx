@@ -1,24 +1,24 @@
 ---
 title: Add Search to an Existing Application
 sidebarTitle: Overview
-description: Add full-text search, autocomplete, and category facets to a PostgreSQL product catalog with Django, Drizzle ORM, EF Core, Rails, or SQLAlchemy.
+description: Use one PostgreSQL index to rank search results, suggest product titles as shoppers type, and count matches by category.
 canonical: https://www.paradedb.com/docs/guides/overview
 ---
 
-Start with your framework's migration to index the `products` table and rank results with BM25. Then use the same five products to build a search box or add category filters.
+Choose your framework to add search to an existing PostgreSQL product catalog. Start with **Full-Text Search** to index the `products` table and test ranked and fuzzy searches with five sample products. Reuse that index to suggest titles as shoppers type or to show how many matches fall into each category. You can follow those two guides in either order.
 
-| Framework         | Getting Started                                       | Autocomplete                                               | Faceted Search                                  |
-| ----------------- | ----------------------------------------------------- | ---------------------------------------------------------- | ----------------------------------------------- |
-| **Django**        | [`ParadeDBIndex`](/guides/django/getting-started)     | [`PhrasePrefix`](/guides/django/autocomplete)              | [`annotate`](/guides/django/faceted-search)     |
-| **Drizzle ORM**   | [`paradedbIndex`](/guides/drizzle/getting-started)    | [`search.phrasePrefix`](/guides/drizzle/autocomplete)      | [`groupBy`](/guides/drizzle/faceted-search)     |
-| **EF Core**       | [`HasParadeDbIndex`](/guides/efcore/getting-started)  | [`EF.Functions.PhrasePrefix`](/guides/efcore/autocomplete) | [`GroupBy`](/guides/efcore/faceted-search)      |
-| **Ruby on Rails** | [`add_paradedb_index`](/guides/rails/getting-started) | [`phrase_prefix`](/guides/rails/autocomplete)              | [`group`](/guides/rails/faceted-search)         |
-| **SQLAlchemy**    | [`op.execute`](/guides/sqlalchemy/getting-started)    | [`search.phrase_prefix`](/guides/sqlalchemy/autocomplete)  | [`group_by`](/guides/sqlalchemy/faceted-search) |
+| Framework         | Full-Text Search                                     | Autocomplete                                          | Faceted Search                                             |
+| ----------------- | ---------------------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------- |
+| **Django**        | [`ParadeDBIndex`](/guides/django/getting-started)    | [`Tokenizer.edge_ngram`](/guides/django/autocomplete) | [`Window(Agg(...))`](/guides/django/faceted-search)        |
+| **Drizzle ORM**   | [`paradedbIndex`](/guides/drizzle/getting-started)   | [`tokenizer.edgeNgram`](/guides/drizzle/autocomplete) | [`search.agg(...).over()`](/guides/drizzle/faceted-search) |
+| **EF Core**       | [`HasParadeDbIndex`](/guides/efcore/getting-started) | [`Tokenizer.EdgeNgram`](/guides/efcore/autocomplete)  | [`EF.Functions.AggOver`](/guides/efcore/faceted-search)    |
+| **Ruby on Rails** | [`ProductIndex`](/guides/rails/getting-started)      | [`edge_ngram`](/guides/rails/autocomplete)            | [`builder.agg(...).over`](/guides/rails/faceted-search)    |
+| **SQLAlchemy**    | [`op.execute`](/guides/sqlalchemy/getting-started)   | [`pdb.edge_ngram`](/guides/sqlalchemy/autocomplete)   | [`pdb.agg(...).over()`](/guides/sqlalchemy/faceted-search) |
 
-## Try the Catalog
+## What You Can Test
 
-- Search for `running shoes` to rank “Running shoes” above “Trail trainers”. Try `shose` to test typo tolerance.
-- Type `running sh` to see “Running shoes” and “Running shorts” as suggestions.
-- Search for `running` to count two in-stock items in Footwear and one in Clothing. Select Footwear to narrow the results.
+- **Ranked search** puts “Running shoes” ahead of “Trail trainers” for `running shoes`. A fuzzy search also finds “Running shoes” for `shose`.
+- **Autocomplete** suggests “Running shoes” and “Running shorts” for `sh`. Only “Running shoes” remains for `shoe`.
+- **Faceted search** shows two results for `running` and counts all three matches by category in one query.
 
-Starting a new project? [Install ParadeDB](/start/install) and [configure your environment](/start/configure-your-environment) first. The Start tutorial uses a separate `mock_items` table.
+If you’re starting a new project, [install ParadeDB](/start/install) and [configure your environment](/start/configure-your-environment). The introductory tutorial uses `mock_items`. These guides use a separate `products` table.

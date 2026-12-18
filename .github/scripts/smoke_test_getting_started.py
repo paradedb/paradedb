@@ -378,7 +378,9 @@ DO $$ BEGIN
         JOIN pg_am am ON am.oid = c.relam
         WHERE i.indrelid = 'products'::regclass AND c.relname = 'products_search_idx'
           AND am.amname = 'paradedb' AND i.indisvalid AND i.indisready
-    ) THEN RAISE EXCEPTION 'Missing products ParadeDB index'; END IF;
+          AND pg_get_indexdef(i.indexrelid) LIKE '%edge_ngram%title_prefix%'
+          AND pg_get_indexdef(i.indexrelid) NOT LIKE '%stemmer%'
+    ) THEN RAISE EXCEPTION 'Unexpected products ParadeDB index definition'; END IF;
 END $$;""",
     )
 
@@ -417,7 +419,6 @@ def guide_django(cwd, env):
         + """
 assert [row['id'] for row in ranked] == [1, 2] and ranked[0]['score'] > 0
 assert sorted(row['id'] for row in fuzzy) == [1]
-assert sorted(row['id'] for row in suggestions) == [1, 3]
 """
     )
     run(["python3", "manage.py", "shell", "-c", checks], cwd, env)
@@ -453,7 +454,6 @@ import { client } from "./db";
 assert.deepEqual(ranked.map(row => row.id), [1, 2]);
 assert.ok(ranked[0].score > 0);
 assert.deepEqual(fuzzy.map(row => row.id), [1]);
-assert.deepEqual(suggestions.map(row => row.id).sort(), [1, 3]);
 await client.end();
 """
     )
@@ -475,6 +475,9 @@ def guide_rails(app, env):
         """CREATE TABLE products (id serial PRIMARY KEY, title text, description text,
         category text, in_stock boolean, rating integer);""",
     )
+    (app / "app/models/product_index.rb").write_text(
+        guide_block("rails", "ruby app/models/product_index.rb")
+    )
     shell("bin/rails generate migration AddSearchIndexToProducts", app, env)
     migration = next((app / "db/migrate").glob("*_add_search_index_to_products.rb"))
     migration.write_text(
@@ -492,7 +495,6 @@ def guide_rails(app, env):
         + """
 raise unless ranked.map(&:id) == [1, 2] && ranked.first.search_score > 0
 raise unless fuzzy.map(&:id) == [1]
-raise unless suggestions.map(&:id).sort == [1, 3]
 """
     )
     run(["bin/rails", "runner", checks], app, env)
@@ -529,7 +531,6 @@ def guide_sqlalchemy(cwd, env):
         + """
 assert [row.id for row in ranked] == [1, 2] and ranked[0].score > 0
 assert [row.id for row in fuzzy] == [1]
-assert sorted(row.id for row in suggestions) == [1, 3]
 """
     )
     run(["python3", "-c", checks], cwd, env)
@@ -587,8 +588,7 @@ public sealed class Product
         guide_block("efcore", "cs")
         + """
 if (!ranked.Select(p => p.Id).SequenceEqual(new[] {1, 2}) || ranked[0].Score <= 0 ||
-    !fuzzy.Select(p => p.Id).SequenceEqual(new[] {1}) ||
-    !suggestions.Select(p => p.Id).Order().SequenceEqual(new[] {1, 3}))
+    !fuzzy.Select(p => p.Id).SequenceEqual(new[] {1}))
     throw new Exception("Unexpected product results");
 """
     )
@@ -597,9 +597,23 @@ if (!ranked.Select(p => p.Id).SequenceEqual(new[] {1, 2}) || ranked[0].Score <= 
     check_search_guides("efcore", cwd, env, connection=imports, context=context)
 
 
+SUGGESTIONS = {
+    "": [],
+    "r": [],
+    "ru": ["Running shoes", "Running shorts"],
+    "sh": ["Running shoes", "Running shorts"],
+    "shoe": ["Running shoes"],
+    "shoel": [],
+    "train": ["Trail trainers"],
+    "unning": [],
+    "running s": [],
+    "RU": [],
+}
+
+
 def guide_expressions(language):
     """Collect comparable results from each framework's native objects."""
-    inputs = ["", "running s", "Running sh", "running shoe", "running shoel"]
+    inputs = list(SUGGESTIONS)
     return {
         "python": [
             f"[suggest(s) for s in {inputs!r}]",
@@ -622,6 +636,21 @@ def guide_expressions(language):
     }[language]
 
 
+def check_guide_sql(target, topic, output):
+    """The same sample rows can also come from a phrase prefix or two queries."""
+    sql = " ".join(output.lower().split())
+    if topic == "autocomplete":
+        if "pdb.alias('title_prefix')" not in sql:
+            raise ValueError(f"{target}: expected a lookup on the edge n-gram alias")
+        if "===" not in sql and "pdb.term(" not in sql:
+            raise ValueError(f"{target}: expected an exact prefix lookup")
+    else:
+        reads = re.findall(r'\bfrom "?products"?(?=\s|$)', sql)
+        windows = re.findall(r"pdb\.agg\(.*?\) over\s*\(\s*\)", sql)
+        if len(reads) != 1 or len(windows) != 1:
+            raise ValueError(f"{target}: expected one windowed pdb.agg query")
+
+
 def check_search_guides(target, cwd, env, *, connection="", context=""):
     """Execute the worked examples and compare their outputs across ORMs."""
     language = {
@@ -632,18 +661,32 @@ def check_search_guides(target, cwd, env, *, connection="", context=""):
         "efcore": "cs",
     }[target]
     expected = {
-        "autocomplete": [
-            [],
-            [],
-            ["Running shoes", "Running shorts"],
-            ["Running shoes"],
-            [],
-        ],
+        "autocomplete": list(SUGGESTIONS.values()),
         "faceted-search": [
             {"Footwear": 2, "Clothing": 1},
             ["Running shoes", "Trail trainers"],
         ],
     }
+    # Log the SQL in the disposable apps without changing the guide queries.
+    if target == "drizzle":
+        db = cwd / "db.ts"
+        db.write_text(
+            db.read_text().replace(
+                "drizzle({ client })", "drizzle({ client, logger: true })"
+            )
+        )
+    elif target == "efcore":
+        context = context.replace(
+            "options.UseNpgsql(",
+            "options.LogTo(Console.WriteLine, "
+            "Microsoft.Extensions.Logging.LogLevel.Information).UseNpgsql(",
+        )
+    elif target == "sqlalchemy":
+        connection += "\nengine.echo = True\n"
+    elif target == "django":
+        connection += (
+            "\nfrom django.db import connection\nconnection.force_debug_cursor = True\n"
+        )
     for topic, expression in zip(expected, guide_expressions(language), strict=True):
         body = guide_block(target, language, topic)
         if language == "python":
@@ -653,6 +696,8 @@ def check_search_guides(target, cwd, env, *, connection="", context=""):
                 + body
                 + f"\nimport json\nprint('GUIDE_RESULT=' + json.dumps({expression}))"
             )
+            if target == "django":
+                code += "\nfor query in connection.queries: print(query['sql'])"
             cmd = (
                 ["python3", "manage.py", "shell", "-c", code]
                 if target == "django"
@@ -669,6 +714,10 @@ await client.end();
             (cwd / "guide.ts").write_text(code)
             cmd = ["npx", "tsx", "guide.ts"]
         elif language == "ruby":
+            body = (
+                'ActiveSupport::Notifications.subscribe("sql.active_record") '
+                "{ |event| puts event.payload[:sql] }\n" + body
+            )
             code = body + f'\nputs "GUIDE_RESULT=" + ({expression}).to_json'
             cmd = ["bin/rails", "runner", code]
         else:
@@ -695,6 +744,7 @@ async Task<List<List<string>>> CheckSuggestions(string[] inputs) {
         )
         print(output.stdout, flush=True)
         output.check_returncode()
+        check_guide_sql(target, topic, output.stdout)
         actual = json.loads(output.stdout.split("GUIDE_RESULT=")[-1].splitlines()[0])
         if actual != expected[topic]:
             raise ValueError(

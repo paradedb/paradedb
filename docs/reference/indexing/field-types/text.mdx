@@ -423,3 +423,18 @@ If your workload does not require counts, you can disable it for a field with
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.unicode_words('bitmap_postings=false')), category);
 ```
+
+## Record Modes
+
+By default, a text field stores how often each token appears in a row and the position of each token.
+BM25 scoring uses the frequencies, and phrase and proximity queries use the positions.
+To make the index smaller, set `record` on the [tokenizer](/reference/tokenizers/overview) cast:
+
+- `record=freq` stores the frequencies but not the positions. Phrase and proximity queries on the field return an error.
+- `record=basic` stores neither. Phrase and proximity queries return an error, and BM25 scores ignore how often a token appears.
+- `record=position` stores both. It is the default, except for the [literal](/reference/tokenizers/available-tokenizers/literal) tokenizers, which default to `basic`.
+
+```sql
+CREATE INDEX search_idx ON mock_items
+USING paradedb (id, (description::pdb.unicode_words('record=freq')), category);
+```

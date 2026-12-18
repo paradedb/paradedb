@@ -14,6 +14,7 @@ import json
 import re
 import subprocess
 import sys
+from collections import deque
 from pathlib import Path
 from textwrap import dedent
 
@@ -99,6 +100,98 @@ def latest_released_sql_version(sql_dir):
     """Return the newest released version present in this checkout's SQL chain."""
     released_targets = set(get_git_tags()) & set(get_existing_sql_targets(sql_dir))
     return max(released_targets, key=parse_semver, default=None)
+
+
+def get_existing_sql_edges(sql_dir):
+    """Find (source, target) version pairs from pg_search--<src>--<dst>.sql files."""
+    edges = []
+    for file in sql_dir.glob("pg_search--*--*.sql"):
+        match = re.match(
+            r"^pg_search--(\d+\.\d+\.\d+)--(\d+\.\d+\.\d+)\.sql$", file.name
+        )
+        if match:
+            edges.append((match.group(1), match.group(2)))
+    return edges
+
+
+def shortest_sql_path(edges, start, end):
+    """Return the shortest upgrade path (matching PostgreSQL BFS) from start to end."""
+    if start == end:
+        return [start]
+
+    adjacency = {}
+    for src, dst in edges:
+        adjacency.setdefault(src, []).append(dst)
+    for dsts in adjacency.values():
+        dsts.sort(key=parse_semver)
+
+    queue = deque([(start, [start])])
+    visited = {start}
+    while queue:
+        node, path = queue.popleft()
+        for nxt in adjacency.get(node, ()):
+            if nxt == end:
+                return path + [nxt]
+            if nxt not in visited:
+                visited.add(nxt)
+                queue.append((nxt, path + [nxt]))
+    return None
+
+
+def upgrade_starting_versions(sql_dir, since_version):
+    """Return sorted release versions to test upgrading from.
+
+    Includes the pinned legacy baseline (`since_version`), the newest released
+    version in this checkout's SQL chain, and the newest released patch of each
+    prior minor series >= `since_version` present in this checkout's SQL scripts
+    that is not visited on the shortest path from `since_version` to the newest
+    release (such as a maintenance release cut after the next minor branched).
+    """
+    baseline = clean_version(since_version)
+    edges = get_existing_sql_edges(sql_dir)
+    tags = set(get_git_tags())
+    latest = latest_released_sql_version(sql_dir)
+    if latest is None:
+        return []
+
+    baseline_tuple = parse_semver(baseline)
+    latest_tuple = parse_semver(latest)
+
+    path = shortest_sql_path(edges, baseline, latest)
+    covered = set(path) if path is not None else set()
+
+    # Check both source and target endpoints so a release branch carrying a bridge
+    # script (e.g. 0.27.2--0.28.0) without the earlier branch's patch script
+    # (0.27.1--0.27.2) still discovers that starting point.
+    sql_versions = {v for edge in edges for v in edge}
+    latest_per_minor = {}
+    for version in tags & sql_versions:
+        ver_tuple = parse_semver(version)
+        if not baseline_tuple <= ver_tuple < latest_tuple:
+            continue
+        major_minor = ver_tuple[:2]
+        if major_minor >= latest_tuple[:2]:
+            continue
+        prev = latest_per_minor.get(major_minor)
+        if prev is None or ver_tuple > parse_semver(prev):
+            latest_per_minor[major_minor] = version
+
+    starting = {baseline, latest}
+    for tip in latest_per_minor.values():
+        if tip not in covered:
+            starting.add(tip)
+
+    return sorted(starting, key=parse_semver)
+
+
+def handle_upgrade_starting_versions_command(args, repo_root):
+    """Print each discovered upgrade starting version tag, one per line."""
+    sql_dir = repo_root / "pg_search" / "sql"
+    versions = upgrade_starting_versions(sql_dir, args.since)
+    if not versions:
+        sys.exit("Could not find a matching version in the checked-out SQL chain")
+    for version in versions:
+        print(f"v{version}")
 
 
 def handle_latest_sql_version_command(args, repo_root):
@@ -1167,6 +1260,19 @@ def build_parser():
         "--released", action="store_true", help="Only consider tagged releases"
     )
 
+    upgrade_starts_parser = subparsers.add_parser(
+        "upgrade-starting-versions",
+        help=(
+            "Print upgrade test starting versions "
+            "(baseline, diverged minor tips, latest)"
+        ),
+    )
+    upgrade_starts_parser.add_argument(
+        "--since",
+        required=True,
+        help="Pinned legacy baseline version (e.g. v0.26.0)",
+    )
+
     sql_parser = subparsers.add_parser("sql", help="Assemble SQL migration scripts")
     add_common_args(sql_parser)
     sql_parser.add_argument(
@@ -1314,6 +1420,7 @@ def main():
 
     commands = {
         "latest-sql-version": handle_latest_sql_version_command,
+        "upgrade-starting-versions": handle_upgrade_starting_versions_command,
         "sql": handle_sql_command,
         "changelog": handle_changelog_command,
         "all": handle_all_command,

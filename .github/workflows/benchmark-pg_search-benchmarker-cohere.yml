@@ -24,6 +24,11 @@ on:
         options:
           [pg_search, pg_vectorsearch, vectorchord, vectorchord-prefilter]
         default: pg_search
+      postgres_version:
+        description: "PostgreSQL major version (pg_vectorsearch only supports PG18)."
+        type: choice
+        options: ["19", "18"]
+        default: "19"
       runner_type:
         description: "Runner availability"
         type: choice
@@ -83,7 +88,11 @@ jobs:
     env:
       COHERE_SIZE: ${{ matrix.size }}
       RESULTS_DATASET: cohere-${{ matrix.size }}-8cpu-32gb
-      PDBENCH_REF: ${{ inputs.pdbench_ref || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
+      POSTGRES_VERSION: ${{ inputs.postgres_version || '19' }}
+      PDBENCH_REF: >-
+        ${{ inputs.pdbench_ref
+        || (inputs.postgres_version != '18' && 'c8e10bf19a2f4f8d6baf742d42f1e6b51a5509b9')
+        || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
       BENCHMARKER_REF: ${{ inputs.benchmarker_ref || 'ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3' }}
       BENCHMARK_REF: ${{ inputs.commit || github.sha }}
       # The router-quality section runs on the daily main run, with the
@@ -156,7 +165,7 @@ jobs:
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
-          base_image: paradedb/paradedb:latest-pg18 # Keep all engines on PG18 until we pin a VectorChord build that supports PG19.
+          base_image: paradedb/paradedb:latest-pg${{ env.POSTGRES_VERSION }}
           ref: ${{ env.BENCHMARK_REF }}
           dataset: cohere
           size: ${{ matrix.size }}
@@ -481,7 +490,7 @@ jobs:
           metadata: >-
             {"dataset":"${{ env.RESULTS_DATASET }}",
              "ref":"${{ steps.commit_info.outputs.commit_sha }}","pr_number":"${{ github.event.pull_request.number }}",
-             "publish_baseline":"${{ github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.publish_baseline) }}",
+             "publish_baseline":"${{ env.POSTGRES_VERSION == '19' && github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || inputs.publish_baseline) }}",
              "context_file":"benchmark-artifacts/context.md",
              "sweep_reports_dir":"benchmark-artifacts/comparison",
              "buffer_metrics_file":"benchmark-artifacts/buffer-metrics.json",
@@ -518,12 +527,16 @@ jobs:
       - extras=s3-cache+git-cache+apt-cache+real-fsync # Keep PostgreSQL disk flushes enabled.
     env:
       COHERE_SIZE: 10m
-      PDBENCH_REF: ${{ inputs.pdbench_ref || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
+      POSTGRES_VERSION: ${{ matrix.engine == 'pg_vectorsearch' && '18' || inputs.postgres_version || '19' }}
+      PDBENCH_REF: >-
+        ${{ inputs.pdbench_ref
+        || (matrix.engine != 'pg_vectorsearch' && inputs.postgres_version != '18' && 'c8e10bf19a2f4f8d6baf742d42f1e6b51a5509b9')
+        || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
       BENCHMARKER_REF: ${{ inputs.benchmarker_ref || 'ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3' }}
       BENCHMARK_REF: ${{ inputs.commit || github.sha }}
       BENCHMARK_ENGINE: ${{ matrix.engine }}
       PG_VECTORSEARCH_REF: 93567fd1a10096a28f11a247151fe5acae8ee2d9
-      VECTORCHORD_REF: f9b5e234c44cee69b266b8431f92b7deed4e99d3
+      VECTORCHORD_REF: 68886c5590de12f756dc8161f71e20552b05900e # Pigsty vchord 1.5.0 for PG18 and PG19.
       VECTORCHORD_PREFILTER: ${{ matrix.prefilter }}
       RESULTS_DATASET: cohere-10m-${{ matrix.engine }}${{ matrix.engine == 'vectorchord' && matrix.prefilter == 'on' && '-prefilter' || '' }}-8cpu-32gb
       COHERE_CONFIG: benchmarks/cohere/10m-${{ matrix.engine }}${{ matrix.engine == 'vectorchord' && matrix.prefilter == 'on' && '-prefilter' || '' }}.toml
@@ -606,7 +619,7 @@ jobs:
         id: cluster
         uses: ./.github/actions/setup-docker-benchmark-cluster
         with:
-          base_image: paradedb/paradedb:latest-pg18 # Keep all engines on PG18 until we pin a VectorChord build that supports PG19.
+          base_image: paradedb/paradedb:latest-pg${{ env.POSTGRES_VERSION }}
           ref: ${{ env.BENCHMARK_REF }}
           dataset: cohere
           size: ${{ env.COHERE_SIZE }}
@@ -847,7 +860,7 @@ jobs:
           metadata: >-
             {"dataset":"${{ env.RESULTS_DATASET }}",
              "ref":"${{ steps.commit_info.outputs.commit_sha }}","pr_number":"${{ github.event.pull_request.number }}",
-             "publish_baseline":"${{ github.ref == 'refs/heads/main' && inputs.commit == '' && inputs.publish_baseline }}",
+             "publish_baseline":"${{ (matrix.engine == 'pg_vectorsearch' || env.POSTGRES_VERSION == '19') && github.ref == 'refs/heads/main' && inputs.commit == '' && inputs.publish_baseline }}",
              "context_file":"benchmark-artifacts/result-context.md",
              "buffer_metrics_file":"benchmark-artifacts/buffer-metrics.json",
              "index_metrics_file":"${{ steps.cluster.outputs.cache_hit != 'true' && 'benchmark-artifacts/index-metrics.json' || '' }}"}

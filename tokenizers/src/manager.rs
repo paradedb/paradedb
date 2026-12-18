@@ -494,6 +494,15 @@ fn parse_chinese_convert_json(
 }
 
 impl SearchTokenizer {
+    /// Whether this tokenizer emits at most one token per value.
+    #[allow(deprecated)]
+    pub fn is_single_token(&self) -> bool {
+        matches!(
+            self,
+            Self::Keyword | Self::KeywordDeprecated | Self::Raw(..) | Self::LiteralNormalized(..)
+        )
+    }
+
     // This is only used by the v1 api (prior to v0.20.0)
     pub fn from_json_value(value: &serde_json::Value) -> Result<Self, anyhow::Error> {
         // We use the `type` field of a JSON object to distinguish the tokenizer variant.

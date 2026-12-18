@@ -5,20 +5,14 @@ description: Use one PostgreSQL index to rank search results, suggest product ti
 canonical: https://www.paradedb.com/docs/guides/overview
 ---
 
-Choose your framework to add search to an existing PostgreSQL product catalog. Start with **Full-Text Search** to index the `products` table and test ranked and fuzzy searches with five sample products. Reuse that index to suggest titles as shoppers type or to show how many matches fall into each category. You can follow those two guides in either order.
+Start with [Full-Text Search](/guides/full-text-search) to index an existing `products` table and load five sample products. The other two guides use the same index and data. Follow them in either order.
 
-| Framework         | Full-Text Search                                     | Autocomplete                                          | Faceted Search                                             |
-| ----------------- | ---------------------------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------- |
-| **Django**        | [`ParadeDBIndex`](/guides/django/getting-started)    | [`Tokenizer.edge_ngram`](/guides/django/autocomplete) | [`Window(Agg(...))`](/guides/django/faceted-search)        |
-| **Drizzle ORM**   | [`paradedbIndex`](/guides/drizzle/getting-started)   | [`tokenizer.edgeNgram`](/guides/drizzle/autocomplete) | [`search.agg(...).over()`](/guides/drizzle/faceted-search) |
-| **EF Core**       | [`HasParadeDbIndex`](/guides/efcore/getting-started) | [`Tokenizer.EdgeNgram`](/guides/efcore/autocomplete)  | [`EF.Functions.AggOver`](/guides/efcore/faceted-search)    |
-| **Ruby on Rails** | [`ProductIndex`](/guides/rails/getting-started)      | [`edge_ngram`](/guides/rails/autocomplete)            | [`builder.agg(...).over`](/guides/rails/faceted-search)    |
-| **SQLAlchemy**    | [`op.execute`](/guides/sqlalchemy/getting-started)   | [`pdb.edge_ngram`](/guides/sqlalchemy/autocomplete)   | [`pdb.agg(...).over()`](/guides/sqlalchemy/faceted-search) |
+Each guide includes tabs for Drizzle ORM, Django, SQLAlchemy, Ruby on Rails, and EF Core.
 
-## What You Can Test
-
-- **Ranked search** puts “Running shoes” ahead of “Trail trainers” for `running shoes`. A fuzzy search also finds “Running shoes” for `shose`.
-- **Autocomplete** suggests “Running shoes” and “Running shorts” for `sh`. Only “Running shoes” remains for `shoe`.
-- **Faceted search** shows two results for `running` and counts all three matches by category in one query.
+| Guide                                        | What to test                                                                                                      |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| [Full-Text Search](/guides/full-text-search) | Rank “Running shoes” ahead of “Trail trainers” for `running shoes` and find “Running shoes” for the typo `shose`. |
+| [Autocomplete](/guides/autocomplete)         | Suggest “Running shoes” and “Running shorts” for `sh`, then narrow the suggestions to “Running shoes” for `shoe`. |
+| [Faceted Search](/guides/faceted-search)     | Show two results for `running` and count all three matches by category in one query.                              |
 
 If you’re starting a new project, [install ParadeDB](/start/install) and [configure your environment](/start/configure-your-environment). The introductory tutorial uses `mock_items`. These guides use a separate `products` table.

@@ -1289,3 +1289,40 @@ a.nav-tabs-item span[class*="h-4"] {
     padding-top: 640px;
   }
 }
+
+/* Shared guide sections use the same framework choice as the code tabs. */
+:is(#page-title, .mdx-content > h2):has(.guide-framework) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+}
+
+.guide-framework {
+  appearance: auto;
+  border: 1px solid rgb(128 128 128 / 30%);
+  border-radius: 0.5rem;
+  background: transparent;
+  color: inherit;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: 1.5;
+  letter-spacing: normal;
+  padding: 0.25rem 0.5rem;
+  cursor: pointer;
+}
+
+.mdx-content > h2 .guide-framework {
+  margin-left: auto;
+}
+
+.dark .guide-framework {
+  color-scheme: dark;
+}
+
+@media (max-width: 480px) {
+  .mdx-content:has(.guide-framework) [role="tablist"] {
+    flex-wrap: wrap;
+    column-gap: 0.875rem;
+  }
+}

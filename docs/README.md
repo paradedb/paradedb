@@ -20,7 +20,7 @@ mint dev
 ## Test the ORM Guides
 
 The [docs workflow](../.github/workflows/test-paradedb-docs.yml) runs the Start
-tutorial and the three guides for each ORM. To reproduce it locally, use a
+tutorial and each ORM’s tabs in all three guides. To reproduce it locally, use a
 disposable PostgreSQL instance with the extension built from this checkout.
 Set `PGHOST`, `PGPORT`, `PGUSER`, and `PGPASSWORD` for a role that can create
 databases and enable `pg_search`. Install the runtimes for the frameworks you
@@ -34,7 +34,8 @@ python3 .github/scripts/smoke_test_getting_started.py django drizzle efcore rail
 Pass a single framework name to run just that application. The runner creates
 a temporary project and database per framework, applies the migrations, checks
 the ParadeDB index, and compares the results against the same five products.
-Keep the sample inserts identical across frameworks.
+Keep the sample insert outside the framework tabs in `guides/full-text-search.mdx`
+so every framework runs the same SQL.
 
 ## 😎 Publishing Changes
 

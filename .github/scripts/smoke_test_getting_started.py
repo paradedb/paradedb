@@ -35,7 +35,8 @@ from extract_code_snippets import (
 )
 
 TEXT = (DOCS_ROOT / "start/configure-your-environment.mdx").read_text()
-TABS = dict(re.findall(r'<Tab title="([^"\n]+)">(.*?)</Tab>', TEXT, re.DOTALL))
+TAB_PATTERN = re.compile(r'<Tab title="([^"\n]+)">(.*?)</Tab>', re.DOTALL)
+TABS = dict(TAB_PATTERN.findall(TEXT))
 ENV = os.environ.copy()
 CONSUMED_FENCES = set()
 LABELS = {
@@ -353,9 +354,22 @@ def setup_efcore(cwd, env):
     guide_efcore(cwd, env)
 
 
-def guide_block(target, info, topic="getting-started"):
+def guide_source(target, topic):
+    """Keep shared instructions and only the selected framework in each tab group."""
+    page = (DOCS_ROOT / f"guides/{topic}.mdx").read_text()
+    expected = sorted(LABELS[name] for name in GUIDE_TARGETS)
+    for group in re.findall(r"<Tabs>(.*?)</Tabs>", page, re.DOTALL):
+        titles = sorted(title for title, _ in TAB_PATTERN.findall(group))
+        if titles != expected:
+            raise ValueError(f"Unexpected framework tabs in {topic}: {titles}")
+    return TAB_PATTERN.sub(
+        lambda match: match[2] if match[1] == LABELS.get(target) else "", page
+    )
+
+
+def guide_block(target, info, topic="full-text-search"):
     """Read a uniquely labelled code block from an ORM guide."""
-    text = (DOCS_ROOT / f"guides/{target}/{topic}.mdx").read_text()
+    text = guide_source(target, topic)
     (body,) = [body for label, body in FENCE_PATTERN.findall(text) if label == info]
     CONSUMED_FENCES.add(fence_digest(info, body))
     return body
@@ -363,14 +377,11 @@ def guide_block(target, info, topic="getting-started"):
 
 def seed_products(cwd, env):
     """Use the same documented catalog in every framework."""
-    samples = {guide_block(target, "sql Sample products") for target in GUIDE_TARGETS}
-    if len(samples) != 1:
-        raise ValueError("The ORM guides must use the same sample products")
     run(
         ["psql", "-v", "ON_ERROR_STOP=1"],
         cwd,
         env,
-        samples.pop()
+        guide_block(None, "sql Sample products")
         + """
 DO $$ BEGIN
     IF NOT EXISTS (
@@ -764,9 +775,7 @@ def validate_setup_coverage(target):
         tab_digests.update(
             fence_digest(info, body)
             for topic in GUIDE_TOPICS
-            for info, body in FENCE_PATTERN.findall(
-                (DOCS_ROOT / f"guides/{target}/{topic}.mdx").read_text()
-            )
+            for info, body in FENCE_PATTERN.findall(guide_source(target, topic))
         )
     missing = [
         key

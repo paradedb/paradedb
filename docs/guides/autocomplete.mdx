@@ -1,0 +1,166 @@
+---
+title: Autocomplete
+description: Use edge n-grams to match the start of any word in a product title and suggest up to five in-stock products, highest rated first.
+canonical: https://www.paradedb.com/docs/guides/autocomplete
+---
+
+A shopper who types `sh` expects to see “Running shoes” and “Running shorts”. Checking only the start of each title misses both products. Use the `title_prefix` field from [Full-Text Search](/guides/full-text-search) to match the start of any word and suggest the highest-rated products in stock.
+
+## Before You Start
+
+Use the index and sample products from the full-text search guide. Check that the index defines the `title_prefix` alias on `title`.
+
+ParadeDB indexes the first 2 to 10 characters of each title word as [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams). For “shoes”, it stores `sh`, `sho`, `shoe`, and `shoes`.
+
+## Look Up a Prefix
+
+ParadeDB stored `ru` when it indexed “Running”, so an [exact term lookup](/reference/full-text/term) on `title_prefix` finds products with “Running” anywhere in the title.
+
+<Tabs>
+<Tab title="Drizzle">
+
+Use `search.term` to look up `ru` in `title_prefix`.
+
+Save the example as `suggest.ts` alongside `db.ts`. Run `npx tsx suggest.ts` from the project directory.
+
+```ts
+import { and, desc, eq } from "drizzle-orm";
+import { search } from "@paradedb/drizzle-paradedb";
+import { db } from "./db";
+import { products } from "./db/schema";
+
+async function suggest(prefix: string) {
+  const rows = await db
+    .select({ title: products.title })
+    .from(products)
+    .where(
+      and(
+        eq(products.inStock, true),
+        search.term(search.alias(products.title, "title_prefix"), prefix),
+      ),
+    )
+    .orderBy(desc(products.rating), products.id)
+    .limit(5);
+  return rows.map((row) => row.title);
+}
+
+console.log(await suggest("ru"));
+```
+
+</Tab>
+<Tab title="Django">
+
+Django’s `Func` applies the `pdb.alias` cast to select `title_prefix`. Pass the prefix to [`Term`](/reference/full-text/term) for an exact lookup.
+
+From the project directory, run `python3 manage.py shell` and enter the following code.
+
+```python
+from django.db.models import Func
+from paradedb import ParadeDB, Term
+from catalog.models import Product
+
+
+def suggest(prefix):
+    title_prefix = Func("title", template="(%(expressions)s::pdb.alias('title_prefix'))")
+    return list(
+        Product.objects.alias(title_prefix=title_prefix)
+        .filter(in_stock=True, title_prefix=ParadeDB(Term(prefix)))
+        .order_by("-rating", "id")
+        .values_list("title", flat=True)[:5]
+    )
+
+
+print(suggest("ru"))
+```
+
+</Tab>
+<Tab title="SQLAlchemy">
+
+Use `search.term` to look up `ru` in `title_prefix`.
+
+Run this example in a Python session where you can import `Product` from `models.py`. Use your application’s SQLAlchemy `engine`.
+
+```python
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import pdb, search
+from models import Product
+
+
+def suggest(prefix):
+    stmt = (
+        select(Product.title)
+        .where(
+            Product.in_stock.is_(True),
+            search.term(pdb.alias(Product.title, "title_prefix"), prefix),
+        )
+        .order_by(Product.rating.desc(), Product.id)
+        .limit(5)
+    )
+    with Session(engine) as session:
+        return session.scalars(stmt).all()
+
+
+print(suggest("ru"))
+```
+
+</Tab>
+<Tab title="Rails">
+
+Use `term` to look up `ru` in `title_prefix`.
+
+In the application directory, run `bin/rails console` and enter the following code.
+
+```ruby
+def suggest(prefix)
+  Product.search(:title_prefix)
+    .term(prefix)
+    .where(in_stock: true)
+    .order(rating: :desc, id: :asc)
+    .limit(5)
+    .pluck(:title)
+end
+
+puts suggest("ru")
+```
+
+</Tab>
+<Tab title="EF Core">
+
+Use `EF.Functions.Term` to look up `ru` in `title_prefix`.
+
+Run the following code in an async method with access to `dbContext`. Use the namespace imports from the full-text search guide.
+
+```cs
+Task<List<string>> Suggest(string prefix) =>
+    dbContext.Set<Product>()
+        .Where(p => p.InStock &&
+            EF.Functions.Term(EF.Functions.Alias(p.Title, "title_prefix"), prefix))
+        .OrderByDescending(p => p.Rating)
+        .ThenBy(p => p.Id)
+        .Select(p => p.Title)
+        .Take(5)
+        .ToListAsync();
+
+foreach (var title in await Suggest("ru")) Console.WriteLine(title);
+```
+
+</Tab>
+</Tabs>
+
+## Check the Suggestions
+
+Pass one lowercase prefix to the function. Replace `ru` in the last line to test the other inputs.
+
+| Prefix   | Expected suggestions in order |
+| -------- | ----------------------------- |
+| `r`      | No matches                    |
+| `ru`     | Running shoes, Running shorts |
+| `sh`     | Running shoes, Running shorts |
+| `shoe`   | Running shoes                 |
+| `train`  | Trail trainers                |
+| `unning` | No matches                    |
+
+The index starts at two characters, so `r` has no matches. The prefix `unning` starts inside a word and also has no matches.
+
+The query returns up to five in-stock products by descending rating, then by ascending ID. It excludes “Running shoes pro” because it’s out of stock.

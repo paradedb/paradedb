@@ -1,0 +1,200 @@
+---
+title: Faceted Search
+description: Use a window aggregate to return a page of products and count matches by category across all pages in one query.
+canonical: https://www.paradedb.com/docs/guides/faceted-search
+---
+
+A search for `running` finds three products, but the first page shows only the two in Footwear. Counting just those rows would hide Clothing from the category filter. Use the index from [Full-Text Search](/guides/full-text-search) to fetch the first page and count all three matches by category in one query.
+
+## Before You Start
+
+Use the index and sample products from the full-text search guide. Check that `category` uses the [literal tokenizer](/reference/tokenizers/available-tokenizers/literal). It preserves each label and enables columnar storage for aggregation.
+
+## Get the First Page and Category Counts
+
+Search for `running` in the title or description and exclude products that are out of stock. The window aggregate [`pdb.agg(...) OVER ()`](/reference/aggregates/facets) counts every match by category before the query limits the page to two products.
+
+<Tabs>
+<Tab title="Drizzle">
+
+Use `search.agg(...).over()` to compute the category counts.
+
+Save the example as `facets.ts` alongside `db.ts`. Run `npx tsx facets.ts` from the project directory.
+
+```ts
+import { and, desc, eq, or } from "drizzle-orm";
+import { search } from "@paradedb/drizzle-paradedb";
+import { db } from "./db";
+import { products } from "./db/schema";
+
+const rows = await db
+  .select({
+    title: products.title,
+    categories: search.agg({ terms: { field: "category", size: 10 } }).over(),
+  })
+  .from(products)
+  .where(
+    and(
+      eq(products.inStock, true),
+      or(
+        search.matchAny(products.title, "running"),
+        search.matchAny(products.description, "running"),
+      ),
+    ),
+  )
+  .orderBy(desc(products.rating), products.id)
+  .limit(2);
+
+type Facet = { buckets: { key: string; doc_count: number }[] };
+const facet = rows[0]?.categories as Facet | undefined;
+const counts = Object.fromEntries(
+  (facet?.buckets ?? []).map((b) => [b.key, b.doc_count]),
+);
+const titles = rows.map((row) => row.title);
+console.log(counts, titles);
+```
+
+</Tab>
+<Tab title="Django">
+
+Use `Window(Agg(...))` to compute the category counts.
+
+From the project directory, run `python3 manage.py shell` and enter the following code.
+
+```python
+from django.db.models import Q, Window
+from paradedb import Agg, MatchAny, ParadeDB
+from catalog.models import Product
+
+term = ParadeDB(MatchAny("running"))
+rows = list(
+    Product.objects.filter(Q(title=term) | Q(description=term), in_stock=True)
+    .values("title")
+    .annotate(categories=Window(Agg('{"terms": {"field": "category", "size": 10}}')))
+    .order_by("-rating", "id")[:2]
+)
+buckets = rows[0]["categories"]["buckets"] if rows else []
+counts = {b["key"]: b["doc_count"] for b in buckets}
+titles = [row["title"] for row in rows]
+print(counts, titles)
+```
+
+</Tab>
+<Tab title="SQLAlchemy">
+
+Use `pdb.agg(...).over()` to compute the category counts.
+
+Run this example in a Python session where you can import `Product` from `models.py`. Use your application’s SQLAlchemy `engine`.
+
+```python
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import facets, pdb, search
+from models import Product
+
+categories = pdb.agg(facets.terms(field="category", size=10)).over()
+stmt = (
+    select(Product.title, categories.label("categories"))
+    .where(
+        Product.in_stock.is_(True),
+        or_(
+            search.match_any(Product.title, "running"),
+            search.match_any(Product.description, "running"),
+        ),
+    )
+    .order_by(Product.rating.desc(), Product.id)
+    .limit(2)
+)
+with Session(engine) as session:
+    rows = session.execute(stmt).all()
+    buckets = rows[0].categories["buckets"] if rows else []
+    counts = {b["key"]: b["doc_count"] for b in buckets}
+    titles = [row.title for row in rows]
+    print(counts, titles)
+```
+
+</Tab>
+<Tab title="Rails">
+
+Use `matches.builder.agg(...).over` to compute the category counts.
+
+In the application directory, run `bin/rails console` and enter the following code.
+
+```ruby
+matches = Product.search(:title)
+  .match_any("running")
+  .or(Product.search(:description).match_any("running"))
+  .where(in_stock: true)
+
+spec = { terms: { field: "category", size: 10 } }
+categories = matches.builder.agg(spec.to_json).over.as("categories")
+rows = matches.select(:title, categories)
+  .order(rating: :desc, id: :asc)
+  .limit(2)
+  .to_a
+
+titles = rows.map(&:title)
+buckets = rows.first&.categories&.fetch("buckets") || []
+counts = buckets.to_h { |b| [b["key"], b["doc_count"]] }
+p counts, titles
+```
+
+</Tab>
+<Tab title="EF Core">
+
+Use `EF.Functions.AggOver` to compute the category counts.
+
+Run the following code in an async method with access to `dbContext`. Use the namespace imports from the full-text search guide.
+
+```cs
+var rows = await dbContext.Set<Product>()
+    .Where(p => p.InStock && (EF.Functions.MatchAny(p.Title, "running") ||
+                              EF.Functions.MatchAny(p.Description, "running")))
+    .OrderByDescending(p => p.Rating)
+    .ThenBy(p => p.Id)
+    .Select(p => new
+    {
+        p.Title,
+        Categories = EF.Functions.AggOver(new
+        {
+            terms = new { field = "category", size = 10 }
+        })
+    })
+    .Take(2)
+    .ToListAsync();
+
+var counts = new Dictionary<string, long>();
+if (rows.FirstOrDefault()?.Categories is { } categories)
+{
+    foreach (var bucket in categories.GetProperty("buckets").EnumerateArray())
+        counts[bucket.GetProperty("key").GetString()!] =
+            bucket.GetProperty("doc_count").GetInt64();
+}
+var titles = rows.Select(row => row.Title).ToList();
+foreach (var bucket in counts) Console.WriteLine(bucket);
+foreach (var title in titles) Console.WriteLine(title);
+```
+
+</Tab>
+</Tabs>
+
+## Check the Results
+
+The first page lists **Running shoes** and **Trail trainers**, in that order. Both belong to Footwear. Check that the counts also include Clothing.
+
+| Category | Expected count | Products counted              |
+| -------- | -------------- | ----------------------------- |
+| Footwear | 2              | Running shoes, Trail trainers |
+| Clothing | 1              | Running shorts                |
+
+“Trail trainers” matches because its description contains `running`. “Running shorts” ranks third, so it contributes to the Clothing count on page 1 and appears on page 2. The stock filter excludes “Running shoes pro” from both the results and the counts.
+
+## Read the Counts
+
+Each row contains the same counts. Read them once from the first row. If the search finds no products, the example returns an empty list and no counts.
+
+The page limit controls how many **products** you display. The `size` setting in `terms` controls how many **categories** you return, up to 10 here. Each `key` is a category name and `doc_count` is its count.
+
+## Filter by Category
+
+If you filter by Clothing, the window counts only “Running shorts”. To keep both category options visible, save the original counts before applying the category filter. Refresh them when the search text or stock filter changes.

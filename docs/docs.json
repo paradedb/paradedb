@@ -55,46 +55,9 @@
             "icon": "book",
             "pages": [
               "guides/overview",
-              {
-                "group": "Django",
-                "pages": [
-                  "guides/django/getting-started",
-                  "guides/django/autocomplete",
-                  "guides/django/faceted-search"
-                ]
-              },
-              {
-                "group": "Drizzle ORM",
-                "pages": [
-                  "guides/drizzle/getting-started",
-                  "guides/drizzle/autocomplete",
-                  "guides/drizzle/faceted-search"
-                ]
-              },
-              {
-                "group": "EF Core",
-                "pages": [
-                  "guides/efcore/getting-started",
-                  "guides/efcore/autocomplete",
-                  "guides/efcore/faceted-search"
-                ]
-              },
-              {
-                "group": "Ruby on Rails",
-                "pages": [
-                  "guides/rails/getting-started",
-                  "guides/rails/autocomplete",
-                  "guides/rails/faceted-search"
-                ]
-              },
-              {
-                "group": "SQLAlchemy",
-                "pages": [
-                  "guides/sqlalchemy/getting-started",
-                  "guides/sqlalchemy/autocomplete",
-                  "guides/sqlalchemy/faceted-search"
-                ]
-              }
+              "guides/full-text-search",
+              "guides/autocomplete",
+              "guides/faceted-search"
             ]
           },
           {

@@ -21,16 +21,17 @@ USING paradedb (id, categories);
 ```
 
 ```ts Prisma
-import { client } from "./db.ts";
-import { indexing } from "@paradedb/prisma-paradedb";
-
-await client.query(
-  indexing.createIndexSql(
-    "array_demo",
-    "search_idx",
-    indexing.indexExpression("id", "categories"),
-  ),
-);
+ArrayDemo.sql(({ cols, constraints }) => ({
+  table: "array_demo",
+  indexes: [
+    constraints.index({
+      name: "search_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(cols.id, cols.categories),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle
@@ -113,19 +114,22 @@ USING paradedb (id, (categories::pdb.literal));
 ```
 
 ```ts Prisma
-import { client } from "./db.ts";
-import { indexing, tokenizer } from "@paradedb/prisma-paradedb";
+import { tokenizer } from "@paradedb/prisma-paradedb";
 
-await client.query(
-  indexing.createIndexSql(
-    "array_demo",
-    "search_idx",
-    indexing.indexExpression(
-      "id",
-      indexing.paradedbField("categories", tokenizer.literal()),
-    ),
-  ),
-);
+ArrayDemo.sql(({ cols, constraints }) => ({
+  table: "array_demo",
+  indexes: [
+    constraints.index({
+      name: "search_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(
+        cols.id,
+        indexing.paradedbField(cols.categories, tokenizer.literal()),
+      ),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle

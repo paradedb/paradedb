@@ -39,20 +39,21 @@ USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
 ```
 
 ```ts Prisma
-import { client } from "./db.ts";
-import { indexing } from "@paradedb/prisma-paradedb";
-
-await client.query(
-  indexing.createIndexSql(
-    "document_chunks",
-    "document_chunks_search_idx",
-    indexing.indexExpression(
-      "id",
-      "document_id",
-      indexing.vectorField("embedding", "cosine"),
-    ),
-  ),
-);
+DocumentChunk.sql(({ cols, constraints }) => ({
+  table: "document_chunks",
+  indexes: [
+    constraints.index({
+      name: "document_chunks_search_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(
+        cols.id,
+        cols.document_id,
+        indexing.vectorField(cols.embedding, "cosine"),
+      ),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle

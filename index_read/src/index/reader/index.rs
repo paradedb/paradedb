@@ -54,6 +54,10 @@ use crate::postgres::types::TantivyValue;
 use crate::query::SearchQueryInput;
 use crate::query::estimate::{EstimateContext, PgColumnStats, QueryEstimate};
 use crate::query::estimate_tree::QueryWithEstimates;
+use crate::query::proximity::ProximityClause;
+use crate::query::proximity::highlight::{
+    Expansions, FieldFilter, Highlighter, leaves, split_proximity, without_exclusions,
+};
 use crate::query::segment_pruning::SegmentPruner;
 use crate::scan::info::RowEstimate;
 use crate::schema::{SearchFieldType, SearchIndexSchema};
@@ -1936,8 +1940,7 @@ impl SearchIndexReader {
         Ok(self.underlying_index.validate_checksum()?)
     }
 
-    /// The snippet generator for `column`, built over every indexed field the column is stored
-    /// under.
+    /// The highlighter for `column`, built over every indexed field the column is stored under.
     ///
     /// A column can back more than one field: an alias carries its own tokenizer over the same
     /// text, and a column indexed only through an aliased expression has no field of its own.
@@ -1945,13 +1948,105 @@ impl SearchIndexReader {
     /// lookups go through the segment readers and an empty index reports that nothing is
     /// addressed at all. So the fields come from the index settings, and the generator selects
     /// fragments over the union of their matches.
-    pub fn snippet_generator(
+    ///
+    /// Nothing under a `must_not` is highlighted. In a text field that a proximity clause
+    /// searches, only the occurrences the clause matches are: see [`FieldFilter`].
+    pub fn highlighter(
         &self,
         field_name: impl AsRef<str> + Display,
         query: &SearchQueryInput,
         expr_context: Option<NonNull<pgrx::pg_sys::ExprContext>>,
-    ) -> SnippetGenerator {
-        let named = self.schema.search_field(&field_name);
+    ) -> Highlighter {
+        let query = &without_exclusions(query);
+        let fields = self.snippet_fields(&field_name);
+        let generator = SnippetGenerator::create_for_fields(
+            &self.searcher,
+            &self.make_query(query, expr_context),
+            fields.iter().map(|field| field.field()).collect::<Vec<_>>(),
+        )
+        .unwrap_or_else(|err| {
+            panic!("failed to create snippet generator for field: {field_name}... {err}")
+        });
+
+        let (rest, clauses) = split_proximity(query);
+        let mut filters = Vec::new();
+        if !clauses.is_empty() {
+            let rest = self.make_query(&rest, expr_context);
+            // A JSON field keeps highlighting every occurrence: its terms carry a path.
+            for field in fields.iter().filter(|field| field.is_text()) {
+                filters.extend(self.field_filter(field.field(), &clauses, rest.as_ref()));
+            }
+        }
+        Highlighter::new(generator, filters)
+    }
+
+    /// What a snippet replays on the text of `field`. `None` when no clause searches it.
+    fn field_filter(
+        &self,
+        field: Field,
+        clauses: &[(FieldName, ProximityClause)],
+        rest: &dyn Query,
+    ) -> Option<FieldFilter> {
+        let clauses: Vec<ProximityClause> = clauses
+            .iter()
+            .filter(|(name, _)| {
+                self.schema
+                    .search_field(name.root())
+                    .is_some_and(|search_field| search_field.field() == field)
+            })
+            .map(|(_, clause)| clause.clone())
+            .collect();
+        if clauses.is_empty() {
+            return None;
+        }
+
+        // Terms as the snippet generator collects them: across every segment. A regex is
+        // capped per segment on the index, so a row can highlight a term its own segment
+        // cut off, as the generator does with the terms of the rest of the query.
+        let mut open_terms = std::collections::HashSet::new();
+        let mut expansions = Expansions::new();
+        for segment_reader in self.searcher.segment_readers() {
+            rest.query_terms(field, segment_reader, &mut |term, _| {
+                if term.field() == field
+                    && let Some(text) = term.value().as_str()
+                {
+                    open_terms.insert(text.to_lowercase());
+                }
+            });
+            for leaf in clauses.iter().flat_map(leaves) {
+                if let ProximityClause::Regex {
+                    pattern,
+                    max_expansions,
+                } = leaf
+                {
+                    let terms = leaf
+                        .terms(field, Some(segment_reader))
+                        .unwrap_or_else(|err| panic!("failed to expand regex {pattern:?}: {err}"));
+                    expansions
+                        .entry((pattern.as_str().to_string(), *max_expansions))
+                        .or_default()
+                        .extend(terms.map(|term| term.into_owned()));
+                }
+            }
+        }
+
+        let analyzer = self
+            .searcher
+            .index()
+            .tokenizer_for_field(field)
+            .unwrap_or_else(|err| panic!("no tokenizer for field {field:?}: {err}"));
+        Some(FieldFilter::new(
+            field, analyzer, clauses, expansions, open_terms,
+        ))
+    }
+
+    /// The fields a snippet of `column` reads: the field named after it, and every other text
+    /// field backed by the same column.
+    fn snippet_fields(
+        &self,
+        field_name: &(impl AsRef<str> + Display),
+    ) -> Vec<crate::schema::SearchField> {
+        let named = self.schema.search_field(field_name);
         if let Some(field) = &named
             && !(field.is_text() || field.is_json())
         {
@@ -1960,13 +2055,12 @@ impl SearchIndexReader {
             )
         }
 
-        let mut fields: Vec<_> = named.iter().map(|field| field.field()).collect();
+        let mut fields: Vec<_> = named.into_iter().collect();
         let siblings: Vec<_> = self
             .fields_backed_by(field_name.as_ref())
             .into_iter()
             .filter(|sibling| sibling.is_text() || sibling.is_json())
-            .map(|sibling| sibling.field())
-            .filter(|sibling| !fields.contains(sibling))
+            .filter(|sibling| !fields.iter().any(|field| field.field() == sibling.field()))
             .collect();
         fields.extend(siblings);
         if fields.is_empty() {
@@ -1974,15 +2068,7 @@ impl SearchIndexReader {
                 "cannot generate snippet for field {field_name} because it was not found in the index"
             )
         }
-
-        SnippetGenerator::create_for_fields(
-            &self.searcher,
-            &self.make_query(query, expr_context),
-            fields,
-        )
-        .unwrap_or_else(|err| {
-            panic!("failed to create snippet generator for field: {field_name}... {err}")
-        })
+        fields
     }
 
     /// Every indexed field whose text comes from the heap column `column`.

@@ -423,9 +423,9 @@ SELECT id, jsonb_pretty(pdb.explain_score(id)) FROM prox_not WHERE text @@@ pdb.
 
 -- excluded terms are not highlighted
 SELECT id, pdb.snippet(text) FROM prox_not WHERE text @@@ pdb.prox_not('timeout', ('no' ##>0##> 'more'), 0) AND id = 2;
- id |                       snippet                        
-----+------------------------------------------------------
-  2 | no more <b>timeout</b> then <b>timeout</b> on node 2
+ id |                    snippet                    
+----+-----------------------------------------------
+  2 | no more timeout then <b>timeout</b> on node 2
 (1 row)
 
 SELECT id FROM prox_not WHERE text @@@ pdb.proximity(pdb.prox_not('timeout', 'fixed', post_distance => 0)) ORDER BY id;

@@ -213,3 +213,208 @@ impl ReadNode<u32, pg_sys::BlockNumber> for Directory {
             .partition_point(|entry| u32::from_le(entry.start) <= key)
     }
 }
+
+/// Property tests comparing `Directory`, which reads a node in place from page bytes, with the
+/// in-memory `Node` it was encoded from.
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+    use std::sync::Arc;
+
+    fn node(
+        level: u32,
+        entries: Vec<(u32, pg_sys::BlockNumber)>,
+    ) -> Node<u32, pg_sys::BlockNumber> {
+        Node {
+            level,
+            entries: entries
+                .into_iter()
+                .map(|(start, address)| Entry { start, address })
+                .collect(),
+        }
+    }
+
+    fn decode(node: &Node<u32, pg_sys::BlockNumber>) -> Option<Directory> {
+        Directory::decode(OwnedBytes::new(Directory::encode_node(node)))
+    }
+
+    fn valid_block() -> impl Strategy<Value = pg_sys::BlockNumber> {
+        1..pg_sys::InvalidBlockNumber
+    }
+
+    /// Nodes `decode` should accept: a level it supports, and strictly increasing starts with
+    /// valid blocks, as many as fit on a page.
+    fn well_formed_node() -> impl Strategy<Value = Node<u32, pg_sys::BlockNumber>> {
+        (
+            0..=MAX_LEVEL,
+            prop::collection::btree_set(any::<u32>(), 1..=PAGE_CAPACITY),
+            prop::collection::vec(valid_block(), PAGE_CAPACITY),
+        )
+            .prop_map(|(level, starts, blocks)| {
+                node(level, starts.into_iter().zip(blocks).collect())
+            })
+    }
+
+    /// Nodes with valid blocks whose starts are drawn from a small range, so they are often out of
+    /// order or repeated, and sometimes sorted.
+    fn any_node() -> impl Strategy<Value = Node<u32, pg_sys::BlockNumber>> {
+        (
+            0..=MAX_LEVEL,
+            prop::collection::vec((0u32..64, valid_block()), 0..12),
+            any::<bool>(),
+        )
+            .prop_map(|(level, mut entries, sort)| {
+                if sort {
+                    entries.sort_unstable_by_key(|&(start, _)| start);
+                }
+                node(level, entries)
+            })
+    }
+
+    /// Bounds that often start at the node's first start, so that both outcomes are common.
+    fn bounds_for(first: Option<u32>) -> impl Strategy<Value = Bounds<u32>> {
+        (
+            prop_oneof![Just(first.unwrap_or(0)), 0u32..64],
+            prop::option::of(0u32..70),
+        )
+            .prop_map(|(start, end)| Bounds { start, end })
+    }
+
+    proptest! {
+        /// A well-formed node decodes, and the directory reads back its level and entries, and
+        /// routes every key to the same entry.
+        #[test]
+        fn decoded_directory_matches_its_node(node in well_formed_node(), keys in prop::collection::vec(any::<u32>(), 1..50)) {
+            let directory = decode(&node).expect("a well-formed node decodes");
+            prop_assert_eq!(directory.level(), node.level);
+            prop_assert_eq!(directory.len(), node.entries.len());
+            for (i, entry) in node.entries.iter().enumerate() {
+                prop_assert_eq!(directory.entry(i), *entry);
+            }
+            let node = Arc::new(node);
+            let starts = node.entries.iter().map(|entry| entry.start);
+            for key in keys.into_iter().chain(starts) {
+                prop_assert_eq!(directory.partition_point(key), node.partition_point(key), "key {}", key);
+            }
+        }
+
+        /// A node passes `decode` and `Directory::valid_for` exactly when it passes the generic
+        /// `ReadNode::valid_for`, which checks every entry. `Directory::valid_for` checks only the
+        /// first and last entries and relies on `decode` to have rejected starts out of order.
+        #[test]
+        fn directory_accepts_exactly_what_the_generic_check_accepts(
+            (node, bounds) in any_node().prop_flat_map(|node| {
+                let bounds = bounds_for(node.entries.first().map(|entry| entry.start));
+                (Just(node), bounds)
+            }),
+        ) {
+            let directory = decode(&node).is_some_and(|directory| directory.valid_for(bounds));
+            let generic = Arc::new(node.clone()).valid_for(bounds);
+            prop_assert_eq!(directory, generic, "bounds {:?}", bounds);
+        }
+    }
+
+    /// Page bytes laid out like an encoded node, with each field possibly wrong.
+    #[derive(Debug, Clone)]
+    struct RawNode {
+        magic: [u8; 4],
+        version: u32,
+        level: u32,
+        entries: Vec<(u32, pg_sys::BlockNumber)>,
+        /// Bytes after the last entry, too few to be another entry.
+        trailing: usize,
+    }
+
+    impl RawNode {
+        fn bytes(&self) -> Vec<u8> {
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&self.magic);
+            bytes.extend_from_slice(&self.version.to_le_bytes());
+            bytes.extend_from_slice(&self.level.to_le_bytes());
+            for (start, block) in &self.entries {
+                bytes.extend_from_slice(&start.to_le_bytes());
+                bytes.extend_from_slice(&block.to_le_bytes());
+            }
+            bytes.resize(bytes.len() + self.trailing, 0xAB);
+            bytes
+        }
+
+        /// Whether `decode` should accept these bytes, written from the format description
+        /// rather than from `decode`.
+        fn well_formed(&self) -> bool {
+            let len = HEADER_SIZE + self.entries.len() * ENTRY_SIZE + self.trailing;
+            &self.magic == MAGIC
+                && self.version == VERSION
+                && self.level <= MAX_LEVEL
+                && !self.entries.is_empty()
+                && self.trailing == 0
+                && len <= bm25_max_free_space()
+                && self
+                    .entries
+                    .iter()
+                    .all(|&(_, block)| block != 0 && block != pg_sys::InvalidBlockNumber)
+                && self.entries.windows(2).all(|pair| pair[0].0 < pair[1].0)
+        }
+    }
+
+    /// Entries whose starts climb by small steps that are sometimes zero or negative, and whose
+    /// blocks are sometimes 0 or `InvalidBlockNumber`.
+    fn noisy_entries() -> impl Strategy<Value = Vec<(u32, pg_sys::BlockNumber)>> {
+        let step = prop_oneof![20 => 1i64..4, 1 => Just(0i64), 1 => Just(-1i64)];
+        let block = prop_oneof![
+            20 => valid_block(),
+            1 => Just(0),
+            1 => Just(pg_sys::InvalidBlockNumber),
+        ];
+        (0u32..8, prop::collection::vec((step, block), 0..12)).prop_map(|(first, entries)| {
+            let mut start = i64::from(first);
+            entries
+                .into_iter()
+                .map(|(step, block)| {
+                    start = (start + step).max(0);
+                    (start as u32, block)
+                })
+                .collect()
+        })
+    }
+
+    /// Sorted entries with valid blocks, numbering one fewer than fit on a page to one more.
+    fn entries_near_page_capacity() -> impl Strategy<Value = Vec<(u32, pg_sys::BlockNumber)>> {
+        (PAGE_CAPACITY - 1..=PAGE_CAPACITY + 1)
+            .prop_map(|count| (1..=count as u32).map(|i| (i, i)).collect())
+    }
+
+    fn raw_node() -> impl Strategy<Value = RawNode> {
+        (
+            prop_oneof![10 => Just(*MAGIC), 1 => any::<[u8; 4]>()],
+            prop_oneof![10 => Just(VERSION), 1 => any::<u32>()],
+            0..=MAX_LEVEL + 2,
+            prop_oneof![10 => noisy_entries(), 1 => entries_near_page_capacity()],
+            prop_oneof![10 => Just(0usize), 1 => 1..ENTRY_SIZE],
+        )
+            .prop_map(|(magic, version, level, entries, trailing)| RawNode {
+                magic,
+                version,
+                level,
+                entries,
+                trailing,
+            })
+    }
+
+    proptest! {
+        /// `decode` accepts page bytes exactly when they are well-formed: the right magic and
+        /// version, a supported level, at least one entry, whole entries only, no more than fit on
+        /// a page, valid blocks, and strictly increasing starts. What it accepts it keeps byte
+        /// for byte.
+        #[test]
+        fn decode_accepts_exactly_well_formed_bytes(raw in raw_node()) {
+            let bytes = raw.bytes();
+            let decoded = Directory::decode(OwnedBytes::new(bytes.clone()));
+            prop_assert_eq!(decoded.is_some(), raw.well_formed());
+            if let Some(directory) = decoded {
+                prop_assert_eq!(directory.encode(), &bytes[..]);
+            }
+        }
+    }
+}

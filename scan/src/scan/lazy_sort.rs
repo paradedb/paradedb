@@ -40,10 +40,11 @@ use datafusion::physical_plan::metrics::{
     BaselineMetrics, Count, ExecutionPlanMetricsSet, MetricBuilder, RecordOutput,
 };
 use futures::Stream;
+use tantivy::SegmentOrdinal;
 use tantivy::aggregation::intermediate_agg_result::IntermediateAggregationResults;
 use tantivy::index::SegmentId;
 
-use crate::api::{OrderByFeature, OrderByInfo};
+use crate::api::{HashSet, OrderByFeature, OrderByInfo};
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::reader::index::{
     MultiSegmentSearchResults, RaLookupWeights, SearchIndexReader, TopKAuxiliaryCollector,
@@ -61,6 +62,7 @@ use crate::postgres::customscan::parallel::checkout_segment_for_source;
 use crate::postgres::heap::{TopKRetryState, VisibilityChecker};
 use crate::query::SearchQueryInput;
 use crate::scan::Scanner;
+use crate::scan::dynamic_segment_pruner::DynamicSegmentPruner;
 use crate::scan::execution_plan::{
     FilterStepMetrics, ScanState, ScanStreamContext, ScannerConfig, build_filters,
 };
@@ -369,10 +371,26 @@ impl LazySegmentTarget {
         lazy_sort: &LazySortConfig,
         pull: &WindowPull,
         routing: &VectorRouting,
+        mut can_match: impl FnMut(SegmentId) -> bool,
     ) -> TopKSearch {
         match self {
             Self::RangePartitioned { target } => {
                 let (segments, bounds) = target.as_ref();
+                let segments = &PartitionSegments {
+                    included: segments
+                        .included
+                        .iter()
+                        .copied()
+                        .filter(|id| can_match(*id))
+                        .collect(),
+                    partially_included: segments
+                        .partially_included
+                        .iter()
+                        .copied()
+                        .filter(|id| can_match(*id))
+                        .collect(),
+                    pruned: segments.pruned.clone(),
+                };
                 if let Some(ref orderby_info) = lazy_sort.orderby_info {
                     reader.search_top_k_segments_with_range_filter(
                         segments,
@@ -425,7 +443,8 @@ impl LazySegmentTarget {
                     source_idx.unwrap_or(0),
                     claimed_segments,
                     all_segments_claimed,
-                );
+                )
+                .filter(|id| can_match(*id));
                 if let Some(ref orderby_info) = lazy_sort.orderby_info {
                     reader.search_top_k_in_segments(
                         seg_iter,
@@ -733,6 +752,9 @@ struct LazySortStreamState {
     rejected_ranked_count: usize,
     filter_metrics: FilterStepMetrics,
     dynamic_filters: Vec<Arc<dyn PhysicalExpr>>,
+    segment_pruner: Option<DynamicSegmentPruner>,
+    segments_rejected: HashSet<SegmentOrdinal>,
+    segments_pruned_dynamic: Option<Count>,
     schema: SchemaRef,
     score_column_schema_idx: Option<usize>,
     target_partition: usize,
@@ -804,6 +826,9 @@ impl LazySortStreamState {
             .as_ref()
             .filter(|_| !dynamic_filters.is_empty())
             .map(|_| reader.clone());
+        // Before pushdown rewrites the pushed filters to `true`.
+        let segment_pruner =
+            DynamicSegmentPruner::new(&dynamic_filters, &schema, &scanner_config.which_fast_fields);
         let filter_metrics = FilterStepMetrics::init(
             &mut reader,
             &schema,
@@ -904,6 +929,11 @@ impl LazySortStreamState {
             rejected_ranked_count: 0,
             filter_metrics,
             dynamic_filters,
+            // A rank-join lookup filter is replaced by unrelated keys on every probe rather than
+            // tightened, so a segment it rejects may be needed by a later probe.
+            segment_pruner: segment_pruner.filter(|_| !is_rank_join_leaf),
+            segments_rejected: HashSet::default(),
+            segments_pruned_dynamic: None,
             schema,
             score_column_schema_idx,
             target_partition,
@@ -1071,12 +1101,47 @@ impl LazySortStreamState {
         });
 
         let (next_batch, exhausted) = loop {
+            let snapshot = self.sa_reader.segment_stats_snapshot();
+            if let Some(pruner) = self.segment_pruner.as_mut() {
+                pruner.refresh();
+            }
+            let mut skipped = 0;
             let mut top_k_search = self.segment_target.search_window(
                 &self.sa_reader,
                 &self.lazy_sort,
                 &pull,
                 &self.vector_routing,
+                |segment_id| {
+                    let (Some(pruner), Some(segment)) = (
+                        self.segment_pruner.as_ref(),
+                        snapshot.segment_ordinal(segment_id),
+                    ) else {
+                        return true;
+                    };
+                    if self.segments_rejected.contains(&segment) {
+                        return false;
+                    }
+                    // Empty and statically pruned segments are dropped by the search itself:
+                    // leave them to it, so they are not read or counted here.
+                    if !self.sa_reader.is_candidate(segment) {
+                        return true;
+                    }
+                    let keep = pruner.can_match(&self.sa_reader, segment);
+                    if !keep {
+                        self.segments_rejected.insert(segment);
+                        skipped += 1;
+                    }
+                    keep
+                },
             );
+            if skipped > 0 {
+                self.segments_pruned_dynamic
+                    .get_or_insert_with(|| {
+                        MetricBuilder::new(&self.plan_metrics)
+                            .counter("segments_pruned_dynamic", self.target_partition)
+                    })
+                    .add(skipped);
+            }
             check_for_cancel()?;
             if let Some((metrics, stats)) = &mut self.vector {
                 stats.extend(std::mem::take(&mut top_k_search.vector_stats));

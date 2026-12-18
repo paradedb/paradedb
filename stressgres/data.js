@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797563405438,
+  "lastUpdate": 1797563440740,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -548063,6 +548063,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16956349038-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Kumar Ujjawal",
+            "username": "kumarUjjawal",
+            "email": "ujjawalpathak6@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "bfbca33af70470292ba719f819679f3b7f87d15a",
+          "message": "fix: check collations of aggregate DISTINCT and ORDER BY keys (#7866)\n\n# Ticket(s) Closed\n\n- Closes #6613\n\n## What\n\nThe DataFusion backend of the Aggregate Scan now checks the collation of\nthe `DISTINCT` and `ORDER BY` keys of each aggregate. It declines the\nscan when a byte comparison gives a different result than Postgres.\n\n## Why\n\n`COUNT(DISTINCT name COLLATE <case-insensitive>)` and `string_agg(name,\n',' ORDER BY name COLLATE \"en-x-icu\")` returned wrong results. The\nexisting check reads `root->group_pathkeys`, which holds the keys of one\naggregate only and is checked for equality only.\n\n## How\n\n- A `DISTINCT` key must have a deterministic collation.\n- An `ORDER BY` key of `array_agg` or `string_agg` must have a\nbyte-ordered collation. Other aggregates do not use the key at\nexecution, so they are not checked. This keeps `pdb.agg()` with\n`COUNT(id ORDER BY <ICU key>)` on the Aggregate Scan.\n\nOther problems with the `ORDER BY` key of an aggregate are in #7865.\n\n## Tests\n\nAdded `test_aggregate_key_collations`. It compares the plan and the\nresult for `DISTINCT`, `string_agg` and `array_agg` keys with `C`, ICU\nand nondeterministic collations, and for `pdb.agg()` with an ordered\n`COUNT`. Passes on PG17 and PG19.",
+          "timestamp": "2026-12-18T01:43:03Z",
+          "url": "https://github.com/paradedb/paradedb/commit/bfbca33af70470292ba719f819679f3b7f87d15a"
+        },
+        "date": 1797563437138,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Partition-pruned Base Scan - Primary - tps",
+            "value": 23.938519494037152,
+            "unit": "median tps",
+            "extra": "avg tps: 63.52528029176848, max tps: 692.031698900181, count: 58779"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - tps",
+            "value": 13.63717618198094,
+            "unit": "median tps",
+            "extra": "avg tps: 35.58468176768717, max tps: 445.4803996962107, count: 58779"
+          },
+          {
+            "name": "Partitioned Writes - Primary - tps",
+            "value": 86.33526250747597,
+            "unit": "median tps",
+            "extra": "avg tps: 218.66825457046446, max tps: 936.2325021071083, count: 58779"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - tps",
+            "value": 13.45058931825176,
+            "unit": "median tps",
+            "extra": "avg tps: 32.80674508212398, max tps: 354.92533559243077, count: 58779"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - tps",
+            "value": 28.600199326095115,
+            "unit": "median tps",
+            "extra": "avg tps: 65.74277306751382, max tps: 617.3774517110955, count: 58779"
+          }
+        ],
+        "publication_id": "17190756744-tps"
       }
     ],
     "pg_search partitioned-table.toml Performance - Other Metrics": [
@@ -564038,6 +564091,95 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16956349038-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Kumar Ujjawal",
+            "username": "kumarUjjawal",
+            "email": "ujjawalpathak6@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "bfbca33af70470292ba719f819679f3b7f87d15a",
+          "message": "fix: check collations of aggregate DISTINCT and ORDER BY keys (#7866)\n\n# Ticket(s) Closed\n\n- Closes #6613\n\n## What\n\nThe DataFusion backend of the Aggregate Scan now checks the collation of\nthe `DISTINCT` and `ORDER BY` keys of each aggregate. It declines the\nscan when a byte comparison gives a different result than Postgres.\n\n## Why\n\n`COUNT(DISTINCT name COLLATE <case-insensitive>)` and `string_agg(name,\n',' ORDER BY name COLLATE \"en-x-icu\")` returned wrong results. The\nexisting check reads `root->group_pathkeys`, which holds the keys of one\naggregate only and is checked for equality only.\n\n## How\n\n- A `DISTINCT` key must have a deterministic collation.\n- An `ORDER BY` key of `array_agg` or `string_agg` must have a\nbyte-ordered collation. Other aggregates do not use the key at\nexecution, so they are not checked. This keeps `pdb.agg()` with\n`COUNT(id ORDER BY <ICU key>)` on the Aggregate Scan.\n\nOther problems with the `ORDER BY` key of an aggregate are in #7865.\n\n## Tests\n\nAdded `test_aggregate_key_collations`. It compares the plan and the\nresult for `DISTINCT`, `string_agg` and `array_agg` keys with `C`, ICU\nand nondeterministic collations, and for `pdb.agg()` with an ordered\n`COUNT`. Passes on PG17 and PG19.",
+          "timestamp": "2026-12-18T01:43:03Z",
+          "url": "https://github.com/paradedb/paradedb/commit/bfbca33af70470292ba719f819679f3b7f87d15a"
+        },
+        "date": 1797563440624,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Partition Index Sizes - Primary - partition_index_size:MB",
+            "value": 150.828125,
+            "unit": "median partition_index_size:MB",
+            "extra": "avg partition_index_size:MB: 116.48722545466919, max partition_index_size:MB: 157.7265625, count: 58779"
+          },
+          {
+            "name": "Partition-pruned Base Scan - Primary - cpu",
+            "value": 13.733906,
+            "unit": "median cpu",
+            "extra": "avg cpu: 13.995886546509686, max cpu: 32.40116, count: 58779"
+          },
+          {
+            "name": "Partition-pruned Base Scan - Primary - mem",
+            "value": 89.01171875,
+            "unit": "median mem",
+            "extra": "avg mem: 82.13906732474608, max mem: 161.1015625, count: 58779"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - cpu",
+            "value": 23.054754,
+            "unit": "median cpu",
+            "extra": "avg cpu: 21.50754503000998, max cpu: 32.526623, count: 58779"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - mem",
+            "value": 105.859375,
+            "unit": "median mem",
+            "extra": "avg mem: 103.54686084475323, max mem: 175.86328125, count: 58779"
+          },
+          {
+            "name": "Partitioned Writes - Primary - cpu",
+            "value": 4.626506,
+            "unit": "median cpu",
+            "extra": "avg cpu: 12.317702130239137, max cpu: 32.463768, count: 58779"
+          },
+          {
+            "name": "Partitioned Writes - Primary - mem",
+            "value": 79.015625,
+            "unit": "median mem",
+            "extra": "avg mem: 78.65894906663094, max mem: 156.78125, count: 58779"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - cpu",
+            "value": 23.065834,
+            "unit": "median cpu",
+            "extra": "avg cpu: 21.977349335822886, max cpu: 40.449436, count: 58779"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - mem",
+            "value": 103.42578125,
+            "unit": "median mem",
+            "extra": "avg mem: 100.57698161492625, max mem: 171.4296875, count: 58779"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - cpu",
+            "value": 22.999521,
+            "unit": "median cpu",
+            "extra": "avg cpu: 19.15739612330047, max cpu: 32.510887, count: 58779"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - mem",
+            "value": 101.19140625,
+            "unit": "median mem",
+            "extra": "avg mem: 96.91453121810085, max mem: 163.19921875, count: 58779"
+          }
+        ],
+        "publication_id": "17190756744-other"
       }
     ],
     "pg_search logical-replication-multi-subscriber.toml Performance - TPS": [

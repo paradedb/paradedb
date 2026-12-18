@@ -760,7 +760,7 @@ checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
 name = "basescan"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "arrow-array",
  "datafusion",
@@ -775,7 +775,7 @@ dependencies = [
 
 [[package]]
 name = "benchmarks"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "approx",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "common"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -2635,7 +2635,7 @@ checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 
 [[package]]
 name = "dst"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "antithesis-instrumentation",
  "antithesis_sdk",
@@ -3873,7 +3873,7 @@ checksum = "964de6e86d545b246d84badc0fef527924ace5134f30641c203ef52ba83f58d5"
 
 [[package]]
 name = "index_read"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -3902,7 +3902,7 @@ dependencies = [
 
 [[package]]
 name = "index_write"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -4096,7 +4096,7 @@ dependencies = [
 
 [[package]]
 name = "joinscan"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -4560,7 +4560,7 @@ dependencies = [
 
 [[package]]
 name = "macros"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -5099,7 +5099,7 @@ dependencies = [
 [[package]]
 name = "ownedbytes"
 version = "0.9.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=25dadaae6ab339c922e9f888ae48e49f61c7a5a4#25dadaae6ab339c922e9f888ae48e49f61c7a5a4"
+source = "git+https://github.com/paradedb/tantivy.git?rev=260cf3dfa157b327b77558961a561a203d95993f#260cf3dfa157b327b77558961a561a203d95993f"
 dependencies = [
  "stable_deref_trait",
 ]
@@ -5246,7 +5246,7 @@ dependencies = [
 
 [[package]]
 name = "pg_search"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "antithesis-instrumentation",
  "anyhow",
@@ -5507,7 +5507,7 @@ checksum = "19f132c84eca552bf34cab8ec81f1c1dcc229b811638f9d283dceabe58c5569e"
 
 [[package]]
 name = "planner"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -6581,7 +6581,7 @@ dependencies = [
 
 [[package]]
 name = "scan"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "arrow-array",
  "arrow-buffer",
@@ -6615,7 +6615,7 @@ dependencies = [
 
 [[package]]
 name = "schemabot"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "pg_query",
  "serde_json",
@@ -7120,7 +7120,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "storage"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "bincode",
@@ -7148,7 +7148,7 @@ dependencies = [
 
 [[package]]
 name = "stressgres"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -7333,7 +7333,7 @@ checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 [[package]]
 name = "tantivy"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=25dadaae6ab339c922e9f888ae48e49f61c7a5a4#25dadaae6ab339c922e9f888ae48e49f61c7a5a4"
+source = "git+https://github.com/paradedb/tantivy.git?rev=260cf3dfa157b327b77558961a561a203d95993f#260cf3dfa157b327b77558961a561a203d95993f"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -7393,7 +7393,7 @@ dependencies = [
 [[package]]
 name = "tantivy-bitpacker"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=25dadaae6ab339c922e9f888ae48e49f61c7a5a4#25dadaae6ab339c922e9f888ae48e49f61c7a5a4"
+source = "git+https://github.com/paradedb/tantivy.git?rev=260cf3dfa157b327b77558961a561a203d95993f#260cf3dfa157b327b77558961a561a203d95993f"
 dependencies = [
  "bitpacking",
 ]
@@ -7401,7 +7401,7 @@ dependencies = [
 [[package]]
 name = "tantivy-columnar"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=25dadaae6ab339c922e9f888ae48e49f61c7a5a4#25dadaae6ab339c922e9f888ae48e49f61c7a5a4"
+source = "git+https://github.com/paradedb/tantivy.git?rev=260cf3dfa157b327b77558961a561a203d95993f#260cf3dfa157b327b77558961a561a203d95993f"
 dependencies = [
  "downcast-rs",
  "fastdivide",
@@ -7417,7 +7417,7 @@ dependencies = [
 [[package]]
 name = "tantivy-common"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=25dadaae6ab339c922e9f888ae48e49f61c7a5a4#25dadaae6ab339c922e9f888ae48e49f61c7a5a4"
+source = "git+https://github.com/paradedb/tantivy.git?rev=260cf3dfa157b327b77558961a561a203d95993f#260cf3dfa157b327b77558961a561a203d95993f"
 dependencies = [
  "async-trait",
  "byteorder",
@@ -7451,7 +7451,7 @@ dependencies = [
 [[package]]
 name = "tantivy-quant"
 version = "0.1.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=25dadaae6ab339c922e9f888ae48e49f61c7a5a4#25dadaae6ab339c922e9f888ae48e49f61c7a5a4"
+source = "git+https://github.com/paradedb/tantivy.git?rev=260cf3dfa157b327b77558961a561a203d95993f#260cf3dfa157b327b77558961a561a203d95993f"
 dependencies = [
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
@@ -7460,7 +7460,7 @@ dependencies = [
 [[package]]
 name = "tantivy-query-grammar"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=25dadaae6ab339c922e9f888ae48e49f61c7a5a4#25dadaae6ab339c922e9f888ae48e49f61c7a5a4"
+source = "git+https://github.com/paradedb/tantivy.git?rev=260cf3dfa157b327b77558961a561a203d95993f#260cf3dfa157b327b77558961a561a203d95993f"
 dependencies = [
  "fnv",
  "nom 7.1.3",
@@ -7472,7 +7472,7 @@ dependencies = [
 [[package]]
 name = "tantivy-sstable"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=25dadaae6ab339c922e9f888ae48e49f61c7a5a4#25dadaae6ab339c922e9f888ae48e49f61c7a5a4"
+source = "git+https://github.com/paradedb/tantivy.git?rev=260cf3dfa157b327b77558961a561a203d95993f#260cf3dfa157b327b77558961a561a203d95993f"
 dependencies = [
  "futures-util",
  "itertools 0.14.0",
@@ -7485,7 +7485,7 @@ dependencies = [
 [[package]]
 name = "tantivy-stacker"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=25dadaae6ab339c922e9f888ae48e49f61c7a5a4#25dadaae6ab339c922e9f888ae48e49f61c7a5a4"
+source = "git+https://github.com/paradedb/tantivy.git?rev=260cf3dfa157b327b77558961a561a203d95993f#260cf3dfa157b327b77558961a561a203d95993f"
 dependencies = [
  "fixedbitset",
  "murmurhash32",
@@ -7521,7 +7521,7 @@ dependencies = [
 [[package]]
 name = "tantivy-tokenizer-api"
 version = "0.7.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=25dadaae6ab339c922e9f888ae48e49f61c7a5a4#25dadaae6ab339c922e9f888ae48e49f61c7a5a4"
+source = "git+https://github.com/paradedb/tantivy.git?rev=260cf3dfa157b327b77558961a561a203d95993f#260cf3dfa157b327b77558961a561a203d95993f"
 dependencies = [
  "serde",
 ]
@@ -7552,7 +7552,7 @@ dependencies = [
 
 [[package]]
 name = "tests"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "approx",
@@ -7706,7 +7706,7 @@ checksum = "1f3ccbac311fea05f86f61904b462b55fb3df8837a366dfc601a0161d0532f20"
 
 [[package]]
 name = "tokenizers"
-version = "0.28.1"
+version = "0.28.2"
 dependencies = [
  "anyhow",
  "emojis",

@@ -29,7 +29,7 @@ use pgrx::{
 };
 
 pub use aggregate::{
-    MvccVisibility, agg_fn_oid, agg_funcoid, agg_funcoids, combine_agg_funcoid, is_agg_funcoid,
+    MvccVisibility, agg_funcoid, agg_funcoids, combine_agg_funcoid, is_agg_funcoid,
     is_combine_agg_funcoid, pdb_agg_spec, visibility_from_agg_arg,
 };
 pub use rustc_hash::FxHashMap as HashMap;
@@ -506,6 +506,11 @@ pub enum OrderByFeature {
         /// `LIMIT` and `OFFSET` then count values.
         distinct_by: Option<VectorDistinctKey>,
     },
+    /// A JoinScan `SELECT DISTINCT` sort key that is a selected expression: the
+    /// DISTINCT computes it as output column `col_{index + 1}`.
+    DistinctExpr {
+        index: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -534,6 +539,7 @@ impl std::fmt::Display for OrderByFeature {
             Self::VectorDistance { name, metric, .. } => {
                 write!(f, "{name} {} vector", metric.operator())
             }
+            Self::DistinctExpr { index } => write!(f, "col_{}", index + 1),
         }
     }
 }

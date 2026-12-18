@@ -498,6 +498,17 @@ pub fn search_field_config_from_type(
         let fieldnorms = parsed_fieldnorms.unwrap_or(true);
         (fast, fieldnorms, IndexRecordOption::WithFreqsAndPositions)
     };
+    let record = match parsed_typmod
+        .get("record")
+        .and_then(|p| p.as_str())
+        .map(str::to_lowercase)
+        .as_deref()
+    {
+        Some("basic") => IndexRecordOption::Basic,
+        Some("freq") => IndexRecordOption::WithFreqs,
+        Some("position") => IndexRecordOption::WithFreqsAndPositions,
+        _ => record,
+    };
 
     let search_tokenizer = parsed_typmod
         .get("search_tokenizer")
@@ -509,6 +520,7 @@ pub fn search_field_config_from_type(
 
     let k1 = parsed_typmod.get("k1").and_then(|p| p.as_f32());
     let b = parsed_typmod.get("b").and_then(|p| p.as_f32());
+    let expand_dots = parsed_typmod.get("expand_dots").and_then(|p| p.as_bool());
 
     if inner_typoid == pg_sys::JSONOID || inner_typoid == pg_sys::JSONBOID {
         assert!(!pnorms, "pnorms=true is only supported for text fields");
@@ -522,11 +534,18 @@ pub fn search_field_config_from_type(
             record,
             normalizer,
             column: None,
-            expand_dots: true,
+            expand_dots: expand_dots.unwrap_or(true),
             k1,
             b,
         })
     } else {
+        if expand_dots.is_some() {
+            pgrx::ereport!(
+                ERROR,
+                pgrx::PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+                "expand_dots is only supported for JSON fields"
+            );
+        }
         Some(SearchFieldConfig::Text {
             indexed: true,
             fast,

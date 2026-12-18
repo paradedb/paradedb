@@ -39,7 +39,7 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF) EXECUTE prepared_agg_group;
                                                          QUERY PLAN                                                          
 -----------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.prepared_agg_sales
-   Output: region, pdb.agg_fn('COUNT(*)'::text)
+   Output: region, (count(*))
    Index: prepared_agg_sales_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: COUNT(*)
@@ -83,7 +83,7 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF) EXECUTE prepared_agg_wrapped;
                                                                                                  QUERY PLAN                                                                                                 
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.prepared_agg_sales
-   Output: region, (COALESCE(pdb.agg_fn('SUM'::text), '0'::double precision) + '1'::double precision), pdb.agg_fn('COUNT(*)'::text)
+   Output: region, (COALESCE((sum(amount)), '0'::double precision) + '1'::double precision), (count(*))
    Index: prepared_agg_sales_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: SUM(amount), COUNT(*)
@@ -127,10 +127,10 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF) EXECUTE prepared_agg_order;
                                                                             QUERY PLAN                                                                             
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: rating, (pdb.agg_fn('COUNT(*)'::text)), (pdb.agg_fn('MAX'::text))
-   Sort Key: (pdb.agg_fn('MAX'::text)) DESC, prepared_agg_sales.rating
+   Output: rating, (count(*)), (max(amount))
+   Sort Key: (max(prepared_agg_sales.amount)) DESC, prepared_agg_sales.rating
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.prepared_agg_sales
-         Output: rating, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('MAX'::text)
+         Output: rating, (count(*)), (max(amount))
          Index: prepared_agg_sales_idx
          Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
            Applies to Aggregates: COUNT(*), MAX(amount)
@@ -176,10 +176,10 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF) EXECUTE prepared_agg_scalar;
                                 QUERY PLAN                                
 --------------------------------------------------------------------------
  Sort
-   Output: (pdb.agg_fn('COUNT(*)'::text))
-   Sort Key: (pdb.agg_fn('COUNT(*)'::text))
+   Output: (count(*))
+   Sort Key: (count(*))
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.prepared_agg_sales
-         Output: pdb.agg_fn('COUNT(*)'::text)
+         Output: (count(*))
          Index: prepared_agg_sales_idx
          Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
            Applies to Aggregates: COUNT(*)
@@ -248,10 +248,10 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF) EXECUTE prepared_agg_unnest;
                                                 QUERY PLAN                                                
 ----------------------------------------------------------------------------------------------------------
  Sort
-   Output: (pdb.agg_fn('UNNEST'::text)), (pdb.agg_fn('COUNT(*)'::text))
-   Sort Key: (pdb.agg_fn('UNNEST'::text))
+   Output: (unnest(tags)), (count(*))
+   Sort Key: (unnest(prepared_agg_sales.tags))
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.prepared_agg_sales
-         Output: pdb.agg_fn('UNNEST'::text), pdb.agg_fn('COUNT(*)'::text)
+         Output: (unnest(tags)), (count(*))
          Index: prepared_agg_sales_idx
          Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
            Applies to Aggregates: COUNT(*)
@@ -296,7 +296,7 @@ EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF) EXECUTE prepared_agg_param(1);
                                                                                                     QUERY PLAN                                                                                                     
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.prepared_agg_sales
-   Output: region, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('SUM'::text)
+   Output: region, (count(*)), (sum(amount))
    Index: prepared_agg_sales_idx
    Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"postgres_expression":{"expr":{"expr_desc":"paradedb.term_with_operator('rating'::paradedb.fieldname, '='::text, $1)"}}}]}}
      Applies to Aggregates: COUNT(*), SUM(amount)

@@ -17,7 +17,9 @@
 
 use tests::fixtures::fault_grace::QgenConnectionPool;
 use tests::fixtures::querygen::distinctgen::arb_distinct_mode;
-use tests::fixtures::querygen::groupbygen::{SelectItem, arb_group_by};
+use tests::fixtures::querygen::groupbygen::{
+    AggExactness, SelectItem, arb_group_by, arb_projected_group_by,
+};
 use tests::fixtures::querygen::joingen::{
     JoinConditionPolicy, JoinType, arb_joins, arb_joins_with, arb_semi_joins,
 };
@@ -43,7 +45,7 @@ use tests::fixtures::*;
 use num_traits::ToPrimitive;
 use proptest::prelude::*;
 use rstest::*;
-use sqlx::{PgConnection, Row};
+use sqlx::{Column as _, PgConnection, Row, ValueRef as _};
 
 #[cfg(feature = "dst")]
 #[test]
@@ -646,125 +648,162 @@ async fn generated_group_by_aggregates(database: Db, #[case] churn_on: bool) {
     );
 
     proptest!(qgen_proptest_config(), |(
-            text_where_expr in arb_wheres(
-                vec![table_name],
-                &where_columns,
-            ),
-            numeric_where_expr in arb_wheres(
-                vec![table_name],
-                &columns_named(vec!["age", "price", "rating"]),
-            ),
-            group_by_expr in arb_group_by(grouping_columns.clone(), vec![
-                "COUNT(*)", "SUM(price)", "AVG(price)", "MIN(quantity)", "MAX(quantity)", "SUM(age)", "AVG(age)",
-                "COUNT(metadata->>'brand')",
-                "COUNT((metadata->>'rating')::bigint)",
-                "SUM((metadata->>'rating')::bigint)",
-                "AVG((metadata->>'rating')::bigint)",
-                "MIN((metadata->>'rating')::bigint)",
-                "MAX((metadata->>'rating')::bigint)",
-                "COUNT(COALESCE((metadata->>'rating')::bigint, 0))",
-                "SUM(COALESCE((metadata->>'rating')::bigint, -1))",
-                "SUM(COALESCE((metadata->>'rating')::bigint, 7))",
-                "SUM((metadata->'details'->>'score')::double precision)",
-                "AVG((metadata->'details'->>'score')::double precision)",
-                "MIN((metadata->'details'->>'score')::double precision)",
-                "MAX((metadata->'details'->>'score')::double precision)",
-                "AVG(COALESCE((metadata->'details'->>'score')::double precision, 1.5))",
-            ]),
-            limit in prop::option::of(5..21_usize),
-            offset in prop::option::of(0..4_usize),
-            gucs in any::<PgGucs>(),
-        )| {
-            let select_list = group_by_expr.to_select_list();
-            let group_by_clause = group_by_expr.to_sql();
+        text_where_expr in arb_wheres(
+            vec![table_name],
+            &where_columns,
+        ),
+        numeric_where_expr in arb_wheres(
+            vec![table_name],
+            &columns_named(vec!["age", "price", "rating"]),
+        ),
+        group_by_expr in arb_projected_group_by(
+            grouping_columns.clone(),
+            vec![
+                ("COUNT(*)", AggExactness::ExactInt),
+                ("SUM(price)", AggExactness::ApproximateOrDecimal),
+                ("AVG(price)", AggExactness::ApproximateOrDecimal),
+                ("MIN(quantity)", AggExactness::ExactInt),
+                ("MAX(quantity)", AggExactness::ExactInt),
+                ("SUM(age)", AggExactness::ExactInt),
+                ("AVG(age)", AggExactness::ApproximateOrDecimal),
+                ("COUNT(metadata->>'brand')", AggExactness::ExactInt),
+                ("COUNT((metadata->>'rating')::bigint)", AggExactness::ExactInt),
+                ("SUM((metadata->>'rating')::bigint)", AggExactness::ApproximateOrDecimal),
+                ("AVG((metadata->>'rating')::bigint)", AggExactness::ApproximateOrDecimal),
+                ("MIN((metadata->>'rating')::bigint)", AggExactness::ExactInt),
+                ("MAX((metadata->>'rating')::bigint)", AggExactness::ExactInt),
+                ("COUNT(COALESCE((metadata->>'rating')::bigint, 0))", AggExactness::ExactInt),
+                ("SUM(COALESCE((metadata->>'rating')::bigint, -1))", AggExactness::ApproximateOrDecimal),
+                ("SUM(COALESCE((metadata->>'rating')::bigint, 7))", AggExactness::ApproximateOrDecimal),
+                ("SUM((metadata->'details'->>'score')::double precision)", AggExactness::ApproximateOrDecimal),
+                ("AVG((metadata->'details'->>'score')::double precision)", AggExactness::ApproximateOrDecimal),
+                ("MIN((metadata->'details'->>'score')::double precision)", AggExactness::ApproximateOrDecimal),
+                ("MAX((metadata->'details'->>'score')::double precision)", AggExactness::ApproximateOrDecimal),
+                ("AVG(COALESCE((metadata->'details'->>'score')::double precision, 1.5))", AggExactness::ApproximateOrDecimal),
+            ],
+            "quantity",
+        ),
+        force_empty in proptest::bool::weighted(0.15),
+        limit in prop::option::of(5..21_usize),
+        offset in prop::option::of(0..4_usize),
+        gucs in any::<PgGucs>(),
+    )| {
+        let select_keyword = group_by_expr.select_keyword();
+        let select_list = group_by_expr.to_select_list();
+        let group_by_clause = group_by_expr.to_sql();
 
-            let order_by_and_offset_clause: String = if group_by_expr.group_by_columns.is_empty() {
-                String::new()
-            } else {
-                let order_by_items: Vec<String> = group_by_expr.group_by_columns
-                    .iter()
-                    .map(|item| {format!("{item} ASC NULLS LAST")})
-                    .collect();
-                // only apply OFFSET when there are grouping columns, otherwise
-                // we'd offset the single aggregate row
-                let offset_clause = offset
-                    .map(|value| format!(" OFFSET {value}"))
-                    .unwrap_or_default();
-
-                format!("ORDER BY {}{offset_clause}", order_by_items.join(", "))
-            };
-
-            let limit_clause = limit
-                .map(|value| format!(" LIMIT {value}"))
+        let order_by_and_offset_clause: String = if group_by_expr.group_by_columns.is_empty() {
+            String::new()
+        } else {
+            let order_by_items: Vec<String> = group_by_expr.group_by_columns
+                .iter()
+                .map(|item| {format!("{item} ASC NULLS LAST")})
+                .collect();
+            // only apply OFFSET when there are grouping columns, otherwise
+            // we'd offset the single aggregate row
+            let offset_clause = offset
+                .map(|value| format!(" OFFSET {value}"))
                 .unwrap_or_default();
 
-            // Create combined WHERE clause for PostgreSQL using = operator
-            let pg_where_clause = format!(
-                "({}) AND ({})",
-                text_where_expr.to_sql(" = "),
-                numeric_where_expr.to_sql(" < ")
-            );
+            format!("ORDER BY {}{offset_clause}", order_by_items.join(", "))
+        };
 
-            // Create combined WHERE clause for BM25 using appropriate operators
-            let bm25_where_clause = format!(
-                "({}) AND ({})",
-                text_where_expr.to_sql("@@@"),
-                numeric_where_expr.to_sql(" < ")
-            );
+        let limit_clause = limit
+            .map(|value| format!(" LIMIT {value}"))
+            .unwrap_or_default();
 
-            let pg_query = format!(
-                "SELECT {select_list} FROM {table_name} WHERE {pg_where_clause} {group_by_clause} {order_by_and_offset_clause}{limit_clause}",
-            );
+        let (pg_empty_clause, bm25_empty_clause) = if force_empty {
+            (
+                " AND name = 'nonexistent_qgen_token'",
+                " AND name @@@ 'nonexistent_qgen_token'",
+            )
+        } else {
+            ("", "")
+        };
 
-            let bm25_query = format!(
-                "SELECT {select_list} FROM {table_name} WHERE {bm25_where_clause} {group_by_clause} {order_by_and_offset_clause}{limit_clause}",
-            );
+        // Create combined WHERE clause for PostgreSQL using = operator
+        let pg_where_clause = format!(
+            "({}) AND ({}){pg_empty_clause}",
+            text_where_expr.to_sql(" = "),
+            numeric_where_expr.to_sql(" < ")
+        );
 
-            // Custom result comparator for GROUP BY results
-            let compare_results =
-                |query: &str, _: QuerySide, conn: &mut PgConnection| -> Result<Vec<String>, sqlx::Error> {
-                // Fetch all rows as dynamic results and convert to string representation
-                let rows = query.fetch_dynamic_result(conn)?;
-                let string_rows: Vec<String> = rows
-                    .into_iter()
-                    .map(|row| {
-                        // Convert entire row to a string representation for comparison
-                        let mut row_string = String::new();
-                        for i in 0..row.len() {
-                            if i > 0 {
-                                row_string.push('|');
-                            }
+        // Create combined WHERE clause for BM25 using appropriate operators
+        let bm25_where_clause = format!(
+            "({}) AND ({}){bm25_empty_clause}",
+            text_where_expr.to_sql("@@@"),
+            numeric_where_expr.to_sql(" < ")
+        );
 
-                            // Try to get value as different types, converting to string
-                            let value_str = if let Ok(val) = row.try_get::<i64, _>(i) {
-                                val.to_string()
-                            } else if let Ok(val) = row.try_get::<i32, _>(i) {
-                                val.to_string()
-                            } else if let Ok(val) = row.try_get::<sqlx::types::BigDecimal, _>(i) {
-                                format!("{val:.6}")
-                            } else if let Ok(val) = row.try_get::<f64, _>(i) {
-                                format!("{val:.6}")
-                            } else if let Ok(val) = row.try_get::<sqlx::types::Uuid, _>(i) {
-                                val.to_string()
-    } else if let Ok(val) = row.try_get::<serde_json::Value, _>(i) {
-        val.to_string()
-                            } else if let Ok(val) = row.try_get::<String, _>(i) {
-                                val
-                            } else {
-                                "NULL".to_string()
-                            };
+        let pg_query = format!(
+            "{select_keyword} {select_list} FROM {table_name} WHERE {pg_where_clause} {group_by_clause} {order_by_and_offset_clause}{limit_clause}",
+        );
 
-                            row_string.push_str(&value_str);
-                        }
-                        row_string
-                    })
-                    .collect();
+        let bm25_query = format!(
+            "{select_keyword} {select_list} FROM {table_name} WHERE {bm25_where_clause} {group_by_clause} {order_by_and_offset_clause}{limit_clause}",
+        );
 
-                Ok(string_rows)
-            };
+        // Custom result comparator for GROUP BY results
+        let compare_results =
+            |query: &str, _: QuerySide, conn: &mut PgConnection| -> Result<Vec<String>, sqlx::Error> {
+            // Fetch all rows as dynamic results and convert to string representation
+            let rows = query.fetch_dynamic_result(conn)?;
+            let mut string_rows = Vec::with_capacity(rows.len());
+            for row in rows {
+                // Convert entire row to a string representation for comparison
+                let mut row_string = String::new();
+                for i in 0..row.len() {
+                    if i > 0 {
+                        row_string.push('|');
+                    }
 
-            qgen_oracle!("qgen: generated_group_by_aggregates - ParadeDB result matches PostgreSQL", compare_outcome_retrying(&pg_query, &bm25_query, &gucs, &pool, &setup_sql, compare_results))?;
-        });
+                    let value_str = if row.try_get_raw(i)?.is_null() {
+                        "NULL".to_string()
+                    } else if let Ok(val) = row.try_get::<bool, _>(i) {
+                        val.to_string()
+                    } else if let Ok(val) = row.try_get::<i64, _>(i) {
+                        val.to_string()
+                    } else if let Ok(val) = row.try_get::<i32, _>(i) {
+                        val.to_string()
+                    } else if let Ok(val) = row.try_get::<sqlx::types::BigDecimal, _>(i) {
+                        format!("{val:.6}")
+                    } else if let Ok(val) = row.try_get::<f64, _>(i) {
+                        format!("{val:.6}")
+                    } else if let Ok(val) = row.try_get::<sqlx::types::Uuid, _>(i) {
+                        val.to_string()
+                    } else if let Ok(val) =
+                        row.try_get::<chrono::DateTime<chrono::Utc>, _>(i)
+                    {
+                        val.to_rfc3339()
+                    } else if let Ok(val) = row.try_get::<serde_json::Value, _>(i) {
+                        val.to_string()
+                    } else if let Ok(val) = row.try_get::<Vec<Option<String>>, _>(i) {
+                        format!("{val:?}")
+                    } else if let Ok(val) = row.try_get::<Vec<Option<i64>>, _>(i) {
+                        format!("{val:?}")
+                    } else if let Ok(val) = row.try_get::<Vec<Option<i32>>, _>(i) {
+                        format!("{val:?}")
+                    } else if let Ok(val) = row.try_get::<Vec<u8>, _>(i) {
+                        format!("{val:?}")
+                    } else if let Ok(val) = row.try_get::<String, _>(i) {
+                        val
+                    } else {
+                        panic!(
+                            "Unsupported non-NULL column type at index {i}: {:?}",
+                            row.column(i).type_info()
+                        );
+                    };
+
+                    row_string.push_str(&value_str);
+                }
+                string_rows.push(row_string);
+            }
+
+            Ok(string_rows)
+        };
+
+        qgen_oracle!("qgen: generated_group_by_aggregates - ParadeDB result matches PostgreSQL", compare_outcome_retrying(&pg_query, &bm25_query, &gucs, &pool, &setup_sql, compare_results))?;
+    });
 }
 
 #[rstest]
@@ -2012,9 +2051,19 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
                 DistinctGroupKeySource::JoinKey if !vec_equi_cols.is_empty() => vec_equi_cols[0],
                 _ => "color",
             };
+            // A `first_table.<group key> = constant` base filter makes the join key a constant:
+            // Postgres pushes it into each joined table and drops the join clause, so no rank
+            // join is planned.
+            let join_key_pinned = base_where_is_pushdown_filter
+                && extra_base_where.as_ref().is_some_and(|base_w| {
+                    base_w.requires_atom_on(&format!("{first_table}.{group_col}"))
+                        && (vec_table == first_table
+                            || join.equi_joined_on(first_table, group_col).contains(&vec_table))
+                });
             distinct_plan_eligible = key_source == DistinctGroupKeySource::JoinKey
                 && !use_disjunctive
-                && vec_equi_cols.len() == 1;
+                && vec_equi_cols.len() == 1
+                && !join_key_pinned;
 
             let where_distinct = null_filters.append_to(&where_bm25, vec_table, group_col);
             let order_by_distinct = if extra_vector_tiebreaker {

@@ -58,8 +58,8 @@ use std::ffi::CStr;
 use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, EmptyQuery,
     ExistsQuery, FastFieldRangeQuery, FuzzyTermQuery, Occur, PhrasePrefixQuery, PhraseQuery,
-    Query as TantivyQuery, Query, QueryParser, RangeQuery, RegexPhraseQuery, RegexQuery,
-    SynonymQuery, TermQuery, TermSetQuery,
+    Query as TantivyQuery, Query, QueryParser, QueryParserError, RangeQuery, RegexPhraseQuery,
+    RegexQuery, SynonymQuery, TermQuery, TermSetQuery,
 };
 use tantivy::query_grammar::{self, UserInputAst, UserInputBound, UserInputLeaf, UserInputLiteral};
 use tantivy::schema::{Field, FieldType, Type};
@@ -2018,9 +2018,8 @@ fn tokenized_phrase(
     let search_field = schema
         .search_field(field.root())
         .ok_or(QueryError::NonIndexedField(field.clone()))?
-        .with_positions()?;
+        .with_phrase_positions(false)?;
 
-    let field_type = search_field.field_entry().field_type();
     let mut analyzer = resolve_search_tokenizer(&search_field, schema, searcher)?;
     let mut tokens = Vec::new();
     // A token that the tokenizer removes, such as a stop word, leaves a gap in the positions.
@@ -2050,6 +2049,9 @@ fn tokenized_phrase(
         }
         None => vec![offsets.into_iter().zip(tokens).collect()],
     };
+    let needs_positions = variants.iter().any(|terms| terms.len() > 1);
+    let search_field = search_field.with_phrase_positions(needs_positions)?;
+    let field_type = search_field.field_entry().field_type();
     let path = field.path();
     phrases_query(variants, slop.unwrap_or(0), |token| {
         value_to_term(
@@ -2162,7 +2164,7 @@ fn phrase_prefix(
     let search_field = schema
         .search_field(field.root())
         .ok_or(QueryError::NonIndexedField(field.clone()))?
-        .with_positions()?;
+        .with_phrase_positions(phrases.len() > 1)?;
 
     let field_type = search_field.field_entry().field_type();
     let terms = phrases.clone().into_iter().map(|phrase| {
@@ -2258,8 +2260,12 @@ fn phrase_array(
     let search_field = schema
         .search_field(field.root())
         .ok_or(QueryError::NonIndexedField(field.clone()))?
-        .with_positions()?;
+        .with_phrase_positions(tokens.len() > 1)?;
     let field_type = search_field.field_entry().field_type();
+
+    if tokens.is_empty() {
+        return Ok(Box::new(EmptyQuery));
+    }
 
     let mut terms = Vec::with_capacity(tokens.len());
 
@@ -3176,9 +3182,17 @@ pub(super) fn parse_tantivy_query(
         let mut ast = query_grammar::parse_query(query_string)
             .map_err(|_| QueryError::GrammarParseError(query_string.to_string()))?;
         rewrite_field_literals(&mut ast, parser, schema, index_created_by_version, lenient)?;
-        let parsed_query = parser
-            .build_query_from_user_input_ast(ast)
-            .map_err(|err| QueryError::ParseError(err, query_string.to_string()))?;
+        let parsed_query =
+            parser
+                .build_query_from_user_input_ast(ast)
+                .map_err(|err| match err {
+                    QueryParserError::FieldDoesNotHavePositionsIndexed(field) => {
+                        QueryError::PositionsRequired {
+                            field: field.into(),
+                        }
+                    }
+                    err => QueryError::ParseError(err, query_string.to_string()),
+                })?;
         Ok(parsed_query)
     }
 }

@@ -218,7 +218,7 @@ SELECT (SELECT count(*) FROM projection_search_predicate WHERE body === 'keyboar
    Output: (InitPlan expr_1).col1, (InitPlan expr_2).col1
    InitPlan expr_1
      ->  Custom Scan (ParadeDB Aggregate Scan) on public.projection_search_predicate
-           Output: pdb.agg_fn('COUNT(*)'::text)
+           Output: (count(*))
            Index: projection_search_predicate_idx
            Tantivy Query: {"with_index":{"query":{"term":{"field":"body","value":"keyboard"}}}}
              Applies to Aggregates: COUNT(*)

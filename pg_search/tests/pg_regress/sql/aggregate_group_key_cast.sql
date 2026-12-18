@@ -14,8 +14,8 @@ INSERT INTO cast_groups VALUES
 CREATE INDEX cast_groups_idx ON cast_groups USING paradedb (id, d, ts, (label::pdb.literal));
 ANALYZE cast_groups;
 
--- The Tantivy backend writes only the key into its slot. A cast of a key in
--- the target list goes to DataFusion, and PostgreSQL evaluates the cast above.
+-- Target-list casts over a plain grouping key are evaluated by PostgreSQL's
+-- ExecProject above the scan slot on both Tantivy and DataFusion backends.
 EXPLAIN (COSTS OFF, VERBOSE)
 SELECT d::text AS dt, COUNT(*) FROM cast_groups
 WHERE id @@@ pdb.all() GROUP BY d ORDER BY 1;
@@ -62,8 +62,8 @@ DROP DOMAIN cast_group_domain;
 
 DROP TABLE cast_groups;
 
--- DataFusion cannot read a key of a domain type, so a cast of that key stays
--- on the Tantivy backend, which declines it.
+-- Neither backend decodes a domain grouping key, so the query falls back to
+-- PostgreSQL.
 CREATE DOMAIN cast_group_int AS INT CHECK (VALUE > 0);
 CREATE TABLE cast_domains (id INT PRIMARY KEY, p cast_group_int);
 INSERT INTO cast_domains VALUES (1, 1), (2, 1), (3, 2);
@@ -78,9 +78,15 @@ CREATE DOMAIN pos_int AS INT CHECK (VALUE > 0);
 CREATE TABLE dom (id INT PRIMARY KEY, p pos_int, d DATE, en mood);
 INSERT INTO dom VALUES (1, 1, '2024-01-01', 'sad'), (2, 2, '2024-02-02', 'ok');
 CREATE INDEX dom_idx ON dom USING paradedb (id, p, d, en);
--- A domain key makes this query fall back to PostgreSQL even when the cast is on another key.
+-- A domain key makes this query fall back to PostgreSQL even without a cast.
+-- TODO: BaseScan's ColumnarExecState does not yet decline domain/enum columns
+-- before Arrow-to-Postgres conversion; remove the toggle once BaseScan handles them.
+SET paradedb.enable_columnar_exec = false;
+SELECT p, COUNT(*) FROM dom WHERE id @@@ pdb.all() GROUP BY p ORDER BY 1;
+-- An enum key also makes this query fall back to PostgreSQL, with or without a cast.
+SELECT en, COUNT(*) FROM dom WHERE id @@@ pdb.all() GROUP BY en ORDER BY 1;
+SET paradedb.enable_columnar_exec = true;
 SELECT p, d::text, COUNT(*) FROM dom WHERE id @@@ pdb.all() GROUP BY p, d ORDER BY 1, 2;
--- An enum key also makes this query fall back to PostgreSQL.
 SELECT en::text, COUNT(*) FROM dom WHERE id @@@ pdb.all() GROUP BY en ORDER BY 1;
 DROP TABLE dom;
 DROP DOMAIN pos_int;

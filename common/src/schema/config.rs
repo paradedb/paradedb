@@ -229,15 +229,7 @@ impl SearchFieldConfig {
                 ref mut fieldnorms,
                 ..
             } => {
-                #[allow(deprecated)]
-                let is_single_token = matches!(
-                    tokenizer,
-                    SearchTokenizer::Keyword
-                        | SearchTokenizer::KeywordDeprecated
-                        | SearchTokenizer::Raw(..)
-                        | SearchTokenizer::LiteralNormalized(..)
-                );
-                if is_single_token {
+                if tokenizer.is_single_token() {
                     if value.get("fast").is_none() {
                         *fast = true;
                     }
@@ -278,15 +270,7 @@ impl SearchFieldConfig {
                 ref mut fieldnorms,
                 ..
             } => {
-                #[allow(deprecated)]
-                let is_single_token = matches!(
-                    tokenizer,
-                    SearchTokenizer::Keyword
-                        | SearchTokenizer::KeywordDeprecated
-                        | SearchTokenizer::Raw(..)
-                        | SearchTokenizer::LiteralNormalized(..)
-                );
-                if is_single_token {
+                if tokenizer.is_single_token() {
                     if value.get("fast").is_none() {
                         *fast = true;
                     }

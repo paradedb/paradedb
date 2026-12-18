@@ -603,18 +603,6 @@ impl SearchField {
     pub fn supports_positions(&self) -> bool {
         let tokenizer = self.field_config.tokenizer();
 
-        // these tokenizers only emit one token, so they implicitly "support" positions
-        #[allow(deprecated)]
-        if matches!(
-            tokenizer,
-            Some(SearchTokenizer::Keyword)
-                | Some(SearchTokenizer::KeywordDeprecated)
-                | Some(SearchTokenizer::Raw(..))
-                | Some(SearchTokenizer::LiteralNormalized(..))
-        ) {
-            return true;
-        }
-
         let has_positions = self
             .field_entry
             .field_type()

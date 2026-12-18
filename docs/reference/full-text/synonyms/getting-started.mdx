@@ -33,16 +33,17 @@ USING paradedb (rule);
 ```
 
 ```ts Prisma
-import { client } from "./db.ts";
-import { indexing } from "@paradedb/prisma-paradedb";
-
-await client.query(
-  indexing.createIndexSql(
-    "shop_synonyms",
-    "shop_synonyms_idx",
-    indexing.indexExpression("rule"),
-  ),
-);
+ShopSynonym.sql(({ cols, constraints }) => ({
+  table: "shop_synonyms",
+  indexes: [
+    constraints.index({
+      name: "shop_synonyms_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(cols.rule),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle
@@ -277,18 +278,24 @@ USING paradedb ((rule::pdb.simple('stemmer=english')));
 ```
 
 ```ts Prisma
-import { client } from "./db.ts";
-import { indexing, tokenizer } from "@paradedb/prisma-paradedb";
+import { tokenizer } from "@paradedb/prisma-paradedb";
 
-await client.query(
-  indexing.createIndexSql(
-    "shop_synonyms",
-    "shop_synonyms_en_idx",
-    indexing.indexExpression(
-      indexing.paradedbField("rule", tokenizer.simple({ stemmer: "english" })),
-    ),
-  ),
-);
+ShopSynonym.sql(({ cols, constraints }) => ({
+  table: "shop_synonyms",
+  indexes: [
+    constraints.index({
+      name: "shop_synonyms_en_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(
+        indexing.paradedbField(
+          cols.rule,
+          tokenizer.simple({ stemmer: "english" }),
+        ),
+      ),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle

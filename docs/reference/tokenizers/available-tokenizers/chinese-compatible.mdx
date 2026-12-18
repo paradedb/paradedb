@@ -37,22 +37,25 @@ USING paradedb (id, (description::pdb.chinese_compatible('chinese_convert=t2s'))
 ```
 
 ```ts Prisma
-import { client } from "./db.ts";
-import { indexing, tokenizer } from "@paradedb/prisma-paradedb";
+import { tokenizer } from "@paradedb/prisma-paradedb";
 
-await client.query(
-  indexing.createIndexSql(
-    "mock_items",
-    "search_idx",
-    indexing.indexExpression(
-      "id",
-      indexing.paradedbField(
-        "description",
-        tokenizer.chineseCompatible({ chinese_convert: "t2s" }),
+Item.sql(({ cols, constraints }) => ({
+  table: "mock_items",
+  indexes: [
+    constraints.index({
+      name: "search_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(
+        cols.id,
+        indexing.paradedbField(
+          cols.description,
+          tokenizer.chineseCompatible({ chinese_convert: "t2s" }),
+        ),
       ),
-    ),
-  ),
-);
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle

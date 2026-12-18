@@ -10,8 +10,7 @@ Before queries can be optimized by ParadeDB, the table(s) must be indexed. Parad
 custom index type called the [ParadeDB
 index](/concepts/architecture#custom-index).
 For Prisma, [define the index in your contract](/start/create-your-first-index)
-to manage it with migrations. The standalone examples below use
-`indexing.createIndexSql` for indexes outside the contract.
+to manage it with migrations.
 
 The following code block creates a ParadeDB index over several columns in the `mock_items` table.
 
@@ -22,21 +21,22 @@ USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
 ```
 
 ```ts Prisma
-import { client } from "./db.ts";
-import { indexing } from "@paradedb/prisma-paradedb";
-
-await client.query(
-  indexing.createIndexSql(
-    "mock_items",
-    "search_idx",
-    indexing.indexExpression(
-      "id",
-      "description",
-      "category",
-      indexing.vectorField("embedding", "cosine"),
-    ),
-  ),
-);
+Item.sql(({ cols, constraints }) => ({
+  table: "mock_items",
+  indexes: [
+    constraints.index({
+      name: "search_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(
+        cols.id,
+        cols.description,
+        cols.category,
+        indexing.vectorField(cols.embedding, "cosine"),
+      ),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle
@@ -124,9 +124,8 @@ DROP INDEX search_idx;
 ```
 
 ```ts Prisma
-import { client } from "./db.ts";
-
-await client.query("DROP INDEX search_idx");
+// Remove search_idx from the model's indexes array and apply the migration.
+Item.sql({ table: "mock_items" });
 ```
 
 ```ts Drizzle
@@ -207,17 +206,24 @@ WITH (partition_by = 'rating', target_segment_count = 16);
 ```
 
 ```ts Prisma
-import { client } from "./db.ts";
-import { indexing } from "@paradedb/prisma-paradedb";
-
-await client.query(
-  indexing.createIndexSql(
-    "mock_items",
-    "search_idx",
-    indexing.indexExpression("id", "description", "rating"),
-    { partitionBy: ["rating"], targetSegmentCount: 16 },
-  ),
-);
+Item.sql(({ cols, constraints }) => ({
+  table: "mock_items",
+  indexes: [
+    constraints.index({
+      name: "search_idx",
+      type: "paradedb",
+      options: indexing.indexOptions({
+        partitionBy: ["rating"],
+        targetSegmentCount: 16,
+      }),
+      expression: indexing.indexExpression(
+        cols.id,
+        cols.description,
+        cols.rating,
+      ),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle

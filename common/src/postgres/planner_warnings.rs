@@ -31,7 +31,6 @@ pub const AGGREGATE_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Aggregate Scan";
 pub struct WarningData {
     pub contexts: BTreeSet<String>,
     pub details: BTreeSet<String>,
-    /// In the order they were added.
     pub hints: Vec<String>,
     pub has_contexts: bool,
 }

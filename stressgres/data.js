@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797563494588,
+  "lastUpdate": 1797563523234,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -355789,6 +355789,53 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16958722895-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Kumar Ujjawal",
+            "username": "kumarUjjawal",
+            "email": "ujjawalpathak6@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "bfbca33af70470292ba719f819679f3b7f87d15a",
+          "message": "fix: check collations of aggregate DISTINCT and ORDER BY keys (#7866)\n\n# Ticket(s) Closed\n\n- Closes #6613\n\n## What\n\nThe DataFusion backend of the Aggregate Scan now checks the collation of\nthe `DISTINCT` and `ORDER BY` keys of each aggregate. It declines the\nscan when a byte comparison gives a different result than Postgres.\n\n## Why\n\n`COUNT(DISTINCT name COLLATE <case-insensitive>)` and `string_agg(name,\n',' ORDER BY name COLLATE \"en-x-icu\")` returned wrong results. The\nexisting check reads `root->group_pathkeys`, which holds the keys of one\naggregate only and is checked for equality only.\n\n## How\n\n- A `DISTINCT` key must have a deterministic collation.\n- An `ORDER BY` key of `array_agg` or `string_agg` must have a\nbyte-ordered collation. Other aggregates do not use the key at\nexecution, so they are not checked. This keeps `pdb.agg()` with\n`COUNT(id ORDER BY <ICU key>)` on the Aggregate Scan.\n\nOther problems with the `ORDER BY` key of an aggregate are in #7865.\n\n## Tests\n\nAdded `test_aggregate_key_collations`. It compares the plan and the\nresult for `DISTINCT`, `string_agg` and `array_agg` keys with `C`, ICU\nand nondeterministic collations, and for `pdb.agg()` with an ordered\n`COUNT`. Passes on PG17 and PG19.",
+          "timestamp": "2026-12-18T01:43:03Z",
+          "url": "https://github.com/paradedb/paradedb/commit/bfbca33af70470292ba719f819679f3b7f87d15a"
+        },
+        "date": 1797563520161,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Subscriber - tps",
+            "value": 47.65297659340207,
+            "unit": "median tps",
+            "extra": "avg tps: 117.68779962983005, max tps: 1207.6145697563416, count: 59061"
+          },
+          {
+            "name": "Normal Base Scan - Subscriber - tps",
+            "value": 44.70699267739457,
+            "unit": "median tps",
+            "extra": "avg tps: 117.38024577153651, max tps: 1292.429408058052, count: 59061"
+          },
+          {
+            "name": "Postgres Index Scan Fallback - Subscriber - tps",
+            "value": 47.08509866393063,
+            "unit": "median tps",
+            "extra": "avg tps: 136.42852082421234, max tps: 1820.8457533174378, count: 59061"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Subscriber - tps",
+            "value": 43.813726760986754,
+            "unit": "median tps",
+            "extra": "avg tps: 108.54318048429087, max tps: 995.8503579484526, count: 59061"
+          }
+        ],
+        "publication_id": "17190220839-tps"
       }
     ],
     "pg_search logical-replication-fsm-merge-race.toml Performance - Other Metrics": [
@@ -383422,6 +383469,161 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16958722895-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Kumar Ujjawal",
+            "username": "kumarUjjawal",
+            "email": "ujjawalpathak6@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "bfbca33af70470292ba719f819679f3b7f87d15a",
+          "message": "fix: check collations of aggregate DISTINCT and ORDER BY keys (#7866)\n\n# Ticket(s) Closed\n\n- Closes #6613\n\n## What\n\nThe DataFusion backend of the Aggregate Scan now checks the collation of\nthe `DISTINCT` and `ORDER BY` keys of each aggregate. It declines the\nscan when a byte comparison gives a different result than Postgres.\n\n## Why\n\n`COUNT(DISTINCT name COLLATE <case-insensitive>)` and `string_agg(name,\n',' ORDER BY name COLLATE \"en-x-icu\")` returned wrong results. The\nexisting check reads `root->group_pathkeys`, which holds the keys of one\naggregate only and is checked for equality only.\n\n## How\n\n- A `DISTINCT` key must have a deterministic collation.\n- An `ORDER BY` key of `array_agg` or `string_agg` must have a\nbyte-ordered collation. Other aggregates do not use the key at\nexecution, so they are not checked. This keeps `pdb.agg()` with\n`COUNT(id ORDER BY <ICU key>)` on the Aggregate Scan.\n\nOther problems with the `ORDER BY` key of an aggregate are in #7865.\n\n## Tests\n\nAdded `test_aggregate_key_collations`. It compares the plan and the\nresult for `DISTINCT`, `string_agg` and `array_agg` keys with `C`, ICU\nand nondeterministic collations, and for `pdb.agg()` with an ordered\n`COUNT`. Passes on PG17 and PG19.",
+          "timestamp": "2026-12-18T01:43:03Z",
+          "url": "https://github.com/paradedb/paradedb/commit/bfbca33af70470292ba719f819679f3b7f87d15a"
+        },
+        "date": 1797563523104,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Subscriber - cpu",
+            "value": 22.68431,
+            "unit": "median cpu",
+            "extra": "avg cpu: 20.347464147726036, max cpu: 36.260624, count: 59061"
+          },
+          {
+            "name": "Aggregate Scan - Subscriber - mem",
+            "value": 55.234375,
+            "unit": "median mem",
+            "extra": "avg mem: 56.37757532995547, max mem: 65.41015625, count: 59061"
+          },
+          {
+            "name": "Delete values - Publisher - cpu",
+            "value": 0,
+            "unit": "median cpu",
+            "extra": "avg cpu: 1.8088149920419558, max cpu: 4.591105, count: 59061"
+          },
+          {
+            "name": "Delete values - Publisher - mem",
+            "value": 22.34765625,
+            "unit": "median mem",
+            "extra": "avg mem: 22.30482619399858, max mem: 22.34765625, count: 59061"
+          },
+          {
+            "name": "Index Size Info - Subscriber - cpu",
+            "value": 4.5584044,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.667594632772914, max cpu: 9.18221, count: 59061"
+          },
+          {
+            "name": "Index Size Info - Subscriber - mem",
+            "value": 34.87109375,
+            "unit": "median mem",
+            "extra": "avg mem: 34.867551199713006, max mem: 34.87109375, count: 59061"
+          },
+          {
+            "name": "Index Size Info - Subscriber - pages",
+            "value": 1396,
+            "unit": "median pages",
+            "extra": "avg pages: 1501.4409339496453, max pages: 1907.0, count: 59061"
+          },
+          {
+            "name": "Index Size Info - Subscriber - relation_size:MB",
+            "value": 10.90625,
+            "unit": "median relation_size:MB",
+            "extra": "avg relation_size:MB: 11.730007296481604, max relation_size:MB: 14.8984375, count: 59061"
+          },
+          {
+            "name": "Index Size Info - Subscriber - segment_count",
+            "value": 9,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 9.116438936015307, max segment_count: 20.0, count: 59061"
+          },
+          {
+            "name": "Insert value - Publisher - cpu",
+            "value": 4.5757866,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.13321553339412, max cpu: 4.692082, count: 59061"
+          },
+          {
+            "name": "Insert value - Publisher - mem",
+            "value": 22.09375,
+            "unit": "median mem",
+            "extra": "avg mem: 22.137473861770033, max mem: 22.21875, count: 59061"
+          },
+          {
+            "name": "Normal Base Scan - Subscriber - cpu",
+            "value": 22.62017,
+            "unit": "median cpu",
+            "extra": "avg cpu: 19.193044224831873, max cpu: 32.137733, count: 59061"
+          },
+          {
+            "name": "Normal Base Scan - Subscriber - mem",
+            "value": 71.1796875,
+            "unit": "median mem",
+            "extra": "avg mem: 71.70741551901847, max mem: 91.2890625, count: 59061"
+          },
+          {
+            "name": "Postgres Index Scan Fallback - Subscriber - cpu",
+            "value": 22.68431,
+            "unit": "median cpu",
+            "extra": "avg cpu: 20.29516503245067, max cpu: 40.7932, count: 59061"
+          },
+          {
+            "name": "Postgres Index Scan Fallback - Subscriber - mem",
+            "value": 67.875,
+            "unit": "median mem",
+            "extra": "avg mem: 68.59417573832563, max mem: 88.05859375, count: 59061"
+          },
+          {
+            "name": "SELECT\n  pid,\n  pg_wal_lsn_diff(sent_lsn, replay_lsn) AS replication_lag,\n  application_name::text,\n  state::text\nFROM pg_stat_replication; - Publisher - replication_lag:MB",
+            "value": 0,
+            "unit": "median replication_lag:MB",
+            "extra": "avg replication_lag:MB: 1.0274566552473539, max replication_lag:MB: 11.975288391113281, count: 59061"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Subscriber - cpu",
+            "value": 22.57761,
+            "unit": "median cpu",
+            "extra": "avg cpu: 18.793430095071255, max cpu: 32.12237, count: 59061"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Subscriber - mem",
+            "value": 84.07421875,
+            "unit": "median mem",
+            "extra": "avg mem: 84.48118272315911, max mem: 103.65625, count: 59061"
+          },
+          {
+            "name": "Update 1..50 - Publisher - cpu",
+            "value": 4.562738,
+            "unit": "median cpu",
+            "extra": "avg cpu: 5.128300956521386, max cpu: 13.720819, count: 59061"
+          },
+          {
+            "name": "Update 1..50 - Publisher - mem",
+            "value": 23.46484375,
+            "unit": "median mem",
+            "extra": "avg mem: 23.38684924273209, max mem: 23.46484375, count: 59061"
+          },
+          {
+            "name": "Update 51..100 - Publisher - cpu",
+            "value": 4.562738,
+            "unit": "median cpu",
+            "extra": "avg cpu: 5.029239981069047, max cpu: 13.740458, count: 59061"
+          },
+          {
+            "name": "Update 51..100 - Publisher - mem",
+            "value": 23.58984375,
+            "unit": "median mem",
+            "extra": "avg mem: 23.495246373981985, max mem: 23.58984375, count: 59061"
+          }
+        ],
+        "publication_id": "17190220839-other"
       }
     ],
     "pg_search bulk-update-merge-pressure.toml Performance - TPS": [

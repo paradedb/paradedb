@@ -49,14 +49,22 @@ jobs:
         scope:
           - ${{ github.event_name == 'schedule' && github.repository == 'paradedb/paradedb-enterprise' && 'replication' || 'all' }}
         exclude:
-          - { scope: replication, suite: background-merge.toml }
-          - { scope: replication, suite: bulk-update-merge-pressure.toml }
-          - { scope: replication, suite: logical-replication-fsm-merge-race.toml }
-          - { scope: replication, suite: logical-replication-mixed-workload.toml }
-          - { scope: replication, suite: logical-replication-multi-subscriber.toml }
-          - { scope: replication, suite: partitioned-table.toml }
-          - { scope: replication, suite: single-node-planner-paths.toml }
-          - { scope: replication, suite: wide-table.toml }
+          - scope: replication
+            suite: background-merge.toml
+          - scope: replication
+            suite: bulk-update-merge-pressure.toml
+          - scope: replication
+            suite: logical-replication-fsm-merge-race.toml
+          - scope: replication
+            suite: logical-replication-mixed-workload.toml
+          - scope: replication
+            suite: logical-replication-multi-subscriber.toml
+          - scope: replication
+            suite: partitioned-table.toml
+          - scope: replication
+            suite: single-node-planner-paths.toml
+          - scope: replication
+            suite: wide-table.toml
         suite:
           - background-merge.toml
           - bulk-update-merge-pressure.toml

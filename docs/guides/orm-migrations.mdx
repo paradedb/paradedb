@@ -1,0 +1,461 @@
+---
+title: Create a Search Index with an ORM Migration
+sidebarTitle: ORM Migrations
+description: Add a ParadeDB index to an existing PostgreSQL table with Drizzle, Django, SQLAlchemy, Rails, or EF Core.
+canonical: https://www.paradedb.com/docs/guides/orm-migrations
+---
+
+This guide shows how to use your ORM’s migration system to add a search index to an existing table. The migration enables `pg_search` and creates one index that supports ranked search, autocomplete, and category counts.
+
+Adapt the product catalog example to your model, or use the [five sample products](#4-choose-records-to-test) to reproduce the results in all three feature guides. If you already have a ParadeDB index, [check its fields](#3-check-the-index) before creating another one.
+
+## Before You Start
+
+This guide assumes your application already uses PostgreSQL and an ORM. If you’re setting up ParadeDB for the first time, follow [Getting Started](/start/install).
+
+- Use ParadeDB 0.28.0 or later on PostgreSQL 15–19.
+- Work in a development database. The migration role needs permission to index the table and enable `pg_search` if necessary.
+- Map the example columns below to the fields your application uses for search, filtering, grouping, and sorting.
+
+## How the Example Catalog Works
+
+The `products` table stores one row per product. The queries search two text columns, `title` and `description`. They use the other four columns to identify, filter, sort, and group the matches.
+
+| Column        | How the queries use it                                                                                                            |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `id`          | Identify each product and break ties when two results have the same score or rating.                                              |
+| `title`       | Boost title matches by a factor of two in ranked search. Use the same text for autocomplete and typo-tolerant search.             |
+| `description` | Find products whose titles omit the search terms. For example, “Trail trainers” mentions “running shoes” only in its description. |
+| `category`    | Count matches in each category and filter results when a user selects Footwear or Clothing.                                       |
+| `in_stock`    | Exclude unavailable products from results, suggestions, and category counts.                                                      |
+| `rating`      | Apply a minimum rating in ranked search. Show higher-rated products first in autocomplete and faceted navigation.                 |
+
+The migration indexes `title` twice. It stores whole words under `title` for full-text search and [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams) under `title_prefix` for autocomplete. The alias `title_prefix` exists only in the index, so your application writes the title once.
+
+## 1. Install the ParadeDB Package
+
+<Tabs>
+<Tab title="Drizzle">
+
+- Use Node.js 22.12 or later and configure your project to use ES modules.
+- Check that Drizzle Kit tracks the existing `products` table and that `db.ts` exports a connected Drizzle client named `db`.
+
+From the project directory, install [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) and the matching versions of Drizzle ORM and Drizzle Kit.
+
+```bash Install
+npm install drizzle-orm@1.0.0-rc.6 postgres @paradedb/drizzle-paradedb@0.11.0
+npm install -D drizzle-kit@1.0.0-rc.6 tsx
+```
+
+</Tab>
+<Tab title="Django">
+
+- Use Python 3.11 or later. Set the Django database backend to `django.db.backends.postgresql` and add `django.contrib.postgres` to `INSTALLED_APPS`.
+- Check that the `Product` model in the `catalog` app maps to the existing `products` table.
+
+Activate your project’s virtual environment and install [django-paradedb](https://pypi.org/project/django-paradedb/).
+
+```bash Install
+pip install "django>=4.2" "psycopg[binary]" django-paradedb==0.21.0
+```
+
+</Tab>
+<Tab title="SQLAlchemy">
+
+- Use Python 3.11 or later. Configure Alembic and the SQLAlchemy `engine` to connect to the same database.
+- Check that your `Product` model maps to the existing `products` table.
+
+In your project’s virtual environment, install [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/) and create an Alembic revision for the index.
+
+```bash Install
+pip install "sqlalchemy>=2.1" "psycopg[binary]" alembic sqlalchemy-paradedb==0.20.0
+alembic revision -m "Add product search"
+```
+
+</Tab>
+<Tab title="Rails">
+
+- Use Ruby 3.4 or later and Rails 7.2 or later. Connect your Rails application to PostgreSQL.
+- Check that `products` has an integer primary key named `id`, text columns named `title`, `description`, and `category`, a Boolean column named `in_stock`, and an integer column named `rating`.
+
+Add [rails-paradedb](https://rubygems.org/gems/rails-paradedb) to your `Gemfile`. The name `pg_search` in the migration refers to the PostgreSQL extension. The Ruby gem with that name is a separate package.
+
+```ruby Gemfile
+gem "rails-paradedb", "0.19.0", require: "parade_db"
+```
+
+Run `bundle install` from the application directory.
+
+</Tab>
+<Tab title="EF Core">
+
+- Use .NET 11, EF Core 11, and Npgsql 11. [Configure `dotnet ef` and migrations](/start/configure-your-environment) for your project.
+- Map `Product` to the existing `products` table. Map `Id` and `Rating` to the integer columns `id` and `rating`, and `InStock` to the Boolean column `in_stock`. Map `Title`, `Description`, and `Category` to the corresponding lowercase text columns.
+
+From the project directory, install the [ParadeDB EF Core provider](https://www.nuget.org/packages/ParadeDB.EntityFrameworkCore).
+
+```bash Install
+dotnet add package ParadeDB.EntityFrameworkCore --version 0.9.0
+```
+
+</Tab>
+</Tabs>
+
+## 2. Create the Search Index
+
+Add `products_search_idx` to the existing table. Keep your model’s current columns and other indexes. If your migration tool generates a new `CREATE TABLE products` statement, check its migration history before applying the change.
+
+<Tabs>
+<Tab title="Drizzle">
+
+In `db/schema.ts`, add `indexing.paradedbIndex` to the callback for the `products` table. Keep the existing columns and any other indexes in the callback.
+
+```ts db/schema.ts
+import {
+  boolean,
+  integer,
+  pgTable,
+  serial,
+  text,
+  varchar,
+} from "drizzle-orm/pg-core";
+import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
+
+export const products = pgTable(
+  "products",
+  {
+    id: serial("id").primaryKey(),
+    title: varchar("title", { length: 255 }).notNull(),
+    description: text("description").notNull(),
+    category: varchar("category", { length: 120 }).notNull(),
+    inStock: boolean("in_stock").notNull().default(true),
+    rating: integer("rating").notNull().default(0),
+  },
+  (table) => [
+    indexing
+      .paradedbIndex("products_search_idx")
+      .on(
+        table.id,
+        indexing.paradedbField(
+          table.title,
+          tokenizer.unicodeWords({ pnorms: true }),
+        ),
+        indexing.paradedbField(
+          table.title,
+          tokenizer.edgeNgram(2, 10, { alias: "title_prefix" }),
+        ),
+        indexing.paradedbField(
+          table.description,
+          tokenizer.unicodeWords({ pnorms: true }),
+        ),
+        indexing.paradedbField(table.category, tokenizer.literal()),
+        table.inStock,
+        table.rating,
+      ),
+  ],
+);
+```
+
+**Generate and Apply the Migration**
+
+Generate the migration so Drizzle Kit records the index in its schema snapshot.
+
+```bash Generate
+npx drizzle-kit generate --name=add_paradedb_search
+```
+
+In the generated `migration.sql` file, insert these lines before `CREATE INDEX` to enable `pg_search`.
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+--> statement-breakpoint
+```
+
+Check that `CREATE INDEX` specifies `USING paradedb` and includes `pdb.unicode_words`, `pdb.edge_ngram`, and `pdb.literal`. Apply the migration to your development database.
+
+```bash Migrate
+npx drizzle-kit migrate
+```
+
+</Tab>
+<Tab title="Django">
+
+In `catalog/models.py`, add `ParadeDBManager` and the `ParadeDBIndex` entry to `Product`. Keep your existing fields, indexes, and any custom manager methods your application uses.
+
+```python catalog/models.py
+from django.db import models
+from paradedb.indexes import ParadeDBIndex
+from paradedb.queryset import ParadeDBManager
+from paradedb.search import Tokenizer
+
+
+class Product(models.Model):
+    title = models.CharField(max_length=255)
+    description = models.TextField(blank=True, default="")
+    category = models.CharField(max_length=120)
+    in_stock = models.BooleanField(default=True)
+    rating = models.IntegerField(default=0)
+
+    objects = ParadeDBManager()
+
+    class Meta:
+        db_table = "products"
+        indexes = [
+            ParadeDBIndex(
+                fields={
+                    "id": {},
+                    "title": {
+                        "tokenizers": [
+                            {
+                                "tokenizer": Tokenizer.unicode_words(
+                                    options={"pnorms": True}
+                                ),
+                            },
+                            {
+                                "tokenizer": Tokenizer.edge_ngram(
+                                    2, 10, options={"alias": "title_prefix"}
+                                ),
+                            },
+                        ],
+                    },
+                    "description": {
+                        "tokenizer": Tokenizer.unicode_words(options={"pnorms": True}),
+                    },
+                    "category": {"tokenizer": Tokenizer.literal()},
+                    "in_stock": {},
+                    "rating": {},
+                },
+                name="products_search_idx",
+            )
+        ]
+```
+
+**Create and Apply the Migration**
+
+From the directory that contains `manage.py`, generate the migration.
+
+```bash Generate
+python3 manage.py makemigrations catalog
+```
+
+Open the generated migration in `catalog/migrations/`. Add this operation at the start of `operations`, before `migrations.AddIndex(...)`. Keep the generated dependencies and index definition.
+
+```python Migration
+migrations.RunSQL(
+    sql="CREATE EXTENSION IF NOT EXISTS pg_search;",
+    reverse_sql=migrations.RunSQL.noop,
+),
+```
+
+Apply the migration. Django enables `pg_search` before creating the index, including when it sets up a test database.
+
+```bash Migrate
+python3 manage.py migrate
+```
+
+If you roll back this migration, Django removes the index and leaves the extension enabled.
+
+</Tab>
+<Tab title="SQLAlchemy">
+
+Compare your `Product` model in `models.py` with this mapping. Keep your existing declarative `Base`. If your column names differ, use your names in the migration and queries.
+
+```python models.py
+from sqlalchemy import Boolean, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+
+class Product(Base):
+    __tablename__ = "products"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    title: Mapped[str] = mapped_column(String(255))
+    description: Mapped[str] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(120))
+    in_stock: Mapped[bool] = mapped_column(Boolean)
+    rating: Mapped[int] = mapped_column(Integer)
+```
+
+**Define and Apply the Index Migration**
+
+Open the revision you created in step 1. Keep the generated revision identifiers and the import for `op`. Replace `upgrade` and `downgrade` with the following functions.
+
+```python Migration
+def upgrade() -> None:
+    op.execute("CREATE EXTENSION IF NOT EXISTS pg_search")
+    op.execute("""
+        CREATE INDEX products_search_idx ON products USING paradedb (
+          id,
+          (title::pdb.unicode_words('pnorms=true')),
+          (title::pdb.edge_ngram(2, 10, 'alias=title_prefix')),
+          (description::pdb.unicode_words('pnorms=true')),
+          (category::pdb.literal), in_stock, rating
+        )
+    """)
+
+
+def downgrade() -> None:
+    op.drop_index("products_search_idx", table_name="products")
+```
+
+Apply the revision. If you downgrade it later, Alembic removes the index and leaves `pg_search` enabled.
+
+```bash Migrate
+alembic upgrade head
+```
+
+</Tab>
+<Tab title="Rails">
+
+In `app/models/product.rb`, include `ParadeDB::Model` in your existing `Product` class.
+
+```ruby app/models/product.rb
+class Product < ApplicationRecord
+  include ParadeDB::Model
+end
+```
+
+Create `app/models/product_index.rb`. The migration uses `ProductIndex` to create the index. When you search `Product`, the gem looks up `ProductIndex` by name to resolve aliases such as `title_prefix`.
+
+```ruby app/models/product_index.rb
+class ProductIndex < ParadeDB::Index
+  self.table_name = :products
+  self.index_name = :products_search_idx
+  self.fields = {
+    id: {},
+    title: {
+      tokenizers: [
+        ParadeDB::Tokenizer.unicode_words(options: { pnorms: true }),
+        ParadeDB::Tokenizer.edge_ngram(2, 10, options: { alias: "title_prefix" })
+      ],
+    },
+    description: {
+      tokenizer: ParadeDB::Tokenizer.unicode_words(options: { pnorms: true }),
+    },
+    category: { tokenizer: ParadeDB::Tokenizer.literal },
+    in_stock: {},
+    rating: {},
+  }
+end
+```
+
+**Create and Apply the Migration**
+
+Run `bin/rails generate migration AddSearchIndexToProducts`. Open the generated file in `db/migrate/`. Keep the class declaration and replace the generated `change` method with these `up` and `down` methods.
+
+```ruby db/migrate/*_add_search_index_to_products.rb
+  def up
+    enable_extension "pg_search" unless extension_enabled?("pg_search")
+
+    create_paradedb_index(ProductIndex)
+  end
+
+  def down
+    remove_paradedb_index(:products, name: :products_search_idx)
+  end
+```
+
+Run `bin/rails db:migrate`. If you use the default Ruby schema format, check that `db/schema.rb` contains `add_paradedb_index` for `products`. Commit the updated schema with the migration.
+
+</Tab>
+<Tab title="EF Core">
+
+Import `Microsoft.EntityFrameworkCore`, `ParadeDB.EntityFrameworkCore`, and `ParadeDB.EntityFrameworkCore.Extensions`. Add `UseParadeDb` to your existing `UseNpgsql` call. Set `connectionString` to the connection string for your development database.
+
+```cs Configuration
+options.UseNpgsql(connectionString, npgsql => npgsql.UseParadeDb());
+```
+
+In `OnModelCreating`, register the `pg_search` extension and define the index on `Product`.
+
+```cs Index
+modelBuilder.HasPostgresExtension("pg_search");
+modelBuilder.Entity<Product>()
+    .HasParadeDbIndex("products_search_idx", p => p.Id)
+    .HasField(p => p.Title, Tokenizer.Unicode(new() { ["pnorms"] = true }))
+    .HasField(p => p.Title, Tokenizer.EdgeNgram(2, 10, new() { ["alias"] = "title_prefix" }))
+    .HasField(p => p.Description, Tokenizer.Unicode(new() { ["pnorms"] = true }))
+    .HasField(p => p.Category, Tokenizer.Literal())
+    .HasField(p => p.InStock)
+    .HasField(p => p.Rating);
+```
+
+**Create and Apply the Migration**
+
+Generate the migration with `dotnet ef migrations add`. Check that it creates `products_search_idx` on `products` before you run `dotnet ef database update`.
+
+```bash Migrate
+dotnet ef migrations add AddProductSearch
+dotnet ef database update
+```
+
+</Tab>
+</Tabs>
+
+## 3. Check the Index
+
+Compare the definition of `products_search_idx` with the [catalog fields](#how-the-example-catalog-works). Check the tokenizer settings for the features you plan to use.
+
+- **Full-text search** uses `unicode_words` on both `title` and `description`.
+- **Autocomplete** uses `edge_ngram` on `title` with the alias `title_prefix` and prefix lengths from 2 to 10 characters.
+- **Faceted navigation** uses the [literal tokenizer](/reference/tokenizers/available-tokenizers/literal) on `category` so a multiword label counts as one category.
+
+Enabling [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on `title` and `description` can speed up ranking but increases the index size.
+
+## 4. Choose Records to Test
+
+If your table already contains data, skip the insert. Choose a term that appears in one record’s title and another’s description. Include a matching record that a filter should exclude.
+
+To reproduce the examples, run this statement once against an empty `products` table in your development database. Run it separately from the migration so other environments don’t receive the sample data. The example assumes PostgreSQL generates each `id`.
+
+```sql Sample products
+INSERT INTO products (title, description, category, in_stock, rating) VALUES
+  ('Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+  ('Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+  ('Running shorts', 'Quick drying', 'Clothing', true, 2),
+  ('Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+  ('Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+```
+
+Use the five products to check three behaviors.
+
+- **[Ranked search](/guides/full-text-search)** for `running shoes` should put “Running shoes” ahead of “Trail trainers”. The first matches in the title and the second matches only in the description. The minimum rating of 3 excludes “Running shorts”, which has a rating of 2.
+- **[Autocomplete](/guides/autocomplete)** for `sh` should suggest “Running shoes” and “Running shorts”. “Running shoes pro” also matches the prefix and has a rating of 5, but it’s out of stock.
+- **[Faceted navigation](/guides/faceted-search)** for `running` uses no minimum rating. With two results per page, “Running shorts” appears on page 2, so page 1 should still show **Clothing (1)**. “Rain jacket” is also in Clothing, but it doesn’t match `running`.
+
+## Troubleshooting
+
+<Tabs>
+<Tab title="Drizzle">
+
+- **Drizzle Kit tries to create `products` again.** Check the schema path and migration history in your Drizzle Kit configuration before applying the migration.
+- **PostgreSQL reports that the `paradedb` access method is missing.** Check that ParadeDB is installed on the server and that `CREATE EXTENSION` precedes `CREATE INDEX` in the migration.
+
+</Tab>
+<Tab title="Django">
+
+- **Django reports that the `paradedb` access method is missing.** Check that `migrations.RunSQL` precedes `migrations.AddIndex` and that the migration role can enable `pg_search`.
+- **A custom manager method is missing.** Check whether replacing `Product.objects` removed your custom manager. Preserve its methods when you add `ParadeDBManager`.
+
+</Tab>
+<Tab title="SQLAlchemy">
+
+If Alembic generates a later revision that drops `products_search_idx`, review it before applying it. Use the `include_object` hook to exclude the manually managed index from autogeneration. The [SQLAlchemy setup guide](/start/configure-your-environment) shows how to exclude an index named `search_idx`. Use `products_search_idx` for this catalog.
+
+</Tab>
+<Tab title="Rails">
+
+- **PostgreSQL reports that the `paradedb` access method is missing.** Check that the migration enabled `pg_search` in the database for the current Rails environment.
+- **The test database has no search index.** Check that `db/schema.rb` includes `add_paradedb_index` for `products`. If you manage the index with raw SQL, use the SQL schema format.
+
+</Tab>
+<Tab title="EF Core">
+
+If the generated migration omits `products_search_idx`, check that you added the index in `OnModelCreating` on the context used by `dotnet ef`. Confirm that the context calls `UseParadeDb()`.
+
+</Tab>
+</Tabs>
+
+## Next Steps
+
+Use the same index and sample products to [rank matches and handle typos](/guides/full-text-search), [build an autocomplete dropdown](/guides/autocomplete), or [add faceted navigation](/guides/faceted-search).

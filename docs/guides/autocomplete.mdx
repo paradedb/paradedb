@@ -4,19 +4,23 @@ description: Connect a search box to a ParadeDB prefix query and refresh the sug
 canonical: https://www.paradedb.com/docs/guides/autocomplete
 ---
 
-Users may remember how a word starts without knowing where it appears in a title. A dropdown that checks only the beginning of the title misses every match after the first word.
+This guide shows how to build an autocomplete dropdown that matches the start of any word in a title.
 
-Index the prefixes of each word with [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams). As the user types, the browser requests matching titles from your application. Selecting a suggestion fills the search box. The user can also submit the text they typed.
+For example, typing `sh` suggests both “Running shoes” and “Running shorts” because the second word in each title starts with `sh`. Users can select a suggestion to fill the search box or submit their own query.
 
 ## Before You Start
 
-Use an indexed text field with an edge n-gram alias. [Add Search to an Existing Application](/guides/full-text-search) defines `title_prefix` on `title` and indexes prefixes from 2 to 10 characters long.
+The dropdown uses four columns and one index alias from the [ORM migration](/guides/orm-migrations#2-create-the-search-index).
 
-The example accepts one lowercase prefix at a time. When ParadeDB indexes “shoes”, it stores `sh`, `sho`, `shoe`, and `shoes`. An [exact term lookup](/reference/full-text/term) for `sh` can therefore find both “Running shoes” and “Running shorts”. Use full-text search for the complete query when the user submits the form.
+- Index `title` with [`edge_ngram(2, 10)`](/reference/tokenizers/available-tokenizers/edge-ngrams) under the alias `title_prefix`. This stores prefixes of 2 to 10 characters for each word. Query `title_prefix` and display the original `title`.
+- Filter on `in_stock` so the dropdown only suggests available products.
+- Sort by `rating` from highest to lowest, then by ascending `id` to break ties.
+
+When ParadeDB indexes “shoes”, it stores `sh`, `sho`, `shoe`, and `shoes`. An [exact term lookup](/reference/full-text/term) for `sh` can therefore find both “Running shoes” and “Running shorts”.
 
 ## 1. Get Suggestions from ParadeDB
 
-Pass the prefix directly to the term lookup. Apply the same availability filters you use for search results before limiting the number of suggestions. The catalog example returns up to five in-stock titles, sorted by descending rating and then by product ID to break ties.
+Pass one lowercase prefix directly to the term lookup. Limit the results to five titles after applying the stock filter. Use [full-text search](/guides/full-text-search) for the complete query when the user submits the form.
 
 <Tabs>
 <Tab title="Drizzle">
@@ -123,7 +127,7 @@ puts suggest("ru")
 </Tab>
 <Tab title="EF Core">
 
-Run the following code in an async method with access to `dbContext`. Use the imports from the [index configuration](/guides/full-text-search#2-create-the-search-index).
+Run the following code in an async method with access to `dbContext`. Use the imports from the [index configuration](/guides/orm-migrations#2-create-the-search-index).
 
 ```cs
 Task<List<string>> Suggest(string prefix) =>
@@ -194,7 +198,7 @@ Cancel the previous request when the input changes. Otherwise, a slow response f
 
 ## 3. Test the Dropdown
 
-Type each prefix into the search box. Compare the response from `/suggestions` with the options in the dropdown. With the [sample products](/guides/full-text-search#4-choose-records-to-test), expect these suggestions.
+Type each prefix into the search box. Compare the response from `/suggestions` with the options in the dropdown. With the [sample products](/guides/orm-migrations#4-choose-records-to-test), expect these suggestions.
 
 | Input    | Expected suggestions in order |
 | -------- | ----------------------------- |

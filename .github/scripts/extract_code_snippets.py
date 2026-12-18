@@ -66,7 +66,7 @@ CODEGROUP_SETUP = {
     ],
 }
 GUIDE_TARGETS = ("django", "drizzle", "efcore", "rails", "sqlalchemy")
-GUIDE_TOPICS = ("full-text-search", "autocomplete", "faceted-search")
+GUIDE_TOPICS = ("orm-migrations", "full-text-search", "autocomplete", "faceted-search")
 ORM_GUIDES = {f"guides/{topic}.mdx" for topic in GUIDE_TOPICS}
 SCRIPT_DIR = Path(__file__).resolve().parent
 DOCS_ROOT = SCRIPT_DIR.parent.parent / "docs"

@@ -5,16 +5,17 @@ description: Add search to an existing application with ParadeDB and your ORM.
 canonical: https://www.paradedb.com/docs/guides/overview
 ---
 
-Start with the feature your application needs. Each guide shows how to implement it with Drizzle ORM, Django, SQLAlchemy, Ruby on Rails, or EF Core.
+These guides show how to add ranked search, autocomplete, and faceted navigation to an existing PostgreSQL application. Each guide includes examples for Drizzle ORM, Django, SQLAlchemy, Ruby on Rails, and EF Core.
 
 If you’re new to ParadeDB, follow [Getting Started](/start/install) to install the extension and run your first queries.
 
 ## Choose a Guide
 
-| Guide                                                             | What it adds to your application                                                              |
-| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| [Add Search to an Existing Application](/guides/full-text-search) | Search across multiple fields, rank matches by relevance, and handle misspellings.            |
-| [Build an Autocomplete Dropdown](/guides/autocomplete)            | Suggest completions as users type and let them select a suggestion or submit their own query. |
-| [Build Faceted Navigation](/guides/faceted-search)                | Show counts beside filter options and let users narrow results across pages.                  |
+The examples share one product catalog. Start with the ORM migration to create the index and load the sample products. If you already have a ParadeDB index, [check its fields](/guides/orm-migrations#3-check-the-index) and go directly to the feature you need.
 
-The guides share one worked example. The first adds an index to a product catalog through an ORM migration. The other two reuse that index. If you already have a ParadeDB index, check the field requirements in the guide you choose.
+| Guide                                                  | What it adds to your application                                                              |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| [ORM Migrations](/guides/orm-migrations)               | Add a search index to an existing table through your framework’s migration system.            |
+| [Advanced Full-Text Search](/guides/full-text-search)  | Search multiple fields, boost title matches, apply filters, and handle misspellings.          |
+| [Build an Autocomplete Dropdown](/guides/autocomplete) | Suggest completions as users type and let them select a suggestion or submit their own query. |
+| [Build Faceted Navigation](/guides/faceted-search)     | Show counts beside filter options and let users narrow results across pages.                  |

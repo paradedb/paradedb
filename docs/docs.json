@@ -55,6 +55,7 @@
             "icon": "book",
             "pages": [
               "guides/overview",
+              "guides/orm-migrations",
               "guides/full-text-search",
               "guides/autocomplete",
               "guides/faceted-search"

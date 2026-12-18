@@ -50,6 +50,7 @@
 (function () {
   const storageKey = "paradedb-docs-framework-tab";
   const guidePaths = new Set([
+    "/guides/orm-migrations",
     "/guides/full-text-search",
     "/guides/autocomplete",
     "/guides/faceted-search",

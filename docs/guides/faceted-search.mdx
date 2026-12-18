@@ -4,19 +4,23 @@ description: Return a page of search results and counts for each filter option i
 canonical: https://www.paradedb.com/docs/guides/faceted-search
 ---
 
-A count beside each filter option tells users how many results to expect before they select it. Counting only the rows on the current page hides options that appear on later pages.
+This guide shows how to build a category filter that displays match counts and lets users narrow their search, switch categories, or clear a selection.
 
-Use a [window aggregate](/reference/aggregates/facets) to count matches by category before pagination. Keep those counts visible while users move between pages, switch categories, or clear a selection.
+Counting only the results on the current page hides categories that appear on later pages. A [window aggregate](/reference/aggregates/facets) counts matches across all pages before the query limits the results for display.
 
 ## Before You Start
 
-Choose a field whose values will become filter options. The example uses the `category` field from [Add Search to an Existing Application](/guides/full-text-search). Its [literal tokenizer](/reference/tokenizers/available-tokenizers/literal) keeps each category name intact and enables columnar storage for aggregation.
+The results page uses six columns from the [ORM migration](/guides/orm-migrations#2-create-the-search-index).
+
+- Index `category` with the [`literal` tokenizer](/reference/tokenizers/available-tokenizers/literal). It preserves each label as a single value and enables columnar storage for aggregation. Use `category` for both the counts and the selected filter.
+- Index `title` and `description` with [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode). Filter on `in_stock` to exclude unavailable products from both the results and the counts.
+- Sort by descending `rating` and then by ascending `id` so products with the same rating keep a consistent order across pages.
 
 ## 1. Fetch a Page and Its Category Counts
 
 Pass the search term, an optional category, and a page number starting at 1. The query applies the search and filters first. Then [`pdb.agg(...) OVER ()`](/reference/aggregates/facets) counts matches in each category before the page limit takes effect.
 
-The catalog example searches titles and descriptions for in-stock products. Sort by rating, then by ID to break ties. Omit the minimum rating filter from the ranked search so “Running shorts” (rated 2) contributes to the Clothing count.
+Use `rating` for sorting only. The minimum rating of 3 from [ranked search](/guides/full-text-search) would exclude “Running shorts” (rated 2) and hide Clothing from the category filter.
 
 <Tabs>
 <Tab title="Drizzle">
@@ -170,7 +174,7 @@ p first
 </Tab>
 <Tab title="EF Core">
 
-Run this code in an async method with access to `dbContext`. Project `EF.Functions.AggOver` before you call `ToListAsync()` so PostgreSQL computes the counts.
+Run this code in an async method with access to `dbContext`. Use the imports from the [index configuration](/guides/orm-migrations#2-create-the-search-index). Project `EF.Functions.AggOver` before you call `ToListAsync()` so PostgreSQL computes the counts.
 
 ```cs
 async Task<(Dictionary<string, long> Counts, List<string> Titles)> Browse(
@@ -220,7 +224,7 @@ foreach (var title in first.Titles) Console.WriteLine(title);
 
 For a new search, leave the category unset. Display the returned titles in order and use the counts to populate the filter options. Each row carries the same counts, so read the buckets once from the first row. Use each bucket’s `key` as the label and `doc_count` as the number beside it.
 
-With the [sample products](/guides/full-text-search#4-choose-records-to-test), a search for `running` returns two Footwear products on the first page. The category filter also shows Clothing because “Running shorts” matches on page 2.
+With the [sample products](/guides/orm-migrations#4-choose-records-to-test), a search for `running` returns two Footwear products on the first page. The category filter also shows Clothing because “Running shorts” matches on page 2.
 
 | Category option | Products counted              |
 | --------------- | ----------------------------- |

@@ -382,7 +382,7 @@ def guide_source(target, topic):
     )
 
 
-def guide_block(target, info, topic="full-text-search"):
+def guide_block(target, info, topic="orm-migrations"):
     """Read a uniquely labelled code block from an ORM guide."""
     text = guide_source(target, topic)
     (body,) = [body for label, body in FENCE_PATTERN.findall(text) if label == info]
@@ -438,10 +438,10 @@ def guide_django(cwd, env):
     shell(guide_block("django", "bash Migrate"), cwd, env)
     seed_products(cwd, env)
     (cwd / "catalog/search.py").write_text(
-        guide_block("django", "python catalog/search.py")
+        guide_block("django", "python catalog/search.py", "full-text-search")
     )
     checks = (
-        guide_block("django", "python")
+        guide_block("django", "python", "full-text-search")
         + """
 assert [row['id'] for row in ranked] == [1, 2] and ranked[0]['score'] > 0
 assert sorted(row['id'] for row in fuzzy) == [1]
@@ -472,8 +472,8 @@ def guide_drizzle(cwd, env):
     shell(guide_block("drizzle", "bash Migrate"), cwd, env)
     seed_products(cwd, env)
     checks = (
-        guide_block("drizzle", "ts search.ts")
-        + guide_block("drizzle", "ts")
+        guide_block("drizzle", "ts search.ts", "full-text-search")
+        + guide_block("drizzle", "ts", "full-text-search")
         + """
 import assert from "node:assert/strict";
 import { client } from "./db";
@@ -517,7 +517,7 @@ def guide_rails(app, env):
         guide_block("rails", "ruby app/models/product.rb")
     )
     checks = (
-        guide_block("rails", "ruby")
+        guide_block("rails", "ruby", "full-text-search")
         + """
 raise unless ranked.map(&:id) == [1, 2] && ranked.first.search_score > 0
 raise unless fuzzy.map(&:id) == [1]
@@ -553,7 +553,7 @@ def guide_sqlalchemy(cwd, env):
     checks = (
         connection
         + "\n"
-        + guide_block("sqlalchemy", "python")
+        + guide_block("sqlalchemy", "python", "full-text-search")
         + """
 assert [row.id for row in ranked] == [1, 2] and ranked[0].score > 0
 assert [row.id for row in fuzzy] == [1]
@@ -611,7 +611,7 @@ public sealed class Product
     shell(guide_block("efcore", "bash Migrate"), cwd, env)
     seed_products(cwd, env)
     checks = (
-        guide_block("efcore", "cs")
+        guide_block("efcore", "cs", "full-text-search")
         + """
 if (!ranked.Select(p => p.Id).SequenceEqual(new[] {1, 2}) || ranked[0].Score <= 0 ||
     !fuzzy.Select(p => p.Id).SequenceEqual(new[] {1}))

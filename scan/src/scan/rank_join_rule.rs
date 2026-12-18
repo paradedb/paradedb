@@ -33,11 +33,20 @@
 //!    - Vector-ordered leaves (`OrderByFeature::VectorDistance`, exposed as
 //!      `pdb.vector_score({table})`) and non-score fast-field sorts (`OrderByFeature::Field`) are
 //!      allowed when every join on the path from the root `RankJoinExec` to the leaf is
-//!      single-sided (`LeftScore` or `RightScore`, across `Inner`, `LeftSemi`, or `RightSemi`
-//!      joins), and any secondary tie-breaker columns on the same leaf are sortable fast fields.
+//!      single-sided (`LeftScore` or `RightScore`, across `Inner`, `LeftSemi`, `RightSemi`,
+//!      `LeftMark`, or `RightMark` joins), and any secondary tie-breaker columns on the same leaf
+//!      are sortable fast fields.
+//!    - For `LeftMark` / `RightMark` joins beneath an enclosing pure-`OR` `FilterExec` (e.g.
+//!      `j_tag OR __mark_0 [OR __mark_1 ...]`), [`MarkDisjunctionState`] tracks unobserved columns
+//!      and propagates the disjunction arms down the preserved spine so each [`RankJoinExec`] can
+//!      configure [`MarkEvalMode::Mark`] (`short_circuit` to skip `RA` probes when an earlier arm
+//!      already holds, and `drop_unmatched` on the outermost mark join to drop unmatched rows
+//!      before emission). Because `VisibilityFilterExec` above `FilterExec` prevents DataFusion's
+//!      `LimitPushdown` from pushing `fetch=K` into `FilterExec`, `cap_filter_batch_size` also
+//!      caps `FilterExec`'s output batch size to `K` above the root top-K join.
 //!    - When the root `HashJoinExec` has a pure-`OR` cross-table search tag filter
-//!      (`ScanMode::Tagged`), `try_elide_disjunctive_tags` attempts to strip the boolean
-//!      `__<alias>_tag_<idx>` columns and convert the leaves to `ScanMode::Disjunctive` for
+//!      (`ScanMode::Tagged`) and no mark joins, `try_elide_disjunctive_tags` attempts to strip the
+//!      boolean `__<alias>_tag_<idx>` columns and convert the leaves to `ScanMode::Disjunctive` for
 //!      two-sided score joins (falling back to the original `ScanMode::Tagged` subtree if the
 //!      join is single-sided or fails any gate). A leaf's single-table `base_query` (for
 //!      example a row-level security policy on an indexed column) is kept as a `0.0`-score
@@ -60,7 +69,9 @@
 //!    - Requires `K <= 1,000` ([`MAX_RANK_JOIN_K`]), estimated rows `>=`
 //!      `paradedb.rank_join_min_rows` on every joined input, and worst-case candidate survival
 //!      `sa_survival >= threshold` across unscored (`RA`) inputs of single-sided (`NRJN`) joins
-//!      and peer `base_query` filters of `ScanMode::Disjunctive` joins, where `threshold` is:
+//!      (using disjunctive survival `P_any = 1 - (1 - sel_j) * prod_i (1 - sel_{c_i})` across
+//!      `LeftMark` / `RightMark` chains, evaluated at the outermost mark join) and peer
+//!      `base_query` filters of `ScanMode::Disjunctive` joins, where `threshold` is:
 //!      - `paradedb.rank_join_unscored_selectivity_threshold` (default `0.08`,
 //!        [`crate::gucs::UNSCORED_SELECTIVITY_THRESHOLD`]) for BM25/field and two-sided joins,
 //!      - `paradedb.vector_rank_join_unscored_selectivity_threshold` (default `0.40`,
@@ -85,9 +96,11 @@
 //!      the probe leaf scan with `LazySortConfig` (`LazyParallelMode::WorkerPool`).
 //!    - For `OrderByFeature::Score` and `OrderByFeature::Field`, [`try_rewrite_lazy_sort_probe_join`]
 //!      requires single-column equi-join keys along the probe spine whose probe leaf columns
-//!      support dynamic filter pushdown (`TermSetQuery` / `TermPredicateQuery`), falling through to
-//!      standard `HashJoinExec` + `SortExec(TopK)` otherwise. For `OrderByFeature::VectorDistance`
-//!      (which has no non-`lazy_sort` scan fallback until
+//!      support dynamic filter pushdown (`TermSetQuery` / `TermPredicateQuery`) — plus, for
+//!      `RightMark` / `LeftMark` joins, pushable local disjunct arms (`supports_disjunct_arm`) so
+//!      the probe leaf compiles the enclosing `OR` disjunction into a Tantivy `BooleanQuery::union`
+//!      — falling through to standard `HashJoinExec` + `SortExec(TopK)` otherwise. For
+//!      `OrderByFeature::VectorDistance` (which has no non-`lazy_sort` scan fallback until
 //!      <https://github.com/paradedb/paradedb/issues/7496>), Gate 3 keeps `RankJoinExec` when
 //!      `sa_survival < threshold` unless the probe join keys support dynamic filter pushdown.
 //!
@@ -142,14 +155,14 @@
 //! - *before* `DeferredPlacementRule`, so `make_fields_eager` can pull any secondary tie-breaker
 //!   columns referenced by `RankJoinExec` into the leaf scans before final placement.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use arrow_array::{RecordBatch, RecordBatchOptions};
 use arrow_schema::{DataType, Schema, SchemaRef, SortOptions};
 use datafusion::common::config::ConfigOptions;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
-use datafusion::common::{DataFusionError, NullEquality, Result, ScalarValue};
+use datafusion::common::{DataFusionError, JoinSide, NullEquality, Result, ScalarValue};
 use datafusion::logical_expr::{ColumnarValue, JoinType, Operator};
 use datafusion::physical_expr::expressions::{BinaryExpr, CastExpr, Column, Literal, TryCastExpr};
 use datafusion::physical_expr::projection::ProjectionExpr;
@@ -177,7 +190,7 @@ use crate::scan::execution_plan::{
     LazyParallelMode, LazySortConfig, PgSearchScanPlan, TopKSelectivity,
 };
 use crate::scan::rank_join_exec::{
-    InputScorePair, RankJoinExec, RankJoinInputs, RankJoinSortExprs, ScoreCombiner,
+    InputScorePair, MarkEvalMode, RankJoinExec, RankJoinInputs, RankJoinSortExprs, ScoreCombiner,
 };
 use crate::scan::tantivy_decode_exec::TantivyDecodeExec;
 use crate::scan::tantivy_fetch_exec::TantivyFetchExec;
@@ -558,6 +571,10 @@ struct SubtreeScoreStats {
     max_leaf_total_docs: MaxLeafTotalDocs,
     ra_selectivity: RaSelectivity,
     sa_survival: SaSurvival,
+    /// Conjunctive survival before any enclosing `LeftMark` / `RightMark` disjunction chain.
+    base_conjunctive_survival: TopKSelectivity,
+    /// Disjunctive survival accumulated across a `LeftMark` / `RightMark` chain (`P_any`).
+    mark_chain_survival: Option<TopKSelectivity>,
     max_string_key_build_rows: StringKeyBuildRows,
     tagged_selectivity: Option<TopKSelectivity>,
     score_min: f64,
@@ -611,6 +628,8 @@ impl SubtreeScoreStats {
             max_leaf_total_docs: total_docs,
             ra_selectivity: RaSelectivity(TopKSelectivity::ALL),
             sa_survival: SaSurvival(TopKSelectivity::ALL),
+            base_conjunctive_survival: TopKSelectivity::ALL,
+            mark_chain_survival: None,
             max_string_key_build_rows: StringKeyBuildRows(0),
             tagged_selectivity: None,
             score_min: 0.0,
@@ -636,6 +655,7 @@ impl SubtreeScoreStats {
     /// `[score_min, score_max]` across `combiner`.
     fn combine(
         combiner: &ScoreCombiner,
+        join_type: JoinType,
         left: Self,
         right: Self,
         join_key_kind: JoinKeyKind,
@@ -677,16 +697,51 @@ impl SubtreeScoreStats {
         let min_matched = left.estimated_rows.min(right.estimated_rows);
         let max_leaf_total_docs = left.max_leaf_total_docs.max(right.max_leaf_total_docs);
         let ra_selectivity = RaSelectivity(left.ra_selectivity.0.and(right.ra_selectivity.0));
-        let sa_survival = match (uses_left, uses_right) {
-            (true, false) => SaSurvival(left.sa_survival.0.and(right.ra_selectivity.0)),
-            (false, true) => SaSurvival(right.sa_survival.0.and(left.ra_selectivity.0)),
-            (true, true) => {
-                let left_surv = left.sa_survival.0.and(right.ra_selectivity.0).0;
-                let right_surv = right.sa_survival.0.and(left.ra_selectivity.0).0;
-                SaSurvival(TopKSelectivity(left_surv.min(right_surv)))
-            }
-            (false, false) => SaSurvival(TopKSelectivity::ALL),
-        };
+        let is_mark_join = matches!(join_type, JoinType::LeftMark | JoinType::RightMark);
+        let (sa_survival, base_conjunctive_survival, mark_chain_survival, tagged_selectivity) =
+            if is_mark_join && (uses_left ^ uses_right) {
+                let (preserved, unscored) = if uses_left {
+                    (&left, &right)
+                } else {
+                    (&right, &left)
+                };
+                // Disjunctive survival across `j_tag OR mark_1 [OR mark_2 ...]`:
+                //   P_any = 1 - (1 - sel_j) * prod_i (1 - sel_{c_i})
+                let prev_disj = preserved
+                    .mark_chain_survival
+                    .or(preserved.tagged_selectivity)
+                    .unwrap_or(TopKSelectivity(0.0));
+                let next_disj = prev_disj.or(unscored.ra_selectivity.0);
+                let effective = preserved.base_conjunctive_survival.and(next_disj);
+                (
+                    SaSurvival(effective),
+                    preserved.base_conjunctive_survival,
+                    Some(next_disj),
+                    None,
+                )
+            } else {
+                let sa_survival = match (uses_left, uses_right) {
+                    (true, false) => SaSurvival(left.sa_survival.0.and(right.ra_selectivity.0)),
+                    (false, true) => SaSurvival(right.sa_survival.0.and(left.ra_selectivity.0)),
+                    (true, true) => {
+                        let left_surv = left.sa_survival.0.and(right.ra_selectivity.0).0;
+                        let right_surv = right.sa_survival.0.and(left.ra_selectivity.0).0;
+                        SaSurvival(TopKSelectivity(left_surv.min(right_surv)))
+                    }
+                    (false, false) => SaSurvival(TopKSelectivity::ALL),
+                };
+                let base_conj = match (uses_left, uses_right) {
+                    (true, false) => left.base_conjunctive_survival.and(right.ra_selectivity.0),
+                    (false, true) => right.base_conjunctive_survival.and(left.ra_selectivity.0),
+                    _ => sa_survival.0,
+                };
+                (
+                    sa_survival,
+                    base_conj,
+                    None,
+                    Self::combine_tagged(left.tagged_selectivity, right.tagged_selectivity),
+                )
+            };
         let unscored_string_build_rows = match (uses_left, uses_right, join_key_kind) {
             (true, false, JoinKeyKind::StringLike) => {
                 StringKeyBuildRows(right.estimated_build_rows())
@@ -700,8 +755,6 @@ impl SubtreeScoreStats {
             .max_string_key_build_rows
             .max(right.max_string_key_build_rows)
             .max(unscored_string_build_rows);
-        let tagged_selectivity =
-            Self::combine_tagged(left.tagged_selectivity, right.tagged_selectivity);
 
         // Gate 3: Both inputs must meet the minimum row threshold (`rank_join_min_rows`),
         // and peer `RA` survival across unscored inputs of single-sided (`NRJN`) joins or
@@ -742,6 +795,8 @@ impl SubtreeScoreStats {
             max_leaf_total_docs,
             ra_selectivity,
             sa_survival,
+            base_conjunctive_survival,
+            mark_chain_survival,
             max_string_key_build_rows,
             tagged_selectivity,
             score_min: corners.into_iter().fold(f64::INFINITY, f64::min),
@@ -864,7 +919,9 @@ pub(crate) fn try_rewrite_under_sort(
                                 min_rows,
                                 pushdown_state: ProbePushdownState::RequireAll,
                                 unpushed_join_selectivity: TopKSelectivity::ALL,
+                                mark_disj_selectivity: None,
                             },
+                            Vec::new(),
                             &mut probe_eager_fields,
                             &mut Vec::new(),
                         )? {
@@ -909,7 +966,9 @@ pub(crate) fn try_rewrite_under_sort(
             min_rows,
             pushdown_state,
             unpushed_join_selectivity: TopKSelectivity::ALL,
+            mark_disj_selectivity: None,
         },
+        Vec::new(),
         &mut eager_fields,
         &mut Vec::new(),
     )? {
@@ -943,7 +1002,8 @@ fn try_rewrite_rank_join(
         .into());
     }
     let mut tag_decline = None;
-    if any_scan(node, |s| matches!(s.scan_mode(), ScanMode::Tagged { .. })) {
+    if !has_mark_join(node) && any_scan(node, |s| matches!(s.scan_mode(), ScanMode::Tagged { .. }))
+    {
         match try_elide_disjunctive_tags(node) {
             Ok(tagless_node) => {
                 let join_mode = subtree_join_partition_mode(&tagless_node)?;
@@ -957,6 +1017,9 @@ fn try_rewrite_rank_join(
                         field_sort_policy: FieldSortPolicy::Allowed,
                         selectivity_gate,
                         level: BranchLevel::RootJoin,
+                        filter_batch_cap: Some(k),
+                        mark_disjunctions: Vec::new(),
+                        outer_unobserved_cols: HashSet::new(),
                     },
                     eager_fields,
                 ) {
@@ -985,6 +1048,9 @@ fn try_rewrite_rank_join(
             field_sort_policy: FieldSortPolicy::Allowed,
             selectivity_gate,
             level: BranchLevel::RootJoin,
+            filter_batch_cap: Some(k),
+            mark_disjunctions: Vec::new(),
+            outer_unobserved_cols: HashSet::new(),
         },
         eager_fields,
     ) {
@@ -1369,21 +1435,72 @@ fn apply_sa_initial_window(
     k: usize,
     peer_selectivity: TopKSelectivity,
 ) -> Result<Arc<dyn ExecutionPlan>> {
+    apply_sa_initial_window_inner(plan, k, peer_selectivity, None)
+}
+
+fn apply_sa_initial_window_inner(
+    plan: Arc<dyn ExecutionPlan>,
+    k: usize,
+    peer_selectivity: TopKSelectivity,
+    mark_disj_accum: Option<TopKSelectivity>,
+) -> Result<Arc<dyn ExecutionPlan>> {
     if let Some(rj) = plan.downcast_ref::<RankJoinExec>() {
         let left_ra = subtree_ra_selectivity(rj.left()).0;
         let right_ra = subtree_ra_selectivity(rj.right()).0;
-        let new_left =
-            apply_sa_initial_window(Arc::clone(rj.left()), k, peer_selectivity.and(right_ra))?;
-        let new_right =
-            apply_sa_initial_window(Arc::clone(rj.right()), k, peer_selectivity.and(left_ra))?;
+        let (new_left, new_right) = match rj.join_type {
+            JoinType::LeftMark => {
+                let next_disj = mark_disj_accum.unwrap_or(TopKSelectivity(0.0)).or(right_ra);
+                let new_left = apply_sa_initial_window_inner(
+                    Arc::clone(rj.left()),
+                    k,
+                    peer_selectivity,
+                    Some(next_disj),
+                )?;
+                (new_left, Arc::clone(rj.right()))
+            }
+            JoinType::RightMark => {
+                let next_disj = mark_disj_accum.unwrap_or(TopKSelectivity(0.0)).or(left_ra);
+                let new_right = apply_sa_initial_window_inner(
+                    Arc::clone(rj.right()),
+                    k,
+                    peer_selectivity,
+                    Some(next_disj),
+                )?;
+                (Arc::clone(rj.left()), new_right)
+            }
+            _ => {
+                let new_left = apply_sa_initial_window_inner(
+                    Arc::clone(rj.left()),
+                    k,
+                    peer_selectivity.and(right_ra),
+                    mark_disj_accum,
+                )?;
+                let new_right = apply_sa_initial_window_inner(
+                    Arc::clone(rj.right()),
+                    k,
+                    peer_selectivity.and(left_ra),
+                    mark_disj_accum,
+                )?;
+                (new_left, new_right)
+            }
+        };
         return replace_children_if_necessary(plan, vec![new_left, new_right]);
     }
     if let Some(scan) = plan.downcast_ref::<PgSearchScanPlan>()
         && let Some(ls) = scan.lazy_sort()
         && ls.initial_window > 0.0
     {
+        let effective_sel = match mark_disj_accum {
+            Some(mark_disj) => {
+                let local_tag = scan
+                    .estimated_tagged_selectivity()
+                    .unwrap_or(TopKSelectivity(0.0));
+                peer_selectivity.and(mark_disj.or(local_tag))
+            }
+            None => peer_selectivity,
+        };
         let mut updated_ls = ls.clone();
-        updated_ls.initial_window = compute_initial_window(k, peer_selectivity);
+        updated_ls.initial_window = compute_initial_window(k, effective_sel);
         return Ok(Arc::new(scan.clone().with_lazy_sort(updated_ls)));
     }
     if plan.children().is_empty() {
@@ -1392,7 +1509,9 @@ fn apply_sa_initial_window(
     let new_children = plan
         .children()
         .into_iter()
-        .map(|child| apply_sa_initial_window(Arc::clone(child), k, peer_selectivity))
+        .map(|child| {
+            apply_sa_initial_window_inner(Arc::clone(child), k, peer_selectivity, mark_disj_accum)
+        })
         .collect::<Result<Vec<_>>>()?;
     replace_children_if_necessary(plan, new_children)
 }
@@ -1422,13 +1541,442 @@ fn collect_decode_sort_fields(
 
 type JoinKeySets = Vec<Vec<Arc<dyn PhysicalExpr>>>;
 
-#[derive(Clone, Copy)]
+/// Maps the set of output column indices of `node` that are never observed by any operator above
+/// `node` down to the corresponding set of input column indices of `node.children()[0]` that are
+/// never observed above or by `node` itself.
+fn map_unobserved_cols_through_node(
+    node: &Arc<dyn ExecutionPlan>,
+    unobserved_out: &HashSet<usize>,
+) -> HashSet<usize> {
+    if let Some(proj) = node.downcast_ref::<ProjectionExec>() {
+        let in_len = proj.input().schema().fields().len();
+        let mut observed_inputs = HashSet::new();
+        for (out_idx, pe) in proj.expr().iter().enumerate() {
+            if !unobserved_out.contains(&out_idx) {
+                for col in collect_columns(&pe.expr) {
+                    observed_inputs.insert(col.index());
+                }
+            }
+        }
+        return (0..in_len)
+            .filter(|i| !observed_inputs.contains(i))
+            .collect();
+    }
+
+    if let Some(vis) = node.downcast_ref::<VisibilityFilterExec>() {
+        let in_len = vis.children()[0].schema().fields().len();
+        return match vis.projection() {
+            Some(proj) => {
+                let mut observed_inputs = HashSet::new();
+                for (out_idx, &in_idx) in proj.iter().enumerate() {
+                    if !unobserved_out.contains(&out_idx) {
+                        observed_inputs.insert(in_idx);
+                    }
+                }
+                (0..in_len)
+                    .filter(|i| !observed_inputs.contains(i))
+                    .collect()
+            }
+            None => unobserved_out.clone(),
+        };
+    }
+
+    if let Some(filter) = node.downcast_ref::<FilterExec>() {
+        let in_len = filter.input().schema().fields().len();
+        let mut observed_inputs = HashSet::new();
+        for col in collect_columns(filter.predicate()) {
+            observed_inputs.insert(col.index());
+        }
+        match filter.projection() {
+            Some(proj) => {
+                for (out_idx, &in_idx) in proj.iter().enumerate() {
+                    if !unobserved_out.contains(&out_idx) {
+                        observed_inputs.insert(in_idx);
+                    }
+                }
+            }
+            None => {
+                for i in 0..in_len {
+                    if !unobserved_out.contains(&i) {
+                        observed_inputs.insert(i);
+                    }
+                }
+            }
+        }
+        return (0..in_len)
+            .filter(|i| !observed_inputs.contains(i))
+            .collect();
+    }
+
+    if let Some(decode) = node.downcast_ref::<TantivyDecodeExec>() {
+        let mut unobserved = unobserved_out.clone();
+        for field in decode.deferred_fields() {
+            unobserved.remove(&field.col_idx);
+        }
+        return unobserved;
+    }
+
+    if let Some(fetch) = node.downcast_ref::<TantivyFetchExec>() {
+        let mut unobserved = unobserved_out.clone();
+        for field in fetch.fetch_fields() {
+            unobserved.remove(&field.col_idx);
+        }
+        return unobserved;
+    }
+
+    if node.is::<CoalescePartitionsExec>() {
+        return unobserved_out.clone();
+    }
+
+    HashSet::new()
+}
+
+#[derive(Clone)]
+struct MarkDisjunctionState {
+    /// Positive disjunctive arms of an enclosing `FilterExec` at the current node's schema.
+    arms: Vec<Arc<dyn PhysicalExpr>>,
+    /// Column indices at the current node whose values are dropped by or above the enclosing
+    /// `FilterExec` and never observed outside the disjunction itself.
+    unobserved_cols: HashSet<usize>,
+    /// `true` at the outermost mark join beneath the `FilterExec` (which may drop rows failing
+    /// every arm of the disjunction directly).
+    is_outermost_mark_join: bool,
+}
+
+impl MarkDisjunctionState {
+    fn from_filter(filter: &FilterExec, outer_unobserved: &HashSet<usize>) -> Option<Self> {
+        let mut arms = Vec::new();
+        split_disjunction(filter.predicate(), &mut arms);
+        if arms.is_empty() {
+            return None;
+        }
+        let in_len = filter.input().schema().fields().len();
+        let unobserved_cols = match filter.projection() {
+            Some(proj) => {
+                let mut observed_inputs = HashSet::new();
+                for (out_idx, &in_idx) in proj.iter().enumerate() {
+                    if !outer_unobserved.contains(&out_idx) {
+                        observed_inputs.insert(in_idx);
+                    }
+                }
+                (0..in_len)
+                    .filter(|i| !observed_inputs.contains(i))
+                    .collect()
+            }
+            None => outer_unobserved.clone(),
+        };
+        Some(Self {
+            arms,
+            unobserved_cols,
+            is_outermost_mark_join: true,
+        })
+    }
+
+    fn map_through_passthrough(&self, node: &Arc<dyn ExecutionPlan>) -> Result<Option<Self>> {
+        let unobserved_cols = map_unobserved_cols_through_node(node, &self.unobserved_cols);
+
+        if let Some(proj) = node.downcast_ref::<ProjectionExec>() {
+            let proj_exprs = proj.expr();
+            let mut mapped_arms = Vec::with_capacity(self.arms.len());
+            for arm in &self.arms {
+                let Some(mapped) = map_expr_columns(arm, |col| {
+                    proj_exprs.get(col.index()).map(|pe| Arc::clone(&pe.expr))
+                })?
+                else {
+                    return Ok(None);
+                };
+                mapped_arms.push(mapped);
+            }
+            return Ok(Some(Self {
+                arms: mapped_arms,
+                unobserved_cols,
+                is_outermost_mark_join: self.is_outermost_mark_join,
+            }));
+        }
+
+        let filter_or_vis_proj = node
+            .downcast_ref::<VisibilityFilterExec>()
+            .map(|v| v.projection())
+            .or_else(|| {
+                node.downcast_ref::<FilterExec>()
+                    .map(|f| f.projection().as_deref())
+            });
+        if let Some(maybe_proj) = filter_or_vis_proj {
+            let mapped_arms = if let Some(proj) = maybe_proj {
+                let in_schema = node.children()[0].schema();
+                let mut mapped_arms = Vec::with_capacity(self.arms.len());
+                for arm in &self.arms {
+                    let Some(mapped) =
+                        map_expr_columns(arm, |col| unproject_column(col, proj, &in_schema))?
+                    else {
+                        return Ok(None);
+                    };
+                    mapped_arms.push(mapped);
+                }
+                mapped_arms
+            } else {
+                self.arms.clone()
+            };
+            return Ok(Some(Self {
+                arms: mapped_arms,
+                unobserved_cols,
+                is_outermost_mark_join: self.is_outermost_mark_join,
+            }));
+        }
+
+        if let Some(decode) = node.downcast_ref::<TantivyDecodeExec>() {
+            let deferred = decode.deferred_fields();
+            let references_deferred = self.arms.iter().any(|arm| {
+                collect_columns(arm)
+                    .iter()
+                    .any(|c| deferred.iter().any(|f| f.col_idx == c.index()))
+            });
+            if references_deferred {
+                return Ok(None);
+            }
+            return Ok(Some(Self {
+                arms: self.arms.clone(),
+                unobserved_cols,
+                is_outermost_mark_join: self.is_outermost_mark_join,
+            }));
+        }
+
+        if let Some(fetch) = node.downcast_ref::<TantivyFetchExec>() {
+            let fetched = fetch.fetch_fields();
+            let references_fetched = self.arms.iter().any(|arm| {
+                collect_columns(arm)
+                    .iter()
+                    .any(|c| fetched.iter().any(|f| f.col_idx == c.index()))
+            });
+            if references_fetched {
+                return Ok(None);
+            }
+            return Ok(Some(Self {
+                arms: self.arms.clone(),
+                unobserved_cols,
+                is_outermost_mark_join: self.is_outermost_mark_join,
+            }));
+        }
+
+        if node.is::<CoalescePartitionsExec>() {
+            return Ok(Some(Self {
+                arms: self.arms.clone(),
+                unobserved_cols,
+                is_outermost_mark_join: self.is_outermost_mark_join,
+            }));
+        }
+
+        Ok(None)
+    }
+
+    /// Consumes this disjunction state at a `LeftMark` / `RightMark` `HashJoinExec`, returning
+    /// `(mark_eval, child_disjunction)` for the preserved scored branch.
+    fn consume_for_mark_join(
+        &self,
+        join: &HashJoinExec,
+    ) -> Result<Option<(MarkEvalMode, Option<Self>)>> {
+        let join_type = *join.join_type();
+        let left_len = join.left().schema().fields().len();
+        let right_len = join.right().schema().fields().len();
+        let (mark_join_idx, preserved_side, preserved_len) = match join_type {
+            JoinType::LeftMark => (left_len, ExprSide::LeftOnly, left_len),
+            JoinType::RightMark => (right_len, ExprSide::RightOnly, right_len),
+            _ => return Ok(None),
+        };
+
+        let mut unproj_arms = Vec::with_capacity(self.arms.len());
+        for arm in &self.arms {
+            let Some(unproj) = unproject_join_expr(join, arm)? else {
+                return Ok(None);
+            };
+            unproj_arms.push(unproj);
+        }
+
+        // Map unobserved output columns back to unprojected join-schema coordinates.
+        let unproj_unobserved: HashSet<usize> = match &join.projection {
+            Some(proj) => {
+                let mut observed_join_cols = HashSet::new();
+                for (out_idx, &join_idx) in proj.iter().enumerate() {
+                    if !self.unobserved_cols.contains(&out_idx) {
+                        observed_join_cols.insert(join_idx);
+                    }
+                }
+                (0..join.join_schema().fields().len())
+                    .filter(|i| !observed_join_cols.contains(i))
+                    .collect()
+            }
+            None => self.unobserved_cols.clone(),
+        };
+
+        let mut saw_positive_mark = false;
+        let mut other_arms = Vec::new();
+        for arm in unproj_arms {
+            if is_positive_mark_arm(&arm, mark_join_idx) {
+                saw_positive_mark = true;
+            } else if collect_columns(&arm)
+                .iter()
+                .any(|c| c.index() == mark_join_idx)
+            {
+                // Non-positive reference to this mark column (e.g. `NOT mark`, `mark = false`).
+                return Ok(None);
+            } else {
+                let side = classify_expr_side_for_join(&arm, join_type, left_len, right_len);
+                if side != preserved_side && side != ExprSide::Constant {
+                    return Ok(None);
+                }
+                // Both `LeftMark` and `RightMark` place preserved columns at `0..preserved_len`,
+                // so preserved-side column indices already match the preserved child's schema.
+                other_arms.push(arm);
+            }
+        }
+
+        if !saw_positive_mark {
+            return Ok(None);
+        }
+
+        let mark_is_unobserved = unproj_unobserved.contains(&mark_join_idx);
+        let short_circuit = if mark_is_unobserved && !other_arms.is_empty() {
+            Some(fold_or(other_arms.clone()))
+        } else {
+            None
+        };
+        let drop_unmatched =
+            self.is_outermost_mark_join && (other_arms.is_empty() || short_circuit.is_some());
+
+        let preserved_join_side = match join_type {
+            JoinType::LeftMark => JoinSide::Left,
+            JoinType::RightMark => JoinSide::Right,
+            _ => unreachable!(),
+        };
+        let mut join_observed = HashSet::new();
+        for (l, r) in join.on() {
+            let expr = match preserved_join_side {
+                JoinSide::Left => l,
+                JoinSide::Right => r,
+                JoinSide::None => unreachable!(),
+            };
+            for col in collect_columns(expr) {
+                join_observed.insert(col.index());
+            }
+        }
+        if let Some(filter) = join.filter() {
+            for ci in filter.column_indices() {
+                if ci.side == preserved_join_side {
+                    join_observed.insert(ci.index);
+                }
+            }
+        }
+        let child_unobserved: HashSet<usize> = unproj_unobserved
+            .into_iter()
+            .filter(|&idx| idx < preserved_len && !join_observed.contains(&idx))
+            .collect();
+        let child_state = (!other_arms.is_empty()).then_some(Self {
+            arms: other_arms,
+            unobserved_cols: child_unobserved,
+            is_outermost_mark_join: false,
+        });
+
+        Ok(Some((
+            MarkEvalMode::Mark {
+                short_circuit,
+                drop_unmatched,
+            },
+            child_state,
+        )))
+    }
+}
+
+fn split_disjunction(expr: &Arc<dyn PhysicalExpr>, out: &mut Vec<Arc<dyn PhysicalExpr>>) {
+    if let Some(bin) = expr.downcast_ref::<BinaryExpr>()
+        && *bin.op() == Operator::Or
+    {
+        split_disjunction(bin.left(), out);
+        split_disjunction(bin.right(), out);
+        return;
+    }
+    out.push(Arc::clone(expr));
+}
+
+fn fold_or(exprs: Vec<Arc<dyn PhysicalExpr>>) -> Arc<dyn PhysicalExpr> {
+    exprs
+        .into_iter()
+        .reduce(|acc, e| Arc::new(BinaryExpr::new(acc, Operator::Or, e)))
+        .expect("fold_or requires at least one expression")
+}
+
+fn is_true_literal(expr: &Arc<dyn PhysicalExpr>) -> bool {
+    expr.downcast_ref::<Literal>()
+        .is_some_and(|lit| matches!(lit.value(), ScalarValue::Boolean(Some(true))))
+}
+
+fn is_positive_mark_arm(expr: &Arc<dyn PhysicalExpr>, mark_idx: usize) -> bool {
+    if expr
+        .downcast_ref::<Column>()
+        .is_some_and(|c| c.index() == mark_idx)
+    {
+        return true;
+    }
+    if let Some(bin) = expr.downcast_ref::<BinaryExpr>()
+        && *bin.op() == Operator::Eq
+    {
+        let left_mark = bin
+            .left()
+            .downcast_ref::<Column>()
+            .is_some_and(|c| c.index() == mark_idx);
+        let right_mark = bin
+            .right()
+            .downcast_ref::<Column>()
+            .is_some_and(|c| c.index() == mark_idx);
+        return (left_mark && is_true_literal(bin.right()))
+            || (right_mark && is_true_literal(bin.left()));
+    }
+    false
+}
+
+fn has_mark_join(plan: &Arc<dyn ExecutionPlan>) -> bool {
+    plan.exists(|n| {
+        Ok(n.downcast_ref::<HashJoinExec>()
+            .is_some_and(|j| matches!(*j.join_type(), JoinType::LeftMark | JoinType::RightMark)))
+    })
+    .unwrap_or(false)
+}
+
+/// Caps `FilterExec`'s output `LimitedBatchCoalescer` target batch size to `cap` when `plan` is a
+/// `FilterExec` sitting above a top-K `RankJoinExec` or lazy-sorted probe join.
+///
+/// When `VisibilityFilterExec` sits between `LimitExec(fetch=K)` and `FilterExec`, DataFusion's
+/// `LimitPushdown` cannot push `fetch=K` into `FilterExec`, leaving `FilterExec` coalescing up to
+/// 8,192 surviving rows before emitting its first batch and forcing `RankJoinExec` to pull orders
+/// of magnitude more `SA` rows and `RA` lookups than needed for `LIMIT K`.
+fn cap_filter_batch_size(
+    plan: Arc<dyn ExecutionPlan>,
+    cap: usize,
+) -> Result<Arc<dyn ExecutionPlan>> {
+    if let Some(filter) = plan.downcast_ref::<FilterExec>() {
+        let target = cap.min(filter.batch_size()).max(1);
+        if target < filter.batch_size() {
+            return Ok(Arc::new(filter.with_batch_size(target)?));
+        }
+    }
+    Ok(plan)
+}
+
+#[derive(Clone)]
 struct ScoredBranchContext {
     min_rows: usize,
     join_mode: PartitionMode,
     field_sort_policy: FieldSortPolicy,
     selectivity_gate: SelectivityGate,
     level: BranchLevel,
+    /// Cap applied to `FilterExec::with_batch_size` above the root `RankJoinExec` so
+    /// `LimitedBatchCoalescer` emits after `K` rows instead of buffering 8,192 rows when
+    /// `VisibilityFilterExec` blocks `LimitPushdown`.
+    filter_batch_cap: Option<usize>,
+    mark_disjunctions: Vec<MarkDisjunctionState>,
+    /// Columns in the current node's output schema that are never observed above it (e.g.
+    /// dropped by an outer `ProjectionExec` below `SortExec`, before `ProjectionPushdown`
+    /// embeds that projection into `FilterExec`).
+    outer_unobserved_cols: HashSet<usize>,
 }
 
 fn try_rewrite_scored_branch(
@@ -1438,20 +1986,51 @@ fn try_rewrite_scored_branch(
     ctx: ScoredBranchContext,
     eager_fields: &mut Vec<PhysicalDeferredField>,
 ) -> RewriteResult<(Arc<dyn ExecutionPlan>, SubtreeScoreStats)> {
+    // `FilterExec`'s `LimitedBatchCoalescer` swallows empty batches from `RA` point lookups
+    // and `KeepAliveForRa` exhaustion, breaking `RankJoinExec`'s 1-to-1 `RA` protocol and
+    // hanging when an enclosing `RankJoinExec` pushes lookup filters into this branch
+    // (`!parent_key_sets.is_empty()`). When `parent_key_sets.is_empty()` (above the root
+    // `RankJoinExec`, or on a pure-`SA` branch of a single-sided `NRJN` join whose leaf uses
+    // `ExhaustionBehavior::TerminateStream`), `FilterExec` terminates cleanly on `None`.
+    if !parent_key_sets.is_empty() && node.is::<FilterExec>() {
+        return Err(RankJoinDeclineReason::UnsupportedPlanNode(node.name().to_string()).into());
+    }
     if let Some(child_ordering) = map_ordering_through_passthrough(node, required_ordering)? {
         let child_key_sets = map_key_sets_through_passthrough(node, parent_key_sets)
             .ok_or(RankJoinDeclineReason::UnsupportedJoinKeys)?;
+        let filter_batch_cap = ctx.filter_batch_cap;
+        let mut next_mark_disjunctions = Vec::with_capacity(ctx.mark_disjunctions.len() + 1);
+        for state in &ctx.mark_disjunctions {
+            if let Some(mapped) = state.map_through_passthrough(node)? {
+                next_mark_disjunctions.push(mapped);
+            }
+        }
+        if let Some(filter) = node.downcast_ref::<FilterExec>()
+            && has_mark_join(filter.input())
+            && let Some(state) =
+                MarkDisjunctionState::from_filter(filter, &ctx.outer_unobserved_cols)
+        {
+            next_mark_disjunctions.push(state);
+        }
+        let next_outer_unobserved =
+            map_unobserved_cols_through_node(node, &ctx.outer_unobserved_cols);
+        let mut child_ctx = ctx;
+        child_ctx.mark_disjunctions = next_mark_disjunctions;
+        child_ctx.outer_unobserved_cols = next_outer_unobserved;
         let (new_child, stats) = try_rewrite_scored_branch(
             node.children()[0],
             &child_ordering,
             &child_key_sets,
-            ctx,
+            child_ctx,
             eager_fields,
         )?;
         if let Some(decode) = node.downcast_ref::<TantivyDecodeExec>() {
             collect_decode_sort_fields(decode, required_ordering, eager_fields);
         }
-        let rebuilt = replace_children_if_necessary(Arc::clone(node), vec![new_child])?;
+        let mut rebuilt = replace_children_if_necessary(Arc::clone(node), vec![new_child])?;
+        if let Some(cap) = filter_batch_cap {
+            rebuilt = cap_filter_batch_size(rebuilt, cap)?;
+        }
         return Ok((rebuilt, stats));
     }
     if is_passthrough_node(node) || node.is::<FilterExec>() {
@@ -1481,6 +2060,8 @@ fn try_rewrite_scored_branch(
     let left_schema = join.left().schema();
     let right_schema = join.right().schema();
     let left_len = join_schema_left_len(*join.join_type(), &left_schema);
+    let left_raw_len = left_schema.fields().len();
+    let right_raw_len = right_schema.fields().len();
     let decomposed = analyze_join_score_expr(
         &unprojected_ordering[0],
         *join.join_type(),
@@ -1493,10 +2074,34 @@ fn try_rewrite_scored_branch(
     let uses_right = decomposed.combiner.uses_right();
     match *join.join_type() {
         JoinType::Inner => {}
-        JoinType::LeftSemi if uses_left && !uses_right => {}
-        JoinType::RightSemi if uses_right && !uses_left => {}
+        JoinType::LeftSemi | JoinType::LeftMark if uses_left && !uses_right => {}
+        JoinType::RightSemi | JoinType::RightMark if uses_right && !uses_left => {}
         other => return Err(RankJoinDeclineReason::UnsupportedJoinType(other).into()),
     }
+    let is_mark_join = matches!(*join.join_type(), JoinType::LeftMark | JoinType::RightMark);
+    let (mark_eval, child_mark_disjunctions, defer_selectivity_to_root) = if is_mark_join {
+        let mut matched = None;
+        for state in &ctx.mark_disjunctions {
+            if let Some((eval_mode, child_state)) = state.consume_for_mark_join(join)? {
+                matched = Some((
+                    eval_mode,
+                    child_state.into_iter().collect::<Vec<_>>(),
+                    !state.is_outermost_mark_join,
+                ));
+                break;
+            }
+        }
+        matched.unwrap_or((
+            MarkEvalMode::Mark {
+                short_circuit: None,
+                drop_unmatched: false,
+            },
+            Vec::new(),
+            true,
+        ))
+    } else {
+        (MarkEvalMode::None, Vec::new(), false)
+    };
     let has_disjunctive_scans = any_scan(node, PgSearchScanPlan::is_tagless_disjunctive);
 
     // Tagless disjunctive (`ScanMode::Disjunctive`) joins require `combiner` to satisfy
@@ -1538,21 +2143,46 @@ fn try_rewrite_scored_branch(
     } else {
         FieldSortPolicy::Disallowed
     };
-    let child_ctx = ScoredBranchContext {
+    let left_child_ctx = ScoredBranchContext {
         min_rows: ctx.min_rows,
         join_mode: ctx.join_mode,
         field_sort_policy: child_field_sort_policy,
         selectivity_gate: ctx.selectivity_gate,
         level: BranchLevel::ChildBranch,
+        filter_batch_cap: None,
+        mark_disjunctions: if uses_left {
+            child_mark_disjunctions.clone()
+        } else {
+            Vec::new()
+        },
+        outer_unobserved_cols: HashSet::new(),
+    };
+    let right_child_ctx = ScoredBranchContext {
+        min_rows: ctx.min_rows,
+        join_mode: ctx.join_mode,
+        field_sort_policy: child_field_sort_policy,
+        selectivity_gate: ctx.selectivity_gate,
+        level: BranchLevel::ChildBranch,
+        filter_batch_cap: None,
+        mark_disjunctions: if uses_right {
+            child_mark_disjunctions
+        } else {
+            Vec::new()
+        },
+        outer_unobserved_cols: HashSet::new(),
     };
 
     let (new_left, left_stats) = if uses_left {
         let mut left_sort_exprs = vec![decomposed.left_sort_expr.clone()];
         if !uses_right
-            && unprojected_ordering
-                .iter()
-                .skip(1)
-                .all(|tb| classify_expr_side(&tb.expr, left_len) == ExprSide::LeftOnly)
+            && unprojected_ordering.iter().skip(1).all(|tb| {
+                classify_expr_side_for_join(
+                    &tb.expr,
+                    *join.join_type(),
+                    left_raw_len,
+                    right_raw_len,
+                ) == ExprSide::LeftOnly
+            })
         {
             left_sort_exprs.extend(unprojected_ordering.iter().skip(1).cloned());
         }
@@ -1562,7 +2192,7 @@ fn try_rewrite_scored_branch(
             join.left(),
             &left_ordering,
             &left_key_sets,
-            child_ctx,
+            left_child_ctx,
             eager_fields,
         )?
     } else {
@@ -1572,10 +2202,14 @@ fn try_rewrite_scored_branch(
     let (new_right, right_stats) = if uses_right {
         let mut right_sort_exprs = vec![decomposed.right_sort_expr.clone()];
         if !uses_left
-            && unprojected_ordering
-                .iter()
-                .skip(1)
-                .all(|tb| classify_expr_side(&tb.expr, left_len) == ExprSide::RightOnly)
+            && unprojected_ordering.iter().skip(1).all(|tb| {
+                classify_expr_side_for_join(
+                    &tb.expr,
+                    *join.join_type(),
+                    left_raw_len,
+                    right_raw_len,
+                ) == ExprSide::RightOnly
+            })
         {
             for tb in unprojected_ordering.iter().skip(1) {
                 right_sort_exprs.push(PhysicalSortExpr {
@@ -1590,23 +2224,29 @@ fn try_rewrite_scored_branch(
             join.right(),
             &right_ordering,
             &right_key_sets,
-            child_ctx,
+            right_child_ctx,
             eager_fields,
         )?
     } else {
         try_rewrite_unscored_branch(join.right(), &right_key_sets, ctx.join_mode)?
     };
 
+    let combine_gate = if defer_selectivity_to_root {
+        SelectivityGate::DeferUntilProbeCheck
+    } else {
+        ctx.selectivity_gate
+    };
     let combined_stats = SubtreeScoreStats::combine(
         &decomposed.combiner,
+        *join.join_type(),
         left_stats,
         right_stats,
         classify_hash_join_key_kind(join),
         ctx.min_rows,
-        ctx.selectivity_gate,
+        combine_gate,
     )?;
 
-    let rank_join = RankJoinExec::try_new(
+    let rank_join = RankJoinExec::try_new_with_mark_eval(
         RankJoinInputs {
             left: new_left,
             right: new_right,
@@ -1622,6 +2262,7 @@ fn try_rewrite_scored_branch(
             output: required_ordering.clone(),
         },
         decomposed.combiner,
+        mark_eval,
     )?;
 
     Ok((Arc::new(rank_join), combined_stats))
@@ -1713,6 +2354,20 @@ fn map_key_sets_through_passthrough(
             })
             .collect();
     }
+    if let Some(filter) = node.downcast_ref::<FilterExec>() {
+        let Some(proj) = filter.projection() else {
+            return Some(key_sets.to_vec());
+        };
+        let in_schema = filter.input().schema();
+        return key_sets
+            .iter()
+            .map(|keys| {
+                keys.iter()
+                    .map(|key| unproject_column(key.downcast_ref::<Column>()?, proj, &in_schema))
+                    .collect()
+            })
+            .collect();
+    }
     if let Some(vis) = node.downcast_ref::<VisibilityFilterExec>() {
         let Some(proj) = vis.projection() else {
             return Some(key_sets.to_vec());
@@ -1747,12 +2402,12 @@ fn map_key_sets_through_passthrough(
     None
 }
 
-/// Returns the number of left-side columns in `join.join_schema()` (`0` for `JoinType::RightSemi`,
-/// whose `join_schema` contains only right-side columns `0..right_len`, and `left_schema.fields().len()`
-/// for `JoinType::Inner` and `JoinType::LeftSemi`).
+/// Returns the number of left-side columns in `join.join_schema()` (`0` for `RightSemi` and
+/// `RightMark`, whose `join_schema` starts with right-side columns `0..right_len`, and
+/// `left_schema.fields().len()` for `Inner`, `LeftSemi`, and `LeftMark`).
 fn join_schema_left_len(join_type: JoinType, left_schema: &SchemaRef) -> usize {
     match join_type {
-        JoinType::RightSemi => 0,
+        JoinType::RightSemi | JoinType::RightMark => 0,
         _ => left_schema.fields().len(),
     }
 }
@@ -1766,7 +2421,10 @@ fn route_join_key_sets(
 ) -> Result<Option<(JoinKeySets, JoinKeySets)>> {
     let uses_left = combiner.is_some_and(ScoreCombiner::uses_left);
     let uses_right = combiner.is_some_and(ScoreCombiner::uses_right);
-    let left_len = join_schema_left_len(*join.join_type(), &join.left().schema());
+    let join_type = *join.join_type();
+    let left_len = join_schema_left_len(join_type, &join.left().schema());
+    let left_raw_len = join.left().schema().fields().len();
+    let right_raw_len = join.right().schema().fields().len();
     let mut left_key_sets = Vec::new();
     let mut right_key_sets = Vec::new();
 
@@ -1786,7 +2444,8 @@ fn route_join_key_sets(
             if !unproj_key.is::<Column>() {
                 return Ok(None);
             }
-            let side = classify_expr_side(&unproj_key, left_len);
+            let side =
+                classify_expr_side_for_join(&unproj_key, join_type, left_raw_len, right_raw_len);
             if !matches!(side, ExprSide::LeftOnly | ExprSide::RightOnly) {
                 return Ok(None);
             }
@@ -1851,17 +2510,25 @@ fn try_rewrite_unscored_branch(
     if parent_key_sets.is_empty() {
         return Err(RankJoinDeclineReason::UnsupportedJoinKeys.into());
     }
+    // `FilterExec` cannot sit beneath a `RankJoinExec`: its `LimitedBatchCoalescer` swallows
+    // empty batches from `lazy_sort=0` RA lookups / SA exhaustion and loops forever.
+    if node.is::<FilterExec>() {
+        return Err(RankJoinDeclineReason::UnsupportedPlanNode(node.name().to_string()).into());
+    }
     if let Some(child_key_sets) = map_key_sets_through_passthrough(node, parent_key_sets) {
         let (new_child, stats) =
             try_rewrite_unscored_branch(node.children()[0], &child_key_sets, join_mode)?;
         let rebuilt = replace_children_if_necessary(Arc::clone(node), vec![new_child])?;
         return Ok((rebuilt, stats));
     }
-    if is_passthrough_node(node) || node.is::<FilterExec>() {
+    if is_passthrough_node(node) {
         return Err(RankJoinDeclineReason::UnsupportedJoinKeys.into());
     }
     if let Some(join) = node.downcast_ref::<HashJoinExec>() {
         check_hash_join_eligible(join)?;
+        if matches!(*join.join_type(), JoinType::LeftMark | JoinType::RightMark) {
+            return Err(RankJoinDeclineReason::UnsupportedJoinType(*join.join_type()).into());
+        }
         let (left_key_sets, right_key_sets) = route_join_key_sets(join, parent_key_sets, None)?
             .ok_or(RankJoinDeclineReason::UnsupportedJoinKeys)?;
 
@@ -1883,6 +2550,8 @@ fn try_rewrite_unscored_branch(
             max_leaf_total_docs,
             ra_selectivity,
             sa_survival: SaSurvival(TopKSelectivity::ALL),
+            base_conjunctive_survival: TopKSelectivity::ALL,
+            mark_chain_survival: None,
             max_string_key_build_rows: left_stats
                 .max_string_key_build_rows
                 .max(right_stats.max_string_key_build_rows),
@@ -1937,6 +2606,8 @@ fn try_rewrite_unscored_branch(
         max_leaf_total_docs: MaxLeafTotalDocs(scan.total_docs()),
         ra_selectivity: scan_ra_selectivity(scan, LeafRole::UnscoredRa),
         sa_survival: SaSurvival(TopKSelectivity::ALL),
+        base_conjunctive_survival: TopKSelectivity::ALL,
+        mark_chain_survival: None,
         max_string_key_build_rows: StringKeyBuildRows(0),
         tagged_selectivity,
         score_min: 0.0,
@@ -2068,6 +2739,9 @@ struct LazySortProbeContext {
     min_rows: usize,
     pushdown_state: ProbePushdownState,
     unpushed_join_selectivity: TopKSelectivity,
+    /// Disjunctive build-side survival probability accumulated across `LeftMark` / `RightMark`
+    /// joins beneath an enclosing `FilterExec` disjunction.
+    mark_disj_selectivity: Option<TopKSelectivity>,
 }
 
 /// A per-table MVCC visibility check extracted from an outer [`VisibilityFilterExec`] above a
@@ -2162,7 +2836,10 @@ fn route_probe_join_key_sets(
     if join.on().len() != 1 {
         return Ok(None);
     }
-    let left_len = join_schema_left_len(*join.join_type(), &join.left().schema());
+    let join_type = *join.join_type();
+    let left_len = join_schema_left_len(join_type, &join.left().schema());
+    let left_raw_len = join.left().schema().fields().len();
+    let right_raw_len = join.right().schema().fields().len();
     let mut routed = Vec::new();
     for key_set in parent_key_sets {
         if key_set.is_empty() {
@@ -2180,7 +2857,8 @@ fn route_probe_join_key_sets(
             if !unproj_key.is::<Column>() {
                 return Ok(None);
             }
-            let side = classify_expr_side(&unproj_key, left_len);
+            let side =
+                classify_expr_side_for_join(&unproj_key, join_type, left_raw_len, right_raw_len);
             if !matches!(side, ExprSide::LeftOnly | ExprSide::RightOnly) {
                 return Ok(None);
             }
@@ -2222,9 +2900,17 @@ fn advance_probe_join_context(
 ) -> Result<Option<(LazySortProbeContext, JoinKeySets)>> {
     let mut child_ctx = ctx;
     child_ctx.level = BranchLevel::ChildBranch;
-    child_ctx.unpushed_join_selectivity = child_ctx
-        .unpushed_join_selectivity
-        .and(estimate_subtree_selectivity(build_input));
+    let build_sel = estimate_subtree_selectivity(build_input);
+    if matches!(*join.join_type(), JoinType::LeftMark | JoinType::RightMark) {
+        child_ctx.mark_disj_selectivity = Some(
+            child_ctx
+                .mark_disj_selectivity
+                .unwrap_or(TopKSelectivity(0.0))
+                .or(build_sel),
+        );
+    } else {
+        child_ctx.unpushed_join_selectivity = child_ctx.unpushed_join_selectivity.and(build_sel);
+    }
 
     let routed_keys = if child_ctx.pushdown_state != ProbePushdownState::LostForVectorFallback
         && join.filter().is_none()
@@ -2271,6 +2957,7 @@ fn try_rewrite_lazy_sort_probe_join(
     required_ordering: &LexOrdering,
     probe_key_sets: &[Vec<Arc<dyn PhysicalExpr>>],
     ctx: LazySortProbeContext,
+    mark_disj: Vec<MarkDisjunctionState>,
     eager_fields: &mut Vec<PhysicalDeferredField>,
     pending_vis: &mut Vec<PendingVisibilityCheck>,
 ) -> Result<Option<Arc<dyn ExecutionPlan>>> {
@@ -2291,6 +2978,7 @@ fn try_rewrite_lazy_sort_probe_join(
             required_ordering,
             probe_key_sets,
             ctx,
+            mark_disj,
             eager_fields,
             pending_vis,
         );
@@ -2306,11 +2994,24 @@ fn try_rewrite_lazy_sort_probe_join(
             child_ctx.pushdown_state = ProbePushdownState::LostForVectorFallback;
         }
         let child_key_sets = mapped_keys.as_deref().unwrap_or(&[]);
+        let mut child_mark_disj = Vec::with_capacity(mark_disj.len() + 1);
+        for md in &mark_disj {
+            if let Some(mapped) = md.map_through_passthrough(node)? {
+                child_mark_disj.push(mapped);
+            }
+        }
+        if let Some(filter) = node.downcast_ref::<FilterExec>()
+            && has_mark_join(filter.input())
+            && let Some(state) = MarkDisjunctionState::from_filter(filter, &HashSet::new())
+        {
+            child_mark_disj.push(state);
+        }
         let Some(new_child) = try_rewrite_lazy_sort_probe_join(
             node.children()[0],
             &child_ordering,
             child_key_sets,
             child_ctx,
+            child_mark_disj,
             eager_fields,
             pending_vis,
         )?
@@ -2325,7 +3026,10 @@ fn try_rewrite_lazy_sort_probe_join(
         {
             return Ok(Some(new_child));
         }
-        let rebuilt = replace_children_if_necessary(Arc::clone(node), vec![new_child])?;
+        let mut rebuilt = replace_children_if_necessary(Arc::clone(node), vec![new_child])?;
+        if ctx.level == BranchLevel::RootJoin {
+            rebuilt = cap_filter_batch_size(rebuilt, ctx.k)?;
+        }
         return Ok(Some(rebuilt));
     }
 
@@ -2341,9 +3045,13 @@ fn try_rewrite_lazy_sort_probe_join(
         else {
             return Ok(None);
         };
+        let disjunct_arms_pushable = mark_disj
+            .iter()
+            .all(|md| md.arms.iter().all(|arm| scan.supports_disjunct_arm(arm)));
         let pushdown_ready = ctx.level == BranchLevel::ChildBranch
             && !probe_key_sets.is_empty()
-            && leaf_supports_probe_pushdown(scan, probe_key_sets);
+            && leaf_supports_probe_pushdown(scan, probe_key_sets)
+            && disjunct_arms_pushable;
         let selectivity = if primary_ob.is_vector_distance() {
             if scan.vector_order_by().is_none()
                 || !matches!(
@@ -2356,13 +3064,24 @@ fn try_rewrite_lazy_sort_probe_join(
             if ctx.pushdown_state == ProbePushdownState::RequireAll && !pushdown_ready {
                 return Ok(None);
             }
-            scan.estimated_tagged_selectivity()
-                .unwrap_or(TopKSelectivity::ALL)
+            if ctx.mark_disj_selectivity.is_some() && pushdown_ready {
+                TopKSelectivity::ALL
+            } else {
+                scan.estimated_tagged_selectivity()
+                    .unwrap_or(TopKSelectivity::ALL)
+            }
         } else {
+            let scan_mode_allowed = match scan.scan_mode() {
+                ScanMode::Standard { .. } => true,
+                ScanMode::Tagged { .. } => {
+                    ctx.mark_disj_selectivity.is_some() && !primary_ob.is_score()
+                }
+                ScanMode::Disjunctive { .. } => false,
+            };
             if ctx.pushdown_state == ProbePushdownState::LostForVectorFallback
                 || !pushdown_ready
                 || scan.planner_estimated_rows() < ctx.min_rows as u64
-                || !matches!(scan.scan_mode(), ScanMode::Standard { .. })
+                || !scan_mode_allowed
             {
                 return Ok(None);
             }
@@ -2374,12 +3093,22 @@ fn try_rewrite_lazy_sort_probe_join(
         let Some(order_bys) = resolve_leaf_order_bys(scan, primary_ob, required_ordering) else {
             return Ok(None);
         };
+        let unpushed_join_selectivity = match ctx.mark_disj_selectivity {
+            Some(mark_disj_sel) => {
+                let local_sel = scan
+                    .estimated_tagged_selectivity()
+                    .unwrap_or(TopKSelectivity(0.0));
+                ctx.unpushed_join_selectivity
+                    .and(mark_disj_sel.or(local_sel))
+            }
+            None => ctx.unpushed_join_selectivity,
+        };
         let initial_window = compute_initial_window(ctx.k, selectivity);
         let configured_scan = Arc::new(scan.clone().with_lazy_sort(LazySortConfig {
             orderby_info: Some(order_bys),
             ordering: Some(required_ordering.clone()),
             initial_window,
-            unpushed_join_selectivity: ctx.unpushed_join_selectivity,
+            unpushed_join_selectivity,
             parallel_mode: LazyParallelMode::WorkerPool,
             telemetry: None,
         })) as Arc<dyn ExecutionPlan>;
@@ -2398,15 +3127,38 @@ fn try_rewrite_lazy_sort_probe_join(
     }
 
     let unprojected_ordering = unproject_join_ordering(join, required_ordering)?;
-    let left_len = join_schema_left_len(*join.join_type(), &join.left().schema());
+    let join_type = *join.join_type();
+    let left_len = join_schema_left_len(join_type, &join.left().schema());
+    let left_raw_len = join.left().schema().fields().len();
+    let right_raw_len = join.right().schema().fields().len();
 
     let mut ordering_side = ExprSide::Constant;
     for sort_expr in unprojected_ordering.iter() {
-        ordering_side = ordering_side.merge(classify_expr_side(&sort_expr.expr, left_len));
+        ordering_side = ordering_side.merge(classify_expr_side_for_join(
+            &sort_expr.expr,
+            join_type,
+            left_raw_len,
+            right_raw_len,
+        ));
     }
 
     match (*join.join_type(), ordering_side) {
-        (JoinType::Inner | JoinType::RightSemi, ExprSide::RightOnly) => {
+        (JoinType::Inner | JoinType::RightSemi | JoinType::RightMark, ExprSide::RightOnly) => {
+            let child_mark_disj = if join_type == JoinType::RightMark {
+                let mut matched = None;
+                for md in &mark_disj {
+                    if let Some((_, child_md)) = md.consume_for_mark_join(join)? {
+                        matched = Some(child_md.into_iter().collect::<Vec<_>>());
+                        break;
+                    }
+                }
+                let Some(child_md) = matched else {
+                    return Ok(None);
+                };
+                child_md
+            } else {
+                Vec::new()
+            };
             let Some(right_ordering) = map_ordering_columns(&unprojected_ordering, |col| {
                 Some(Arc::new(Column::new(col.name(), col.index() - left_len)))
             })?
@@ -2429,6 +3181,7 @@ fn try_rewrite_lazy_sort_probe_join(
                 &right_ordering,
                 &routed_keys,
                 child_ctx,
+                child_mark_disj,
                 eager_fields,
                 pending_vis,
             )?
@@ -2449,7 +3202,22 @@ fn try_rewrite_lazy_sort_probe_join(
                 .build_exec()?;
             Ok(Some(new_join))
         }
-        (JoinType::Inner | JoinType::LeftSemi, ExprSide::LeftOnly) => {
+        (JoinType::Inner | JoinType::LeftSemi | JoinType::LeftMark, ExprSide::LeftOnly) => {
+            let child_mark_disj = if join_type == JoinType::LeftMark {
+                let mut matched = None;
+                for md in &mark_disj {
+                    if let Some((_, child_md)) = md.consume_for_mark_join(join)? {
+                        matched = Some(child_md.into_iter().collect::<Vec<_>>());
+                        break;
+                    }
+                }
+                let Some(child_md) = matched else {
+                    return Ok(None);
+                };
+                child_md
+            } else {
+                Vec::new()
+            };
             let Some((child_ctx, routed_keys)) = advance_probe_join_context(
                 ctx,
                 join,
@@ -2466,6 +3234,7 @@ fn try_rewrite_lazy_sort_probe_join(
                 &unprojected_ordering,
                 &routed_keys,
                 child_ctx,
+                child_mark_disj,
                 eager_fields,
                 pending_vis,
             )?
@@ -2594,12 +3363,17 @@ fn resolve_scan_sort_key_order_by(
     })
 }
 
-/// Validates that `join` has a join type (`Inner`, `LeftSemi`, or `RightSemi`) and column
-/// equi-join keys (`NullEqualsNothing`, non-null-aware) supported by `RankJoinExec`.
+/// Validates that `join` has a join type (`Inner`, `LeftSemi`, `RightSemi`, `LeftMark`,
+/// or `RightMark`) and column equi-join keys (`NullEqualsNothing`, non-null-aware)
+/// supported by `RankJoinExec`.
 fn check_hash_join_eligible(join: &HashJoinExec) -> Result<(), RankJoinDeclineReason> {
     if !matches!(
         *join.join_type(),
-        JoinType::Inner | JoinType::LeftSemi | JoinType::RightSemi
+        JoinType::Inner
+            | JoinType::LeftSemi
+            | JoinType::RightSemi
+            | JoinType::LeftMark
+            | JoinType::RightMark
     ) {
         return Err(RankJoinDeclineReason::UnsupportedJoinType(
             *join.join_type(),
@@ -2720,14 +3494,40 @@ impl ExprSide {
     }
 }
 
-fn classify_expr_side(expr: &Arc<dyn PhysicalExpr>, left_len: usize) -> ExprSide {
+/// Classifies which side(s) of a `HashJoinExec`'s unprojected `join_schema` an expression
+/// references, guarding trailing `mark` columns of `LeftMark` / `RightMark` (and out-of-range
+/// indices on semi joins) as `ExprSide::Both` so they are never misclassified as a child side.
+fn classify_expr_side_for_join(
+    expr: &Arc<dyn PhysicalExpr>,
+    join_type: JoinType,
+    left_raw_len: usize,
+    right_raw_len: usize,
+) -> ExprSide {
     collect_columns(expr)
         .into_iter()
         .fold(ExprSide::Constant, |side, col| {
-            let col_side = if col.index() < left_len {
-                ExprSide::LeftOnly
-            } else {
-                ExprSide::RightOnly
+            let col_side = match join_type {
+                JoinType::LeftSemi | JoinType::LeftMark => {
+                    if col.index() < left_raw_len {
+                        ExprSide::LeftOnly
+                    } else {
+                        ExprSide::Both
+                    }
+                }
+                JoinType::RightSemi | JoinType::RightMark => {
+                    if col.index() < right_raw_len {
+                        ExprSide::RightOnly
+                    } else {
+                        ExprSide::Both
+                    }
+                }
+                _ => {
+                    if col.index() < left_raw_len {
+                        ExprSide::LeftOnly
+                    } else {
+                        ExprSide::RightOnly
+                    }
+                }
             };
             side.merge(col_side)
         })
@@ -2844,13 +3644,18 @@ fn analyze_join_score_expr(
     sort_expr: &PhysicalSortExpr,
     join_type: JoinType,
     left_schema: &SchemaRef,
-    _right_schema: &SchemaRef,
+    right_schema: &SchemaRef,
 ) -> Option<DecomposedJoinScore> {
     let left_len = join_schema_left_len(join_type, left_schema);
+    let left_raw_len = left_schema.fields().len();
+    let right_raw_len = right_schema.fields().len();
     let root_options = sort_expr.options;
 
     struct BuilderState {
+        join_type: JoinType,
         left_len: usize,
+        left_raw_len: usize,
+        right_raw_len: usize,
         root_options: SortOptions,
         left_sort: Option<PhysicalSortExpr>,
         right_sort: Option<PhysicalSortExpr>,
@@ -2903,7 +3708,12 @@ fn analyze_join_score_expr(
             let mut left_terms = Vec::new();
             let mut right_terms = Vec::new();
             for term in terms {
-                match classify_expr_side(&term, self.left_len) {
+                match classify_expr_side_for_join(
+                    &term,
+                    self.join_type,
+                    self.left_raw_len,
+                    self.right_raw_len,
+                ) {
                     ExprSide::Constant => {
                         let c = eval_constant_expr(&term)?;
                         if c < 0.0 {
@@ -2947,7 +3757,12 @@ fn analyze_join_score_expr(
         }
 
         fn analyze(&mut self, expr: &Arc<dyn PhysicalExpr>) -> Option<ScoreCombiner> {
-            let side = classify_expr_side(expr, self.left_len);
+            let side = classify_expr_side_for_join(
+                expr,
+                self.join_type,
+                self.left_raw_len,
+                self.right_raw_len,
+            );
             if side == ExprSide::Constant {
                 return eval_constant_expr(expr)
                     .filter(|&c| c >= 0.0)
@@ -2977,8 +3792,18 @@ fn analyze_join_score_expr(
             // (e.g., `score_a + score_b` coming from a child 2-way join inside a 3-way join),
             // treat the whole subexpression as that child join's composite score leaf!
             if let Some(bin) = expr.downcast_ref::<BinaryExpr>() {
-                let l_side = classify_expr_side(bin.left(), self.left_len);
-                let r_side = classify_expr_side(bin.right(), self.left_len);
+                let l_side = classify_expr_side_for_join(
+                    bin.left(),
+                    self.join_type,
+                    self.left_raw_len,
+                    self.right_raw_len,
+                );
+                let r_side = classify_expr_side_for_join(
+                    bin.right(),
+                    self.join_type,
+                    self.left_raw_len,
+                    self.right_raw_len,
+                );
                 if l_side == r_side && matches!(l_side, ExprSide::LeftOnly | ExprSide::RightOnly) {
                     return self.record_leaf(l_side, expr);
                 }
@@ -3032,7 +3857,10 @@ fn analyze_join_score_expr(
     }
 
     let mut state = BuilderState {
+        join_type,
         left_len,
+        left_raw_len,
+        right_raw_len,
         root_options,
         left_sort: None,
         right_sort: None,

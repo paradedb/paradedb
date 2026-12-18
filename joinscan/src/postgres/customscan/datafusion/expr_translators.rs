@@ -562,9 +562,10 @@ impl<'a> PredicateTranslator<'a> {
         if node.contains_param()
             || node.contains_type(pg_sys::NodeTag::T_SubPlan)
             || node.contains_functions(&crate::postgres::customscan::score_funcoids())
+            || crate::api::operator::expr_contains_search_predicate(node)
         {
             pgrx::debug1!(
-                "PredicateTranslator: declining UDF wrap for expression containing Param, SubPlan, or score function [{}] | {}",
+                "PredicateTranslator: declining UDF wrap for expression containing Param, SubPlan, score function, or search predicate [{}] | {}",
                 node_tag_debug(node),
                 self.deparse_for_debug(node)
             );
@@ -597,14 +598,22 @@ impl<'a> PredicateTranslator<'a> {
             let varno = (*var_ptr).varno as pg_sys::Index;
             let varattno = (*var_ptr).varattno;
 
-            // varattno <= 0 (whole-row / system columns) are never UDF
-            // inputs. varno == 0 with a positive attno is the joinscan
-            // window-aggregate input sentinel (window_func::
+            // varattno <= 0 (whole-row / system columns such as ctid, xmin,
+            // tableoid) cannot be bound into PgExprUdf's virtual tuple slot;
+            // leaving them unrewritten would dereference NULL `ecxt_scantuple`
+            // at execution time. varno == 0 with a positive attno is the
+            // joinscan window-aggregate input sentinel (window_func::
             // rewrite_window_funcs_to_sentinels) — kept, and resolved by the
-            // mapper below like any other column; other varno == 0 Vars do
-            // not occur in planner expression trees.
+            // mapper below like any other column.
             if varattno <= 0 {
-                continue;
+                pgrx::debug1!(
+                    "PredicateTranslator: declining UDF wrap for system/whole-row Var [{}] varno={}, varattno={} | {}",
+                    node_tag_debug(node),
+                    varno,
+                    varattno,
+                    self.deparse_for_debug(node)
+                );
+                return None;
             }
             // Skip internal join sentinels (INNER_VAR, OUTER_VAR) but allow
             // INDEX_VAR — it references the custom scan's own output tlist

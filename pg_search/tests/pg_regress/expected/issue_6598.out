@@ -106,7 +106,7 @@ FROM issue_6598_t1 t1
 WHERE t1.val ||| 'val'
   AND (t1.rating IS NULL OR t1.rating IN (SELECT t2.qty FROM issue_6598_t2 t2))
 ORDER BY r DESC, t1.id LIMIT 5;
-WARNING:  Aggregate Scan (DataFusion) not used: OR-nested subquery cannot be pushed into the scan (table: t1)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: t1)
  r | id 
 ---+----
    |  7
@@ -222,7 +222,7 @@ FROM issue_6598_t1 t1
 WHERE t1.val ||| 'val'
   AND (t1.rating IS NULL OR t1.rating IN (SELECT t2.qty FROM issue_6598_t2 t2))
 ORDER BY r DESC, t1.id LIMIT 5;
-WARNING:  Aggregate Scan (DataFusion) not used: OR-nested subquery cannot be pushed into the scan (table: t1)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: t1)
  r | id 
 ---+----
    |  7

@@ -37,8 +37,8 @@ FROM products_4531 p
 WHERE p.description ||| 'widget'
   AND (p.supplier_id IS NULL OR p.supplier_id IN (SELECT s.id FROM suppliers_4531 s))
 ORDER BY p.id DESC LIMIT 10;
-                                                                                                                                      QUERY PLAN                                                                                                                                       
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                              QUERY PLAN                                                                                                                               
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: p.id
    ->  Custom Scan (ParadeDB Join Scan)
@@ -51,13 +51,14 @@ ORDER BY p.id DESC LIMIT 10;
          DataFusion Physical Plan: 
            : ProjectionExec: expr=[id@1 as col_1, ctid_0@0 as ctid_0]
            :   SortExec: TopK(fetch=10), expr=[id@1 DESC], preserve_partitioning=[false]
-           :     FilterExec: mark@3 OR supplier_id@1 IS NULL, projection=[ctid_0@0, id@2]
-           :       HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, supplier_id@1)]
-           :         CooperativeExec
-           :           PgSearchScan: table=s, segments=1, visibility=eager, query="all"
-           :         CooperativeExec
-           :           PgSearchScan: table=p, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"widget","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-(18 rows)
+           :     VisibilityFilterExec: tables=[p]
+           :       FilterExec: mark@3 OR supplier_id@1 IS NULL, projection=[ctid_0@0, id@2]
+           :         HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, supplier_id@1)]
+           :           CooperativeExec
+           :             PgSearchScan: table=s, segments=1, visibility=eager, query="all"
+           :           CooperativeExec
+           :             PgSearchScan: table=p, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"description","value":"widget","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(19 rows)
 
 -- Actual query execution
 SELECT p.id
@@ -159,8 +160,8 @@ FROM products_4531 p
 WHERE p.description ||| 'widget'
   AND (p.supplier_id IS NULL OR p.supplier_id IN (SELECT s.id FROM suppliers_4531 s))
 ORDER BY p.id DESC LIMIT 10;
-                                                                                                                                      QUERY PLAN                                                                                                                                       
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                              QUERY PLAN                                                                                                                               
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: p.id
    ->  Custom Scan (ParadeDB Join Scan)
@@ -173,13 +174,14 @@ ORDER BY p.id DESC LIMIT 10;
          DataFusion Physical Plan: 
            : ProjectionExec: expr=[id@1 as col_1, ctid_0@0 as ctid_0]
            :   SortExec: TopK(fetch=10), expr=[id@1 DESC], preserve_partitioning=[false]
-           :     FilterExec: mark@3 OR supplier_id@1 IS NULL, projection=[ctid_0@0, id@2]
-           :       HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, supplier_id@1)]
-           :         CooperativeExec
-           :           PgSearchScan: table=s, segments=2, visibility=eager, query="all"
-           :         CooperativeExec
-           :           PgSearchScan: table=p, segments=2, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"widget","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-(18 rows)
+           :     VisibilityFilterExec: tables=[p]
+           :       FilterExec: mark@3 OR supplier_id@1 IS NULL, projection=[ctid_0@0, id@2]
+           :         HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, supplier_id@1)]
+           :           CooperativeExec
+           :             PgSearchScan: table=s, segments=2, visibility=eager, query="all"
+           :           CooperativeExec
+           :             PgSearchScan: table=p, segments=2, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"description","value":"widget","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(19 rows)
 
 SELECT p.id
 FROM products_4531 p

@@ -51,6 +51,7 @@ use tantivy::DocAddress;
 use tantivy::aggregation::AggregationLimitsGuard;
 use tantivy::aggregation::agg_req::Aggregations;
 use tantivy::aggregation::intermediate_agg_result::IntermediateAggregationResults;
+use tantivy::query::Bm25Pruning;
 
 struct PreparedAggregations {
     aggregations: Aggregations,
@@ -430,7 +431,13 @@ impl ExecMethod for TopKScanExecState {
         loop {
             if let Some(stream) = &mut self.stream {
                 let runtime = self.runtime.as_ref().unwrap();
-                let polled = block_on_next(runtime, stream);
+                let polled = if state.explain_stage_accounting && state.is_score_topk() {
+                    let (polled, pruning) = Bm25Pruning::measure(|| block_on_next(runtime, stream));
+                    state.record_bm25_pruning(pruning);
+                    polled
+                } else {
+                    block_on_next(runtime, stream)
+                };
                 self.drain_telemetry(state);
                 match polled {
                     Some(Ok(batch)) => {

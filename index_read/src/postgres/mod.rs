@@ -44,6 +44,7 @@ use tantivy::vector::VectorSearchBudget;
 use pgrx::{check_for_interrupts, pg_sys};
 use tantivy::aggregation::intermediate_agg_result::IntermediateAggregationResults;
 use tantivy::index::SegmentId;
+use tantivy::query::Bm25Pruning;
 
 #[repr(u16)] // b/c that's what [`pg_sys::StrategyNumber`] is
 pub enum ScanStrategy {
@@ -669,6 +670,7 @@ pub struct ParallelScanState {
     init_cv: ConditionVariable,
     nsegments: usize,
     queries_per_worker: [u16; WORKER_METRICS_MAX_COUNT],
+    pub worker_bm25_pruning: Bm25Pruning,
     pub worker_buffer_hits: crate::index::reader::io_stats::SharedBufferHits,
     /// Top-K Shared Threshold Fields
     pub shared_threshold: ParallelScanThresholdState,
@@ -802,6 +804,7 @@ impl ParallelScanState {
         self.payload
             .init(all_sources, with_aggregates, with_segment_info);
         self.queries_per_worker = [0; WORKER_METRICS_MAX_COUNT];
+        self.worker_bm25_pruning = Bm25Pruning::default();
         self.worker_buffer_hits = Default::default();
         self.shared_threshold.reset();
         let primary_count = all_sources.first().expect("primary source empty").len();

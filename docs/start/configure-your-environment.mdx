@@ -50,13 +50,13 @@ index](/start/create-your-first-index).
 </Tab>
 
 <Tab title="Prisma">
-To get started, create a TypeScript project with [Prisma](https://www.prisma.io/), [node-postgres](https://node-postgres.com/), and [@paradedb/prisma-paradedb](https://www.npmjs.com/package/@paradedb/prisma-paradedb) installed. Use Node.js 22.18+ (22.x), 24.11+ (24.x), or 26 or later.
+To get started, create a TypeScript project with [Prisma](https://www.prisma.io/) and [@paradedb/prisma-paradedb](https://www.npmjs.com/package/@paradedb/prisma-paradedb) installed. Use Node.js 22.18+ (22.x), 24.11+ (24.x), or 26 or later.
 
 ```bash
 npm init -y
 npm pkg set type=module
-npm install @paradedb/prisma-paradedb@0.4.0 pg
-npm install -D prisma@8.0.0-rc.45 @prisma/cli-engine@0.12.2 @types/pg typescript@7.0.2
+npm install @paradedb/prisma-paradedb@0.4.0
+npm install -D prisma@8.0.0-rc.45 @prisma/cli-engine@0.12.2 typescript@7.0.2
 ```
 
 Define the demo table in your Prisma contract.
@@ -159,22 +159,21 @@ name from the generated contract for diagnostics.
 
 ```ts db.ts
 import { indexing } from "@paradedb/prisma-paradedb";
-import pg from "pg";
 import postgres from "@prisma/orm-postgres/runtime";
 import { contractFromJson } from "@prisma/orm-postgres/static";
 import paradedb from "@paradedb/prisma-paradedb/runtime";
 import type { Contract } from "./generated/contract.d.ts";
 import json from "./generated/contract.json" with { type: "json" };
 
-const url = process.env.DATABASE_URL!;
-export const indexName = indexing.indexName(json, "mock_items", "search_idx");
-export const client = new pg.Client({ connectionString: url });
+export function indexName(table = "mock_items", name = "search_idx") {
+  return indexing.indexName(json, table, name);
+}
+
 export const db = postgres({
   contract: contractFromJson<Contract>(json),
   extensions: [paradedb],
 });
-await client.connect();
-await db.connect({ url });
+await db.connect({ url: process.env.DATABASE_URL! });
 export const items = db.sql.public.mock_items;
 ```
 
@@ -188,7 +187,7 @@ Load the connection and helpers once. When pasting subsequent examples, skip
 the static imports and use `.editor` for multiline queries. Press Ctrl+D to run them.
 
 ```ts
-const { client, db, items, indexName } = await import("./db.ts");
+const { db, items, indexName } = await import("./db.ts");
 const { indexing, search, diagnostics, tokenizer } =
   await import("@paradedb/prisma-paradedb");
 const { sql } = await import("@prisma/orm-postgres/contract-builder");

@@ -20,9 +20,13 @@ SELECT '[1,2,3]'::pdb.vector;
 ```
 
 ```ts Prisma
-import { client } from "./db.ts";
+import { db } from "./db.ts";
 
-await client.query("SELECT '[1,2,3]'::pdb.vector;");
+await db.query(
+  db.raw.sql`SELECT '[1,2,3]'::pdb.vector::text AS embedding`
+    .returnsRow({ embedding: "pg/text@1" })
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -167,9 +171,9 @@ embedding pdb.vector_ip_ops      -- inner product
 ```
 
 ```ts Prisma
-indexing.vectorField("embedding", "l2"); // L2 (default)
-indexing.vectorField("embedding", "cosine"); // cosine
-indexing.vectorField("embedding", "ip"); // inner product
+indexing.vectorField(cols.embedding, "l2"); // L2 (default)
+indexing.vectorField(cols.embedding, "cosine"); // cosine
+indexing.vectorField(cols.embedding, "ip"); // inner product
 ```
 
 ```ts Drizzle
@@ -244,8 +248,7 @@ If you define your schema in an ORM, use the mapping for your column type.
 
 Use `indexing.vector({ dimensions: 8 })` for a native `pdb.vector` column and
 `indexing.pgvector({ dimensions: 8 })` for an existing pgvector column.
-Create native columns in SQL. Prisma 8 RC drops the `pdb` schema qualifier
-when verifying the column type during `prisma db init`.
+Define the column in your Prisma contract and apply the migration.
 
 </Tab>
 <Tab title="Drizzle">

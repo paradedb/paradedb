@@ -117,10 +117,14 @@ SELECT * FROM pdb.synonym_expansion('shop_synonyms_idx', 'red sofa');
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
+import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
-await diagnostics.synonymExpansion(db, "shop_synonyms_idx", "red sofa");
+await diagnostics.synonymExpansion(
+  db,
+  indexName("shop_synonyms", "shop_synonyms_idx"),
+  "red sofa",
+);
 ```
 
 ```ts Drizzle

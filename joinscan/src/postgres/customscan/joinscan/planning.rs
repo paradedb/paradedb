@@ -2577,7 +2577,7 @@ unsafe fn source_table_name(source: &SourceContext) -> String {
 }
 
 /// Why JoinScan cannot sort by column `varattno` of `source`. Only a column that JoinScan can
-/// sort by once it is in the index with columnar storage gets a remedy.
+/// sort by once it is in the index with columnar storage gets a hint.
 fn order_by_column_decline(
     source: &SourceContext,
     varattno: pg_sys::AttrNumber,
@@ -2612,10 +2612,21 @@ fn order_by_column_decline(
     let index_name = root_index_name(index);
     let Some(hf) = source.resolve_heap_field(ResTarget::Attno(varattno)) else {
         return JoinDeclineReason::new(format!(
-            "JoinScan not used: ORDER BY column {column} is not in index \"{index_name}\". \
-             Recreate index \"{index_name}\" with column {}. A text column also needs \
-             'columnar=true' in its tokenizer options",
-            quote_identifier(&attname)
+            "JoinScan not used: ORDER BY column {column} is not in index \"{index_name}\". Add the column to the index as shown in the HINT."
+        ))
+        .with_hint(format!(
+            "Recreate index \"{index_name}\" with {} in the index column list.",
+            if matches!(
+                unsafe { pg_sys::getBaseType(typid) },
+                pg_sys::TEXTOID | pg_sys::VARCHAROID
+            ) {
+                format!(
+                    "({}::pdb.unicode_words('columnar=true'))",
+                    quote_identifier(&attname)
+                )
+            } else {
+                quote_identifier(&attname).to_string()
+            }
         ));
     };
     if hf.field.is_fast() {
@@ -2624,10 +2635,13 @@ fn order_by_column_decline(
     let message = format!(
         "JoinScan not used: ORDER BY column {column} is not columnar in index \"{index_name}\""
     );
-    JoinDeclineReason::new(match columnar_remedy(index, hf.field.field_name()) {
-        Some(remedy) => format!("{message}. {}", remedy.trim_end_matches('.')),
-        None => message,
-    })
+    match columnar_remedy(index, hf.field.field_name()) {
+        Some(hint) => JoinDeclineReason::new(format!(
+            "{message}. Enable columnar storage as shown in the HINT."
+        ))
+        .with_hint(hint),
+        None => JoinDeclineReason::new(message),
+    }
 }
 
 /// Whether JoinScan can sort by a column of type `typid` once the column is in the index with

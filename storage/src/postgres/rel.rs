@@ -559,11 +559,10 @@ impl PgSearchRelation {
         )
     }
 
-    /// Zero-based heap attributes that a single-column unique index proves unique. The
-    /// filter is the one `relation_has_unique_index_for` applies, minus partial indexes,
-    /// whose predicate the query would have to imply. A deferrable constraint allows
-    /// duplicates inside a transaction, so `indimmediate` is required as well.
-    pub fn unique_column_attnos(&self) -> HashSet<usize> {
+    /// Zero-based heap attribute sets proven unique by valid, immediate, non-partial
+    /// unique indexes (single-column or composite). Expression key columns have no
+    /// heap attribute number and are excluded.
+    pub fn unique_column_attno_sets(&self) -> Vec<Vec<usize>> {
         self.indices(pg_sys::AccessShareLock as _)
             .filter_map(|index| unsafe {
                 // SAFETY: rd_index is set for every index relation and lives as long as it.
@@ -571,16 +570,68 @@ impl PgSearchRelation {
                 if !info.indisunique
                     || !info.indisvalid
                     || !info.indimmediate
-                    || info.indnkeyatts != 1
+                    || info.indnkeyatts < 1
                     || !pg_sys::RelationGetIndexPredicate(index.as_ptr()).is_null()
                 {
                     return None;
                 }
-                // An expression key has no attribute number.
-                let attno = *info.indkey.values.as_ptr();
-                usize::try_from(attno - 1).ok()
+                let nkeyatts = info.indnkeyatts as usize;
+                let values = std::slice::from_raw_parts(info.indkey.values.as_ptr(), nkeyatts);
+                let mut attnos = Vec::with_capacity(nkeyatts);
+                for &attno in values {
+                    // An expression key has attno == 0 (no heap attribute).
+                    let zero_based = usize::try_from(attno - 1).ok()?;
+                    attnos.push(zero_based);
+                }
+                Some(attnos)
             })
             .collect()
+    }
+
+    /// Zero-based heap attributes that a single-column unique index proves unique. The
+    /// filter is the one `relation_has_unique_index_for` applies, minus partial indexes,
+    /// whose predicate the query would have to imply. A deferrable constraint allows
+    /// duplicates inside a transaction, so `indimmediate` is required as well.
+    pub fn unique_column_attnos(&self) -> HashSet<usize> {
+        self.unique_column_attno_sets()
+            .into_iter()
+            .filter(|set| set.len() == 1)
+            .map(|set| set[0])
+            .collect()
+    }
+
+    /// Returns true if a valid, immediate, non-partial unique index on this index's
+    /// heap relation has all of its key attributes covered by `key_attnos` (1-based
+    /// PostgreSQL `AttrNumber`s), and every such key attribute maps to a non-multi-valued,
+    /// raw-sortable columnar field in this ParadeDB index so fast-field equality matches
+    /// heap equality.
+    pub fn has_unique_index_for_attnos(&self, key_attnos: &[pg_sys::AttrNumber]) -> bool {
+        let Some(heap) = self.heap_relation() else {
+            return false;
+        };
+        let Ok(schema) = self.schema() else {
+            return false;
+        };
+        let options = self.options();
+        let covered_raw_attnos: HashSet<usize> = key_attnos
+            .iter()
+            .filter_map(|&attno| usize::try_from(attno - 1).ok())
+            .filter(|&zero_based| {
+                options.attributes().iter().any(|(name, attr)| {
+                    matches!(attr.source, FieldSource::Heap { attno } if attno == zero_based)
+                        && !options.is_multi_valued(name)
+                        && schema
+                            .search_field(name)
+                            .is_some_and(|f| f.is_raw_sortable())
+                })
+            })
+            .collect();
+        if covered_raw_attnos.is_empty() {
+            return false;
+        }
+        heap.unique_column_attno_sets()
+            .into_iter()
+            .any(|set| set.iter().all(|attno| covered_raw_attnos.contains(attno)))
     }
 
     /// Search fields whose columnar value is unique across the heap. A normalizer folds

@@ -456,7 +456,10 @@ fn summarize_path(path: &[PathStep], ctx: &mut Context) -> PathSummary {
             let other = if on_left { join.right() } else { join.left() };
             let other_keys = join.on().iter().map(|(l, r)| if on_left { r } else { l });
             let expansion = match join.join_type {
-                JoinType::LeftSemi | JoinType::RightSemi => Expansion::No,
+                JoinType::LeftSemi
+                | JoinType::RightSemi
+                | JoinType::LeftMark
+                | JoinType::RightMark => Expansion::No,
                 _ => equi_join_expansion(other, other_keys, ctx),
             };
             summary.expansion = summary.expansion.worst(expansion);

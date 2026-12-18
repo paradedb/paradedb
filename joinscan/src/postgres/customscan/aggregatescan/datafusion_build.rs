@@ -50,7 +50,7 @@ use crate::postgres::customscan::joinscan::build::{
 };
 use crate::postgres::customscan::joinscan::planning::{
     ClassifiedBaseRestrictInfo, classify_base_restrictinfo, transparent_path_subpath,
-    wrap_with_semi_anti,
+    wrap_with_mark_filter, wrap_with_semi_anti,
 };
 use crate::postgres::customscan::joinscan::predicate::extract_single_table_predicate;
 use crate::postgres::customscan::node::CustomScanNodeExt;
@@ -329,10 +329,9 @@ pub unsafe fn extract_join_tree_from_parse(
     plan.prune_redundant_const_equi_keys(root);
     plan.prune_redundant_transitive_equi_keys();
 
-    // Fix plan_positions (they default to 0 from JoinSourceCandidate)
-    for (position, source) in plan.sources_mut().into_iter().enumerate() {
-        source.plan_position = position;
-    }
+    // Assign sequential plan_positions (and remap any inner Filter predicates
+    // constructed by wrap_with_mark_filter).
+    plan.assign_plan_positions();
 
     // We try two paths to discover cross-table predicates, in priority order:
     //
@@ -491,7 +490,8 @@ unsafe fn build_relnode_from_fromexpr(
             equi_keys: Vec::new(),
             filter: None,
             absorbed_search_clauses: Vec::new(),
-            subplan_id: None,
+            subplan_ids: Vec::new(),
+            mark_column: None,
         }));
     }
 
@@ -584,10 +584,9 @@ unsafe fn build_scan_node(
 
     // The agg-on-join path runs aggregation entirely inside DataFusion with
     // no row-level Postgres filter step, so any baserestrictinfo entry that
-    // can't be lowered into the search query or lifted into a Semi/Anti
+    // can't be lowered into the search query or lifted into a Semi/Anti/LeftMark
     // join must force a decline - silently dropping it would yield wrong
-    // row counts. OR-nested SubPlans are declined upfront because LeftMark
-    // + post-filter lowering isn't wired in this path yet.
+    // row counts.
     let rel_array = (*root).simple_rel_array;
     let mut classified = ClassifiedBaseRestrictInfo::empty();
     if !rel_array.is_null() && (rti as isize) < (*root).simple_rel_array_size as isize {
@@ -612,17 +611,6 @@ unsafe fn build_scan_node(
                 );
             }
         }
-    }
-
-    if !classified.or_subplans.is_empty() {
-        pgrx::debug1!(
-            "agg-on-join: declining RTI {} ({}); OR-nested SubPlan(s) in \
-             baserestrictinfo (e.g. `col IS NULL OR col IN (...)`) - LeftMark + \
-             post-filter lowering not wired in this path yet",
-            rti,
-            source.alias.as_deref().unwrap_or("unknown"),
-        );
-        return Err("OR-nested subquery cannot be pushed into the scan".into());
     }
 
     if !classified.search_ri.is_empty() {
@@ -660,22 +648,27 @@ unsafe fn build_scan_node(
     let join_source = JoinSource::try_from(candidate).map_err(|e| e.to_string())?;
     let current_node = RelNode::Scan(Box::new(join_source));
 
-    // The `all_keys` accumulator is discarded here - `populate_required_fields`
-    // recovers the same set via `RelNode::join_key_projections()`. On Err
-    // from `wrap_with_semi_anti` we decline pushdown so PG handles the
-    // SubPlan via `nodeSubplan.c` rather than silently dropping it.
-    let mut all_keys: Vec<JoinKeyPair> = Vec::new();
+    // On Err from `wrap_with_semi_anti` (or None from `wrap_with_mark_filter`),
+    // decline pushdown so PG handles the SubPlan via `nodeSubplan.c` rather than
+    // silently dropping it.
     let current_node =
-        wrap_with_semi_anti(current_node, classified.top_level_subplans, &mut all_keys).map_err(
-            |reason| {
-                pgrx::debug1!(
-                    "agg-on-join: SubPlan lift declined for RTI {} ({}): {reason}",
-                    rti,
-                    source.alias.as_deref().unwrap_or("unknown"),
-                );
-                reason
-            },
-        )?;
+        wrap_with_semi_anti(current_node, classified.top_level_subplans).map_err(|reason| {
+            pgrx::debug1!(
+                "agg-on-join: SubPlan lift declined for RTI {} ({}): {reason}",
+                rti,
+                source.alias.as_deref().unwrap_or("unknown"),
+            );
+            reason
+        })?;
+    let current_node = wrap_with_mark_filter(root, current_node, classified.or_subplans)
+        .ok_or_else(|| {
+            pgrx::debug1!(
+                "agg-on-join: OR-nested SubPlan lift declined for RTI {} ({})",
+                rti,
+                source.alias.as_deref().unwrap_or("unknown"),
+            );
+            "OR-nested subquery cannot be pushed into the scan".to_string()
+        })?;
 
     Ok(current_node)
 }
@@ -797,7 +790,8 @@ unsafe fn build_join_node(
         right,
         equi_keys,
         filter,
-        subplan_id: None,
+        subplan_ids: Vec::new(),
+        mark_column: None,
         absorbed_search_clauses: Vec::new(),
     })))
 }
@@ -1043,7 +1037,7 @@ fn is_plain_inner_tree(plan: &RelNode) -> bool {
                 RelNode::Scan(_) => false,
                 RelNode::Join(j) => {
                     j.join_type != JoinType::Inner
-                        || j.subplan_id.is_some()
+                        || !j.subplan_ids.is_empty()
                         || !j.absorbed_search_clauses.is_empty()
                         || j.filter
                             .as_ref()
@@ -1319,7 +1313,8 @@ fn order_chain_by_planner_estimates(
             right,
             equi_keys: Vec::new(),
             filter: None,
-            subplan_id: None,
+            subplan_ids: Vec::new(),
+            mark_column: None,
             absorbed_search_clauses: Vec::new(),
         }))
     });
@@ -2297,9 +2292,9 @@ pub unsafe fn populate_required_fields(
             }
         }
 
-        // Join filter columns (from JoinNode.filter)
-        for &(rti, attno) in &join_filter_vars {
-            if source.contains_rti(rti) {
+        // Join filter columns (from JoinNode.filter and RelNode::Filter)
+        for &(plan_position, attno) in &join_filter_vars {
+            if source.plan_position == plan_position {
                 require_fast_field(source, &context, attno, || {
                     format!("join filter column (attno={attno})")
                 })?;

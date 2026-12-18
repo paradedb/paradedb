@@ -1767,7 +1767,7 @@ dependencies = [
 [[package]]
 name = "datafusion"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -1811,7 +1811,7 @@ dependencies = [
 [[package]]
 name = "datafusion-catalog"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "async-trait",
@@ -1835,7 +1835,7 @@ dependencies = [
 [[package]]
 name = "datafusion-catalog-listing"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "async-trait",
@@ -1858,7 +1858,7 @@ dependencies = [
 [[package]]
 name = "datafusion-common"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "arrow-ipc",
@@ -1882,7 +1882,7 @@ dependencies = [
 [[package]]
 name = "datafusion-common-runtime"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "futures",
  "log",
@@ -1892,7 +1892,7 @@ dependencies = [
 [[package]]
 name = "datafusion-cost-model"
 version = "5.0.0"
-source = "git+https://github.com/paradedb/datafusion-distributed.git?tag=snapshot-main-2026-12-15-174800#dd21511543af4a12d999c5ba3b53f3d123e7ac08"
+source = "git+https://github.com/paradedb/datafusion-distributed.git?branch=stuhood.mark-filter#6c92f6f65d267995221768d4597e686d2af712dd"
 dependencies = [
  "datafusion",
  "itertools 0.14.0",
@@ -1901,7 +1901,7 @@ dependencies = [
 [[package]]
 name = "datafusion-datasource"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "async-trait",
@@ -1932,7 +1932,7 @@ dependencies = [
 [[package]]
 name = "datafusion-datasource-arrow"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "arrow-ipc",
@@ -1956,7 +1956,7 @@ dependencies = [
 [[package]]
 name = "datafusion-datasource-csv"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "async-trait",
@@ -1979,7 +1979,7 @@ dependencies = [
 [[package]]
 name = "datafusion-datasource-json"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "async-trait",
@@ -2002,7 +2002,7 @@ dependencies = [
 [[package]]
 name = "datafusion-distributed"
 version = "6.0.0"
-source = "git+https://github.com/paradedb/datafusion-distributed.git?tag=snapshot-main-2026-12-15-174800#dd21511543af4a12d999c5ba3b53f3d123e7ac08"
+source = "git+https://github.com/paradedb/datafusion-distributed.git?branch=stuhood.mark-filter#6c92f6f65d267995221768d4597e686d2af712dd"
 dependencies = [
  "arrow-flight",
  "arrow-ipc",
@@ -2041,12 +2041,12 @@ dependencies = [
 [[package]]
 name = "datafusion-doc"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 
 [[package]]
 name = "datafusion-execution"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "arrow-buffer",
@@ -2071,7 +2071,7 @@ dependencies = [
 [[package]]
 name = "datafusion-expr"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -2095,7 +2095,7 @@ dependencies = [
 [[package]]
 name = "datafusion-expr-common"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "datafusion-common",
@@ -2106,7 +2106,7 @@ dependencies = [
 [[package]]
 name = "datafusion-functions"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "arrow-buffer",
@@ -2134,7 +2134,7 @@ dependencies = [
 [[package]]
 name = "datafusion-functions-aggregate"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "arrow-select",
@@ -2156,7 +2156,7 @@ dependencies = [
 [[package]]
 name = "datafusion-functions-aggregate-common"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "datafusion-common",
@@ -2167,7 +2167,7 @@ dependencies = [
 [[package]]
 name = "datafusion-functions-nested"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "arrow-ord",
@@ -2191,7 +2191,7 @@ dependencies = [
 [[package]]
 name = "datafusion-functions-table"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "async-trait",
@@ -2208,7 +2208,7 @@ dependencies = [
 [[package]]
 name = "datafusion-functions-window"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "datafusion-common",
@@ -2224,7 +2224,7 @@ dependencies = [
 [[package]]
 name = "datafusion-functions-window-common"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "datafusion-common",
  "datafusion-physical-expr-common",
@@ -2233,7 +2233,7 @@ dependencies = [
 [[package]]
 name = "datafusion-macros"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "datafusion-doc",
  "quote",
@@ -2243,7 +2243,7 @@ dependencies = [
 [[package]]
 name = "datafusion-optimizer"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "chrono",
@@ -2261,7 +2261,7 @@ dependencies = [
 [[package]]
 name = "datafusion-physical-expr"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "arrow-schema",
@@ -2284,7 +2284,7 @@ dependencies = [
 [[package]]
 name = "datafusion-physical-expr-adapter"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "datafusion-common",
@@ -2298,7 +2298,7 @@ dependencies = [
 [[package]]
 name = "datafusion-physical-expr-common"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "chrono",
@@ -2316,7 +2316,7 @@ dependencies = [
 [[package]]
 name = "datafusion-physical-optimizer"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "datafusion-common",
@@ -2335,7 +2335,7 @@ dependencies = [
 [[package]]
 name = "datafusion-physical-plan"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "arrow-data",
@@ -2374,7 +2374,7 @@ dependencies = [
 [[package]]
 name = "datafusion-proto"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "datafusion-catalog",
@@ -2399,7 +2399,7 @@ dependencies = [
 [[package]]
 name = "datafusion-proto-common"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "datafusion-common",
@@ -2409,7 +2409,7 @@ dependencies = [
 [[package]]
 name = "datafusion-proto-models"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "datafusion-common",
  "datafusion-proto-common",
@@ -2419,7 +2419,7 @@ dependencies = [
 [[package]]
 name = "datafusion-pruning"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "datafusion-common",
@@ -2434,7 +2434,7 @@ dependencies = [
 [[package]]
 name = "datafusion-session"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow-schema",
  "async-trait",
@@ -2449,7 +2449,7 @@ dependencies = [
 [[package]]
 name = "datafusion-sql"
 version = "56.0.0"
-source = "git+https://github.com/paradedb/datafusion.git?branch=paradedb.branch-56#a89e668867a88a289529e1c3cf78f05b380811a1"
+source = "git+https://github.com/paradedb/datafusion.git?branch=stuhood.mark-filter#e23d1eb408bea6c3195d6c5a16ba36f09d2d333c"
 dependencies = [
  "arrow",
  "arrow-schema",

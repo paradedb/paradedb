@@ -108,7 +108,7 @@ use datafusion::common::tree_node::{Transformed, TransformedResult, TreeNode, Tr
 use datafusion::logical_expr::Operator;
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_expr::expressions::{
-    BinaryExpr, Column, DynamicFilterPhysicalExpr, IsNullExpr, Literal, NotExpr, lit,
+    BinaryExpr, Column, DynamicFilterPhysicalExpr, IsNotNullExpr, IsNullExpr, Literal, NotExpr, lit,
 };
 use datafusion::physical_expr_common::physical_expr::proto_encode::PhysicalExprEncodeCtx;
 use datafusion::physical_plan::expressions::InListExpr;
@@ -118,19 +118,22 @@ use parking_lot::Mutex;
 use tantivy::columnar::{ColumnType, MonotonicallyMappableToU64};
 use tantivy::{ProbeCost, ProbePerDocCost, ProbeSetupCost, Score, SegmentOrdinal};
 
-use crate::api::HashSet;
+use crate::api::{FieldName, HashSet};
 use crate::index::fast_fields_helper::{FFHelper, FFType, NULL_TERM_ORDINAL};
 use crate::postgres::pdb_owned_value::{PdbOwnedValue, PdbOwnedValueScalarExt};
 use crate::postgres::types_arrow::datetime_to_pg_micros;
-use crate::query::value_to_term;
+use crate::query::pdb_query::pdb;
+use crate::query::{SearchQueryInput, value_to_term};
 use crate::scan::deferred_encode::is_deferred_field;
 use crate::schema::{
-    FastFieldNormalizerExt, UUID_BYTE_WIDTH, uuid_bytes_to_term, uuid_term_to_bytes,
+    FastFieldNormalizerExt, SearchFieldType, UUID_BYTE_WIDTH, uuid_bytes_to_term,
+    uuid_term_to_bytes,
 };
 use tantivy::Term;
 use tantivy::query::{
-    BooleanQuery, BoundsRange, ConstScoreQuery, ExactFastField, ExactPostings, Occur, Query,
-    TermPredicate, TermPredicateQuery, TermQuery, TermSetQuery, TermSetStrategyConfig, TinySet,
+    AllQuery, BooleanQuery, BoundsRange, ConstScoreQuery, EmptyQuery, ExactFastField,
+    ExactPostings, ExistsQuery, Occur, Query, TermPredicate, TermPredicateQuery, TermQuery,
+    TermSetQuery, TermSetStrategyConfig, TinySet,
 };
 use tantivy::schema::{DATE_TIME_PRECISION_INDEXED, FieldType, IndexRecordOption};
 
@@ -1889,8 +1892,183 @@ impl DynamicFilterPushdownEligibility {
     }
 }
 
+/// Returns `true` if `expr` is or contains at least one [`DynamicFilterPhysicalExpr`].
+pub fn contains_dynamic_filter(expr: &Arc<dyn PhysicalExpr>) -> bool {
+    expr.exists(|node| Ok(node.is::<DynamicFilterPhysicalExpr>()))
+        .unwrap_or(false)
+}
+
+/// Replaces every [`DynamicFilterPhysicalExpr`] in `expr` with its current snapshot expression.
+pub fn snapshot_dynamic_expr(
+    expr: &Arc<dyn PhysicalExpr>,
+) -> datafusion::error::Result<Arc<dyn PhysicalExpr>> {
+    if let Some(dynamic) = expr.downcast_ref::<DynamicFilterPhysicalExpr>() {
+        return dynamic.current();
+    }
+    Ok(Arc::clone(expr)
+        .transform_down(|node| {
+            if let Some(dynamic) = node.downcast_ref::<DynamicFilterPhysicalExpr>() {
+                return Ok(Transformed::new(
+                    dynamic.current()?,
+                    true,
+                    TreeNodeRecursion::Jump,
+                ));
+            }
+            Ok(Transformed::no(node))
+        })?
+        .data)
+}
+
+/// Returns `true` if `expr` evaluates to `true` unconditionally (either a `true` literal or a
+/// top-level `OR` tree containing a `true` literal).
+pub fn is_trivially_true_expr(expr: &Arc<dyn PhysicalExpr>) -> bool {
+    if let Some(lit) = expr.downcast_ref::<Literal>() {
+        return matches!(lit.value(), ScalarValue::Boolean(Some(true)));
+    }
+    if let Some(bin) = expr.downcast_ref::<BinaryExpr>()
+        && matches!(bin.op(), Operator::Or)
+    {
+        return is_trivially_true_expr(bin.left()) || is_trivially_true_expr(bin.right());
+    }
+    false
+}
+
+fn flatten_or_arms<'a>(expr: &'a Arc<dyn PhysicalExpr>, out: &mut Vec<&'a Arc<dyn PhysicalExpr>>) {
+    if let Some(bin) = expr.downcast_ref::<BinaryExpr>()
+        && matches!(bin.op(), Operator::Or)
+    {
+        flatten_or_arms(bin.left(), out);
+        flatten_or_arms(bin.right(), out);
+        return;
+    }
+    out.push(expr);
+}
+
+fn extract_col_op_lit_for_tantivy<'a>(
+    left: &'a Arc<dyn PhysicalExpr>,
+    right: &'a Arc<dyn PhysicalExpr>,
+    op: Operator,
+) -> Option<(&'a Column, Operator, ScalarValue)> {
+    if let (Some(col), Some(scalar)) = (
+        left.downcast_ref::<Column>(),
+        extract_physical_scalar_value(right),
+    ) && matches!(
+        op,
+        Operator::Eq | Operator::Lt | Operator::LtEq | Operator::Gt | Operator::GtEq
+    ) {
+        return Some((col, op, scalar));
+    }
+    if let (Some(scalar), Some(col), Some(flipped)) = (
+        extract_physical_scalar_value(left),
+        right.downcast_ref::<Column>(),
+        flip_operator(&op),
+    ) && matches!(
+        flipped,
+        Operator::Eq | Operator::Lt | Operator::LtEq | Operator::Gt | Operator::GtEq
+    ) {
+        return Some((col, flipped, scalar));
+    }
+    None
+}
+
+/// Returns `true` if a non-dynamic-filter arm of a pushed `RightMark` disjunction (for example a
+/// `ScanMode::Tagged` match-tag column, `col IS NULL`, or a fast-field comparison) can be compiled
+/// into a Tantivy query by [`try_dynamic_filter_pushdown`].
+pub fn is_disjunct_arm_supported_by_scan(
+    arm: &Arc<dyn PhysicalExpr>,
+    scan_mode: &crate::scan::ScanMode,
+    schema: &crate::schema::SearchIndexSchema,
+) -> bool {
+    if let Some(lit) = arm.downcast_ref::<Literal>() {
+        return matches!(lit.value(), ScalarValue::Boolean(Some(_)));
+    }
+    if let Some(col) = arm.downcast_ref::<Column>() {
+        if let crate::scan::ScanMode::Tagged { local_queries, .. } = scan_mode
+            && local_queries.iter().any(|tq| tq.tag_name == col.name())
+        {
+            return true;
+        }
+        return schema.search_field(col.name()).is_some_and(|field| {
+            matches!(field.field_type(), SearchFieldType::Bool(_)) && field.is_fast()
+        });
+    }
+    if let Some(is_null) = arm.downcast_ref::<IsNullExpr>() {
+        return is_null.arg().downcast_ref::<Column>().is_some_and(|col| {
+            schema
+                .tantivy_schema()
+                .get_field(col.name())
+                .ok()
+                .is_some_and(|f| schema.tantivy_schema().get_field_entry(f).is_fast())
+        });
+    }
+    if let Some(is_not_null) = arm.downcast_ref::<IsNotNullExpr>() {
+        return is_not_null
+            .arg()
+            .downcast_ref::<Column>()
+            .is_some_and(|col| {
+                schema
+                    .tantivy_schema()
+                    .get_field(col.name())
+                    .ok()
+                    .is_some_and(|f| schema.tantivy_schema().get_field_entry(f).is_fast())
+            });
+    }
+    if let Some(not) = arm.downcast_ref::<NotExpr>()
+        && let Some(is_null) = not.arg().downcast_ref::<IsNullExpr>()
+    {
+        return is_null.arg().downcast_ref::<Column>().is_some_and(|col| {
+            schema
+                .tantivy_schema()
+                .get_field(col.name())
+                .ok()
+                .is_some_and(|f| schema.tantivy_schema().get_field_entry(f).is_fast())
+        });
+    }
+    if let Some(bin) = arm.downcast_ref::<BinaryExpr>() {
+        match bin.op() {
+            Operator::And => {
+                return is_disjunct_arm_supported_by_scan(bin.left(), scan_mode, schema)
+                    && is_disjunct_arm_supported_by_scan(bin.right(), scan_mode, schema);
+            }
+            Operator::Eq => {
+                if bin
+                    .right()
+                    .downcast_ref::<Literal>()
+                    .is_some_and(|l| matches!(l.value(), ScalarValue::Boolean(Some(true))))
+                {
+                    return is_disjunct_arm_supported_by_scan(bin.left(), scan_mode, schema);
+                }
+                if bin
+                    .left()
+                    .downcast_ref::<Literal>()
+                    .is_some_and(|l| matches!(l.value(), ScalarValue::Boolean(Some(true))))
+                {
+                    return is_disjunct_arm_supported_by_scan(bin.right(), scan_mode, schema);
+                }
+            }
+            _ => {}
+        }
+        if let Some((col, _, scalar)) =
+            extract_col_op_lit_for_tantivy(bin.left(), bin.right(), *bin.op())
+        {
+            if scalar.is_null() {
+                return true;
+            }
+            let Some(field) = schema.search_field(col.name()) else {
+                return false;
+            };
+            if !field.is_fast() || (field.is_text() && !field.is_keyword()) {
+                return false;
+            }
+            return PdbOwnedValue::from_execution_scalar(&scalar, &field.field_type()).is_some();
+        }
+    }
+    false
+}
+
 fn classify_single_dynamic_filter(
     df: &Arc<dyn PhysicalExpr>,
+    scan_mode: &crate::scan::ScanMode,
     scan_schema: &Schema,
     schema: &crate::schema::SearchIndexSchema,
     pushdown_mode: crate::gucs::HashJoinFilterPushdown,
@@ -1898,6 +2076,53 @@ fn classify_single_dynamic_filter(
     use crate::gucs::HashJoinFilterPushdown;
 
     if !df.is::<DynamicFilterPhysicalExpr>() {
+        if let Some(bin) = df.downcast_ref::<BinaryExpr>()
+            && matches!(bin.op(), Operator::Or)
+            && contains_dynamic_filter(df)
+        {
+            let mut arms = Vec::new();
+            flatten_or_arms(df, &mut arms);
+            let mut saw_df = false;
+            let mut any_conditional = false;
+            let mut any_fast_fields = false;
+            for arm in arms {
+                if arm.is::<DynamicFilterPhysicalExpr>() {
+                    saw_df = true;
+                    match classify_single_dynamic_filter(
+                        arm,
+                        scan_mode,
+                        scan_schema,
+                        schema,
+                        pushdown_mode,
+                    ) {
+                        DynamicFilterPushdownEligibility::None => {
+                            return DynamicFilterPushdownEligibility::None;
+                        }
+                        DynamicFilterPushdownEligibility::Conditional { uses_fast_fields } => {
+                            any_conditional = true;
+                            any_fast_fields |= uses_fast_fields;
+                        }
+                        DynamicFilterPushdownEligibility::Guaranteed { uses_fast_fields } => {
+                            any_fast_fields |= uses_fast_fields;
+                        }
+                    }
+                } else if !is_disjunct_arm_supported_by_scan(arm, scan_mode, schema) {
+                    return DynamicFilterPushdownEligibility::None;
+                }
+            }
+            if !saw_df {
+                return DynamicFilterPushdownEligibility::None;
+            }
+            return if any_conditional {
+                DynamicFilterPushdownEligibility::Conditional {
+                    uses_fast_fields: any_fast_fields,
+                }
+            } else {
+                DynamicFilterPushdownEligibility::Guaranteed {
+                    uses_fast_fields: any_fast_fields,
+                }
+            };
+        }
         return DynamicFilterPushdownEligibility::None;
     }
     let children = df.children();
@@ -1963,6 +2188,7 @@ fn classify_single_dynamic_filter(
 /// [`try_dynamic_filter_pushdown`].
 pub fn classify_dynamic_filter_pushdown(
     dynamic_filters: &[Arc<dyn PhysicalExpr>],
+    scan_mode: &crate::scan::ScanMode,
     scan_schema: &Schema,
     schema: &crate::schema::SearchIndexSchema,
     pushdown_mode: crate::gucs::HashJoinFilterPushdown,
@@ -1974,6 +2200,7 @@ pub fn classify_dynamic_filter_pushdown(
     for df in dynamic_filters {
         combined = combined.merge(classify_single_dynamic_filter(
             df,
+            scan_mode,
             scan_schema,
             schema,
             pushdown_mode,
@@ -2238,10 +2465,324 @@ impl DynamicFilterStrategySinks {
 pub struct DynamicFilterPushdownOutcome {
     pub inlist: bool,
     pub hash: bool,
+    /// A disjunctive filter (such as `tag OR DF`) was pushed into the Tantivy query (including
+    /// when every dynamic-filter arm evaluated to `lit(false)` on an empty build side).
+    pub disjunctive: bool,
+}
+
+enum DisjunctArmQuery {
+    Query(Box<dyn Query>),
+    AlwaysFalse,
+    AlwaysTrue,
+    Unsupported,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_convert_disjunct_arm_to_query(
+    arm: &Arc<dyn PhysicalExpr>,
+    reader: &crate::index::reader::index::SearchIndexReader,
+    scan_mode: &crate::scan::ScanMode,
+    scan_schema: &Schema,
+    pushdown_mode: crate::gucs::HashJoinFilterPushdown,
+    sinks: &DynamicFilterStrategySinks,
+    max_segment_docs: u32,
+    sorted_by_field: Option<&str>,
+    linear_fallback: InListLinearFallback,
+    arm_outcome: &mut DynamicFilterPushdownOutcome,
+) -> DisjunctArmQuery {
+    let schema = reader.schema();
+    let index_created_by_version = reader.index_created_by_version();
+
+    if let Some(lit) = arm.downcast_ref::<Literal>() {
+        return match lit.value() {
+            ScalarValue::Boolean(Some(false)) => DisjunctArmQuery::AlwaysFalse,
+            ScalarValue::Boolean(Some(true)) => DisjunctArmQuery::AlwaysTrue,
+            _ => DisjunctArmQuery::Unsupported,
+        };
+    }
+
+    if let Some(dynamic) = arm.downcast_ref::<DynamicFilterPhysicalExpr>() {
+        if !dynamic.is_complete() {
+            return DisjunctArmQuery::Unsupported;
+        }
+        let Ok(current_expr) = dynamic.current() else {
+            return DisjunctArmQuery::Unsupported;
+        };
+        if let Some(lit) = current_expr.downcast_ref::<Literal>() {
+            return match lit.value() {
+                ScalarValue::Boolean(Some(false)) => DisjunctArmQuery::AlwaysFalse,
+                ScalarValue::Boolean(Some(true)) => DisjunctArmQuery::AlwaysTrue,
+                _ => DisjunctArmQuery::Unsupported,
+            };
+        }
+
+        let mut extracted_in_lists = Vec::new();
+        let mut extracted_hash_lookups = Vec::new();
+        extract_pushdown_candidates(
+            &current_expr,
+            &mut extracted_in_lists,
+            &mut extracted_hash_lookups,
+        );
+        let mut queries: Vec<Box<dyn Query>> = Vec::new();
+
+        if pushdown_mode == crate::gucs::HashJoinFilterPushdown::Hash {
+            extracted_hash_lookups.extend(extracted_in_lists);
+        } else {
+            for in_list_arc in extracted_in_lists {
+                let in_list = in_list_arc.downcast_ref::<InListExpr>().unwrap();
+                match try_convert_in_list_to_query(
+                    in_list,
+                    schema,
+                    index_created_by_version,
+                    sinks.inlist.clone(),
+                    max_segment_docs,
+                    sorted_by_field,
+                    linear_fallback,
+                ) {
+                    InListPushdown::Query(query) => {
+                        queries.push(query);
+                        arm_outcome.inlist = true;
+                    }
+                    InListPushdown::FallbackToPredicate
+                        if pushdown_mode == crate::gucs::HashJoinFilterPushdown::Auto =>
+                    {
+                        extracted_hash_lookups.push(in_list_arc);
+                    }
+                    InListPushdown::FallbackToPredicate | InListPushdown::Keep => {}
+                }
+            }
+        }
+
+        if pushdown_mode != crate::gucs::HashJoinFilterPushdown::InList {
+            for predicate_arc in extracted_hash_lookups {
+                if let Some(query) = try_convert_predicate_to_query(
+                    predicate_arc,
+                    &current_expr,
+                    scan_schema,
+                    schema,
+                    index_created_by_version,
+                    sinks.hash.clone(),
+                ) {
+                    queries.push(query);
+                    arm_outcome.hash = true;
+                }
+            }
+        }
+
+        return match queries.len() {
+            0 => DisjunctArmQuery::Unsupported,
+            1 => DisjunctArmQuery::Query(queries.pop().unwrap()),
+            _ => DisjunctArmQuery::Query(Box::new(ConstScoreQuery::new(
+                BooleanQuery::intersection(queries),
+                0.0,
+            ))),
+        };
+    }
+
+    if let Some(col) = arm.downcast_ref::<Column>() {
+        if let crate::scan::ScanMode::Tagged { local_queries, .. } = scan_mode
+            && let Some(tq) = local_queries.iter().find(|tq| tq.tag_name == col.name())
+        {
+            let query = reader.compile_query(&tq.query);
+            return DisjunctArmQuery::Query(Box::new(ConstScoreQuery::new(query, 0.0)));
+        }
+        if let Some(field) = schema.search_field(col.name())
+            && matches!(field.field_type(), SearchFieldType::Bool(_))
+            && field.is_fast()
+        {
+            let sqi = SearchQueryInput::FieldedQuery {
+                field: FieldName::from(col.name().to_string()),
+                query: pdb::Query::Term {
+                    value: PdbOwnedValue::Bool(true),
+                },
+            };
+            let query = reader.compile_query(&sqi);
+            return DisjunctArmQuery::Query(Box::new(ConstScoreQuery::new(query, 0.0)));
+        }
+        return DisjunctArmQuery::Unsupported;
+    }
+
+    if let Some(is_null) = arm.downcast_ref::<IsNullExpr>() {
+        let Some(col) = is_null.arg().downcast_ref::<Column>() else {
+            return DisjunctArmQuery::Unsupported;
+        };
+        let tantivy_schema = schema.tantivy_schema();
+        let Ok(tantivy_field) = tantivy_schema.get_field(col.name()) else {
+            return DisjunctArmQuery::Unsupported;
+        };
+        let field_type = tantivy_schema.get_field_entry(tantivy_field).field_type();
+        if !field_type.is_fast() {
+            return DisjunctArmQuery::Unsupported;
+        }
+        let exists = ExistsQuery::new(col.name().to_string(), field_type.is_json());
+        let not_exists = BooleanQuery::new(vec![
+            (Occur::Must, Box::new(AllQuery)),
+            (Occur::MustNot, Box::new(exists)),
+        ]);
+        return DisjunctArmQuery::Query(Box::new(ConstScoreQuery::new(not_exists, 0.0)));
+    }
+
+    let is_not_null_col = arm
+        .downcast_ref::<IsNotNullExpr>()
+        .and_then(|e| e.arg().downcast_ref::<Column>())
+        .or_else(|| {
+            arm.downcast_ref::<NotExpr>()
+                .and_then(|n| n.arg().downcast_ref::<IsNullExpr>())
+                .and_then(|e| e.arg().downcast_ref::<Column>())
+        });
+    if let Some(col) = is_not_null_col {
+        let tantivy_schema = schema.tantivy_schema();
+        let Ok(tantivy_field) = tantivy_schema.get_field(col.name()) else {
+            return DisjunctArmQuery::Unsupported;
+        };
+        let field_type = tantivy_schema.get_field_entry(tantivy_field).field_type();
+        if !field_type.is_fast() {
+            return DisjunctArmQuery::Unsupported;
+        }
+        let exists = ExistsQuery::new(col.name().to_string(), field_type.is_json());
+        return DisjunctArmQuery::Query(Box::new(ConstScoreQuery::new(exists, 0.0)));
+    }
+
+    if let Some(bin) = arm.downcast_ref::<BinaryExpr>() {
+        match bin.op() {
+            Operator::And => {
+                let left = try_convert_disjunct_arm_to_query(
+                    bin.left(),
+                    reader,
+                    scan_mode,
+                    scan_schema,
+                    pushdown_mode,
+                    sinks,
+                    max_segment_docs,
+                    sorted_by_field,
+                    linear_fallback,
+                    arm_outcome,
+                );
+                let right = try_convert_disjunct_arm_to_query(
+                    bin.right(),
+                    reader,
+                    scan_mode,
+                    scan_schema,
+                    pushdown_mode,
+                    sinks,
+                    max_segment_docs,
+                    sorted_by_field,
+                    linear_fallback,
+                    arm_outcome,
+                );
+                return match (left, right) {
+                    (DisjunctArmQuery::AlwaysFalse, _) | (_, DisjunctArmQuery::AlwaysFalse) => {
+                        DisjunctArmQuery::AlwaysFalse
+                    }
+                    (DisjunctArmQuery::AlwaysTrue, other)
+                    | (other, DisjunctArmQuery::AlwaysTrue) => other,
+                    (DisjunctArmQuery::Query(l), DisjunctArmQuery::Query(r)) => {
+                        DisjunctArmQuery::Query(Box::new(ConstScoreQuery::new(
+                            BooleanQuery::intersection(vec![l, r]),
+                            0.0,
+                        )))
+                    }
+                    (DisjunctArmQuery::Unsupported, _) | (_, DisjunctArmQuery::Unsupported) => {
+                        DisjunctArmQuery::Unsupported
+                    }
+                };
+            }
+            Operator::Eq => {
+                if bin
+                    .right()
+                    .downcast_ref::<Literal>()
+                    .is_some_and(|l| matches!(l.value(), ScalarValue::Boolean(Some(true))))
+                {
+                    return try_convert_disjunct_arm_to_query(
+                        bin.left(),
+                        reader,
+                        scan_mode,
+                        scan_schema,
+                        pushdown_mode,
+                        sinks,
+                        max_segment_docs,
+                        sorted_by_field,
+                        linear_fallback,
+                        arm_outcome,
+                    );
+                }
+                if bin
+                    .left()
+                    .downcast_ref::<Literal>()
+                    .is_some_and(|l| matches!(l.value(), ScalarValue::Boolean(Some(true))))
+                {
+                    return try_convert_disjunct_arm_to_query(
+                        bin.right(),
+                        reader,
+                        scan_mode,
+                        scan_schema,
+                        pushdown_mode,
+                        sinks,
+                        max_segment_docs,
+                        sorted_by_field,
+                        linear_fallback,
+                        arm_outcome,
+                    );
+                }
+            }
+            _ => {}
+        }
+        if let Some((col, op, scalar)) =
+            extract_col_op_lit_for_tantivy(bin.left(), bin.right(), *bin.op())
+        {
+            if scalar.is_null() {
+                return DisjunctArmQuery::AlwaysFalse;
+            }
+            let Some(field) = schema.search_field(col.name()) else {
+                return DisjunctArmQuery::Unsupported;
+            };
+            if !field.is_fast() || (field.is_text() && !field.is_keyword()) {
+                return DisjunctArmQuery::Unsupported;
+            }
+            let Some(value) = PdbOwnedValue::from_execution_scalar(&scalar, &field.field_type())
+            else {
+                return DisjunctArmQuery::Unsupported;
+            };
+            let query_kind = match op {
+                Operator::Eq => pdb::Query::Term { value },
+                Operator::Lt => pdb::Query::Range {
+                    lower_bound: Bound::Unbounded,
+                    upper_bound: Bound::Excluded(value),
+                },
+                Operator::LtEq => pdb::Query::Range {
+                    lower_bound: Bound::Unbounded,
+                    upper_bound: Bound::Included(value),
+                },
+                Operator::Gt => pdb::Query::Range {
+                    lower_bound: Bound::Excluded(value),
+                    upper_bound: Bound::Unbounded,
+                },
+                Operator::GtEq => pdb::Query::Range {
+                    lower_bound: Bound::Included(value),
+                    upper_bound: Bound::Unbounded,
+                },
+                _ => return DisjunctArmQuery::Unsupported,
+            };
+            let sqi = SearchQueryInput::FieldedQuery {
+                field: FieldName::from(col.name().to_string()),
+                query: query_kind,
+            };
+            let query = reader.compile_query(&sqi);
+            return DisjunctArmQuery::Query(Box::new(ConstScoreQuery::new(query, 0.0)));
+        }
+    }
+
+    DisjunctArmQuery::Unsupported
 }
 
 /// Try to push down `InList` and `HashTableLookupExpr` expressions from `dynamic_filters`
 /// into the search query, gated by `paradedb.hash_join_filter_pushdown`.
+///
+/// Handles both bare [`DynamicFilterPhysicalExpr`]s (from `Inner` / `Semi` / `Right` joins)
+/// and disjunctive `OR` predicates containing one or more [`DynamicFilterPhysicalExpr`]s (from
+/// `RightMark` joins with an enclosing `FilterExec`, e.g. `tag OR DF_c [OR DF_o]`): a disjunction
+/// is pushed all-or-nothing as a Tantivy `BooleanQuery::union` (or `EmptyQuery` when every arm is
+/// `false`) and replaced with `lit(true)`.
 ///
 /// This is called during the first `poll_next` of the scan stream to convert eligible
 /// build-side predicates from `HashJoinExec` into native Tantivy `TermSetQuery` or
@@ -2256,6 +2797,7 @@ pub struct DynamicFilterPushdownOutcome {
 /// 3. Returns a [`DynamicFilterPushdownOutcome`] indicating which filter flavors pushed down.
 pub fn try_dynamic_filter_pushdown(
     reader: &mut crate::index::reader::index::SearchIndexReader,
+    scan_mode: &crate::scan::ScanMode,
     scan_schema: &Schema,
     dynamic_filters: &mut [Arc<dyn PhysicalExpr>],
     sinks: DynamicFilterStrategySinks,
@@ -2281,6 +2823,52 @@ pub fn try_dynamic_filter_pushdown(
 
     for df in dynamic_filters {
         let Some(dynamic) = df.downcast_ref::<DynamicFilterPhysicalExpr>() else {
+            if let Some(bin) = df.downcast_ref::<BinaryExpr>()
+                && matches!(bin.op(), Operator::Or)
+                && contains_dynamic_filter(df)
+            {
+                let mut arms = Vec::new();
+                flatten_or_arms(df, &mut arms);
+                let mut disjunct_queries: Vec<Box<dyn Query>> = Vec::new();
+                let mut arm_outcome = DynamicFilterPushdownOutcome::default();
+                let mut can_push = true;
+                for arm in arms {
+                    match try_convert_disjunct_arm_to_query(
+                        arm,
+                        reader,
+                        scan_mode,
+                        scan_schema,
+                        pushdown_mode,
+                        &sinks,
+                        max_segment_docs,
+                        sorted_by_field.as_deref(),
+                        linear_fallback,
+                        &mut arm_outcome,
+                    ) {
+                        DisjunctArmQuery::Query(q) => disjunct_queries.push(q),
+                        DisjunctArmQuery::AlwaysFalse => {}
+                        DisjunctArmQuery::AlwaysTrue | DisjunctArmQuery::Unsupported => {
+                            can_push = false;
+                            break;
+                        }
+                    }
+                }
+                if can_push {
+                    let combined: Box<dyn Query> = match disjunct_queries.len() {
+                        0 => Box::new(EmptyQuery),
+                        1 => disjunct_queries.pop().unwrap(),
+                        _ => Box::new(ConstScoreQuery::new(
+                            BooleanQuery::union(disjunct_queries),
+                            0.0,
+                        )),
+                    };
+                    pushed_down_queries.push(combined);
+                    outcome.inlist |= arm_outcome.inlist;
+                    outcome.hash |= arm_outcome.hash;
+                    outcome.disjunctive = true;
+                    *df = Arc::new(Literal::new(ScalarValue::Boolean(Some(true))));
+                }
+            }
             continue;
         };
         let Ok(current_expr) = dynamic.current() else {

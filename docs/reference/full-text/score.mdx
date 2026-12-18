@@ -418,6 +418,23 @@ await dbContext
 
 Note that to receive this [Top K optimization](/reference/filtering-and-sorting/top-k), all tiebreaker columns must be indexed.
 
+## Top K Pruning
+
+To see which pruning strategy ParadeDB used, prefix the SQL query above with
+`EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF)`. Look for `TopK Pruning` next to
+`TopK Order By` in the custom scan.
+
+| Value            | Meaning                                                                  |
+| ---------------- | ------------------------------------------------------------------------ |
+| `Block-MaxScore` | MaxScore uses block score bounds to skip work on less competitive terms. |
+| `Block-WAND`     | WAND uses block score bounds to skip uncompetitive candidates.           |
+| `Basic`          | The scorer checks the score threshold without skipping blocks.           |
+| `None`           | The scan observed no pruning scorer, for example when no terms matched.  |
+
+Different segments can use different strategies. The scan lists each strategy once across all workers and retries.
+The [`paradedb.disjunction_pruning` setting](/reference/configuration) applies only to eligible disjunctions.
+Plain `EXPLAIN` omits this field because the scorer is selected at execution time.
+
 ## Score Explanation
 
 To see how a row got its score, add `pdb.explain_score(<column>)` to the query. It takes the same column as `pdb.score`,

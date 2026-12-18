@@ -2045,6 +2045,12 @@ impl CustomScan for BaseScan {
                     .collect::<Vec<_>>()
                     .join(", "),
             );
+            if explainer.is_analyze() && state.custom_state().is_score_topk() {
+                explainer.add_text(
+                    "   TopK Pruning",
+                    state.custom_state().telemetry.pruning_for_explain(),
+                );
+            }
         }
 
         if let Some(limit) = state.custom_state().limit() {

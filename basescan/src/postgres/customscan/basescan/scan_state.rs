@@ -52,7 +52,7 @@ use crate::postgres::customscan::basescan::privdat::VectorFilterPlan;
 use pgrx::heap_tuple::PgHeapTuple;
 use pgrx::{JsonB, PgTupleDesc, pg_sys};
 use tantivy::DocAddress;
-use tantivy::query::Weight;
+use tantivy::query::{Bm25Pruning, Weight};
 use tantivy::snippet::SnippetGenerator;
 
 #[derive(Default)]
@@ -463,6 +463,13 @@ impl BaseScanState {
         }
     }
 
+    pub(super) fn is_score_topk(&self) -> bool {
+        self.orderby_info()
+            .as_ref()
+            .and_then(|orders| orders.first())
+            .is_some_and(OrderByInfo::is_score)
+    }
+
     pub(super) fn needs_vector_routing(&self) -> bool {
         self.parallel.is_some()
             && self
@@ -549,6 +556,17 @@ impl BaseScanState {
         self.telemetry.record_query();
         if let Some(parallel_state) = self.parallel_state() {
             unsafe { (*parallel_state).increment_query_count() };
+        }
+    }
+
+    pub(super) fn record_bm25_pruning(&mut self, pruning: Bm25Pruning) {
+        let previous = self.telemetry.bm25_pruning;
+        self.telemetry.bm25_pruning.merge(pruning);
+        if let Some(parallel) = self.parallel
+            && !parallel.is_leader()
+            && previous != self.telemetry.bm25_pruning
+        {
+            parallel.publish_pruning(pruning);
         }
     }
 

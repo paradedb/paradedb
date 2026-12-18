@@ -27,6 +27,8 @@
 
 use std::collections::BTreeMap;
 
+use tantivy::query::Bm25Pruning;
+
 use crate::index::reader::vector_scan_stats::VectorScanStats;
 use crate::postgres::ParallelExplainData;
 
@@ -34,12 +36,30 @@ use crate::postgres::ParallelExplainData;
 #[derive(Debug, Default)]
 pub struct ScanTelemetry {
     query_count: usize,
+    /// Kept across rescans so a parameterized scan reports every strategy it used.
+    pub(super) bm25_pruning: Bm25Pruning,
     vector_stats: VectorScanStats,
     /// Set on the leader at Shutdown after assembling DSM explain data.
     parallel_explain: Option<ParallelExplainData>,
 }
 
 impl ScanTelemetry {
+    pub(super) fn pruning_for_explain(&self) -> String {
+        let pruning = self.bm25_pruning;
+        let strategies = [
+            (pruning.block_maxscore, "Block-MaxScore"),
+            (pruning.block_wand, "Block-WAND"),
+            (pruning.basic, "Basic"),
+        ]
+        .into_iter()
+        .filter_map(|(used, name)| used.then_some(name))
+        .collect::<Vec<_>>();
+        if strategies.is_empty() {
+            return "None".into();
+        }
+        strategies.join(", ")
+    }
+
     /// Nanoseconds across every timed vector stage of this process's segments.
     pub fn stage_elapsed_ns(&self) -> u64 {
         self.vector_stats.stage_elapsed_ns()

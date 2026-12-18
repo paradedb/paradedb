@@ -34,6 +34,7 @@ use crate::postgres::customscan::dsm::ParallelQueryCapable;
 use crate::postgres::customscan::mpp::interrupt::PgTokioRuntimeShutdownHandle;
 
 use pgrx::pg_sys::{self, Size, dsa_area, shm_toc};
+use tantivy::query::Bm25Pruning;
 
 /// Role of this backend in a parallel-aware scan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +74,13 @@ impl ParallelScanHandle {
         self.dsm.as_ptr()
     }
 
+    // LIMIT can shut down the leader before workers reach ShutdownCustomScan.
+    pub(super) fn publish_pruning(&self, pruning: Bm25Pruning) {
+        let dsm = unsafe { &mut *self.dsm.as_ptr() };
+        let _lock = dsm.acquire_mutex();
+        dsm.worker_bm25_pruning.merge(pruning);
+    }
+
     /// Worker Shutdown: publish local vector statistics into DSM.
     pub fn publish_telemetry(&self, local: &ScanTelemetry, trace: Option<&Trace>) {
         debug_assert_eq!(self.role, ParallelRole::Worker);
@@ -93,6 +101,8 @@ impl ParallelScanHandle {
         let explain_data = dsm.explain_data();
         local.add_published_vector_stats(dsm.take_segment_info());
         local.set_parallel_explain(explain_data);
+        let _lock = dsm.acquire_mutex();
+        local.bm25_pruning.merge(dsm.worker_bm25_pruning);
     }
 
     pub(crate) fn finalize_buffer_hits(&self, trace: &Trace) {

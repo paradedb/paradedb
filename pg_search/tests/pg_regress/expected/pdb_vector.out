@@ -236,6 +236,8 @@ BEGIN
     ASSERT plan @? '$.** ? (@."Node Type" == "Sort")';
 END;
 $$;
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted NULLS FIRST, so PostgreSQL sorts every matching row (table: native_vectors)
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row (table: native_vectors)
 DEALLOCATE native_nulls_first;
 RESET plan_cache_mode;
 -- Rescan with a cast InitPlan result that alternates between a vector and NULL.

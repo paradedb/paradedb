@@ -91,6 +91,7 @@ use crate::postgres::customscan::qual_inspect::{
     optimize_quals_with_heap_expr,
 };
 use crate::postgres::customscan::solve_expr::SolvePostgresExpressions;
+use crate::postgres::customscan::vector_sort::{VectorSortDecline, VectorSortReason};
 use crate::postgres::customscan::{
     self, CustomScan, CustomScanState, RelPathlistHookArgs, range_table,
 };
@@ -948,26 +949,24 @@ impl CustomScan for BaseScan {
                 });
             let has_vector_orderby = raw_limit_offset.is_some() && ascending_vector_field.is_some();
 
+            #[cfg(feature = "pg15")]
+            let baserels = (*builder.args().root).all_baserels;
+            #[cfg(not(feature = "pg15"))]
+            let baserels = (*builder.args().root).all_query_rels;
+
             if matches!(ri_type, RestrictInfoType::None)
                 && !has_window_aggs
                 && !whole_where_folded_away
                 && !has_vector_orderby
             {
-                if let (
-                    Some(limit_offset),
-                    PathKeyInfo::Unusable(UnusableReason::VectorMetricMismatch {
-                        field_metric,
-                        op_metric,
-                    }),
-                ) = (&raw_limit_offset, &topk_pathkey_info)
+                // With no search predicate, only a vector ORDER BY brings this scan in. Only the
+                // query's one base relation warns: a join gets Join Scan's warning.
+                if raw_limit_offset.is_some()
+                    && pg_sys::bms_equal((*rel).relids, baserels)
+                    && let PathKeyInfo::Unusable(UnusableReason::Vector(decline)) =
+                        &topk_pathkey_info
                 {
-                    warn_vector_metric_mismatch(
-                        limit_offset,
-                        *field_metric,
-                        *op_metric,
-                        "PostgreSQL",
-                        source_context.heaprel.name(),
-                    );
+                    warn_vector_sort(decline, source_context.heaprel.name());
                 }
                 return None;
             }
@@ -1077,11 +1076,6 @@ impl CustomScan for BaseScan {
             // TODO: `impl Default for PrivateData` requires that many fields are in invalid
             // states. Should consider having a separate builder for PrivateData.
             let mut custom_private = PrivateData::default();
-
-            #[cfg(feature = "pg15")]
-            let baserels = (*builder.args().root).all_baserels;
-            #[cfg(not(feature = "pg15"))]
-            let baserels = (*builder.args().root).all_query_rels;
 
             // Detect if we are in a join context (more than 1 base relation in the query)
             // If so, we want to be aggressive with parallelism to enable Parallel Hash Join
@@ -2616,37 +2610,12 @@ unsafe fn window_funcs_are_position_only(parse: *mut pg_sys::Query) -> bool {
     })
 }
 
-fn warn_vector_metric_mismatch(
-    limit_offset: &LimitOffset,
-    field_metric: VectorMetric,
-    op_metric: VectorMetric,
-    method_name: &str,
-    table_name: &str,
-) {
+/// Warns that the vector index does not serve the table's vector ORDER BY.
+fn warn_vector_sort(decline: &VectorSortDecline, table_name: &str) {
     if gucs::planner_warnings() == gucs::PlannerWarnings::Off {
         return;
     }
-
-    BaseScan::add_planner_warning(
-        format!(
-            "Query has LIMIT {} but is not using Top K scan (using {} instead). \
-             Reason: ORDER BY uses the {} ({:?}) operator but the index attribute was built with \
-             the {} opclass ({:?}). \
-             This may cause poor performance on large datasets. \
-             Remedies: Either change the ORDER BY operator to {} (matching the index opclass), \
-             or rebuild the index with the {} opclass on the vector column.. \
-             To disable this warning: SET paradedb.planner_warnings = 'off'",
-            limit_offset.limit,
-            method_name,
-            op_metric.operator(),
-            op_metric,
-            field_metric.opclass_name(),
-            field_metric,
-            field_metric.operator(),
-            op_metric.opclass_name(),
-        ),
-        table_name,
-    );
+    BaseScan::add_planner_warning(decline.warning(), table_name);
 }
 
 ///
@@ -2718,17 +2687,8 @@ fn validate_topk_expectation(
                  For string columns, use pdb.literal tokenizer"
                 .to_string(),
         ),
-        PathKeyInfo::Unusable(UnusableReason::VectorMetricMismatch {
-            field_metric,
-            op_metric,
-        }) => {
-            warn_vector_metric_mismatch(
-                privdata.limit_offset().as_ref().unwrap(),
-                *field_metric,
-                *op_metric,
-                method_name,
-                table_name,
-            );
+        PathKeyInfo::Unusable(UnusableReason::Vector(decline)) => {
+            warn_vector_sort(decline, table_name);
             return;
         }
         PathKeyInfo::Unusable(UnusableReason::UnsafeCollation) => (
@@ -3241,12 +3201,37 @@ unsafe fn pullup_topk_pathkeys(
     source_context: &SourceContext,
     root: *mut pg_sys::PlannerInfo,
 ) -> PathKeyInfo {
-    match extract_pathkey_styles_with_sortability_check(
+    let pathkey_info = extract_pathkey_styles_with_sortability_check(
         root,
         source_context,
         |search_field| search_field.is_raw_sortable(),
         |search_field| search_field.is_lower_sortable(),
-    ) {
+    );
+
+    // A vector distance first takes only sortable tiebreakers, at most MAX_TOPK_FEATURES keys in all.
+    let vector_reason = match &pathkey_info {
+        PathKeyInfo::UsableAll(styles) if styles.len() > MAX_TOPK_FEATURES => {
+            Some(VectorSortReason::TooManyKeys {
+                max: MAX_TOPK_FEATURES,
+            })
+        }
+        PathKeyInfo::UsablePrefix(_) => {
+            Some(VectorSortReason::TiebreakerNotSortable { tiebreaker: None })
+        }
+        _ => None,
+    };
+    if let Some(reason) = vector_reason
+        && let Some(OrderByStyle::VectorDistance { name, metric, .. }) =
+            pathkey_info.pathkeys().and_then(|styles| styles.first())
+    {
+        return PathKeyInfo::Unusable(UnusableReason::Vector(VectorSortDecline {
+            column: name.clone(),
+            operator: *metric,
+            reason,
+        }));
+    }
+
+    match pathkey_info {
         PathKeyInfo::UsableAll(styles) if styles.len() <= MAX_TOPK_FEATURES => {
             // Top K is the base scan's only executor which supports sorting, and supports up to
             // MAX_TOPK_FEATURES order-by clauses.

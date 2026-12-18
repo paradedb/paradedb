@@ -1,7 +1,7 @@
 # workflows/publish-benchmark-results.yml
 #
 # Publish Benchmark Results
-# Serialize gh-pages writes for staged Benchmarker, Queries, and Stressgres results.
+# Serialize gh-pages writes for staged Benchmarker and Stressgres results.
 
 name: Publish Benchmark Results
 
@@ -108,7 +108,7 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
           sparse-checkout-cone-mode: false
-          sparse-checkout: /${{ fromJSON(steps.metadata.outputs.json).benchmark_type == 'queries' && 'benchmarks' || fromJSON(steps.metadata.outputs.json).benchmark_type }}/
+          sparse-checkout: /${{ fromJSON(steps.metadata.outputs.json).benchmark_type }}/
 
       - name: Publish Benchmarker Results
         if: fromJSON(steps.metadata.outputs.json).benchmark_type == 'benchmarker'
@@ -125,19 +125,6 @@ jobs:
           router_metrics_file: ${{ fromJSON(steps.metadata.outputs.json).router_metrics_file || '' }}
           router_detail_metrics_file: ${{ fromJSON(steps.metadata.outputs.json).router_detail_metrics_file || '' }}
           publish_baseline: ${{ fromJSON(steps.metadata.outputs.json).publish_baseline }}
-
-      - name: Publish Query Results
-        if: fromJSON(steps.metadata.outputs.json).benchmark_type == 'queries'
-        uses: ./.github/actions/publish-queries-results
-        with:
-          source_directory: ${{ fromJSON(steps.metadata.outputs.json).source_directory || '.' }}
-          dataset: ${{ fromJSON(steps.metadata.outputs.json).dataset }}
-          index: ${{ fromJSON(steps.metadata.outputs.json).index }}
-          size: ${{ fromJSON(steps.metadata.outputs.json).size }}
-          ref: ${{ fromJSON(steps.metadata.outputs.json).ref }}
-          github_token: ${{ steps.app-token.outputs.token }}
-          publish_baseline: ${{ fromJSON(steps.metadata.outputs.json).publish_baseline }}
-          alert_threshold: ${{ fromJSON(steps.metadata.outputs.json).alert_threshold }}
 
       - name: Publish Stressgres Results
         if: fromJSON(steps.metadata.outputs.json).benchmark_type == 'stressgres'

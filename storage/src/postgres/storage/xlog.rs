@@ -156,6 +156,22 @@ unsafe fn page_set_lsn(pg_page: pg_sys::Page, lsn: pg_sys::XLogRecPtr) {
     }
 }
 
+/// Pre-allocates PostgreSQL's WAL registration scratch space for up to `max_buffers` buffers
+/// (capped at [`XLOG_FPI_BATCH_SIZE`]) in a single `XLOG_FPI` record.
+///
+/// Must be called before modifying any page that will later be logged with
+/// [`log_newpage_buffers`], because `XLogEnsureRecordSpace` can allocate and `ERROR` when
+/// registering more than `XLR_NORMAL_MAX_BLOCK_ID + 1` (5) buffers.
+pub(crate) unsafe fn ensure_newpage_wal_space(rel: &PgSearchRelation, max_buffers: usize) {
+    if rel.need_wal() && max_buffers > 0 {
+        pg_sys::XLogEnsureRecordSpace((max_buffers.min(XLOG_FPI_BATCH_SIZE) - 1) as _, 0);
+    }
+}
+
+/// WAL-logs all `buffers` as batched `XLOG_FPI` full-page images and releases them.
+///
+/// Callers must have called [`ensure_newpage_wal_space`] before mutating any page when
+/// `buffers.len() > XLR_NORMAL_MAX_BLOCK_ID + 1` (5).
 pub(crate) unsafe fn log_newpage_buffers(rel: &PgSearchRelation, buffers: &mut Vec<BufferMut>) {
     if buffers.is_empty() {
         return;
@@ -185,7 +201,6 @@ pub(crate) unsafe fn log_newpage_buffers(rel: &PgSearchRelation, buffers: &mut V
         // Log chunks and buffers in reverse order so xlog_redo restores newer/tail
         // pages before earlier pages whose `next_blockno` points to them (#5090).
         for chunk in buffers.rchunks_mut(XLOG_FPI_BATCH_SIZE) {
-            pg_sys::XLogEnsureRecordSpace((chunk.len() - 1) as _, 0);
             pg_sys::CritSectionCount += 1;
             pg_sys::XLogBeginInsert();
             for (i, buf) in chunk.iter().rev().enumerate() {

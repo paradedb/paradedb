@@ -89,7 +89,9 @@ pub mod builder {
     use crate::postgres::storage::block::{BM25PageSpecialData, bm25_max_free_space};
     use crate::postgres::storage::blocklist::ChunkStyleTag;
     use crate::postgres::storage::buffer::{BufferManager, BufferMut};
-    use crate::postgres::storage::xlog::{XLOG_FPI_BATCH_SIZE, log_newpage_buffers};
+    use crate::postgres::storage::xlog::{
+        XLOG_FPI_BATCH_SIZE, ensure_newpage_wal_space, log_newpage_buffers,
+    };
     use bitpacking::{BitPacker, BitPacker1x, BitPacker4x, BitPacker8x};
     use pgrx::pg_sys;
     use std::fmt::{Debug, Formatter};
@@ -344,6 +346,9 @@ pub mod builder {
             page_groups.push((page_start_ordinal, page_start_idx..encoded_chunks.len()));
 
             let rel = bman.buffer_access().rel().clone();
+            unsafe {
+                ensure_newpage_wal_space(&rel, page_groups.len());
+            }
             let mut entries = vec![
                 Entry {
                     start: 0,
@@ -362,14 +367,14 @@ pub mod builder {
                 let batch_start = batch_end.saturating_sub(XLOG_FPI_BATCH_SIZE);
                 let batch_len = batch_end - batch_start;
 
-                let mut batch_buffers = bman.new_buffers_unlogged(batch_len);
+                let mut batch_buffers = bman.new_buffers_deferred_wal(batch_len);
                 let mut prev_block: Option<BufferMut> = None;
 
                 for page_idx in batch_start..batch_end {
                     let (start_ordinal, ref chunk_range) = page_groups[page_idx];
                     let mut block = batch_buffers
                         .next()
-                        .expect("new_buffers_unlogged returned fewer buffers than requested");
+                        .expect("new_buffers_deferred_wal returned fewer buffers than requested");
                     let blockno = block.number();
                     {
                         let mut page = block.init_page();

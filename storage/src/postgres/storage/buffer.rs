@@ -1056,67 +1056,23 @@ impl BufferManager {
             return Box::new(std::iter::once(self.new_buffer()));
         }
 
-        let buffer_access = self.buffer_access().clone();
-        let rel = buffer_access.rel().clone();
+        let mut bman = self.clone();
+        let mut remaining = npages;
+        let mut batch: Option<NewBufferBatch> = None;
 
-        let mut fsm_blocknos = self.fsm().drain(self, npages).map(move |blockno| {
-            block_tracker::track!(Write, blockno);
-            let pg_buffer = buffer_access.get_buffer_extended(
-                blockno,
-                std::ptr::null_mut(),
-                pg_sys::ReadBufferMode::RBM_ZERO_AND_LOCK,
-                None,
-            );
-            BufferMut {
-                // one might think that XlogFlag::ExistingBuffer would be the right style here.
-                // However, it's really not.
-                //
-                // ExistingBuffer asks Postgres to generate diffs for the page but since we're
-                // returning this existing buffer from the FSM in response to the caller asking for
-                // "new buffers", they're most likely going to change every byte on the page anyway,
-                // so we avoid the diff calculation by using NewBuffer
-                style: XlogFlag::NewBuffer.into_style(&rel),
-                dirty: false,
-                inner: Buffer::new(pg_buffer),
+        Box::new(std::iter::from_fn(move || {
+            loop {
+                if let Some(buf) = batch.as_mut().and_then(Iterator::next) {
+                    return Some(buf);
+                }
+                if remaining == 0 {
+                    return None;
+                }
+                let take = remaining.min(crate::postgres::storage::xlog::XLOG_FPI_BATCH_SIZE);
+                remaining -= take;
+                batch = Some(bman.new_buffers_batch(take, false));
             }
-        });
-
-        let bman = self.clone();
-        let mut remaining_from_fsm = npages;
-        let mut new_buffers = None;
-        let buffers = std::iter::from_fn(move || {
-            if remaining_from_fsm == 0 {
-                // got all we wanted from the fsm
-                return None;
-            }
-
-            if let Some(from_fsm) = fsm_blocknos.next() {
-                remaining_from_fsm -= 1;
-                return Some(from_fsm);
-            }
-
-            if new_buffers.is_none() {
-                // the fsm didn't give us all the buffers we asked for, so we need to get the rest
-                // by extending the relation with brand new buffers
-                let rel = bman.buffer_access().rel().clone();
-                new_buffers = Some(bman.buffer_access().new_buffers(remaining_from_fsm).map(
-                    move |pg_buffer| {
-                        block_tracker::track!(Write, unsafe {
-                            pg_sys::BufferGetBlockNumber(pg_buffer)
-                        });
-                        BufferMut {
-                            style: XlogFlag::NewBuffer.into_style(&rel),
-                            dirty: false,
-                            inner: Buffer::new(pg_buffer),
-                        }
-                    },
-                ));
-            }
-
-            new_buffers.as_mut().unwrap().next()
-        });
-
-        Box::new(buffers)
+        }))
     }
 
     pub fn pinned_buffer(&self, blockno: pg_sys::BlockNumber) -> PinnedBuffer {
@@ -1159,7 +1115,13 @@ impl BufferManager {
         }
     }
 
-    pub(crate) fn get_buffer_mut_unlogged(&mut self, blockno: pg_sys::BlockNumber) -> BufferMut {
+    /// Acquires an exclusive lock on `blockno` with deferred WAL logging. Callers must WAL-log
+    /// any modifications with [`crate::postgres::storage::xlog::log_newpage_buffers`] before
+    /// releasing the buffer.
+    pub(crate) fn get_buffer_mut_deferred_wal(
+        &mut self,
+        blockno: pg_sys::BlockNumber,
+    ) -> BufferMut {
         let pg_buffer = self
             .rbufacc
             .get_buffer(blockno, Some(pg_sys::BUFFER_LOCK_EXCLUSIVE));
@@ -1174,24 +1136,29 @@ impl BufferManager {
 
     /// Pins up to `XLOG_FPI_BATCH_SIZE` fresh buffers (from the FSM and/or bulk relation
     /// extension) without holding any buffer content locks across FSM lookups, `ReadBuffer`,
-    /// or relation extension. Callers acquire locks only via [`UnloggedBufferBatch::next`] and
+    /// or relation extension. Callers acquire locks only via [`DeferredWalBufferBatch::next`] and
     /// must WAL-log every mutated buffer with [`crate::postgres::storage::xlog::log_newpage_buffers`]
     /// before releasing it.
-    pub(crate) fn new_buffers_unlogged(&mut self, npages: usize) -> UnloggedBufferBatch {
+    pub(crate) fn new_buffers_deferred_wal(&mut self, npages: usize) -> DeferredWalBufferBatch {
+        DeferredWalBufferBatch(self.new_buffers_batch(npages, true))
+    }
+
+    fn new_buffers_batch(&mut self, npages: usize, deferred_wal: bool) -> NewBufferBatch {
         const MAX_BATCH: usize = crate::postgres::storage::xlog::XLOG_FPI_BATCH_SIZE;
         assert!(
             npages <= MAX_BATCH,
-            "new_buffers_unlogged: npages={npages} exceeds XLOG_FPI_BATCH_SIZE ({MAX_BATCH})"
+            "new_buffers_batch: npages={npages} exceeds XLOG_FPI_BATCH_SIZE ({MAX_BATCH})"
         );
         let fsm_vec: Vec<pg_sys::BlockNumber> = if npages == 0 {
             Vec::new()
         } else {
             self.fsm().drain(self, npages).collect()
         };
-        let mut batch = UnloggedBufferBatch {
+        let mut batch = NewBufferBatch {
             buffers: [pg_sys::InvalidBuffer as pg_sys::Buffer; MAX_BATCH],
             pos: 0,
             len: 0,
+            wal_log_on_drop: !deferred_wal && self.rbufacc.rel().need_wal(),
             owner: crate::postgres::resowner::ResourceOwnerStamp::current(),
         };
         for blockno in fsm_vec {
@@ -1201,8 +1168,7 @@ impl BufferManager {
                 pg_sys::ReadBufferMode::RBM_ZERO_AND_LOCK,
                 None,
             );
-            // Release the content lock immediately while keeping the pin so no
-            // buffer locks are held across subsequent ReadBuffer / extension calls.
+            // SAFETY: `pg_buffer` was just locked exclusively by `RBM_ZERO_AND_LOCK`.
             unsafe {
                 pg_sys::LockBuffer(pg_buffer, pg_sys::BUFFER_LOCK_UNLOCK as _);
             }
@@ -1360,14 +1326,15 @@ impl BufferManager {
     }
 }
 
-pub(crate) struct UnloggedBufferBatch {
+struct NewBufferBatch {
     buffers: [pg_sys::Buffer; crate::postgres::storage::xlog::XLOG_FPI_BATCH_SIZE],
     pos: usize,
     len: usize,
+    wal_log_on_drop: bool,
     owner: crate::postgres::resowner::ResourceOwnerStamp,
 }
 
-crate::impl_safe_drop!(UnloggedBufferBatch, |self| {
+crate::impl_safe_drop!(NewBufferBatch, |self| {
     let owner = self.owner;
     owner.run_if_live(|| unsafe {
         for &pg_buffer in &self.buffers[self.pos..self.len] {
@@ -1376,7 +1343,7 @@ crate::impl_safe_drop!(UnloggedBufferBatch, |self| {
     });
 });
 
-impl Iterator for UnloggedBufferBatch {
+impl Iterator for NewBufferBatch {
     type Item = BufferMut;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -1387,14 +1354,29 @@ impl Iterator for UnloggedBufferBatch {
                 pg_sys::LockBuffer(pg_buffer, pg_sys::BUFFER_LOCK_EXCLUSIVE as _);
             }
             block_tracker::track!(Write, unsafe { pg_sys::BufferGetBlockNumber(pg_buffer) });
+            let style = if self.wal_log_on_drop {
+                XlogStyle::FullPageImage
+            } else {
+                XlogStyle::Unlogged
+            };
             return Some(BufferMut {
-                style: XlogStyle::Unlogged,
+                style,
                 dirty: false,
                 inner: Buffer::new(pg_buffer),
             });
         }
 
         None
+    }
+}
+
+pub(crate) struct DeferredWalBufferBatch(NewBufferBatch);
+
+impl Iterator for DeferredWalBufferBatch {
+    type Item = BufferMut;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
     }
 }
 

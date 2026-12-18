@@ -101,6 +101,7 @@ public sealed class SnippetDbContext(DbContextOptions<SnippetDbContext> options)
         modelBuilder.Entity<MockItemPath>(entity =>
         {
             entity.ToTable("mock_items_paths");
+            entity.Property(item => item.Path).HasColumnName("path");
             entity.HasKey(item => item.Id);
             entity.Property(item => item.Id).HasColumnName("id");
             entity.Property(item => item.Description).HasColumnName("description");
@@ -167,6 +168,7 @@ public sealed class MockItemGeo
 
 public sealed class MockItemPath
 {
+    public LTree Path { get; set; }
     public int Id { get; set; }
     public string Description { get; set; } = "";
 }

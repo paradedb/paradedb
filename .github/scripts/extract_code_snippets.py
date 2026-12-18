@@ -19,10 +19,11 @@ CODEGROUP_PATTERN = re.compile(r"<CodeGroup[ >].*?</CodeGroup>", re.DOTALL)
 FENCE_PATTERN = re.compile(r"^```([^\n]*)\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
 TARGET_SUFFIXES = {
     "sql": "sql",
-    "django": "py",
-    "rails": "rb",
-    "sqlalchemy": "py",
+    "prisma": "ts",
     "drizzle": "ts",
+    "django": "py",
+    "sqlalchemy": "py",
+    "rails": "rb",
     "efcore": "cs",
 }
 EXECUTABLE_LANGUAGES = {
@@ -54,18 +55,18 @@ EXTERNAL_INDEXES = (
     "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-"
 )
 SYNONYMS = "reference__full-text__synonyms__"
-SYNONYM_SETUP = SYNONYMS + "getting-started__group-001"
-SYNONYM_INDEX = SYNONYMS + "getting-started__group-002"
+SYNONYM_SETUP = "reference/full-text/synonyms/getting-started.mdx::fence-001"
+SYNONYM_INDEX = SYNONYMS + "getting-started__group-001"
 CHUNKING = "reference__vector__chunked-search__"
-CHUNK_SETUP = CHUNKING + "group-001"
-CHUNK_INDEX = CHUNKING + "group-002"
+CHUNK_SETUP = "reference/vector/chunked-search.mdx::fence-001"
+CHUNK_INDEX = CHUNKING + "group-001"
 # SQL prerequisites can come from standalone fences or a CodeGroup's SQL tab.
 CODEGROUP_SETUP = {
     "reference__filtering-and-sorting__filtering__external-indexes__group-001": [
         EXTERNAL_INDEXES + "001"
     ],
     "reference__filtering-and-sorting__filtering__external-indexes__group-002": [
-        EXTERNAL_INDEXES + "012"
+        EXTERNAL_INDEXES + "013"
     ],
 }
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -102,10 +103,11 @@ def classify(info):
     if info.lower().startswith("sql"):
         return "sql"
     for target, language in (
+        ("prisma", "ts"),
+        ("drizzle", "ts"),
         ("django", "python"),
         ("sqlalchemy", "python"),
         ("rails", "ruby"),
-        ("drizzle", "ts"),
         ("efcore", "cs"),
     ):
         if info.lower().startswith(language) and target in parts:
@@ -117,13 +119,20 @@ def prepare_drizzle_snippet(source):
     """Capture complete index-builder expressions so the harness can migrate them."""
     pattern = re.compile(r"^indexing(?=\s*\.paradedbIndex)[\s\S]*?;", re.MULTILINE)
 
+    fixtures = {
+        "mockItems": "mock_items",
+        "arrayDemo": "array_demo",
+        "documentChunks": "document_chunks",
+    }
+    table_ref = re.compile(r"\b(" + "|".join(fixtures) + r")\.")
+
     def capture_index(match):
         expression = match.group()[:-1]
-        tables = set(re.findall(r"\b(mockItems|arrayDemo)\.", expression))
+        tables = set(table_ref.findall(expression))
         if len(tables) != 1:
             raise ValueError("Drizzle index must reference exactly one fixture table")
-        table = {"mockItems": "mock_items", "arrayDemo": "array_demo"}[tables.pop()]
-        expression = re.sub(r"\b(?:mockItems|arrayDemo)\.", "docsTable.", expression)
+        table = fixtures[tables.pop()]
+        expression = table_ref.sub("docsTable.", expression)
         return (
             f'docsIndexes.push({{ table: "{table}", '
             f"build: (docsTable) => {expression} }});"
@@ -219,7 +228,10 @@ def resolve_coverage(outside, exceptions):
     for key, fence in outside.items():
         if key in coverage:
             continue
-        if key.startswith("start/configure-your-environment.mdx::"):
+        if key.startswith("start/configure-your-environment.mdx::") or (
+            key.startswith("start/create-your-first-index.mdx::")
+            and fence["info"] == "bash"
+        ):
             mode = "setup"
         elif fence["info"].split()[0].lower() == "sql":
             mode = "sql"
@@ -322,10 +334,8 @@ def main():
 def prepare_synonym_snippet(name, target, body, sources):
     """Isolate synonym examples and map their reader-supplied file to a fixture."""
     if target == "sql":
-        setup = ""
-        if name != SYNONYM_SETUP:
-            setup += sources[SYNONYM_SETUP]
-        if name not in (SYNONYM_SETUP, SYNONYM_INDEX):
+        setup = sources[SYNONYM_SETUP]
+        if name != SYNONYM_INDEX:
             setup += sources[SYNONYM_INDEX]
         body = (
             f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
@@ -334,35 +344,17 @@ def prepare_synonym_snippet(name, target, body, sources):
     body = body.replace(
         "synonyms.txt", (OUTPUT_ROOT / "fixtures/synonyms.txt").as_posix()
     )
-    if name == SYNONYM_SETUP:
-        # Keep documented model declarations separate from shared fixture models.
-        if target == "drizzle":
-            body = body.replace("const shopSynonyms =", "const docsShopSynonyms =")
-        elif target == "rails":
-            body = body.replace(
-                "class ShopSynonym < ApplicationRecord",
-                "class DocsShopSynonym < ActiveRecord::Base",
-            )
-        elif target == "sqlalchemy":
-            body = body.replace(
-                "from models import Base",
-                "from sqlalchemy.orm import DeclarativeBase\n\n"
-                "class Base(DeclarativeBase):\n    pass",
-            )
-        elif target == "efcore":
-            body = body.replace("class ShopSynonym", "class DocsShopSynonym")
     if target == "efcore":
         body = re.sub(r"^using [^\n]+;\n", "", body, flags=re.MULTILINE)
     return body
 
 
 def write_synonym_fixtures(sources):
-    """Derive rule-table fixtures from the quickstart's executable SQL tabs."""
+    """Derive rule-table fixtures from the quickstart's SQL examples."""
     fixtures = OUTPUT_ROOT / "fixtures"
     shutil.rmtree(fixtures, ignore_errors=True)
     fixtures.mkdir(parents=True)
     drop_synonyms = "DROP TABLE IF EXISTS shop_synonyms, synonyms CASCADE;\n"
-    (fixtures / "synonyms-drop.sql").write_text(drop_synonyms)
     (fixtures / "synonyms-table.sql").write_text(drop_synonyms + sources[SYNONYM_SETUP])
     (fixtures / "synonyms.sql").write_text(
         drop_synonyms + sources[SYNONYM_SETUP] + sources[SYNONYM_INDEX]
@@ -373,11 +365,11 @@ def write_synonym_fixtures(sources):
 
 
 def write_chunk_fixtures(sources):
-    """Derive chunk fixtures from the setup and index tabs."""
+    """Derive chunk fixtures from the setup and index examples."""
     fixtures = OUTPUT_ROOT / "fixtures"
     drop = "DROP TABLE IF EXISTS document_chunks;\n"
-    table = drop + sources[CHUNK_SETUP]
     (fixtures / "chunks-drop.sql").write_text(drop)
+    table = drop + sources[CHUNK_SETUP]
     (fixtures / "chunks-table.sql").write_text(table)
     (fixtures / "chunks.sql").write_text(table + sources[CHUNK_INDEX])
 
@@ -392,7 +384,7 @@ def extract():
     sources.update(
         (name, extract_snippets(group)["sql"])
         for name, group in groups.items()
-        if name.startswith(SYNONYMS) or name in (CHUNK_SETUP, CHUNK_INDEX)
+        if name in (SYNONYM_INDEX, CHUNK_INDEX)
     )
     outputs = {target: OUTPUT_ROOT / target for target in TARGET_SUFFIXES}
     for path in outputs.values():

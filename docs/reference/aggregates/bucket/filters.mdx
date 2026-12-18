@@ -18,6 +18,24 @@ SELECT
 FROM mock_items;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      electronicsCount: search
+        .agg({ filter: "*" })
+        .filter(search.term(f.category, "electronics")),
+      footwearCount: search
+        .agg({ filter: "*" })
+        .filter(search.term(f.category, "footwear")),
+    }))
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 

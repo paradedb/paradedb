@@ -8,122 +8,18 @@ canonical: https://www.paradedb.com/docs/reference/full-text/synonyms/getting-st
 
 First, create a table defining synonym rules, which use the `pdb.synonym_rule` type and follow the Solr syntax.
 
-<CodeGroup>
-```sql SQL
-CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
+```sql
+CREATE TABLE shop_synonyms (
+    id serial PRIMARY KEY,
+    rule pdb.synonym_rule NOT NULL
+);
+
 INSERT INTO shop_synonyms (rule) VALUES
     ('couch, sofa, divan'), -- all three are synonyms
     ('sneakers => running shoes'); -- replace sneakers with "running shoes"
 ```
 
-```ts Drizzle
-import { sql } from "drizzle-orm";
-import { pgTable, serial, text } from "drizzle-orm/pg-core";
-
-await db.execute(sql`
-  CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
-`);
-
-await db.execute(sql`
-  INSERT INTO shop_synonyms (rule) VALUES
-      ('couch, sofa, divan'),
-      ('sneakers => running shoes');
-`);
-
-const shopSynonyms = pgTable("shop_synonyms", {
-  id: serial("id").primaryKey(),
-  rule: text("rule").notNull(),
-});
-```
-
-```python Django
-from django.db import connection, models
-
-with connection.cursor() as cursor:
-    cursor.execute("""
-        CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
-    """)
-    cursor.execute("""
-        INSERT INTO shop_synonyms (rule) VALUES
-            ('couch, sofa, divan'),
-            ('sneakers => running shoes');
-    """)
-
-class ShopSynonym(models.Model):
-    id = models.AutoField(primary_key=True)
-    rule = models.TextField()
-
-    class Meta:
-        app_label = 'myapp'
-        db_table = 'shop_synonyms'
-        managed = False
-```
-
-```python SQLAlchemy
-from sqlalchemy import Integer, Text, text
-from sqlalchemy.orm import Mapped, mapped_column
-from models import Base
-
-with engine.begin() as conn:
-    conn.execute(text("""
-        CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
-    """))
-    conn.execute(text("""
-        INSERT INTO shop_synonyms (rule) VALUES
-            ('couch, sofa, divan'),
-            ('sneakers => running shoes');
-    """))
-
-class ShopSynonym(Base):
-    __tablename__ = "shop_synonyms"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    rule: Mapped[str] = mapped_column(Text, nullable=False)
-```
-
-```ruby Rails
-ActiveRecord::Base.connection.execute <<~SQL
-  CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
-SQL
-
-ActiveRecord::Base.connection.execute <<~SQL
-  INSERT INTO shop_synonyms (rule) VALUES
-      ('couch, sofa, divan'),
-      ('sneakers => running shoes');
-SQL
-
-class ShopSynonym < ApplicationRecord
-  self.table_name = "shop_synonyms"
-end
-```
-
-```cs EF Core
-using System.ComponentModel.DataAnnotations.Schema;
-using Microsoft.EntityFrameworkCore;
-
-await dbContext.Database.ExecuteSqlRawAsync("""
-    CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
-    """);
-
-await dbContext.Database.ExecuteSqlRawAsync("""
-    INSERT INTO shop_synonyms (rule) VALUES
-        ('couch, sofa, divan'),
-        ('sneakers => running shoes');
-    """);
-
-// Add to AppDbContext: public DbSet<ShopSynonym> ShopSynonyms => Set<ShopSynonym>();
-[Table("shop_synonyms")]
-public sealed class ShopSynonym
-{
-    [Column("id")]
-    public int Id { get; set; }
-
-    [Column("rule")]
-    public string Rule { get; set; } = "";
-}
-```
-
-</CodeGroup>
+If your ORM requires a model, map `shop_synonyms` to `ShopSynonym` (`shopSynonyms` in Drizzle) with an integer `id` and a text `rule` field.
 
 Next, create an index over the synonym rules.
 
@@ -131,6 +27,21 @@ Next, create an index over the synonym rules.
 ```sql SQL
 CREATE INDEX shop_synonyms_idx ON shop_synonyms
 USING paradedb (rule);
+```
+
+```ts Prisma
+// Map rule with field.column(rawColumn(sql`pdb.synonym_rule`)).
+ShopSynonym.sql(({ cols, constraints }) => ({
+  table: "shop_synonyms",
+  indexes: [
+    constraints.index({
+      name: "shop_synonyms_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(cols.rule),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle
@@ -186,6 +97,23 @@ Finally, run a query searching for all defined synonyms of `couch`:
 ```sql SQL
 SELECT description FROM mock_items
 WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.matchAny(
+        f.description,
+        search.expand("couch", "shop_synonyms", "rule"),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -282,6 +210,25 @@ insert each line as one rule. Both approaches preserve backslashes and allow bla
 \copy shop_synonyms (rule) FROM 'synonyms.txt' WITH (FORMAT csv, DELIMITER E'\x01', QUOTE E'\x02', FORCE_NOT_NULL (rule))
 ```
 
+```ts Prisma
+import { db } from "./db.ts";
+
+const { createReadStream } = await import("node:fs");
+const { createInterface } = await import("node:readline");
+const lines = createInterface({
+  input: createReadStream("synonyms.txt"),
+  crlfDelay: Infinity,
+});
+for await (const rule of lines) {
+  await db.execute(
+    db.raw
+      .sql`INSERT INTO shop_synonyms (rule) VALUES (${rule}::pdb.synonym_rule)`
+      .affectedCount()
+      .build(),
+  );
+}
+```
+
 ```ts Drizzle
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
@@ -350,6 +297,27 @@ indexed using that same tokenizer.
 ```sql SQL
 CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
 USING paradedb ((rule::pdb.simple('stemmer=english')));
+```
+
+```ts Prisma
+import { tokenizer } from "@paradedb/prisma-paradedb";
+
+ShopSynonym.sql(({ cols, constraints }) => ({
+  table: "shop_synonyms",
+  indexes: [
+    constraints.index({
+      name: "shop_synonyms_en_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(
+        indexing.paradedbField(
+          cols.rule,
+          tokenizer.simple({ stemmer: "english" }),
+        ),
+      ),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle

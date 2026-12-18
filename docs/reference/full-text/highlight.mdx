@@ -28,6 +28,19 @@ WHERE description ||| 'shoes'
 LIMIT 5;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({ id: f.id, snippet: search.snippet(f.description) }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -103,6 +116,25 @@ SELECT id, pdb.snippet(description, start_tag => '<i>', end_tag => '</i>')
 FROM mock_items
 WHERE description ||| 'shoes'
 LIMIT 5;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippet: search.snippet(f.description, {
+        startTag: "<i>",
+        endTag: "</i>",
+      }),
+    }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -187,6 +219,22 @@ SELECT id, pdb.snippets(description, max_num_chars => 15)
 FROM mock_items
 WHERE description ||| 'artistic vase'
 LIMIT 5;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippets: search.snippets(f.description, { maxNumChars: 15 }),
+    }))
+    .where((f) => search.matchAny(f.description, "artistic vase"))
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -295,6 +343,22 @@ WHERE description ||| 'running'
 LIMIT 5;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippets: search.snippets(f.description, { maxNumChars: 15, limit: 1 }),
+    }))
+    .where((f) => search.matchAny(f.description, "running"))
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -368,6 +432,26 @@ SELECT id, pdb.snippets(description, max_num_chars => 15, "limit" => 1, "offset"
 FROM mock_items
 WHERE description ||| 'running'
 LIMIT 5;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippets: search.snippets(f.description, {
+        maxNumChars: 15,
+        limit: 1,
+        offset: 1,
+      }),
+    }))
+    .where((f) => search.matchAny(f.description, "running"))
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -453,6 +537,25 @@ WHERE description ||| 'artistic vase'
 LIMIT 5;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippets: search.snippets(f.description, {
+        maxNumChars: 15,
+        sortBy: "position",
+      }),
+    }))
+    .where((f) => search.matchAny(f.description, "artistic vase"))
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -533,6 +636,26 @@ SELECT id, pdb.snippet(description), pdb.snippet_positions(description, "limit" 
 FROM mock_items
 WHERE description ||| 'shoes'
 LIMIT 5;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippet: search.snippet(f.description),
+      snippetPositions: search.snippetPositions(f.description, {
+        limit: 1,
+        offset: 0,
+      }),
+    }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle

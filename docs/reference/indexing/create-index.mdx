@@ -12,12 +12,34 @@ canonical: https://www.paradedb.com/docs/reference/indexing/create-index
 Before queries can be optimized by ParadeDB, the table(s) must be indexed. ParadeDB uses a
 custom index type called the [ParadeDB
 index](/concepts/architecture#custom-index).
+For Prisma, [define the index in your contract](/start/create-your-first-index)
+to manage it with migrations.
+
 The following code block creates a ParadeDB index over several columns in the `mock_items` table.
 
 <CodeGroup>
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
+```
+
+```ts Prisma
+Item.sql(({ cols, constraints }) => ({
+  table: "mock_items",
+  indexes: [
+    constraints.index({
+      name: "search_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(
+        cols.id,
+        cols.description,
+        cols.category,
+        indexing.vectorField(cols.embedding, "cosine"),
+      ),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle
@@ -90,6 +112,11 @@ You'll need to drop the existing `search_idx` before you can create a new one:
 
 ```sql SQL
 DROP INDEX search_idx;
+```
+
+```ts Prisma
+// Remove search_idx from the model's indexes array and apply the migration.
+Item.sql({ table: "mock_items" });
 ```
 
 ```ts Drizzle
@@ -167,6 +194,27 @@ To speed up filtered queries by skipping non-matching segments or accelerate par
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, description, rating)
 WITH (partition_by = 'rating', target_segment_count = 16);
+```
+
+```ts Prisma
+Item.sql(({ cols, constraints }) => ({
+  table: "mock_items",
+  indexes: [
+    constraints.index({
+      name: "search_idx",
+      type: "paradedb",
+      options: indexing.indexOptions({
+        partitionBy: ["rating"],
+        targetSegmentCount: 16,
+      }),
+      expression: indexing.indexExpression(
+        cols.id,
+        cols.description,
+        cols.rating,
+      ),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle

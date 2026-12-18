@@ -49,13 +49,159 @@ index](/start/create-your-first-index).
 
 </Tab>
 
-<Tab title="Drizzle">
-To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.team/), [postgres.js](https://github.com/porsager/postgres), and [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) installed.
+<Tab title="Prisma">
+To get started, create a TypeScript project with [Prisma](https://www.prisma.io/) and [@paradedb/prisma-paradedb](https://www.npmjs.com/package/@paradedb/prisma-paradedb) installed. Use Node.js 22.18+ (22.x), 24.11+ (24.x), or 26 or later.
 
 ```bash
 npm init -y
 npm pkg set type=module
-npm install drizzle-orm@1.0.0-rc.6 postgres @paradedb/drizzle-paradedb@0.11.0 tsx
+npm install @paradedb/prisma-paradedb@0.4.0
+npm install -D prisma@8.0.0-rc.45 @prisma/cli-engine@0.12.2 typescript@7.0.2
+```
+
+Define the demo table in your Prisma contract.
+
+```ts mock-items.ts
+import {
+  boolColumn,
+  dateStringColumn,
+  int4Column,
+  jsonbColumn,
+  rawColumn,
+  textColumn,
+  timeStringColumn,
+  timestampStringColumn,
+  varcharColumn,
+} from "@prisma/orm-postgres/adapter/column-types";
+import {
+  defineContract,
+  postgres15,
+  postgresDriver,
+  sql,
+} from "@prisma/orm-postgres/contract-builder";
+import { indexing } from "@paradedb/prisma-paradedb";
+import paradedb from "@paradedb/prisma-paradedb/pack";
+
+export const contract = defineContract(
+  {
+    requiredCapabilities: [...postgres15, ...postgresDriver],
+    extensions: { paradedb },
+  },
+  ({ field, model }) => {
+    const Item = model("Item", {
+      fields: {
+        id: field.column(int4Column).id(),
+        description: field.column(textColumn),
+        rating: field.column(int4Column),
+        category: field.column(varcharColumn(255)),
+        in_stock: field.column(boolColumn),
+        metadata: field.column(jsonbColumn),
+        created_at: field.column(timestampStringColumn),
+        last_updated_date: field.column(dateStringColumn),
+        latest_available_time: field.column(timeStringColumn()),
+        weight_range: field.column(rawColumn(sql`int4range`)),
+        embedding: field.column(indexing.vector({ dimensions: 8 })),
+      },
+    });
+    return { models: { Item: Item.sql({ table: "mock_items" }) } };
+  },
+);
+```
+
+Register ParadeDB with the Prisma CLI.
+
+```ts prisma.config.ts
+import { definePrismaConfig } from "@prisma/cli-engine";
+import { defineConfig } from "@prisma/orm-postgres/config";
+import paradedb from "@paradedb/prisma-paradedb/control";
+
+export default definePrismaConfig({
+  orm: defineConfig({
+    contract: "./mock-items.ts",
+    output: "./generated",
+    extensions: [paradedb],
+    db: { connection: process.env.DATABASE_URL ?? "" },
+  }),
+});
+```
+
+Replace `<PASSWORD>` and run the first migration in a fresh ParadeDB database.
+Keep this shell open so the next migration uses the same connection.
+
+```bash
+export DATABASE_URL='postgres://postgres:<PASSWORD>@localhost:5432/paradedb'
+npx prisma contract emit
+npx prisma migration plan --from @empty --name create-items
+npx prisma db migrate --yes --advance-ref db
+```
+
+Use `psql` to copy ParadeDB’s sample rows into the table Prisma created.
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+CREATE SCHEMA demo_seed;
+CALL pdb.create_paradedb_test_table(schema_name => 'demo_seed', table_name => 'mock_items');
+INSERT INTO mock_items (
+  id, description, rating, category, in_stock, metadata, created_at,
+  last_updated_date, latest_available_time, weight_range, embedding
+)
+SELECT * FROM demo_seed.mock_items;
+DROP TABLE demo_seed.mock_items;
+DROP SCHEMA demo_seed;
+COMMIT;
+SQL
+```
+
+Save the connection and query helpers in `db.ts`. After you [create your first
+index](/start/create-your-first-index), `indexing.indexName` resolves its physical
+name from the generated contract for diagnostics.
+
+```ts db.ts
+import { indexing } from "@paradedb/prisma-paradedb";
+import postgres from "@prisma/orm-postgres/runtime";
+import { contractFromJson } from "@prisma/orm-postgres/static";
+import paradedb from "@paradedb/prisma-paradedb/runtime";
+import type { Contract } from "./generated/contract.d.ts";
+import json from "./generated/contract.json" with { type: "json" };
+
+export function indexName(table = "mock_items", name = "search_idx") {
+  return indexing.indexName(json, table, name);
+}
+
+export const db = postgres({
+  contract: contractFromJson<Contract>(json),
+  extensions: [paradedb],
+});
+await db.connect({ url: process.env.DATABASE_URL! });
+export const items = db.sql.public.mock_items;
+```
+
+After applying the index migration on the next page, start the Node.js REPL.
+
+```bash
+node
+```
+
+Load the connection and helpers once. When pasting subsequent examples, skip
+the static imports and use `.editor` for multiline queries. Press Ctrl+D to run them.
+
+```ts
+const { db, items, indexName } = await import("./db.ts");
+const { indexing, search, diagnostics, tokenizer } =
+  await import("@paradedb/prisma-paradedb");
+const { sql } = await import("@prisma/orm-postgres/contract-builder");
+```
+
+</Tab>
+
+<Tab title="Drizzle">
+To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.team/), [postgres.js](https://github.com/porsager/postgres), and [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) installed. Use Node.js 22.12 or later.
+
+```bash
+npm init -y
+npm pkg set type=module
+npm install postgres @paradedb/drizzle-paradedb@0.11.0 tsx
 ```
 
 Create a `db.ts` file with your database connection and a schema for ParadeDB's built-in test table:
@@ -139,12 +285,12 @@ index](/start/create-your-first-index) from the REPL.
 </Tab>
 
 <Tab title="Django">
-Use Python 3.11 or later and a [Django](https://www.djangoproject.com/) project with [Psycopg](https://www.psycopg.org/) and [django-paradedb](https://pypi.org/project/django-paradedb/) installed. Run the following to create one:
+To get started, create a [Django](https://www.djangoproject.com/) project with [Psycopg](https://www.psycopg.org/) and [django-paradedb](https://pypi.org/project/django-paradedb/) installed. Use Python 3.11 or later.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "django>=4.2" "psycopg[binary]" django-paradedb==0.21.0
+pip install "psycopg[binary]" django-paradedb==0.21.0
 python3 -m django startproject myproject .
 python3 manage.py startapp myapp
 ```
@@ -228,12 +374,12 @@ index](/start/create-your-first-index) in your Python shell.
 </Tab>
 
 <Tab title="SQLAlchemy">
-With Python 3.11 or later, install [SQLAlchemy](https://www.sqlalchemy.org/), [Alembic](https://alembic.sqlalchemy.org/en/latest/), [Psycopg](https://www.psycopg.org/), and [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/).
+To get started, create a [SQLAlchemy](https://www.sqlalchemy.org/) project with [Alembic](https://alembic.sqlalchemy.org/en/latest/), [Psycopg](https://www.psycopg.org/), and [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/) installed. Use Python 3.11 or later.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "sqlalchemy>=2.1" "psycopg[binary]" alembic sqlalchemy-paradedb==0.20.0
+pip install "psycopg[binary]" alembic sqlalchemy-paradedb==0.20.0
 ```
 
 Initialize Alembic:
@@ -403,7 +549,7 @@ index](/start/create-your-first-index) in your shell.
 </Tab>
 
 <Tab title="Rails">
-With Ruby 3.4 or later, create a [Rails](https://rubyonrails.org/) app that uses Postgres.
+To get started, create a [Rails](https://rubyonrails.org/) project with PostgreSQL configured and [rails-paradedb](https://rubygems.org/gems/rails-paradedb) installed. Use Ruby 3.4 or later.
 
 ```bash
 rails new paradedb -d postgresql
@@ -492,7 +638,6 @@ dotnet new console --framework net11.0
 dotnet new tool-manifest
 dotnet tool install dotnet-ef --version 11.0.0
 dotnet add package Microsoft.EntityFrameworkCore.Design --version 11.0.0
-dotnet add package Npgsql.EntityFrameworkCore.PostgreSQL --version 11.0.0
 dotnet add package ParadeDB.EntityFrameworkCore --version 0.9.0
 ```
 

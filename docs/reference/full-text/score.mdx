@@ -31,6 +31,20 @@ ORDER BY pdb.score(id) DESC
 LIMIT 5;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({ id: f.id, score: search.score(f.id) }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { desc } from "drizzle-orm";
 import { search } from "@paradedb/drizzle-paradedb";
@@ -109,6 +123,22 @@ FROM mock_items
 WHERE description ||| 'keyboard' OR rating < 2
 ORDER BY pdb.score(id) DESC
 LIMIT 5;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({ id: f.id, score: search.score(f.id) }))
+    .where((f, fn) =>
+      fn.or(search.matchAny(f.description, "keyboard"), fn.lt(f.rating, 2)),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -221,6 +251,36 @@ WHERE o.customer_name ||| 'Johnson'
   OR m.description ||| 'running shoes'
 ORDER BY score DESC, o.order_id
 LIMIT 5;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+// Map orders in your Prisma contract before joining it to mock_items.
+await db.query(
+  db.sql.public.orders
+    .innerJoin(items, (f, fn) => fn.eq(f.product_id, f.id))
+    .select((f, fn) => ({
+      order_id: f.order_id,
+      customer_name: f.customer_name,
+      description: f.description,
+      score:
+        fn.raw`${search.score(f.order_id)} + ${search.score(f.id)}`.returns(
+          "pg/float4@1",
+        ),
+    }))
+    .where((f, fn) =>
+      fn.or(
+        search.matchAny(f.customer_name, "Johnson"),
+        search.matchAny(f.description, "running shoes"),
+      ),
+    )
+    .orderBy("score", { direction: "desc" })
+    .orderBy("order_id")
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -354,6 +414,21 @@ ORDER BY pdb.score(id) DESC, id ASC
 LIMIT 5;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({ id: f.id, score: search.score(f.id) }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .orderBy("score", { direction: "desc" })
+    .orderBy("id")
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { asc, desc } from "drizzle-orm";
 import { search } from "@paradedb/drizzle-paradedb";
@@ -432,15 +507,34 @@ ORDER BY pdb.score(id) DESC, id ASC
 LIMIT 1;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      score: search.score(f.id),
+      explanation: search.explainScore(f.id),
+    }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .orderBy("score", { direction: "desc" })
+    .orderBy("id")
+    .limit(1)
+    .build(),
+);
+```
+
 ```ts Drizzle
-import { asc, desc, sql } from "drizzle-orm";
+import { asc, desc } from "drizzle-orm";
 import { search } from "@paradedb/drizzle-paradedb";
 
 await db
   .select({
     id: mockItems.id,
     score: search.score(mockItems.id),
-    explanation: sql`pdb.explain_score(${mockItems.id})`,
+    explanation: search.explainScore(mockItems.id),
   })
   .from(mockItems)
   .where(search.matchAny(mockItems.description, "shoes"))
@@ -449,22 +543,18 @@ await db
 ```
 
 ```python Django
-from django.db.models import JSONField
-from django.db.models.expressions import RawSQL
-from paradedb import MatchAny, ParadeDB, Score
+from paradedb import MatchAny, ParadeDB, Score, ScoreExplanation
 
 MockItem.objects.filter(
     description=ParadeDB(MatchAny('shoes'))
 ).annotate(
     score=Score(),
-    explanation=RawSQL(
-        'pdb.explain_score(mock_items.id)', [], output_field=JSONField()
-    ),
+    explanation=ScoreExplanation(),
 ).values('id', 'score', 'explanation').order_by('-score', 'id')[:1]
 ```
 
 ```python SQLAlchemy
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
@@ -472,7 +562,7 @@ stmt = (
     select(
         MockItem.id,
         pdb.score(MockItem.id).label("score"),
-        func.pdb.explain_score(MockItem.id).label("explanation"),
+        pdb.explain_score(MockItem.id).label("explanation"),
     )
     .where(search.match_any(MockItem.description, "shoes"))
     .order_by(desc("score"), MockItem.id)
@@ -486,23 +576,25 @@ with Session(engine) as session:
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
+        .select(:id)
         .with_score
-        .select(:id, "pdb.explain_score(mock_items.id) AS explanation")
+        .with_score_explanation
         .order(search_score: :desc, id: :asc)
         .limit(1)
 ```
 
 ```cs EF Core
 await dbContext
-    .Database.SqlQuery<string>(
-        $"""
-        SELECT pdb.explain_score(id)::text AS "Value"
-        FROM mock_items
-        WHERE description ||| 'shoes'
-        ORDER BY pdb.score(id) DESC, id ASC
-        LIMIT 1
-        """
-    )
+    .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
+    .Select(item => new
+    {
+        item.Id,
+        Score = EF.Functions.Score(item.Id),
+        Explanation = EF.Functions.ExplainScore(item.Id),
+    })
+    .OrderByDescending(item => item.Score)
+    .ThenBy(item => item.Id)
+    .Take(1)
     .ToListAsync();
 ```
 

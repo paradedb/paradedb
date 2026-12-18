@@ -19,6 +19,16 @@ ParadeDB provides `pdb.vector(N)` for single-precision float vectors.
 SELECT '[1,2,3]'::pdb.vector;
 ```
 
+```ts Prisma
+import { db } from "./db.ts";
+
+await db.query(
+  db.raw.sql`SELECT '[1,2,3]'::pdb.vector::text AS embedding`
+    .returnsRow({ embedding: "pg/text@1" })
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { sql } from "drizzle-orm";
 
@@ -55,6 +65,25 @@ To index vectors, simply add them to the ParadeDB index alongside other fields.
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
+```
+
+```ts Prisma
+Item.sql(({ cols, constraints }) => ({
+  table: "mock_items",
+  indexes: [
+    constraints.index({
+      name: "search_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(
+        cols.id,
+        cols.description,
+        cols.category,
+        indexing.vectorField(cols.embedding, "cosine"),
+      ),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle
@@ -141,6 +170,12 @@ embedding pdb.vector_cosine_ops  -- cosine
 embedding pdb.vector_ip_ops      -- inner product
 ```
 
+```ts Prisma
+indexing.vectorField(cols.embedding, "l2"); // L2 (default)
+indexing.vectorField(cols.embedding, "cosine"); // cosine
+indexing.vectorField(cols.embedding, "ip"); // inner product
+```
+
 ```ts Drizzle
 indexing.vectorField(mockItems.embedding, "l2"); // L2 (default)
 indexing.vectorField(mockItems.embedding, "cosine"); // cosine
@@ -209,6 +244,13 @@ Other `pgvector` types like `halfvec`, `sparsevec`, `bit` are not yet supported 
 If you define your schema in an ORM, use the mapping for your column type.
 
 <Tabs>
+<Tab title="Prisma">
+
+Use `indexing.vector({ dimensions: 8 })` for a native `pdb.vector` column and
+`indexing.pgvector({ dimensions: 8 })` for an existing pgvector column.
+Define the column in your Prisma contract and apply the migration.
+
+</Tab>
 <Tab title="Drizzle">
 
 Use `indexing.pgvector` for an existing pgvector column. Use `indexing.vector`
@@ -273,6 +315,25 @@ The defaults work well for most workloads. These options trade build time and in
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, description, category, embedding pdb.vector_cosine_ops)
 WITH (target_leaf_size=200);
+```
+
+```ts Prisma
+Item.sql(({ cols, constraints }) => ({
+  table: "mock_items",
+  indexes: [
+    constraints.index({
+      name: "search_idx",
+      type: "paradedb",
+      options: indexing.indexOptions({ targetLeafSize: 200 }),
+      expression: indexing.indexExpression(
+        cols.id,
+        cols.description,
+        cols.category,
+        indexing.vectorField(cols.embedding, "cosine"),
+      ),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle

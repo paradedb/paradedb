@@ -39,6 +39,32 @@ FROM mock_items
 WHERE description ||| 'Sleek running shoes';
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+// Query against `description_simple`
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.matchAny(
+        search.alias(f.description, "description_simple"),
+        "Sleek running shoes",
+      ),
+    )
+    .build(),
+);
+
+// Query against `description`
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) => search.matchAny(f.description, "Sleek running shoes"))
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 

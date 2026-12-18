@@ -24,6 +24,19 @@ WHERE id @@@ pdb.more_like_this(3)
 ORDER BY id;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) => search.moreLikeThisId(f.id, 3))
+    .orderBy("id")
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -106,6 +119,19 @@ SELECT id, description, rating, category
 FROM mock_items
 WHERE id @@@ pdb.more_like_this(3, ARRAY['description'])
 ORDER BY id;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) => search.moreLikeThisId(f.id, 3, { fields: ["description"] }))
+    .orderBy("id")
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -201,6 +227,24 @@ WHERE id @@@ pdb.more_like_this('{"description": "Sleek running shoes", "categor
 ORDER BY id;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) =>
+      search.moreLikeThisDocument(f.id, {
+        description: "Sleek running shoes",
+        category: "footwear",
+      }),
+    )
+    .orderBy("id")
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -287,6 +331,19 @@ WHERE id @@@ pdb.more_like_this(3, min_term_frequency => 2)
 ORDER BY id;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) => search.moreLikeThisId(f.id, 3, { minTermFrequency: 2 }))
+    .orderBy("id")
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -355,6 +412,19 @@ SELECT id, description, rating, category
 FROM mock_items
 WHERE id @@@ pdb.more_like_this(3, min_doc_frequency => 3)
 ORDER BY id;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) => search.moreLikeThisId(f.id, 3, { minDocFrequency: 3 }))
+    .orderBy("id")
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -429,6 +499,19 @@ WHERE id @@@ pdb.more_like_this(3, max_query_terms => 10)
 ORDER BY id;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) => search.moreLikeThisId(f.id, 3, { maxQueryTerms: 10 }))
+    .orderBy("id")
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -498,6 +581,19 @@ WHERE id @@@ pdb.more_like_this(3, min_word_length => 5)
 ORDER BY id;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) => search.moreLikeThisId(f.id, 3, { minWordLength: 5 }))
+    .orderBy("id")
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -564,6 +660,19 @@ SELECT id, description, rating, category
 FROM mock_items
 WHERE id @@@ pdb.more_like_this(3, stopwords => ARRAY['the', 'a'])
 ORDER BY id;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) => search.moreLikeThisId(f.id, 3, { stopwords: ["the", "a"] }))
+    .orderBy("id")
+    .build(),
+);
 ```
 
 ```ts Drizzle

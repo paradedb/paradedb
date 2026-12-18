@@ -24,6 +24,27 @@ ORDER BY rating DESC
 LIMIT 3;
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      description: f.description,
+      rating: f.rating,
+      agg: search.agg({ filter: "*" }).over(),
+    }))
+    .where((f, fn) =>
+      fn.and(search.all(f.id), search.term(f.category, "electronics")),
+    )
+    .orderBy("rating", { direction: "desc" })
+    .limit(3)
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { and, desc } from "drizzle-orm";
 import { search } from "@paradedb/drizzle-paradedb";
@@ -142,6 +163,24 @@ FROM mock_items
 WHERE description ||| 'shoes'
 GROUP BY in_stock
 ORDER BY in_stock;
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select((f, fn) => ({
+      inStock: f.in_stock,
+      groupRows: fn.count(),
+      total: search.combineAgg({ value_count: { field: "id" } }),
+    }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .groupBy("in_stock")
+    .orderBy("in_stock")
+    .build(),
+);
 ```
 
 ```ts Drizzle

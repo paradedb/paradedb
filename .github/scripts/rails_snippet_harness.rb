@@ -64,6 +64,8 @@ module RailsSnippetHarness
   end
 
   class DocumentChunk < ApplicationRecord
+    include ParadeDB::Model
+
     self.table_name = "document_chunks"
   end
 

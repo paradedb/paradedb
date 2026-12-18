@@ -19,6 +19,24 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, description, rating);
 ```
 
+```ts Prisma
+Item.sql(({ cols, constraints }) => ({
+  table: "mock_items",
+  indexes: [
+    constraints.index({
+      name: "search_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(
+        cols.id,
+        cols.description,
+        cols.rating,
+      ),
+    }),
+  ],
+}));
+```
+
 ```ts Drizzle
 import { indexing } from "@paradedb/drizzle-paradedb";
 
@@ -98,6 +116,29 @@ To enable columnar indexing for other text and JSON columns, cast the column to 
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.unicode_words('columnar=true')), rating);
+```
+
+```ts Prisma
+import { tokenizer } from "@paradedb/prisma-paradedb";
+
+Item.sql(({ cols, constraints }) => ({
+  table: "mock_items",
+  indexes: [
+    constraints.index({
+      name: "search_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(
+        cols.id,
+        indexing.paradedbField(
+          cols.description,
+          tokenizer.unicodeWords({ columnar: true }),
+        ),
+        cols.rating,
+      ),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle

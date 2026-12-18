@@ -17,6 +17,23 @@ SELECT description FROM mock_items
 WHERE description &&& (SELECT pdb.expand('leather couch', rule) FROM shop_synonyms);
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.matchAll(
+        f.description,
+        search.expand("leather couch", "shop_synonyms", "rule"),
+      ),
+    )
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -93,6 +110,23 @@ SELECT description FROM mock_items
 WHERE description &&& (SELECT pdb.expand('leather couch', rule) FROM shop_synonyms);
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.matchAll(
+        f.description,
+        search.expand("leather couch", "shop_synonyms", "rule"),
+      ),
+    )
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -162,6 +196,23 @@ A match for **any** alternative in any group is enough.
 ```sql SQL
 SELECT description FROM mock_items
 WHERE description ||| (SELECT pdb.expand('leather couch', rule) FROM shop_synonyms);
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.matchAny(
+        f.description,
+        search.expand("leather couch", "shop_synonyms", "rule"),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -235,6 +286,23 @@ SELECT description FROM mock_items
 WHERE description ### (SELECT pdb.expand('sleek sneakers', rule) FROM shop_synonyms);
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.phrase(
+        f.description,
+        search.expand("sleek sneakers", "shop_synonyms", "rule"),
+      ),
+    )
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -301,6 +369,26 @@ Like normal phrase queries, the subquery can be cast to [`::pdb.slop(...)`](/ref
 ```sql SQL
 SELECT description FROM mock_items
 WHERE description ### (SELECT pdb.expand('sleek sneakers', rule) FROM shop_synonyms)::pdb.slop(1);
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.phrase(
+        f.description,
+        search.slop(
+          search.expand("sleek sneakers", "shop_synonyms", "rule"),
+          1,
+        ),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -374,6 +462,23 @@ SELECT description FROM mock_items
 WHERE description ||| (SELECT pdb.expand('sofa', rule) FROM shop_synonyms)::pdb.fuzzy(1);
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.matchAny(
+        f.description,
+        search.fuzzy(search.expand("sofa", "shop_synonyms", "rule"), 1),
+      ),
+    )
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -444,6 +549,23 @@ Use quotes around multi-word synonym keys so the parser treats them as a phrase.
 ```sql SQL
 SELECT description FROM mock_items
 WHERE description @@@ (SELECT pdb.expand('sofa OR couch', rule) FROM shop_synonyms);
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.parse(
+        f.description,
+        search.expand("sofa OR couch", "shop_synonyms", "rule"),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle

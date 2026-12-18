@@ -13,6 +13,20 @@ SELECT pdb.agg('{"percentiles": {"field": "rating", "percents": [50, 95]}}') FRO
 WHERE id @@@ pdb.all();
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select(() => ({
+      agg: search.agg({ percentiles: { field: "rating", percents: [50, 95] } }),
+    }))
+    .where((f) => search.all(f.id))
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 

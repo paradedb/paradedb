@@ -13,6 +13,20 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, metadata);
 ```
 
+```ts Prisma
+Item.sql(({ cols, constraints }) => ({
+  table: "mock_items",
+  indexes: [
+    constraints.index({
+      name: "search_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(cols.id, cols.metadata),
+    }),
+  ],
+}));
+```
+
 ```ts Drizzle
 import { indexing } from "@paradedb/drizzle-paradedb";
 
@@ -84,6 +98,25 @@ By default, all text sub-fields of a JSON object use the same tokenizer. The tok
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (metadata::pdb.ngram(2,3)));
+```
+
+```ts Prisma
+import { tokenizer } from "@paradedb/prisma-paradedb";
+
+Item.sql(({ cols, constraints }) => ({
+  table: "mock_items",
+  indexes: [
+    constraints.index({
+      name: "search_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(
+        cols.id,
+        indexing.paradedbField(cols.metadata, tokenizer.ngram(2, 3)),
+      ),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle
@@ -161,6 +194,28 @@ within a larger JSON:
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, ((metadata->>'color')::pdb.ngram(2,3)));
+```
+
+```ts Prisma
+import { tokenizer } from "@paradedb/prisma-paradedb";
+
+Item.sql(({ cols, constraints }) => ({
+  table: "mock_items",
+  indexes: [
+    constraints.index({
+      name: "search_idx",
+      type: "paradedb",
+      options: {},
+      expression: indexing.indexExpression(
+        cols.id,
+        indexing.paradedbField(
+          indexing.jsonText(cols.metadata, "color"),
+          tokenizer.ngram(2, 3),
+        ),
+      ),
+    }),
+  ],
+}));
 ```
 
 ```ts Drizzle

@@ -17,6 +17,23 @@ FROM mock_items
 WHERE description @@@ ('sleek' ## 1 ## 'shoes');
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.proximity(
+        f.description,
+        search.proxStr("sleek").within(1, "shoes"),
+      ),
+    )
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -86,6 +103,23 @@ To ensure that the left-hand term appears before the right-hand term, use `##>`.
 SELECT description, rating, category
 FROM mock_items
 WHERE description @@@ ('sleek' ##> 1 ##> 'shoes');
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.proximity(
+        f.description,
+        search.proxStr("sleek").within(1, "shoes", true),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -162,6 +196,23 @@ FROM mock_items
 WHERE description @@@ (pdb.prox_regex('sl.*') ## 1 ## 'shoes');
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.proximity(
+        f.description,
+        search.proxRegex("sl.*").within(1, "shoes"),
+      ),
+    )
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -228,6 +279,23 @@ Documents that only contain later matches are not found, so the results can chan
 SELECT description, rating, category
 FROM mock_items
 WHERE description @@@ (pdb.prox_regex('sl.*', 100) ## 1 ## 'shoes');
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.proximity(
+        f.description,
+        search.proxRegex("sl.*", 100).within(1, "shoes"),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -299,6 +367,23 @@ FROM mock_items
 WHERE description @@@ (pdb.prox_array('sleek', 'white') ## 1 ## 'shoes');
 ```
 
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.proximity(
+        f.description,
+        search.proxArray("sleek", "white").within(1, "shoes"),
+      ),
+    )
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { search } from "@paradedb/drizzle-paradedb";
 
@@ -366,6 +451,23 @@ await dbContext
 SELECT description, rating, category
 FROM mock_items
 WHERE description @@@ (pdb.prox_array(pdb.prox_regex('sl.*'), 'white') ## 1 ## 'shoes');
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.proximity(
+        f.description,
+        search.proxArray(search.proxRegex("sl.*"), "white").within(1, "shoes"),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -437,6 +539,26 @@ Multiple proximity clauses can be chained together:
 SELECT description, rating, category
 FROM mock_items
 WHERE description @@@ ('sleek' ## 1 ## 'running' ## 2 ## pdb.prox_array('sneakers', pdb.prox_regex('sho.*')));
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.proximity(
+        f.description,
+        search
+          .proxStr("sleek")
+          .within(1, "running")
+          .within(2, search.proxArray("sneakers", search.proxRegex("sho.*"))),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -520,6 +642,20 @@ The following query finds documents that mention `shoes`, except where `shoes` d
 SELECT description, rating, category
 FROM mock_items
 WHERE description @@@ pdb.prox_not('shoes', 'running', pre_distance => 0);
+```
+
+```ts Prisma
+import { db, items } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.proximity(f.description, search.proxNot("shoes", "running", 0)),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle

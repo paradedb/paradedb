@@ -22,6 +22,20 @@ CREATE INDEX CONCURRENTLY search_idx_v2
 ON mock_items USING paradedb (id, description, category);
 ```
 
+```ts Prisma
+import { db } from "./db.ts";
+
+// Run this statement outside a transaction.
+await db.execute(
+  db.raw.sql`
+    CREATE INDEX CONCURRENTLY search_idx_v2
+    ON mock_items USING paradedb (id, description, category)
+  `
+    .affectedCount()
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { sql } from "drizzle-orm";
 
@@ -116,6 +130,7 @@ WHERE i.relname = 'search_idx_v2';
 ```
 
 If all three columns are `true`, the original index can safely be dropped. This will redirect queries to the new index.
+If Prisma created the original index, use the physical name returned by `indexName()` from `db.ts` in place of `search_idx`.
 
 ```sql
 DROP INDEX search_idx;

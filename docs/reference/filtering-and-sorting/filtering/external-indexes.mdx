@@ -47,6 +47,26 @@ ORDER BY id
 LIMIT 10;
 ```
 
+```ts Prisma
+import { db } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+// The Prisma contract maps mock_items_geo with a point column named location.
+await db.query(
+  db.sql.public.mock_items_geo
+    .select("id", "description")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.raw`${f.location} <@ circle(point(50, 20), 4)`.returns("pg/bool@1"),
+      ),
+    )
+    .orderBy("id")
+    .limit(10)
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { and, sql } from "drizzle-orm";
 import { search } from "@paradedb/drizzle-paradedb";
@@ -111,13 +131,9 @@ var x = 50;
 var y = 20;
 var radius = 4;
 
-await dbContext
-    .MockItemsGeo.FromSqlInterpolated($"""
-        SELECT *
-        FROM mock_items_geo
-        WHERE description ||| {"running shoes"}
-          AND location <@ circle(point({x}, {y}), {radius})
-        """)
+await dbContext.MockItemsGeo
+    .FromSql($"SELECT * FROM mock_items_geo WHERE location <@ circle(point({x}, {y}), {radius})")
+    .Where(item => EF.Functions.MatchAny(item.Description, "running shoes"))
     .OrderBy(item => item.Id)
     .Take(10)
     .Select(item => new { item.Id, item.Description })
@@ -207,6 +223,27 @@ ORDER BY id
 LIMIT 10;
 ```
 
+```ts Prisma
+import { db } from "./db.ts";
+import { search } from "@paradedb/prisma-paradedb";
+
+// The Prisma contract maps mock_items_paths with an ltree column named path.
+const path = "Products.Footwear";
+await db.query(
+  db.sql.public.mock_items_paths
+    .select("id", "description")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.raw`${f.path} <@ ${path}::ltree`.returns("pg/bool@1"),
+      ),
+    )
+    .orderBy("id")
+    .limit(10)
+    .build(),
+);
+```
+
 ```ts Drizzle
 import { and, sql } from "drizzle-orm";
 import { search } from "@paradedb/drizzle-paradedb";
@@ -272,15 +309,12 @@ MockItemPath.search(:description)
 ```
 
 ```cs EF Core
-var path = "Products.Footwear";
+// Map the path column to an LTree property.
+var path = new LTree("Products.Footwear");
 
-await dbContext
-    .MockItemsPaths.FromSqlInterpolated($"""
-        SELECT id, description
-        FROM mock_items_paths
-        WHERE description ||| {"running shoes"}
-          AND path <@ {path}::ltree
-        """)
+await dbContext.MockItemsPaths
+    .Where(item => EF.Functions.MatchAny(item.Description, "running shoes")
+        && item.Path.IsDescendantOf(path))
     .OrderBy(item => item.Id)
     .Take(10)
     .Select(item => new { item.Id, item.Description })

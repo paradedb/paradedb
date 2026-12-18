@@ -17,6 +17,25 @@ USING paradedb (id, description, category)
 WHERE description IS NOT NULL;
 ```
 
+```ts Prisma
+Item.sql(({ cols, constraints }) => ({
+  table: "mock_items",
+  indexes: [
+    constraints.index({
+      name: "search_idx",
+      type: "paradedb",
+      options: {},
+      where: sql`description IS NOT NULL`,
+      expression: indexing.indexExpression(
+        cols.id,
+        cols.description,
+        cols.category,
+      ),
+    }),
+  ],
+}));
+```
+
 ```ts Drizzle
 import { isNotNull } from "drizzle-orm";
 import { indexing } from "@paradedb/drizzle-paradedb";

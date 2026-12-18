@@ -31,6 +31,8 @@ pub const AGGREGATE_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Aggregate Scan";
 pub struct WarningData {
     pub contexts: BTreeSet<String>,
     pub details: BTreeSet<String>,
+    /// In the order they were added.
+    pub hints: Vec<String>,
     pub has_contexts: bool,
 }
 
@@ -125,12 +127,21 @@ pub fn add_detailed_planner_warning<
     contexts: C,
     details: D,
 ) {
+    add_detailed_planner_warning_with_hint(category, message, contexts, details, None);
+}
+
+pub fn add_detailed_planner_warning_with_hint(
+    category: impl Into<String>,
+    message: impl Into<String>,
+    contexts: impl ToWarningContexts,
+    details: impl IntoIterator<Item = String>,
+    hint: Option<String>,
+) {
     let ctxs = contexts.to_warning_contexts();
     let category_str = category.into();
     let message_str = message.into();
-    let had_contexts = !ctxs.is_empty();
-
     let details_vec: Vec<String> = details.into_iter().collect();
+    let had_contexts = !ctxs.is_empty();
 
     PLANNER_STATE.with(|state| {
         let mut state = state.borrow_mut();
@@ -154,6 +165,11 @@ pub fn add_detailed_planner_warning<
         }
         entry.contexts.extend(filtered_ctxs);
         entry.details.extend(details_vec);
+        if let Some(hint) = hint
+            && !entry.hints.contains(&hint)
+        {
+            entry.hints.push(hint);
+        }
     });
 }
 
@@ -408,9 +424,7 @@ pub fn emit_planner_warnings() {
                     output = format!("{output} ({details_label}: {details_str})");
                 }
 
-                if warning_data.contexts.is_empty() {
-                    messages.push(output);
-                } else {
+                if !warning_data.contexts.is_empty() {
                     let label = if warning_data.contexts.len() > 1 {
                         "tables"
                     } else {
@@ -423,8 +437,9 @@ pub fn emit_planner_warnings() {
                         .cloned()
                         .collect::<Vec<_>>()
                         .join(", ");
-                    messages.push(format!("{output} ({label}: {context_str})"));
+                    output = format!("{output} ({label}: {context_str})");
                 }
+                messages.push((output, warning_data.hints.clone()));
             }
         }
 
@@ -432,21 +447,55 @@ pub fn emit_planner_warnings() {
             return;
         }
 
-        messages.sort();
+        messages.sort_by(|(a, _), (b, _)| a.cmp(b));
 
         if mode == crate::gucs::PlannerWarnings::Error && !in_plan_only_explain {
-            if messages.len() == 1 {
-                pgrx::error!("{}", messages[0]);
-            } else {
-                let combined = messages.join("\n- ");
-                pgrx::error!("ParadeDB planner scan errors:\n- {combined}");
+            let mut hints = Vec::new();
+            for hint in messages.iter().flat_map(|(_, hints)| hints) {
+                if !hints.contains(hint) {
+                    hints.push(hint.clone());
+                }
             }
+            let message = if messages.len() == 1 {
+                messages.remove(0).0
+            } else {
+                let combined = messages
+                    .into_iter()
+                    .map(|(message, _)| message)
+                    .collect::<Vec<_>>()
+                    .join("\n- ");
+                format!("ParadeDB planner scan errors:\n- {combined}")
+            };
+            report_planner_warning(
+                pgrx::PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
+                message,
+                &hints,
+                pgrx::PgLogLevel::ERROR,
+            );
         } else {
-            for msg in messages {
-                pgrx::warning!("{msg}");
+            for (message, hints) in messages {
+                report_planner_warning(
+                    pgrx::PgSqlErrorCode::ERRCODE_WARNING,
+                    message,
+                    &hints,
+                    pgrx::PgLogLevel::WARNING,
+                );
             }
         }
     });
+}
+
+fn report_planner_warning(
+    code: pgrx::PgSqlErrorCode,
+    message: String,
+    hints: &[String],
+    level: pgrx::PgLogLevel,
+) {
+    let mut report = pgrx::pg_sys::panic::ErrorReport::new(code, message, pgrx::function_name!());
+    if !hints.is_empty() {
+        report = report.set_hint(hints.join("\n"));
+    }
+    report.report(level);
 }
 
 //

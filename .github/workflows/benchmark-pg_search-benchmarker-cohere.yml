@@ -70,6 +70,7 @@ jobs:
       id-token: write
     name: Cohere ${{ matrix.size }} (ParadeDB)
     if: >-
+      (github.event_name != 'schedule' || github.repository == 'paradedb/paradedb') &&
       (inputs.engine == '' || inputs.engine == 'pg_search') &&
       (github.event_name != 'pull_request' ||
       contains(fromJSON('["benchmark-cohere-pg-search", "benchmark-cohere-pg_search", "benchmark-benchmarker-cohere", "benchmark-cohere-pg-search-router-quality", "benchmark-cohere-router-quality"]'), github.event.label.name))
@@ -95,7 +96,8 @@ jobs:
         || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
       BENCHMARKER_REF: ${{ inputs.benchmarker_ref || 'ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3' }}
       BENCHMARK_REF: ${{ inputs.commit || github.sha }}
-      # The router-quality section runs on the daily main run, with the
+      BASELINE_REPOSITORY: ${{ github.repository == 'paradedb/paradedb-enterprise' && 'paradedb/paradedb' || github.repository }}
+      # The router-quality section runs on the scheduled main run, with the
       # benchmark-cohere-pg-search-router-quality label, and on manual runs that set router_quality.
       ROUTER_QUALITY: ${{ github.event_name == 'schedule' || github.event.label.name == 'benchmark-cohere-pg-search-router-quality' || github.event.label.name == 'benchmark-cohere-router-quality' || (github.event_name == 'workflow_dispatch' && inputs.router_quality) }}
 
@@ -277,36 +279,56 @@ jobs:
               --query "$query" --no-compare --html
           done
 
-      - name: Find Mainline pdbench Baseline
+      - name: Read Community Benchmark Artifacts
+        if: github.repository == 'paradedb/paradedb-enterprise'
+        id: baseline_token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
+          owner: paradedb
+          repositories: paradedb
+          permission-actions: read
+
+      - name: Find Mainline Cohere Baselines
         id: pdbench_baseline
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
         with:
+          github-token: ${{ steps.baseline_token.outputs.token || github.token }}
           script: |
-            const name = `${process.env.RESULTS_DATASET}-diagnostics`;
+            const [owner, repo] = process.env.BASELINE_REPOSITORY.split('/');
+            const wanted = new Map([[`${process.env.RESULTS_DATASET}-diagnostics`, 'run_id']]);
+            if (process.env.ROUTER_QUALITY === 'true') wanted.set(`${process.env.RESULTS_DATASET}-router-quality`, 'router_run_id');
             const pages = github.paginate.iterator(github.rest.actions.listWorkflowRuns, {
-              ...context.repo,
+              owner, repo,
               workflow_id: 'benchmark-pg_search-benchmarker-cohere.yml',
               branch: 'main', event: 'schedule', status: 'success', per_page: 100,
             });
             for await (const { data: runs } of pages) {
               for (const run of runs) {
-                // Keep the baseline stable if a newer main run finishes first.
-                if (run.run_number >= context.runNumber) continue;
+                // Workflow run numbers are local to each repository.
+                if (run.id >= context.runId) continue;
                 const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
-                  ...context.repo, run_id: run.id, per_page: 100,
+                  owner, repo, run_id: run.id, per_page: 100,
                 });
-                const artifact = artifacts.find(a => a.name === name && !a.expired);
-                if (!artifact) continue;
-                core.setOutput('run_id', run.id);
-                core.setOutput('commit', run.head_sha);
-                core.setOutput('url', run.html_url);
-                core.info(`Baseline: ${run.html_url} (${run.head_sha})`);
-                return;
+                for (const [name, output] of wanted) {
+                  if (!artifacts.some(a => a.name === name && !a.expired)) continue;
+                  core.setOutput(output, run.id);
+                  if (output === 'run_id') {
+                    core.setOutput('commit', run.head_sha);
+                    core.setOutput('url', run.html_url);
+                  }
+                  core.info(`${name} baseline: ${run.html_url} (${run.head_sha})`);
+                  wanted.delete(name);
+                }
+                if (!wanted.size) return;
               }
             }
-            await core.summary.addHeading('pdbench mainline comparison', 3)
-              .addRaw(`Skipped: no successful daily main run has an unexpired ${name} artifact.\n`)
-              .write();
+            for (const name of wanted.keys()) {
+              await core.summary.addHeading('Mainline comparison', 3)
+                .addRaw(`Skipped: no successful scheduled main run has an unexpired ${name} artifact.\n`)
+                .write();
+            }
 
       - name: Download Mainline pdbench Baseline
         if: steps.pdbench_baseline.outputs.run_id != ''
@@ -315,7 +337,18 @@ jobs:
           name: ${{ env.RESULTS_DATASET }}-diagnostics
           path: benchmark-baseline
           run-id: ${{ steps.pdbench_baseline.outputs.run_id }}
-          github-token: ${{ github.token }}
+          repository: ${{ env.BASELINE_REPOSITORY }}
+          github-token: ${{ steps.baseline_token.outputs.token || github.token }}
+
+      - name: Download Mainline Router-quality Baseline
+        if: steps.pdbench_baseline.outputs.router_run_id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ${{ env.RESULTS_DATASET }}-router-quality
+          path: router-baseline
+          run-id: ${{ steps.pdbench_baseline.outputs.router_run_id }}
+          repository: ${{ env.BASELINE_REPOSITORY }}
+          github-token: ${{ steps.baseline_token.outputs.token || github.token }}
 
       - name: Compare pdbench Sweeps with Mainline
         if: steps.pdbench_baseline.outputs.run_id != ''
@@ -393,46 +426,6 @@ jobs:
           python3 benchmarks/cohere/router_quality.py measure --runs benchmark-artifacts/router \
             --vectors benchmark-artifacts/query_vectors.json \
             --output benchmark-artifacts/router/measurements.json
-
-      # Daily main runs benchmark their own head; manual runs can benchmark another commit.
-      - name: Find Mainline Router-quality Baseline
-        if: env.ROUTER_QUALITY == 'true'
-        id: router_baseline
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
-        with:
-          script: |
-            const name = `${process.env.RESULTS_DATASET}-router-quality`;
-            const pages = github.paginate.iterator(github.rest.actions.listWorkflowRuns, {
-              ...context.repo,
-              workflow_id: 'benchmark-pg_search-benchmarker-cohere.yml',
-              branch: 'main', event: 'schedule', status: 'success', per_page: 100,
-            });
-            for await (const { data: runs } of pages) {
-              for (const run of runs) {
-                // Keep the baseline stable if a newer main run finishes first.
-                if (run.run_number >= context.runNumber) continue;
-                const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
-                  ...context.repo, run_id: run.id, per_page: 100,
-                });
-                const artifact = artifacts.find(a => a.name === name && !a.expired);
-                if (!artifact) continue;
-                core.setOutput('run_id', run.id);
-                core.setOutput('commit', run.head_sha);
-                core.setOutput('url', run.html_url);
-                core.info(`Baseline: ${run.html_url} (${run.head_sha})`);
-                return;
-              }
-            }
-            core.info(`No successful daily main run has an unexpired ${name} artifact.`);
-
-      - name: Download Mainline Router-quality Baseline
-        if: steps.router_baseline.outputs.run_id != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: ${{ env.RESULTS_DATASET }}-router-quality
-          path: router-baseline
-          run-id: ${{ steps.router_baseline.outputs.run_id }}
-          github-token: ${{ github.token }}
 
       # The publisher copies sweep_reports_dir/*.html to gh-pages under
       # benchmarker-runs/<commit>/<dataset>/sweep/, so the full report is published there.

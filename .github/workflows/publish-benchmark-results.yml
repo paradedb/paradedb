@@ -100,6 +100,19 @@ jobs:
           echo "App token never became usable after 10 attempts" >&2
           exit 1
 
+      - name: Read Community Baseline for Shared Enterprise PR Benchmarks
+        if: >-
+          github.repository == 'paradedb/paradedb-enterprise' && github.event_name == 'pull_request' &&
+          !startsWith(fromJSON(steps.metadata.outputs.json).test_file, 'physical-')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: paradedb/paradedb
+          ref: gh-pages
+          path: community-baseline
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /${{ fromJSON(steps.metadata.outputs.json).benchmark_type == 'queries' && 'benchmarks' || fromJSON(steps.metadata.outputs.json).benchmark_type }}/data.js
+
       - name: Checkout Published Metrics
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

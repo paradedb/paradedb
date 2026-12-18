@@ -81,9 +81,12 @@ def block(target, info=None, index=0, *, command=None):
     return body
 
 
-def example(page, target):
-    """Read the target example from the first application CodeGroup."""
-    group = CODEGROUP_PATTERN.search((DOCS_ROOT / page).read_text()).group()
+def example(page, target, section=None):
+    """Read the first application CodeGroup on the page or in a named section."""
+    text = (DOCS_ROOT / page).read_text()
+    if section:
+        text = text.split(f"## {section}\n", 1)[1].split("\n## ", 1)[0]
+    group = CODEGROUP_PATTERN.search(text).group()
     return next(
         body for info, body in FENCE_PATTERN.findall(group) if classify(info) == target
     )
@@ -301,6 +304,18 @@ def setup_rails(cwd, env):
             f"tutorial_rows.map(&:description) == {json.dumps(EXPECTED_DESCRIPTIONS)}\n"
         )
     )
+    source += """
+reads = []
+ActiveSupport::Notifications.subscribe("sql.active_record") do |event|
+  sql = event.payload[:sql]
+  reads << sql if sql.include?('FROM "mock_items"')
+end
+"""
+    source += example("start/run-queries.mdx", "rails", "Count Matching Results")
+    source += """
+raise "Expected one count query" unless reads.size == 1
+raise "Unexpected total" unless rows.size == 3 && rows.all? { |row| row.agg["doc_count"] == 3 }
+"""
     run(["bundle", "exec", "rails", "runner", source], app, env)
     guide_rails(app, env)
 
@@ -622,27 +637,47 @@ SUGGESTIONS = {
 }
 
 
+FIRST_PAGE = {
+    "counts": {"Footwear": 2, "Clothing": 1},
+    "titles": ["Running shoes", "Trail trainers"],
+}
+EMPTY_PAGE = {"counts": {}, "titles": []}
+FACET_PAGES = [
+    FIRST_PAGE,
+    {**FIRST_PAGE, "titles": ["Running shorts"]},
+    {"counts": {"Clothing": 1}, "titles": ["Running shorts"]},
+    {**FIRST_PAGE, "counts": {"Footwear": 2}},
+    FIRST_PAGE,
+    EMPTY_PAGE,  # no matches
+    EMPTY_PAGE,  # past the last page
+]
+
+
 def guide_expressions(language):
     """Collect comparable results from each framework's native objects."""
     inputs = list(SUGGESTIONS)
+    pages = "first, second, clothing, footwear, cleared"
     return {
         "python": [
             f"[suggest(s) for s in {inputs!r}]",
-            "[counts, titles]",
+            f'[{pages}, browse("sandals"), browse("running", page=3)]',
         ],
         "ruby": [
             f"{json.dumps(inputs)}.map {{ |s| suggest(s) }}",
-            "[counts, titles]",
+            f'[{pages}, browse("sandals"), browse("running", page: 3)]',
         ],
         "ts": [
             f"await Promise.all({json.dumps(inputs)}.map(suggest))",
-            "[counts, titles]",
+            f'[{pages}, await browse("sandals"), await browse("running", undefined, 3)]',
         ],
         "cs": [
             "await CheckSuggestions(new string[] {"
             + ", ".join(map(json.dumps, inputs))
             + "})",
-            "new object[] { counts, titles }",
+            "new[] { "
+            + pages
+            + ', await Browse("sandals"), await Browse("running", page: 3) }'
+            + ".Select(p => new { counts = p.Counts, titles = p.Titles })",
         ],
     }[language]
 
@@ -658,8 +693,16 @@ def check_guide_sql(target, topic, output):
     else:
         reads = re.findall(r'\bfrom "?products"?(?=\s|$)', sql)
         windows = re.findall(r"pdb\.agg\(.*?\) over\s*\(\s*\)", sql)
-        if len(reads) != 1 or len(windows) != 1:
-            raise ValueError(f"{target}: expected one windowed pdb.agg query")
+        if len(reads) != len(FACET_PAGES) or len(windows) != len(FACET_PAGES):
+            raise ValueError(f"{target}: expected one windowed pdb.agg query per page")
+
+
+def guide_program(target, language, topic):
+    """Run the navigation calls in the same session as the page query."""
+    body = guide_block(target, language, topic)
+    if topic == "faceted-search":
+        body += "\n" + guide_block(target, f"{language} Navigation", topic)
+    return body
 
 
 def check_search_guides(target, cwd, env, *, connection="", context=""):
@@ -673,10 +716,7 @@ def check_search_guides(target, cwd, env, *, connection="", context=""):
     }[target]
     expected = {
         "autocomplete": list(SUGGESTIONS.values()),
-        "faceted-search": [
-            {"Footwear": 2, "Clothing": 1},
-            ["Running shoes", "Trail trainers"],
-        ],
+        "faceted-search": FACET_PAGES,
     }
     # Log the SQL in the disposable apps without changing the guide queries.
     if target == "drizzle":
@@ -699,7 +739,7 @@ def check_search_guides(target, cwd, env, *, connection="", context=""):
             "\nfrom django.db import connection\nconnection.force_debug_cursor = True\n"
         )
     for topic, expression in zip(expected, guide_expressions(language), strict=True):
-        body = guide_block(target, language, topic)
+        body = guide_program(target, language, topic)
         if language == "python":
             code = (
                 connection

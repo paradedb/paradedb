@@ -1290,30 +1290,30 @@ a.nav-tabs-item span[class*="h-4"] {
   }
 }
 
-/* Shared guide sections use the same framework choice as the code tabs. */
-:is(#page-title, .mdx-content > h2):has(.guide-framework) {
+.guide-framework-choice {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.5rem 1rem;
+  gap: 0.5rem 0.75rem;
+  margin-bottom: 1.5rem;
+  font-weight: 500;
 }
 
 .guide-framework {
   appearance: auto;
+  width: 12rem;
+  max-width: 100%;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
   border: 1px solid rgb(128 128 128 / 30%);
   border-radius: 0.5rem;
   background: transparent;
   color: inherit;
-  font-size: 0.875rem;
+  font-size: 1rem;
   font-weight: 500;
   line-height: 1.5;
   letter-spacing: normal;
-  padding: 0.25rem 0.5rem;
   cursor: pointer;
-}
-
-.mdx-content > h2 .guide-framework {
-  margin-left: auto;
 }
 
 .dark .guide-framework {

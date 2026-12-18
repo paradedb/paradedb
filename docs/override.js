@@ -242,54 +242,32 @@
     const tab = tabs.find((item) => item.id === picker.value);
     if (!tab) return;
 
-    const top = picker.getBoundingClientRect().top;
     if (linkedTab(tabs)) {
       history.replaceState(history.state, "", "#" + tab.id);
     }
     tab.click();
-    // Wait for the new panels to render before compensating for height changes.
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        window.scrollBy({
-          top: picker.getBoundingClientRect().top - top,
-          behavior: "instant",
-        });
-      });
-    });
   }
 
-  // Use the existing tab bar when a section has one. Elsewhere offer
-  // the same choices beside the heading, including on narrow screens.
-  function syncGuidePickers(tabs) {
+  function syncGuidePicker(tabs) {
     const active = tabs.find(isSelected);
     if (!active) return;
 
-    const sections = document.querySelectorAll(
-      "#page-title, .mdx-content > h2, .mdx-content > .tab-container",
-    );
-    for (const [index, heading] of sections.entries()) {
-      if (
-        heading.matches(".tab-container") ||
-        sections[index + 1]?.matches(".tab-container")
-      )
-        continue;
-
-      let picker = heading.querySelector(".guide-framework");
-      if (!picker) {
-        picker = document.createElement("select");
-        picker.className = "guide-framework";
-        picker.setAttribute(
-          "aria-label",
-          "Framework for all examples in this guide",
-        );
-        for (const tab of tabs) {
-          picker.add(new Option(getElementFrameworkLabel(tab), tab.id));
-        }
-        picker.addEventListener("change", switchGuideFramework);
-        heading.appendChild(picker);
+    const content = active.closest(".mdx-content");
+    let picker = content.querySelector(".guide-framework");
+    if (!picker) {
+      const label = document.createElement("label");
+      label.className = "guide-framework-choice";
+      label.textContent = "I am working with";
+      picker = document.createElement("select");
+      picker.className = "guide-framework";
+      for (const tab of tabs) {
+        picker.add(new Option(getElementFrameworkLabel(tab), tab.id));
       }
-      picker.value = active.id;
+      picker.addEventListener("change", switchGuideFramework);
+      label.appendChild(picker);
+      content.prepend(label);
     }
+    picker.value = active.id;
   }
 
   function applyStoredFrameworkTab() {
@@ -309,7 +287,7 @@
       const guide = guidePaths.has(pagePath());
       if (guide) {
         const tabs = guideTabs();
-        syncGuidePickers(tabs);
+        syncGuidePicker(tabs);
         const linked = linkedTab(tabs);
         if (linked && label !== getElementFrameworkLabel(linked)) {
           label = getElementFrameworkLabel(linked);

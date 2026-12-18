@@ -1,25 +1,25 @@
 ---
-title: Autocomplete
-description: Use edge n-grams to match the start of any word in a product title and suggest up to five in-stock products, highest rated first.
+title: Build an Autocomplete Dropdown
+description: Connect a search box to a ParadeDB prefix query and refresh the suggestions as the user types.
 canonical: https://www.paradedb.com/docs/guides/autocomplete
 ---
 
-A shopper who types `sh` expects to see “Running shoes” and “Running shorts”. Checking only the start of each title misses both products. Use the `title_prefix` field from [Full-Text Search](/guides/full-text-search) to match the start of any word and suggest the highest-rated products in stock.
+Users may remember how a word starts without knowing where it appears in a title. A dropdown that checks only the beginning of the title misses every match after the first word.
+
+Index the prefixes of each word with [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams). As the user types, the browser requests matching titles from your application. Selecting a suggestion fills the search box. The user can also submit the text they typed.
 
 ## Before You Start
 
-Use the index and sample products from the full-text search guide. Check that the index defines the `title_prefix` alias on `title`.
+Use an indexed text field with an edge n-gram alias. [Add Search to an Existing Application](/guides/full-text-search) defines `title_prefix` on `title` and indexes prefixes from 2 to 10 characters long.
 
-ParadeDB indexes the first 2 to 10 characters of each title word as [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams). For “shoes”, it stores `sh`, `sho`, `shoe`, and `shoes`.
+The example accepts one lowercase prefix at a time. When ParadeDB indexes “shoes”, it stores `sh`, `sho`, `shoe`, and `shoes`. An [exact term lookup](/reference/full-text/term) for `sh` can therefore find both “Running shoes” and “Running shorts”. Use full-text search for the complete query when the user submits the form.
 
-## Look Up a Prefix
+## 1. Get Suggestions from ParadeDB
 
-ParadeDB stored `ru` when it indexed “Running”, so an [exact term lookup](/reference/full-text/term) on `title_prefix` finds products with “Running” anywhere in the title.
+Pass the prefix directly to the term lookup. Apply the same availability filters you use for search results before limiting the number of suggestions. The catalog example returns up to five in-stock titles, sorted by descending rating and then by product ID to break ties.
 
 <Tabs>
 <Tab title="Drizzle">
-
-Use `search.term` to look up `ru` in `title_prefix`.
 
 Save the example as `suggest.ts` alongside `db.ts`. Run `npx tsx suggest.ts` from the project directory.
 
@@ -76,8 +76,6 @@ print(suggest("ru"))
 </Tab>
 <Tab title="SQLAlchemy">
 
-Use `search.term` to look up `ru` in `title_prefix`.
-
 Run this example in a Python session where you can import `Product` from `models.py`. Use your application’s SQLAlchemy `engine`.
 
 ```python
@@ -107,8 +105,6 @@ print(suggest("ru"))
 </Tab>
 <Tab title="Rails">
 
-Use `term` to look up `ru` in `title_prefix`.
-
 In the application directory, run `bin/rails console` and enter the following code.
 
 ```ruby
@@ -127,9 +123,7 @@ puts suggest("ru")
 </Tab>
 <Tab title="EF Core">
 
-Use `EF.Functions.Term` to look up `ru` in `title_prefix`.
-
-Run the following code in an async method with access to `dbContext`. Use the namespace imports from the full-text search guide.
+Run the following code in an async method with access to `dbContext`. Use the imports from the [index configuration](/guides/full-text-search#2-create-the-search-index).
 
 ```cs
 Task<List<string>> Suggest(string prefix) =>
@@ -148,19 +142,70 @@ foreach (var title in await Suggest("ru")) Console.WriteLine(title);
 </Tab>
 </Tabs>
 
-## Check the Suggestions
+## 2. Connect the Search Box
 
-Pass one lowercase prefix to the function. Replace `ru` in the last line to test the other inputs.
+Add a GET route at `/suggestions` in your application. Pass the `prefix` query parameter to the function from step 1 and return its result as a JSON array of strings. For example, opening `/suggestions?prefix=sh` should return `["Running shoes", "Running shorts"]`. Return `[]` when nothing matches.
 
-| Prefix   | Expected suggestions in order |
+Add this markup to a page served by the same application. Set the form’s `action` to your search results URL. The browser’s `datalist` supplies the dropdown and lets the user choose a title or submit their own query.
+
+```html
+<form action="/search" role="search">
+  <label for="product-search">Search products</label>
+  <input
+    type="search"
+    id="product-search"
+    name="q"
+    list="suggestions"
+    autocomplete="off"
+  />
+  <datalist id="suggestions"></datalist>
+  <button type="submit">Search</button>
+</form>
+
+<script type="module">
+  const input = document.querySelector("#product-search");
+  const list = document.querySelector("#suggestions");
+  let pending;
+
+  input.addEventListener("input", async () => {
+    pending?.abort();
+    list.replaceChildren();
+    if (!input.value) return;
+
+    const request = new AbortController();
+    pending = request;
+    const params = new URLSearchParams({ prefix: input.value });
+    try {
+      const response = await fetch(`/suggestions?${params}`, {
+        signal: request.signal,
+      });
+      if (!response.ok) return;
+      const titles = await response.json();
+      if (request.signal.aborted) return;
+      list.replaceChildren(...titles.map((title) => new Option(title, title)));
+    } catch (error) {
+      if (error.name !== "AbortError") console.error(error);
+    }
+  });
+</script>
+```
+
+Cancel the previous request when the input changes. Otherwise, a slow response for `sh` could replace the more specific suggestions for `shoe`. If the request fails, the user can still submit the form.
+
+## 3. Test the Dropdown
+
+Type each prefix into the search box. Compare the response from `/suggestions` with the options in the dropdown. With the [sample products](/guides/full-text-search#4-choose-records-to-test), expect these suggestions.
+
+| Input    | Expected suggestions in order |
 | -------- | ----------------------------- |
 | `r`      | No matches                    |
 | `ru`     | Running shoes, Running shorts |
 | `sh`     | Running shoes, Running shorts |
 | `shoe`   | Running shoes                 |
+| `shoel`  | No matches                    |
 | `train`  | Trail trainers                |
 | `unning` | No matches                    |
 
-The index starts at two characters, so `r` has no matches. The prefix `unning` starts inside a word and also has no matches.
+The index starts at two characters, so `r` has no matches. The prefix `unning` starts inside a word. “Running shoes pro” never appears because it’s out of stock.
 
-The query returns up to five in-stock products by descending rating, then by ascending ID. It excludes “Running shoes pro” because it’s out of stock.
+Select “Running shoes” and submit the form. Check that the results page receives the full title in `q`. Then clear the input and check that the previous suggestions disappear.

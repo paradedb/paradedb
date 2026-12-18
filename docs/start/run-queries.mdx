@@ -579,12 +579,9 @@ await dbContext
 (3 rows)
 ```
 
-## Facets
+## Count Matching Results
 
-[Facet queries](/reference/aggregates/facets) allow a single query to return both the Top K results and an aggregate value,
-which is more CPU-efficient than issuing two separate queries.
-
-For example, the following query returns the top 3 results as well as the total number of results matched.
+Use a [window aggregate](/reference/aggregates/facets) to return up to five products and the total number of matches in one query. Each row includes the same total, even when more than five products match.
 
 <CodeGroup>
 ```sql SQL
@@ -645,15 +642,14 @@ with Session(engine) as session:
 ```
 
 ```ruby Rails
-relation = MockItem.search(:description)
-                   .match_any("running shoes")
-                   .with_agg(agg: { filter: "*" })
-                   .order(:rating)
-                   .select(:description, :rating, :category)
-                   .limit(5)
+matches = MockItem.search(:description).match_any("running shoes")
+total = matches.builder.agg({ filter: "*" }.to_json).over.as("agg")
+rows = matches.select(:description, :rating, :category, total)
+              .order(:rating)
+              .limit(5)
+              .to_a
 
-rows = relation.to_a
-facets = relation.aggregates
+p rows.first&.agg
 ```
 
 ```cs EF Core
@@ -682,4 +678,6 @@ await dbContext
 (3 rows)
 ```
 
-That's it! Next, let's [load your data](/start/load-data) to start running real queries.
+Three products match the search, so each row reports a `doc_count` of 3. To break that total down by category and let shoppers filter the results, see [Build Faceted Navigation](/guides/faceted-search).
+
+Next, [load your own data](/start/load-data) to try these queries on your tables.

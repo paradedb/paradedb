@@ -1,18 +1,20 @@
 ---
-title: Add Search to an Existing Application
+title: Guides
 sidebarTitle: Overview
-description: Use one PostgreSQL index to rank search results, suggest product titles as shoppers type, and count matches by category.
+description: Add search to an existing application with ParadeDB and your ORM.
 canonical: https://www.paradedb.com/docs/guides/overview
 ---
 
-Start with [Full-Text Search](/guides/full-text-search) to index an existing `products` table and load five sample products. The other two guides use the same index and data. Follow them in either order.
+Start with the feature your application needs. Each guide shows how to implement it with Drizzle ORM, Django, SQLAlchemy, Ruby on Rails, or EF Core.
 
-Each guide includes tabs for Drizzle ORM, Django, SQLAlchemy, Ruby on Rails, and EF Core.
+If you’re new to ParadeDB, follow [Getting Started](/start/install) to install the extension and run your first queries.
 
-| Guide                                        | What to test                                                                                                      |
-| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| [Full-Text Search](/guides/full-text-search) | Rank “Running shoes” ahead of “Trail trainers” for `running shoes` and find “Running shoes” for the typo `shose`. |
-| [Autocomplete](/guides/autocomplete)         | Suggest “Running shoes” and “Running shorts” for `sh`, then narrow the suggestions to “Running shoes” for `shoe`. |
-| [Faceted Search](/guides/faceted-search)     | Show two results for `running` and count all three matches by category in one query.                              |
+## Choose a Guide
 
-If you’re starting a new project, [install ParadeDB](/start/install) and [configure your environment](/start/configure-your-environment). The introductory tutorial uses `mock_items`. These guides use a separate `products` table.
+| Guide                                                             | What it adds to your application                                                              |
+| ----------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| [Add Search to an Existing Application](/guides/full-text-search) | Search across multiple fields, rank matches by relevance, and handle misspellings.            |
+| [Build an Autocomplete Dropdown](/guides/autocomplete)            | Suggest completions as users type and let them select a suggestion or submit their own query. |
+| [Build Faceted Navigation](/guides/faceted-search)                | Show counts beside filter options and let users narrow results across pages.                  |
+
+The guides share one worked example. The first adds an index to a product catalog through an ORM migration. The other two reuse that index. If you already have a ParadeDB index, check the field requirements in the guide you choose.

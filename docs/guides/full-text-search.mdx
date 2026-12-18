@@ -1,15 +1,20 @@
 ---
-title: Full-Text Search
-description: Create a BM25 index on an existing PostgreSQL table, rank product matches by relevance, and find titles even when a shopper mistypes a word.
+title: Add Search to an Existing Application
+description: Index an existing table through an ORM migration, then combine full-text search, relevance ranking, and filters in one query.
 canonical: https://www.paradedb.com/docs/guides/full-text-search
 ---
 
-A title search for `running shoes` misses “Trail trainers” because those words appear only in the product description. Use a BM25 index to search both fields and give title matches more weight so “Running shoes” ranks first. A separate fuzzy search handles typos such as `shose`.
+Users often search for words that appear only in a description. Searching both titles and descriptions finds those records, but a passing mention in a description can compete with a close match in a title.
+
+Add a BM25 index through your application’s migration system. Give title matches more weight, apply the user’s filters, and sort the remaining matches by relevance. A separate fuzzy lookup can suggest alternatives when someone mistypes a word.
 
 ## Before You Start
 
-- [Install ParadeDB](/start/install) 0.28.0 or later on PostgreSQL 15–19.
-- Use a development database with an existing `products` table. Check that the migration role can index the table and enable `pg_search` if necessary.
+This guide assumes your application already uses PostgreSQL and an ORM. If you’re setting up ParadeDB for the first time, follow [Getting Started](/start/install).
+
+- Use ParadeDB 0.28.0 or later on PostgreSQL 15–19.
+- Work in a development database. The migration role needs permission to index the table and enable `pg_search` if necessary.
+- Identify the fields you want to search, filter, and sort by. The example uses a `products` table with an ID, title, description, category, stock status, and rating. Substitute the corresponding fields from your model.
 
 ## 1. Install the ParadeDB Package
 
@@ -82,7 +87,7 @@ dotnet add package ParadeDB.EntityFrameworkCore --version 0.9.0
 
 ## 2. Create the Search Index
 
-The `products_search_idx` index supports all three guides. Define it in a migration so the same index is available wherever you deploy the application.
+Add `products_search_idx` to the existing table. Keep your model’s current columns and other indexes. If your migration tool generates a new `CREATE TABLE products` statement, check its migration history before applying the change.
 
 <Tabs>
 <Tab title="Drizzle">
@@ -363,7 +368,9 @@ dotnet ef database update
 </Tab>
 </Tabs>
 
-Check that `products_search_idx` includes these fields.
+## 3. Check the Index
+
+Compare the migration with the fields below. The index stores two representations of `title` so you can search whole words and prefixes without adding a column to the table.
 
 | Field                      | Purpose                                                                                                                      |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
@@ -375,11 +382,11 @@ Check that `products_search_idx` includes these fields.
 
 Enabling [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on `title` and `description` can speed up ranking but increases the index size.
 
-## 3. Load the Sample Products
+## 4. Choose Records to Test
 
-If `products` already contains data, skip this step and adapt the search terms to your catalog.
+Choose a search term that appears in one record’s title and another record’s description. Include a record that should fail a filter, such as an out-of-stock product.
 
-To reproduce the results in all three guides, start with an empty `products` table. Run this statement once in a SQL client connected to your development database.
+If you’re following the worked example, run this statement once against an empty `products` table in your development database. The [autocomplete](/guides/autocomplete) and [faceted navigation](/guides/faceted-search) guides use the same five products.
 
 ```sql Sample products
 INSERT INTO products (title, description, category, in_stock, rating) VALUES
@@ -390,12 +397,14 @@ INSERT INTO products (title, description, category, in_stock, rating) VALUES
   ('Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
 ```
 
-## 4. Search the Catalog
+## 5. Rank Matches and Handle Typos
 
-Both queries search only products in stock.
+Pass the search box text to the ranked query and display the results in the order returned. Use the record ID to link each result to its detail page. If a single-word search returns no matches, use the fuzzy lookup to offer spelling suggestions.
 
-- **Ranked search** requires at least one query word in the title or all query words in the description. It doubles the weight of title matches and excludes ratings below 3.
-- **Fuzzy search** matches title words within one edit of the search term. It accepts any rating.
+The example demonstrates two requests. Both exclude out-of-stock products.
+
+- **Ranked search** for `running shoes` with a minimum rating of 3. Match at least one query word in the title or all query words in the description. Double the weight of title matches and sort by BM25 score, using the product ID to break ties.
+- **Fuzzy lookup** for `shose` with no rating filter. Allow one edit so that swapping the last two letters matches “shoes”.
 
 <Tabs>
 <Tab title="Drizzle">
@@ -631,7 +640,7 @@ With the sample data, expect these titles.
 
 “Running shoes” ranks first because the query gives title matches extra weight. “Trail trainers” matches both words in its description. The ranked search excludes “Running shorts” because its rating is 2. Both searches exclude “Running shoes pro” because it’s out of stock.
 
-Swapping the last two letters of `shose` gives `shoes`. The fuzzy search counts this swap as one edit.
+If you use the fuzzy lookup as a fallback for a filtered search, apply the same filters to both queries. Otherwise, the suggestions can include records the user already excluded.
 
 ## Troubleshooting
 
@@ -671,4 +680,4 @@ If EF Core cannot translate the LINQ query, check that `dbContext` uses `UsePara
 
 ## Next Steps
 
-Use the same index and sample products to [suggest titles as shoppers type](/guides/autocomplete) or [count matches by category](/guides/faceted-search).
+Use the same index to [suggest completions as users type](/guides/autocomplete) or [let users filter their results by category](/guides/faceted-search).

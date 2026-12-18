@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797579172330,
+  "lastUpdate": 1797579200793,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -99070,6 +99070,44 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16972281753-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Bilal Atique",
+            "username": "BilalAtique",
+            "email": "74999164+BilalAtique@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "e360ffb0da5b234f334009482974bd22cc9c4dba",
+          "message": "fix: require indexed positions for multi-term phrases on literal fields (#8096)\n\n# Ticket(s) Closed\n\n- Closes #7972\n\n## What\n\nMulti-term phrase, phrase prefix, regex phrase, and proximity queries on\n`pdb.literal` and `pdb.literal_normalized` fields indexed without\npositions now return the standard positions-required error (`query\nrequires fields indexed with positions; field '<field>' does not support\npositions`) instead of failing inside Tantivy's `weight()` with `weight\nshould be constructable: SchemaError(...)`.\n\nSingle-term phrases (`body ### 'running shoes'`, `body @@@\npdb.phrase('running shoes')`, `body ### ARRAY['running shoes']`) and\nsingle-term `pdb.phrase_prefix(ARRAY['running'])` continue to work on\n`pdb.literal` and `pdb.literal_normalized` fields without positions\nbecause they execute as a `TermQuery` or single-term prefix range.\nFields explicitly created with `record=position` allow multi-term phrase\nqueries as expected.\n\n## Why\n\n`SearchField::supports_positions()` returned `true` unconditionally for\nsingle-token tokenizers (`Keyword`, `KeywordDeprecated`, `Raw`,\n`LiteralNormalized`), even though `pdb.literal` and\n`pdb.literal_normalized` default to `record = basic` (no positions\nstored). As a result, queries that construct a `PhraseQuery`, multi-term\n`PhrasePrefixQuery`, `RegexPhraseQuery`, or `ProximityQuery` passed\n`.with_positions()?` and then hit Tantivy's `SchemaError` inside\n`.expect(\"weight should be constructable\")`.\n\n## How\n\n- `storage/src/schema/mod.rs`: Added\n`SearchField::is_single_token_tokenizer()` and updated\n`SearchField::supports_positions()` to check the field's actual\n`IndexRecordOption::has_positions()` instead of short-circuiting to\n`true` for single-token tokenizers.\n- `index_read/src/schema/mod.rs`: Added\n`SearchFieldQueryExt::with_phrase_positions(self, needs_positions:\nbool)` so single-term phrases on single-token text/JSON fields still\nsucceed without indexed positions, while any query requiring positions\ndelegates to `with_positions()` and returns\n`QueryError::PositionsRequired`.\n- `index_read/src/query/pdb_query.rs`:\n- `tokenized_phrase` validates the field upfront with\n`with_phrase_positions(false)` and validates again with\n`with_phrase_positions(needs_positions)` once tokenization and synonym\nexpansion determine whether any variant has more than one term (which\nalso catches multi-token `search_tokenizer` overrides on `record=basic`\nliteral fields).\n- `phrase_array` and `phrase_prefix` pass `tokens.len() > 1` /\n`phrases.len() > 1` to `with_phrase_positions` (and `phrase_array`\nreturns `EmptyQuery` on an empty token array).\n- `phrase` (`pdb.phrase(text[])`), `regex_phrase`, `proximity`, and\nsynonym `check_phrase_positions` continue calling `with_positions()` /\n`supports_positions()`, which now enforce real indexed positions.\n\n## Tests\n\n- Unit tests in `storage/src/schema/mod.rs`\n(`test_supports_positions_reflects_indexed_record_option`) covering\n`raw`, `literal_normalized`, `keyword`, `default` (`simple`), and\n`ngram` with `record=basic` and `record=position`.\n- Unit tests in `index_read/src/schema/mod.rs`\n(`literal_fields_allow_single_term_phrase_but_reject_multi_term_without_positions`\nand\n`non_literal_fields_still_reject_single_term_phrase_without_positions`).\n- New `pg_regress` test\n`pg_search/tests/pg_regress/sql/phrase_literal_positions.sql` (and\nexpected output) covering `pdb.literal_normalized`, `pdb.literal`, `WITH\n(search_tokenizer = 'simple')` on a `record=basic` literal field, and\n`record=position`.\n\n## Verification\n\n| Check | Result |\n| --- | --- |\n| `cargo test -p storage --lib --no-default-features --features pg16\nschema::tests::` (with fix) | Pass (21/21) |\n| `cargo test -p index_read --lib --no-default-features --features pg16\nschema::tests::` (with fix) | Pass (2/2) |\n| Negative control (reverted `supports_positions()`): `storage` (3/8\nfail) and `index_read` (1/1 fail) | Confirmed |\n| `rustfmt --edition 2024 --check` on changed Rust files | Pass |\n| Upstream CI on `c4debacdd`: PG15, PG16, PG17, PG18, PG19 (`pgrx` / all\n509 `pg_regress` tests, `amd64`, `arm64`), `Lint Rust Files (19)`,\n`SchemaBot (18)`, docs smoke tests, and `ALTER EXTENSION` upgrade tests\n| Pass (24/24 code & test checks) |\n\n---------\n\nCo-authored-by: Philippe No\u00ebl <philippemnoel@gmail.com>",
+          "timestamp": "2026-12-18T06:02:12Z",
+          "url": "https://github.com/paradedb/paradedb/commit/e360ffb0da5b234f334009482974bd22cc9c4dba"
+        },
+        "date": 1797579199260,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (single_topk) (topk) p50 latency",
+            "value": 1.448,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_topk) (topk) p95 latency",
+            "value": 1.74,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (single_topk) (topk) p99 latency",
+            "value": 1.81,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "17204210353-latency"
       }
     ],
     "benchmarker hackernews (throughput)": [
@@ -100316,6 +100354,34 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16972281753-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Bilal Atique",
+            "username": "BilalAtique",
+            "email": "74999164+BilalAtique@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "e360ffb0da5b234f334009482974bd22cc9c4dba",
+          "message": "fix: require indexed positions for multi-term phrases on literal fields (#8096)\n\n# Ticket(s) Closed\n\n- Closes #7972\n\n## What\n\nMulti-term phrase, phrase prefix, regex phrase, and proximity queries on\n`pdb.literal` and `pdb.literal_normalized` fields indexed without\npositions now return the standard positions-required error (`query\nrequires fields indexed with positions; field '<field>' does not support\npositions`) instead of failing inside Tantivy's `weight()` with `weight\nshould be constructable: SchemaError(...)`.\n\nSingle-term phrases (`body ### 'running shoes'`, `body @@@\npdb.phrase('running shoes')`, `body ### ARRAY['running shoes']`) and\nsingle-term `pdb.phrase_prefix(ARRAY['running'])` continue to work on\n`pdb.literal` and `pdb.literal_normalized` fields without positions\nbecause they execute as a `TermQuery` or single-term prefix range.\nFields explicitly created with `record=position` allow multi-term phrase\nqueries as expected.\n\n## Why\n\n`SearchField::supports_positions()` returned `true` unconditionally for\nsingle-token tokenizers (`Keyword`, `KeywordDeprecated`, `Raw`,\n`LiteralNormalized`), even though `pdb.literal` and\n`pdb.literal_normalized` default to `record = basic` (no positions\nstored). As a result, queries that construct a `PhraseQuery`, multi-term\n`PhrasePrefixQuery`, `RegexPhraseQuery`, or `ProximityQuery` passed\n`.with_positions()?` and then hit Tantivy's `SchemaError` inside\n`.expect(\"weight should be constructable\")`.\n\n## How\n\n- `storage/src/schema/mod.rs`: Added\n`SearchField::is_single_token_tokenizer()` and updated\n`SearchField::supports_positions()` to check the field's actual\n`IndexRecordOption::has_positions()` instead of short-circuiting to\n`true` for single-token tokenizers.\n- `index_read/src/schema/mod.rs`: Added\n`SearchFieldQueryExt::with_phrase_positions(self, needs_positions:\nbool)` so single-term phrases on single-token text/JSON fields still\nsucceed without indexed positions, while any query requiring positions\ndelegates to `with_positions()` and returns\n`QueryError::PositionsRequired`.\n- `index_read/src/query/pdb_query.rs`:\n- `tokenized_phrase` validates the field upfront with\n`with_phrase_positions(false)` and validates again with\n`with_phrase_positions(needs_positions)` once tokenization and synonym\nexpansion determine whether any variant has more than one term (which\nalso catches multi-token `search_tokenizer` overrides on `record=basic`\nliteral fields).\n- `phrase_array` and `phrase_prefix` pass `tokens.len() > 1` /\n`phrases.len() > 1` to `with_phrase_positions` (and `phrase_array`\nreturns `EmptyQuery` on an empty token array).\n- `phrase` (`pdb.phrase(text[])`), `regex_phrase`, `proximity`, and\nsynonym `check_phrase_positions` continue calling `with_positions()` /\n`supports_positions()`, which now enforce real indexed positions.\n\n## Tests\n\n- Unit tests in `storage/src/schema/mod.rs`\n(`test_supports_positions_reflects_indexed_record_option`) covering\n`raw`, `literal_normalized`, `keyword`, `default` (`simple`), and\n`ngram` with `record=basic` and `record=position`.\n- Unit tests in `index_read/src/schema/mod.rs`\n(`literal_fields_allow_single_term_phrase_but_reject_multi_term_without_positions`\nand\n`non_literal_fields_still_reject_single_term_phrase_without_positions`).\n- New `pg_regress` test\n`pg_search/tests/pg_regress/sql/phrase_literal_positions.sql` (and\nexpected output) covering `pdb.literal_normalized`, `pdb.literal`, `WITH\n(search_tokenizer = 'simple')` on a `record=basic` literal field, and\n`record=position`.\n\n## Verification\n\n| Check | Result |\n| --- | --- |\n| `cargo test -p storage --lib --no-default-features --features pg16\nschema::tests::` (with fix) | Pass (21/21) |\n| `cargo test -p index_read --lib --no-default-features --features pg16\nschema::tests::` (with fix) | Pass (2/2) |\n| Negative control (reverted `supports_positions()`): `storage` (3/8\nfail) and `index_read` (1/1 fail) | Confirmed |\n| `rustfmt --edition 2024 --check` on changed Rust files | Pass |\n| Upstream CI on `c4debacdd`: PG15, PG16, PG17, PG18, PG19 (`pgrx` / all\n509 `pg_regress` tests, `amd64`, `arm64`), `Lint Rust Files (19)`,\n`SchemaBot (18)`, docs smoke tests, and `ALTER EXTENSION` upgrade tests\n| Pass (24/24 code & test checks) |\n\n---------\n\nCo-authored-by: Philippe No\u00ebl <philippemnoel@gmail.com>",
+          "timestamp": "2026-12-18T06:02:12Z",
+          "url": "https://github.com/paradedb/paradedb/commit/e360ffb0da5b234f334009482974bd22cc9c4dba"
+        },
+        "date": 1797579200759,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (single_topk) (topk) QPS",
+            "value": 662.1651026920164,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "17204210353-throughput"
       }
     ],
     "benchmarker msmarco-113m (latency)": [

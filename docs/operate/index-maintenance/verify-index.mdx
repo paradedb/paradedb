@@ -25,7 +25,7 @@ SELECT * FROM pdb.verify_index('search_idx');
 import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
-await diagnostics.verifyIndex(db, indexName);
+await diagnostics.verifyIndex(db, indexName());
 ```
 
 ```ts Drizzle
@@ -86,7 +86,7 @@ SELECT * FROM pdb.verify_index('search_idx', heapallindexed := true);
 import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
-await diagnostics.verifyIndex(db, indexName, {
+await diagnostics.verifyIndex(db, indexName(), {
   heapAllIndexed: true,
 });
 ```
@@ -156,7 +156,7 @@ SELECT * FROM pdb.verify_index('search_idx',
 import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
-await diagnostics.verifyIndex(db, indexName, {
+await diagnostics.verifyIndex(db, indexName(), {
   heapAllIndexed: true,
   sampleRate: 0.1,
 });
@@ -231,7 +231,7 @@ SELECT * FROM pdb.verify_index('search_idx',
 import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
-await diagnostics.verifyIndex(db, indexName, {
+await diagnostics.verifyIndex(db, indexName(), {
   heapAllIndexed: true,
   reportProgress: true,
 });
@@ -307,7 +307,7 @@ SELECT * FROM pdb.verify_index('search_idx',
 import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
-await diagnostics.verifyIndex(db, indexName, {
+await diagnostics.verifyIndex(db, indexName(), {
   heapAllIndexed: true,
   reportProgress: true,
   verbose: true,
@@ -383,7 +383,7 @@ SELECT * FROM pdb.verify_index('search_idx', on_error_stop := true);
 import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
-await diagnostics.verifyIndex(db, indexName, {
+await diagnostics.verifyIndex(db, indexName(), {
   onErrorStop: true,
 });
 ```
@@ -443,7 +443,7 @@ SELECT * FROM pdb.index_segments('search_idx');
 import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
-await diagnostics.indexSegments(db, indexName);
+await diagnostics.indexSegments(db, indexName());
 ```
 
 ```ts Drizzle
@@ -507,7 +507,7 @@ SELECT * FROM pdb.verify_index('search_idx',
 import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
-const segments = await diagnostics.indexSegments(db, indexName);
+const segments = await diagnostics.indexSegments(db, indexName());
 const evenSegments = segments
   .map((row) => row.segment_idx)
   .filter((segmentIdx) => segmentIdx % 2 === 0);
@@ -516,14 +516,14 @@ const oddSegments = segments
   .filter((segmentIdx) => segmentIdx % 2 === 1);
 
 // Worker 1: Verify even segments
-await diagnostics.verifyIndex(db, indexName, {
+await diagnostics.verifyIndex(db, indexName(), {
       heapAllIndexed: true,
       segmentIds: evenSegments,
     });
 
 // Worker 2: Verify odd segments
 if (oddSegments.length) {
-  await diagnostics.verifyIndex(db, indexName, {
+  await diagnostics.verifyIndex(db, indexName(), {
         heapAllIndexed: true,
         segmentIds: oddSegments,
       });
@@ -643,9 +643,9 @@ SELECT * FROM pdb.verify_index('search_idx',
 import { db, indexName } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
-const segments = await diagnostics.indexSegments(db, indexName);
+const segments = await diagnostics.indexSegments(db, indexName());
 
-await diagnostics.verifyIndex(db, indexName, {
+await diagnostics.verifyIndex(db, indexName(), {
       heapAllIndexed: true,
       segmentIds: segments
         .map((row) => row.segment_idx)

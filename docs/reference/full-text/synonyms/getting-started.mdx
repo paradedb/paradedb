@@ -33,6 +33,7 @@ USING paradedb (rule);
 ```
 
 ```ts Prisma
+// Map rule with field.column(rawColumn(sql`pdb.synonym_rule`)).
 ShopSynonym.sql(({ cols, constraints }) => ({
   table: "shop_synonyms",
   indexes: [
@@ -207,7 +208,7 @@ Load each line as a separate rule. The examples preserve backslashes, blank line
 ```
 
 ```ts Prisma
-import { client } from "./db.ts";
+import { db } from "./db.ts";
 
 const { createReadStream } = await import("node:fs");
 const { createInterface } = await import("node:readline");
@@ -216,7 +217,12 @@ const lines = createInterface({
   crlfDelay: Infinity,
 });
 for await (const rule of lines) {
-  await client.query("INSERT INTO shop_synonyms (rule) VALUES ($1)", [rule]);
+  await db.execute(
+    db.raw
+      .sql`INSERT INTO shop_synonyms (rule) VALUES (${rule}::pdb.synonym_rule)`
+      .affectedCount()
+      .build(),
+  );
 }
 ```
 

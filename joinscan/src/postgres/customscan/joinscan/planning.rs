@@ -29,7 +29,10 @@ use super::build::{
     self as build, FilterNode, FunctionRti, InputVarInfo, JoinCSClause, JoinKeyPair, JoinLevelExpr,
     JoinNode, JoinSource, JoinSourceCandidate, JoinType, RelNode, RelationAlias, UnnestNode,
 };
-use super::predicate::{all_vars_are_fast_fields_recursive, resolve_join_conditions};
+use super::predicate::{
+    all_vars_are_fast_fields_recursive, extract_single_table_predicate, is_pure_search_expr,
+    resolve_join_conditions,
+};
 use super::privdat::{OutputColumnInfo, PrivateData};
 use super::window_func::{WindowAggDef, WindowAggId, WindowAggList, extract_window_agg};
 use crate::postgres::customscan::datafusion::translator::PredicateTranslator;
@@ -89,15 +92,13 @@ unsafe fn get_type_info(type_oid: pg_sys::Oid) -> (i16, bool) {
 /// Collected information about a relation tree during join source collection.
 pub(super) struct CollectedJoinRel {
     pub plan: RelNode,
-    pub join_keys: Vec<JoinKeyPair>,
     pub multi_table_clauses: Vec<*mut pg_sys::Expr>,
 }
 
 impl CollectedJoinRel {
-    pub fn new(plan: RelNode, join_keys: Vec<JoinKeyPair>) -> Self {
+    pub fn new(plan: RelNode) -> Self {
         Self {
             plan,
-            join_keys,
             multi_table_clauses: Vec::new(),
         }
     }
@@ -109,14 +110,14 @@ impl CollectedJoinRel {
 /// This recursive function explores the initial query topology during `plan_custom_path` to verify
 /// whether the join tree is viable for DataFusion `JoinScan` execution. It does this by:
 /// 1. Locating BM25-backed relations and determining if a `@@@` full-text search predicate is present.
-/// 2. Iterating through `baserestrictinfo` to natively support correlated `T_SubPlan` subqueries
-///    (e.g., `IN` / `NOT IN`) by mapping them into relational `Semi` or `Anti` joins rather than
-///    scalar evaluations.
+/// 2. Iterating through `baserestrictinfo` to natively support `T_SubPlan` subqueries (top-level
+///    `IN` / `NOT IN` / `EXISTS` and OR-nested `OR EXISTS` / `OR IN` / `IS NULL OR IN`) by mapping
+///    them into relational `Semi`, `Anti`, or `LeftMark` joins rather than scalar evaluations.
 /// 3. Reconstructing physical join paths (`JoinPath`) by gathering the source base relations and
 ///    equi-join conditions.
 ///
-/// Returns an intermediate `RelNode` tree capturing the execution plan structure, as well as a list
-/// of all extracted equi-join keys and predicates.
+/// Returns an intermediate `RelNode` tree capturing the execution plan structure and any
+/// multi-table predicates collected from nested `JoinScan` paths.
 pub(super) unsafe fn collect_join_sources(
     root: *mut pg_sys::PlannerInfo,
     rel: *mut pg_sys::RelOptInfo,
@@ -142,11 +143,8 @@ pub(super) unsafe fn collect_join_sources(
 }
 
 /// Handles the extraction of search predicates and nested subqueries from a single base relation.
-/// Constructs the initial `RelNode::Scan` and wraps it in `Semi`/`Anti` joins if subqueries are present.
-///
-/// TODO: Currently, we only extract `T_SubPlan`s if they are at the top level of the
-/// `baserestrictinfo` list (i.e. not nested inside AND/OR trees). This is sufficient for many
-/// typical query patterns, but could be extended to dig deeper into the boolean expression tree.
+/// Constructs the initial `RelNode::Scan` and wraps it in `Semi`/`Anti`/`LeftMark` joins if
+/// top-level or OR-nested `T_SubPlan` subqueries are present.
 pub(super) unsafe fn collect_join_sources_base_rel(
     root: *mut pg_sys::PlannerInfo,
     rel: *mut pg_sys::RelOptInfo,
@@ -208,21 +206,30 @@ pub(super) unsafe fn collect_join_sources_base_rel(
     let source = JoinSource::try_from(side_info).ok()?;
 
     let mut current_node = RelNode::Scan(Box::new(source));
-    let mut all_keys = Vec::new();
 
     // Decline JoinScan pushdown if any top-level SubPlan can't be lifted.
     // `is_limit_pushdown_safe` catches this only when LIMIT is being
     // pushed; for queries without LIMIT a silent drop would execute the
     // plan without that predicate.
-    let Ok(node) = wrap_with_semi_anti(current_node, classified.top_level_subplans, &mut all_keys)
-    else {
+    let Ok(node) = wrap_with_semi_anti(current_node, classified.top_level_subplans) else {
         return None;
     };
     current_node = node;
     // Same for OR-nested SubPlans, which may be RLS policies.
-    current_node = wrap_with_mark_filter(current_node, classified.or_subplans, &mut all_keys)?;
+    current_node = wrap_with_mark_filter(root, current_node, classified.or_subplans)?;
 
-    Some(CollectedJoinRel::new(current_node, all_keys))
+    Some(CollectedJoinRel::new(current_node))
+}
+
+/// A SubPlan extracted from a `baserestrictinfo` clause, retaining all
+/// `plan_id`s belonging to an enclosing `AlternativeSubPlan` (e.g. PG19's
+/// correlated `EXISTS` + hashed `exists_to_any` pair) so `is_limit_pushdown_safe`
+/// recognizes every alternative as absorbed.
+pub struct ExtractedSubPlan {
+    pub subplan: *mut pg_sys::SubPlan,
+    pub is_anti: bool,
+    pub inner_root: *mut pg_sys::PlannerInfo,
+    pub plan_ids: Vec<i32>,
 }
 
 /// Buckets that [`classify_base_restrictinfo`] sorts a relation's
@@ -233,9 +240,10 @@ pub struct ClassifiedBaseRestrictInfo {
     pub search_ri: PgList<pg_sys::RestrictInfo>,
     /// Top-level SubPlans (e.g. `col IN (SELECT ...)`) that should become
     /// Semi/Anti joins wrapping the base scan.
-    pub top_level_subplans: Vec<(*mut pg_sys::SubPlan, bool, *mut pg_sys::PlannerInfo)>,
-    /// SubPlans nested inside an OR (e.g. `col IS NULL OR col IN (SELECT ...)`)
-    /// that should become LeftMark joins followed by a Filter.
+    pub top_level_subplans: Vec<ExtractedSubPlan>,
+    /// SubPlans nested inside an OR (e.g. `col IS NULL OR col IN (SELECT ...)`,
+    /// `pred OR EXISTS (...)`, or `pred OR col IN (SELECT ...)`) that should become
+    /// LeftMark joins followed by a Filter.
     pub or_subplans: Vec<OrSubPlanExtraction>,
 }
 
@@ -276,16 +284,12 @@ pub unsafe fn classify_base_restrictinfo(
     // `extract_quals` only receives clauses it can fully convert to a
     // Tantivy query.
     for ri in baserestrictinfo.iter_ptr() {
-        if let Some((subplan, is_anti, inner_root)) =
-            extract_subplan_from_clause(root, (*ri).clause.cast())
-        {
+        if let Some(extracted) = extract_subplan_from_clause(root, (*ri).clause.cast()) {
             // Top-level SubPlan (e.g. `col IN (SELECT ...)`) → Semi/Anti join.
-            classified
-                .top_level_subplans
-                .push((subplan, is_anti, inner_root));
+            classified.top_level_subplans.push(extracted);
         } else {
-            // Try to extract SubPlan from inside an OR expression.
-            // Handles patterns like `col IS NULL OR col IN (SELECT ...)`.
+            // Try to extract SubPlan(s) from inside an OR expression
+            // (e.g. `col IS NULL OR col IN (...)`, `pred OR EXISTS (...)`, `pred OR col IN (...)`).
             let clause = if !(*ri).orclause.is_null() {
                 (*ri).orclause.cast()
             } else {
@@ -304,8 +308,7 @@ pub unsafe fn classify_base_restrictinfo(
 }
 
 /// Wrap a base scan node with Semi/Anti joins, one per top-level extracted
-/// SubPlan. Equi-keys produced by each SubPlan are appended to `all_keys` so
-/// the caller can return the full set alongside the wrapped node.
+/// SubPlan.
 ///
 /// Returns `Err` with a site-specific message if any SubPlan cannot be lifted.
 /// Callers must propagate the error so the customscan path declines pushdown
@@ -315,10 +318,15 @@ pub unsafe fn classify_base_restrictinfo(
 /// JoinScan non-LIMIT path).
 pub unsafe fn wrap_with_semi_anti(
     mut current_node: RelNode,
-    top_level_subplans: Vec<(*mut pg_sys::SubPlan, bool, *mut pg_sys::PlannerInfo)>,
-    all_keys: &mut Vec<JoinKeyPair>,
+    top_level_subplans: Vec<ExtractedSubPlan>,
 ) -> Result<RelNode, String> {
-    for (subplan, is_anti, inner_root) in top_level_subplans {
+    for ExtractedSubPlan {
+        subplan,
+        is_anti,
+        inner_root,
+        plan_ids,
+    } in top_level_subplans
+    {
         let plan_id = (*subplan).plan_id;
 
         // Decline correlated SubPlans (`parParam` non-empty). HashJoinExec
@@ -359,10 +367,6 @@ pub unsafe fn wrap_with_semi_anti(
             return Err("subquery cannot be pushed into the scan".into());
         };
         let inner_node = inner_collected.plan;
-        let inner_keys = inner_collected.join_keys;
-
-        // Recursively collect join sources for the inner subquery
-        all_keys.extend(inner_keys);
 
         let equi_keys =
             extract_equi_keys_from_subplan(subplan, inner_root, &current_node, &inner_node);
@@ -401,86 +405,447 @@ pub unsafe fn wrap_with_semi_anti(
             join_type,
             left: current_node,
             right: inner_node,
-            equi_keys: equi_keys.clone(),
+            equi_keys,
             filter: None,
-            subplan_id: Some(plan_id),
+            subplan_ids: plan_ids,
+            mark_column: None,
             absorbed_search_clauses: Vec::new(),
         };
 
-        all_keys.extend(equi_keys);
         current_node = RelNode::Join(Box::new(join_node));
     }
 
     Ok(current_node)
 }
 
-/// Wrap a base scan node with a `LeftMark` join + Filter for each OR-extracted
-/// SubPlan (`col IS NULL OR col IN (SELECT ...)` style). The LeftMark join
-/// produces all left rows plus a boolean "mark" column; the Filter then keeps
-/// rows where `mark = true OR col IS NULL` (or the inverted form for NOT IN).
+/// Wrap a base scan node with `LeftMark` join(s) + a `Filter` for each OR-extracted
+/// SubPlan clause, covering both legacy `col IS NULL OR col [NOT] IN (SELECT ...)`
+/// and general N-branch disjunctions (`j @@@ q_j OR EXISTS (...) [OR EXISTS (...)]`,
+/// `j @@@ q_j OR j.fk IN (...)`).
 ///
-/// Returns `None` if any SubPlan can't be lowered, rather than dropping its predicate.
-unsafe fn wrap_with_mark_filter(
+/// Returns `None` if any SubPlan or local OR arm cannot be lowered, rather than
+/// silently dropping its predicate.
+pub unsafe fn wrap_with_mark_filter(
+    root: *mut pg_sys::PlannerInfo,
     mut current_node: RelNode,
     or_subplans: Vec<OrSubPlanExtraction>,
-    all_keys: &mut Vec<JoinKeyPair>,
 ) -> Option<RelNode> {
+    if or_subplans.is_empty() {
+        return Some(current_node);
+    }
+
+    let mut next_mark_idx = count_mark_joins(&current_node);
+
     for or_ext in or_subplans {
-        let inner_rel = find_final_rel(or_ext.inner_root);
-        if inner_rel.is_null() {
-            return None;
+        match or_ext.0 {
+            OrSubPlanExtractionKind::MarkOrNull {
+                subplan,
+                is_anti,
+                inner_root,
+                plan_ids,
+                null_test_varno,
+                null_test_attno,
+            } => {
+                if !read_int_list((*subplan).parParam).is_empty() {
+                    return None;
+                }
+                let inner_rel = find_final_rel(inner_root);
+                if inner_rel.is_null() {
+                    return None;
+                }
+
+                let inner_collected = collect_join_sources(inner_root, inner_rel)?;
+                let inner_node = inner_collected.plan;
+
+                let equi_keys =
+                    extract_equi_keys_from_subplan(subplan, inner_root, &current_node, &inner_node);
+                if equi_keys.is_empty() {
+                    return None;
+                }
+
+                // Build a LeftMark join: produces all left rows + boolean "mark" column.
+                // Both `IN (...) OR IS NULL` and `NOT IN (...) OR IS NULL` use LeftMark;
+                // the anti vs non-anti distinction is carried through `is_anti`
+                // and applied at filter-evaluation time as a mark-check inversion.
+                let join_node = JoinNode {
+                    join_type: JoinType::LeftMark,
+                    left: current_node,
+                    right: inner_node,
+                    equi_keys,
+                    filter: None,
+                    subplan_ids: plan_ids,
+                    mark_column: None,
+                    absorbed_search_clauses: Vec::new(),
+                };
+
+                let join_rel = RelNode::Join(Box::new(join_node));
+
+                let filter_node = FilterNode {
+                    input: join_rel,
+                    predicate: JoinLevelExpr::MarkOrNull {
+                        is_anti,
+                        null_test_varno,
+                        null_test_attno,
+                    },
+                };
+
+                current_node = RelNode::Filter(Box::new(filter_node));
+            }
+            OrSubPlanExtractionKind::Disjunctive {
+                subplans,
+                local_arms,
+            } => {
+                let outer_source_snapshot = current_node.output_sources().first().copied()?.clone();
+                let outer_rti = outer_source_snapshot.scan_info.heap_rti;
+                let mut mark_exprs: Vec<JoinLevelExpr> = Vec::with_capacity(subplans.len());
+
+                for arm in subplans {
+                    let (inner_node, equi_keys, plan_ids) = match arm {
+                        OrSubPlanArm::UncorrelatedIn {
+                            subplan,
+                            inner_root,
+                            plan_ids,
+                        } => {
+                            if !read_int_list((*subplan).parParam).is_empty() {
+                                return None;
+                            }
+                            let inner_rel = find_final_rel(inner_root);
+                            if inner_rel.is_null() {
+                                return None;
+                            }
+                            let inner_collected = collect_join_sources(inner_root, inner_rel)?;
+                            let inner_node = inner_collected.plan;
+                            let equi_keys = extract_equi_keys_from_subplan(
+                                subplan,
+                                inner_root,
+                                &current_node,
+                                &inner_node,
+                            );
+                            if equi_keys.is_empty() {
+                                return None;
+                            }
+                            (inner_node, equi_keys, plan_ids)
+                        }
+                        OrSubPlanArm::CorrelatedExists {
+                            inner_root,
+                            plan_ids,
+                            corr_params,
+                        } => {
+                            // Verify every correlated outer Var belongs to our current output.
+                            let output_rtis = current_node.output_rtis();
+                            if !corr_params
+                                .iter()
+                                .all(|&(_, varno, _, _)| output_rtis.contains(&varno))
+                            {
+                                return None;
+                            }
+                            let (inner_node, equi_keys) = collect_correlated_exists_inner(
+                                inner_root,
+                                &current_node,
+                                &corr_params,
+                            )?;
+                            if equi_keys.is_empty() {
+                                return None;
+                            }
+                            (inner_node, equi_keys, plan_ids)
+                        }
+                    };
+
+                    let mark_name = format!("__mark_{next_mark_idx}");
+                    next_mark_idx += 1;
+
+                    let join_node = JoinNode {
+                        join_type: JoinType::LeftMark,
+                        left: current_node,
+                        right: inner_node,
+                        equi_keys,
+                        filter: None,
+                        subplan_ids: plan_ids,
+                        mark_column: Some(mark_name.clone()),
+                        absorbed_search_clauses: Vec::new(),
+                    };
+
+                    current_node = RelNode::Join(Box::new(join_node));
+                    mark_exprs.push(JoinLevelExpr::MarkColumn { name: mark_name });
+                }
+
+                // Assign distinct local plan_positions before creating `SingleTablePredicate`
+                // references so any outer `assign_plan_positions()` pass remaps unambiguously.
+                current_node.assign_plan_positions();
+                let outer_plan_pos = current_node
+                    .output_sources()
+                    .into_iter()
+                    .find(|s| s.contains_rti(outer_rti))?
+                    .plan_position;
+
+                let mut or_exprs: Vec<JoinLevelExpr> =
+                    Vec::with_capacity(local_arms.len() + mark_exprs.len());
+                let output_sources = current_node.output_sources();
+                for arm in local_arms {
+                    let rtis = arm.collect_rtis();
+                    if !rtis.iter().all(|&r| r == outer_rti) {
+                        return None;
+                    }
+                    if arm.contains_type(pg_sys::NodeTag::T_SubPlan)
+                        || arm.contains_type(pg_sys::NodeTag::T_AlternativeSubPlan)
+                    {
+                        return None;
+                    }
+                    if is_pure_search_expr(arm) {
+                        let pred = extract_single_table_predicate(
+                            root,
+                            outer_rti,
+                            &outer_source_snapshot.scan_info,
+                            arm,
+                        )?;
+                        or_exprs.push(JoinLevelExpr::SingleTablePredicate {
+                            plan_position: outer_plan_pos,
+                            predicate: Box::new(pred),
+                        });
+                    } else {
+                        if arm.contains_exec_param()
+                            || !all_vars_are_fast_fields_recursive(
+                                arm,
+                                &output_sources,
+                                Some(&current_node),
+                            )
+                            || !PredicateTranslator::can_translate(
+                                Some(root),
+                                &output_sources,
+                                arm,
+                                Some(&current_node),
+                            )
+                        {
+                            return None;
+                        }
+                        let pg_node_string =
+                            crate::postgres::deparse::node_to_string_owned(arm.cast());
+                        let input_vars =
+                            crate::postgres::customscan::joinscan::collect_input_vars(arm);
+                        or_exprs.push(JoinLevelExpr::PgExpression {
+                            pg_node_string,
+                            input_vars,
+                        });
+                    }
+                }
+                or_exprs.extend(mark_exprs);
+
+                let predicate = if or_exprs.len() == 1 {
+                    or_exprs.pop().unwrap()
+                } else {
+                    JoinLevelExpr::Or(or_exprs)
+                };
+                current_node = RelNode::Filter(Box::new(FilterNode {
+                    input: current_node,
+                    predicate,
+                }));
+            }
         }
-
-        let inner_collected = collect_join_sources(or_ext.inner_root, inner_rel)?;
-        let inner_node = inner_collected.plan;
-        let inner_keys = inner_collected.join_keys;
-
-        all_keys.extend(inner_keys);
-
-        let equi_keys = extract_equi_keys_from_subplan(
-            or_ext.subplan,
-            or_ext.inner_root,
-            &current_node,
-            &inner_node,
-        );
-
-        // Build a LeftMark join: produces all left rows + boolean "mark" column.
-        // Both `IN (...) OR IS NULL` and `NOT IN (...) OR IS NULL` use LeftMark;
-        // the anti vs non-anti distinction is carried through `or_ext.is_anti`
-        // and applied at filter-evaluation time as a mark-check inversion.
-        let plan_id = (*or_ext.subplan).plan_id;
-        let join_node = JoinNode {
-            join_type: JoinType::LeftMark,
-            left: current_node,
-            right: inner_node,
-            equi_keys: equi_keys.clone(),
-            filter: None,
-            subplan_id: Some(plan_id),
-            absorbed_search_clauses: Vec::new(),
-        };
-
-        all_keys.extend(equi_keys);
-        let join_rel = RelNode::Join(Box::new(join_node));
-
-        // Wrap the LeftMark join in a Filter node:
-        //   `mark = true OR outer_col IS NULL`  (for IN)
-        //   `mark = false OR outer_col IS NULL`  (for NOT IN)
-        //
-        // The filter is stored as a MarkOrNullFilter which is handled specially
-        // during DataFusion plan building (see scan_state.rs).
-        let filter_node = FilterNode {
-            input: join_rel,
-            predicate: JoinLevelExpr::MarkOrNull {
-                is_anti: or_ext.is_anti,
-                null_test_varno: or_ext.null_test_varno,
-                null_test_attno: or_ext.null_test_attno,
-            },
-        };
-
-        current_node = RelNode::Filter(Box::new(filter_node));
     }
 
     Some(current_node)
+}
+
+fn count_mark_joins(node: &RelNode) -> usize {
+    match node {
+        RelNode::Scan(_) => 0,
+        RelNode::Filter(f) => count_mark_joins(&f.input),
+        RelNode::Unnest(u) => count_mark_joins(&u.input),
+        RelNode::Join(j) => {
+            let own = usize::from(matches!(
+                j.join_type,
+                JoinType::LeftMark | JoinType::RightMark
+            ));
+            own + count_mark_joins(&j.left) + count_mark_joins(&j.right)
+        }
+    }
+}
+
+/// Read all integer entries from a PostgreSQL `IntList` (`List` with `T_IntList`).
+unsafe fn read_int_list(list: *mut pg_sys::List) -> Vec<i32> {
+    if list.is_null() {
+        return Vec::new();
+    }
+    let len = (*list).length.max(0) as usize;
+    let mut out = Vec::with_capacity(len);
+    for i in 0..len {
+        let cell = (*list).elements.add(i);
+        out.push((*cell).int_value);
+    }
+    out
+}
+
+/// Decorrelate a single-relation `EXISTS (SELECT ... FROM inner WHERE inner.k = outer.k AND ...)`
+/// subquery into an inner `RelNode` (with correlation equi-predicates stripped from
+/// `baserestrictinfo`) plus the extracted equi-join keys.
+unsafe fn collect_correlated_exists_inner(
+    inner_root: *mut pg_sys::PlannerInfo,
+    current_node: &RelNode,
+    corr_params: &[(i32, pg_sys::Index, pg_sys::AttrNumber, pg_sys::Oid)],
+) -> Option<(RelNode, Vec<JoinKeyPair>)> {
+    if inner_root.is_null() || (*inner_root).parse.is_null() {
+        return None;
+    }
+    let parse = &*(*inner_root).parse;
+    if parse.hasAggs
+        || !parse.groupClause.is_null()
+        || !parse.groupingSets.is_null()
+        || !parse.havingQual.is_null()
+        || parse.hasWindowFuncs
+        || !parse.limitCount.is_null()
+        || !parse.limitOffset.is_null()
+        || !parse.setOperations.is_null()
+    {
+        return None;
+    }
+
+    let inner_rel = find_final_rel(inner_root);
+    if inner_rel.is_null() || (*inner_rel).relids.is_null() {
+        return None;
+    }
+    if pg_sys::bms_num_members((*inner_rel).relids) != 1 {
+        return None;
+    }
+    let inner_rti = bms_iter((*inner_rel).relids).next()?;
+    let (relid, alias, _bm25_opt) = build::lookup_base_rel_info(inner_root, inner_rti)?;
+    let (_, paradedb_index) = rel_get_paradedb_index(relid)?;
+
+    let param_map: crate::api::HashMap<i32, (pg_sys::Index, pg_sys::AttrNumber, pg_sys::Oid)> =
+        corr_params
+            .iter()
+            .map(|&(pid, varno, attno, vartype)| (pid, (varno, attno, vartype)))
+            .collect();
+    let current_sources = current_node.output_sources();
+
+    let baserestrictinfo = PgList::<pg_sys::RestrictInfo>::from_pg((*inner_rel).baserestrictinfo);
+    let mut remaining_ri = PgList::<pg_sys::RestrictInfo>::new();
+    let mut equi_keys = Vec::new();
+    let mut matched_param_ids = crate::api::HashSet::default();
+
+    for ri in baserestrictinfo.iter_ptr() {
+        let clause = (*ri).clause.cast::<pg_sys::Node>();
+        let references_corr_param = !clause.is_null()
+            && clause.any(|n| {
+                nodecast!(Param, n).is_some_and(|p| {
+                    (*p).paramkind == pg_sys::ParamKind::PARAM_EXEC
+                        && param_map.contains_key(&(*p).paramid)
+                })
+            });
+
+        if !references_corr_param {
+            remaining_ri.push(ri);
+            continue;
+        }
+
+        // A correlated clause must be a clean equi-join `inner_var = corr_param`
+        // (or `corr_param = inner_var`). Any other correlated predicate cannot
+        // be lowered without per-outer-row evaluation, so decline.
+        let opexpr = nodecast!(OpExpr, strip_wrappers(clause))?;
+        let op_args = PgList::<pg_sys::Node>::from_pg((*opexpr).args);
+        if op_args.len() != 2 {
+            return None;
+        }
+        let raw_arg0 = op_args.get_ptr(0)?;
+        let raw_arg1 = op_args.get_ptr(1)?;
+        if !pg_sys::op_mergejoinable((*opexpr).opno, pg_sys::exprType(raw_arg0))
+            || lookup_operator((*opexpr).opno) != Some("=")
+        {
+            return None;
+        }
+        let arg0 = strip_wrappers(raw_arg0);
+        let arg1 = strip_wrappers(raw_arg1);
+        let (inner_var, param) =
+            if let (Some(v), Some(p)) = (nodecast!(Var, arg0), nodecast!(Param, arg1)) {
+                (v, p)
+            } else if let (Some(p), Some(v)) = (nodecast!(Param, arg0), nodecast!(Var, arg1)) {
+                (v, p)
+            } else {
+                return None;
+            };
+
+        if (*inner_var).varno as pg_sys::Index != inner_rti
+            || (*param).paramkind != pg_sys::ParamKind::PARAM_EXEC
+        {
+            return None;
+        }
+        let &(outer_varno, outer_attno, outer_vartype) = param_map.get(&(*param).paramid)?;
+        let (outer_rti, outer_attno) =
+            find_source_for_var(&current_sources, outer_varno, outer_attno)?;
+        let inner_attno = (*inner_var).varattno;
+
+        matched_param_ids.insert((*param).paramid);
+        let (typlen, typbyval) = get_type_info(outer_vartype);
+        let same_type_oid = (outer_vartype == (*param).paramtype
+            && (*inner_var).vartype == (*param).paramtype)
+            .then_some(outer_vartype);
+        equi_keys.push(JoinKeyPair {
+            outer_rti,
+            outer_attno,
+            inner_rti,
+            inner_attno,
+            same_type_oid,
+            typlen,
+            typbyval,
+        });
+    }
+
+    // Every correlated parameter must have matched an equi-join key, and none
+    // may remain unreferenced.
+    if matched_param_ids.len() != param_map.len() || equi_keys.is_empty() {
+        return None;
+    }
+
+    if missing_partial_index_predicate(paradedb_index.rd_indpred, &remaining_ri) {
+        return None;
+    }
+
+    let classified = classify_base_restrictinfo(inner_root, remaining_ri.as_ptr().cast());
+    if has_leaky_heap_filter(
+        inner_root,
+        inner_rel,
+        inner_rti,
+        &paradedb_index,
+        &classified.search_ri,
+    ) {
+        return None;
+    }
+
+    let mut side_info = JoinSourceCandidate::new(inner_root.into(), inner_rti)
+        .with_heaprelid(relid)
+        .with_index(&paradedb_index);
+    if let Some(alias) = alias {
+        side_info = side_info.with_alias(alias);
+    }
+
+    if !classified.search_ri.is_empty() {
+        let context = PlannerContext::from_planner(inner_root);
+        let mut state = QualExtractState::default();
+        let mut qual = extract_quals(
+            &context,
+            inner_rti,
+            classified.search_ri.as_ptr().cast(),
+            crate::postgres::customscan::builders::custom_path::RestrictInfoType::BaseRelation,
+            &paradedb_index,
+            false,
+            &mut state,
+            true,
+        )?;
+        optimize_quals_with_heap_expr(&mut qual);
+        side_info = side_info.with_query(Arc::new(SearchQueryInput::from(&qual)));
+        if state.uses_our_operator {
+            side_info = side_info.with_search_predicate();
+        }
+    }
+
+    side_info.estimate_rows();
+    let source = JoinSource::try_from(side_info).ok()?;
+    let mut inner_node = RelNode::Scan(Box::new(source));
+    let Ok(wrapped) = wrap_with_semi_anti(inner_node, classified.top_level_subplans) else {
+        return None;
+    };
+    inner_node = wrap_with_mark_filter(inner_root, wrapped, classified.or_subplans)?;
+
+    Some((inner_node, equi_keys))
 }
 
 /// Recursively reconstructs the intermediate relational tree from standard PostgreSQL join paths.
@@ -522,7 +887,6 @@ unsafe fn collect_join_sources_join_rel(
                     let private_data = PrivateData::from((*custom_path).custom_private);
                     // Return the plan and predicates from the existing JoinScan
                     let plan = private_data.join_clause.plan.clone();
-                    let join_keys = plan.join_keys();
                     let mut multi_table_clauses = Vec::new();
                     for i in 1..private_list.len() {
                         if let Some(node_ptr) = private_list.get_ptr(i) {
@@ -531,7 +895,6 @@ unsafe fn collect_join_sources_join_rel(
                     }
                     return Some(CollectedJoinRel {
                         plan,
-                        join_keys,
                         multi_table_clauses,
                     });
                 }
@@ -578,7 +941,6 @@ unsafe fn collect_join_sources_join_rel(
             }));
             Some(CollectedJoinRel {
                 plan,
-                join_keys: input_collected.join_keys,
                 multi_table_clauses: input_collected.multi_table_clauses,
             })
         };
@@ -841,7 +1203,8 @@ unsafe fn collect_join_sources_join_rel(
             right: inner_node,
             equi_keys: join_conditions.equi_keys.clone(),
             filter: resolved.filter,
-            subplan_id: None,
+            subplan_ids: Vec::new(),
+            mark_column: None,
             absorbed_search_clauses,
         };
 
@@ -861,7 +1224,6 @@ unsafe fn collect_join_sources_join_rel(
         plan.prune_redundant_transitive_equi_keys();
 
         return Some(CollectedJoinRel {
-            join_keys: plan.join_keys(),
             plan,
             multi_table_clauses,
         });
@@ -1146,13 +1508,14 @@ unsafe fn descend_to_scan_join_rel(
 /// the single `RELOPT_BASEREL` in `simple_rel_array`.
 pub use planner::postgres::customscan::joinscan::planning::find_final_rel;
 
-/// Attempts to extract a `T_SubPlan` node from a generalized expression clause, handling known wrapper node types.
-/// Returns the `SubPlan`, a boolean indicating whether the subplan is logically negated (i.e. an Anti-Join),
-/// and the localized inner `PlannerInfo` associated with the subquery.
+/// Attempts to extract a `T_SubPlan` node from a generalized expression clause, handling known
+/// wrapper node types (`NOT`, `AlternativeSubPlan`). Returns an [`ExtractedSubPlan`] containing
+/// the chosen `SubPlan`, negation flag, localized inner `PlannerInfo`, and every alternative's
+/// `plan_id`.
 unsafe fn extract_subplan_from_clause(
     root: *mut pg_sys::PlannerInfo,
     node: *mut pg_sys::Node,
-) -> Option<(*mut pg_sys::SubPlan, bool, *mut pg_sys::PlannerInfo)> {
+) -> Option<ExtractedSubPlan> {
     if node.is_null() {
         return None;
     }
@@ -1172,10 +1535,19 @@ unsafe fn extract_subplan_from_clause(
         }
     }
 
-    // Check for AlternativeSubPlan
+    // Check for AlternativeSubPlan, recording every alternative's plan_id.
+    let mut plan_ids = Vec::new();
     if (*current_node).type_ == pg_sys::NodeTag::T_AlternativeSubPlan {
         let alt = current_node as *mut pg_sys::AlternativeSubPlan;
         let subplans = PgList::<pg_sys::Node>::from_pg((*alt).subplans);
+        for alt_node in subplans.iter_ptr() {
+            if (*alt_node).type_ == pg_sys::NodeTag::T_SubPlan {
+                let id = (*(alt_node as *mut pg_sys::SubPlan)).plan_id;
+                if !plan_ids.contains(&id) {
+                    plan_ids.push(id);
+                }
+            }
+        }
         if !subplans.is_empty() {
             current_node = subplans.get_ptr(0).unwrap();
         }
@@ -1188,43 +1560,90 @@ unsafe fn extract_subplan_from_clause(
         let glob = (*root).glob;
         let subroots = (*glob).subroots;
         let plan_id = (*subplan).plan_id;
+        if !plan_ids.contains(&plan_id) {
+            plan_ids.push(plan_id);
+        }
 
         let inner_root = pgrx::pg_sys::list_nth(subroots, plan_id - 1) as *mut pg_sys::PlannerInfo;
 
-        return Some((subplan, is_anti, inner_root));
+        return Some(ExtractedSubPlan {
+            subplan,
+            is_anti,
+            inner_root,
+            plan_ids,
+        });
     }
 
     None
 }
 
-/// Result of extracting a SubPlan from within an OR expression.
-/// Contains the SubPlan info plus the outer column varno/attno
-/// for which the IS NULL condition was found (used to build the
-/// post-LeftMark-join filter: `mark = true OR outer_col IS NULL`).
+/// Result of extracting one or more SubPlans from within an OR expression.
 ///
-/// The struct itself is `pub` so callers can hold a `Vec<OrSubPlanExtraction>`,
-/// but the fields are private - only `wrap_with_mark_filter` and the
-/// extractor here read them. External callers (the agg-on-join path) only
-/// need `Vec::is_empty()` to decide whether to decline pushdown.
-pub struct OrSubPlanExtraction {
-    subplan: *mut pg_sys::SubPlan,
-    is_anti: bool,
-    inner_root: *mut pg_sys::PlannerInfo,
-    /// The outer variable's varno and varattno for the IS NULL branch.
-    null_test_varno: pg_sys::Index,
-    null_test_attno: pg_sys::AttrNumber,
+/// The wrapper struct is `pub` so callers can hold a `Vec<OrSubPlanExtraction>`,
+/// while its inner payloads stay private to `planning.rs`.
+pub struct OrSubPlanExtraction(OrSubPlanExtractionKind);
+
+enum OrSubPlanExtractionKind {
+    /// Legacy 2-branch `col IS NULL OR col [NOT] IN (SELECT ...)`.
+    MarkOrNull {
+        subplan: *mut pg_sys::SubPlan,
+        is_anti: bool,
+        inner_root: *mut pg_sys::PlannerInfo,
+        plan_ids: Vec<i32>,
+        /// The outer variable's varno and varattno for the IS NULL branch.
+        null_test_varno: pg_sys::Index,
+        null_test_attno: pg_sys::AttrNumber,
+    },
+    /// General N-branch disjunction combining 1+ positive SubPlan arms
+    /// (`EXISTS (SELECT ... WHERE inner.k = outer.k AND ...)` or uncorrelated
+    /// `outer.k IN (SELECT inner.k FROM ...)`) with 0+ local arms on the outer
+    /// relation (search predicates or fast-field predicates).
+    Disjunctive {
+        subplans: Vec<OrSubPlanArm>,
+        local_arms: Vec<*mut pg_sys::Node>,
+    },
 }
 
-/// Attempts to extract a `T_SubPlan` node from an OR expression that combines
-/// an `IS NULL` test with an `IN (SubPlan)` / `NOT IN (SubPlan)` test on the
-/// same column.
+enum OrSubPlanArm {
+    UncorrelatedIn {
+        subplan: *mut pg_sys::SubPlan,
+        inner_root: *mut pg_sys::PlannerInfo,
+        plan_ids: Vec<i32>,
+    },
+    CorrelatedExists {
+        inner_root: *mut pg_sys::PlannerInfo,
+        plan_ids: Vec<i32>,
+        corr_params: Vec<(i32, pg_sys::Index, pg_sys::AttrNumber, pg_sys::Oid)>,
+    },
+}
+
+/// Flatten nested `OR_EXPR` `BoolExpr`s into their constituent arms, unwrapping
+/// any `RestrictInfo` wrappers.
+unsafe fn flatten_or_arms(node: *mut pg_sys::Node, out: &mut Vec<*mut pg_sys::Node>) {
+    let raw = unwrap_restrict_info(node);
+    if raw.is_null() {
+        return;
+    }
+    if (*raw).type_ == pg_sys::NodeTag::T_BoolExpr {
+        let bexpr = raw as *mut pg_sys::BoolExpr;
+        if (*bexpr).boolop == pg_sys::BoolExprType::OR_EXPR {
+            let args = PgList::<pg_sys::Node>::from_pg((*bexpr).args);
+            for arg in args.iter_ptr() {
+                flatten_or_arms(arg, out);
+            }
+            return;
+        }
+    }
+    out.push(raw);
+}
+
+/// Attempts to extract `T_SubPlan` node(s) from an OR expression.
 ///
-/// Recognises patterns like:
-///   `col IS NULL OR col IN (SELECT ...)`
-///   `col IS NULL OR NOT col IN (SELECT ...)`
-///
-/// Returns the SubPlan, negation flag, inner PlannerInfo, and the column
-/// targeted by the IS NULL test (needed for the post-LeftMark filter).
+/// Recognises:
+/// - `col IS NULL OR col [NOT] IN (SELECT ...)` (`MarkOrNull`)
+/// - General N-branch `OR` mixing 1+ positive `EXISTS (...)` / uncorrelated
+///   `col IN (SELECT ...)` arms with local predicates on the outer relation
+///   (`Disjunctive`).
 unsafe fn extract_subplan_from_or_clause(
     root: *mut pg_sys::PlannerInfo,
     node: *mut pg_sys::Node,
@@ -1242,17 +1661,96 @@ unsafe fn extract_subplan_from_or_clause(
         return None;
     }
 
-    let args = PgList::<pg_sys::Node>::from_pg((*bool_expr).args);
-    if args.len() != 2 {
-        return None; // Only handle two-branch OR for now
+    let mut flat_args = Vec::new();
+    flatten_or_arms(node, &mut flat_args);
+    if flat_args.len() < 2 {
+        return None;
     }
 
-    let raw_arg0 = unwrap_restrict_info(args.get_ptr(0)?);
-    let raw_arg1 = unwrap_restrict_info(args.get_ptr(1)?);
+    // Preserve the dedicated 2-branch `col IS NULL OR col [NOT] IN (SELECT ...)` path.
+    if flat_args.len() == 2
+        && let Some(ext) = try_extract_null_and_subplan(root, flat_args[0], flat_args[1])
+            .or_else(|| try_extract_null_and_subplan(root, flat_args[1], flat_args[0]))
+    {
+        return Some(ext);
+    }
 
-    // Try both orderings: (NullTest, SubPlan) and (SubPlan, NullTest)
-    try_extract_null_and_subplan(root, raw_arg0, raw_arg1)
-        .or_else(|| try_extract_null_and_subplan(root, raw_arg1, raw_arg0))
+    let mut subplans = Vec::new();
+    let mut local_arms = Vec::new();
+
+    for arm in flat_args {
+        if let Some(ExtractedSubPlan {
+            subplan,
+            is_anti,
+            inner_root,
+            plan_ids,
+        }) = extract_subplan_from_clause(root, arm)
+        {
+            // Only lower positive SubPlan arms in general disjunctions (`NOT IN`
+            // has 3VL NULL traps and `NOT EXISTS` is outside this lowering).
+            if is_anti {
+                return None;
+            }
+            match (*subplan).subLinkType {
+                pg_sys::SubLinkType::ANY_SUBLINK => {
+                    if !read_int_list((*subplan).parParam).is_empty()
+                        || (*subplan).testexpr.is_null()
+                    {
+                        return None;
+                    }
+                    subplans.push(OrSubPlanArm::UncorrelatedIn {
+                        subplan,
+                        inner_root,
+                        plan_ids,
+                    });
+                }
+                pg_sys::SubLinkType::EXISTS_SUBLINK => {
+                    if !(*subplan).testexpr.is_null() {
+                        return None;
+                    }
+                    let par_params = read_int_list((*subplan).parParam);
+                    let args = PgList::<pg_sys::Node>::from_pg((*subplan).args);
+                    if par_params.is_empty() || par_params.len() != args.len() {
+                        return None;
+                    }
+                    let mut corr_params = Vec::with_capacity(par_params.len());
+                    for (param_id, arg) in par_params.into_iter().zip(args.iter_ptr()) {
+                        let var = nodecast!(Var, strip_wrappers(arg))?;
+                        corr_params.push((
+                            param_id,
+                            (*var).varno as pg_sys::Index,
+                            (*var).varattno,
+                            (*var).vartype,
+                        ));
+                    }
+                    subplans.push(OrSubPlanArm::CorrelatedExists {
+                        inner_root,
+                        plan_ids,
+                        corr_params,
+                    });
+                }
+                _ => return None,
+            }
+        } else {
+            // If a non-top-level arm hides a nested SubPlan (e.g. `a AND EXISTS (...)`),
+            // decline so we never lose or misplace the nested SubPlan.
+            if arm.contains_type(pg_sys::NodeTag::T_SubPlan)
+                || arm.contains_type(pg_sys::NodeTag::T_AlternativeSubPlan)
+            {
+                return None;
+            }
+            local_arms.push(arm);
+        }
+    }
+
+    if subplans.is_empty() {
+        return None;
+    }
+
+    Some(OrSubPlanExtraction(OrSubPlanExtractionKind::Disjunctive {
+        subplans,
+        local_arms,
+    }))
 }
 
 /// Unwrap a `RestrictInfo` node to its inner clause. Returns the node unchanged
@@ -1291,7 +1789,15 @@ unsafe fn try_extract_null_and_subplan(
     let null_attno = (*null_var).varattno;
 
     // --- Validate the SubPlan side ---
-    let (subplan, is_anti, inner_root) = extract_subplan_from_clause(root, subplan_arg)?;
+    let ExtractedSubPlan {
+        subplan,
+        is_anti,
+        inner_root,
+        plan_ids,
+    } = extract_subplan_from_clause(root, subplan_arg)?;
+    if !read_int_list((*subplan).parParam).is_empty() {
+        return None;
+    }
 
     // Verify the SubPlan's testexpr references the same outer column as the IS NULL.
     // The testexpr is typically: outer_var = PARAM (or PARAM = outer_var).
@@ -1324,13 +1830,14 @@ unsafe fn try_extract_null_and_subplan(
         return None;
     }
 
-    Some(OrSubPlanExtraction {
+    Some(OrSubPlanExtraction(OrSubPlanExtractionKind::MarkOrNull {
         subplan,
         is_anti,
         inner_root,
+        plan_ids,
         null_test_varno: null_varno,
         null_test_attno: null_attno,
-    })
+    }))
 }
 
 /// Whether two `NumericBytes` join keys come from indexes that encode negative values
@@ -1356,95 +1863,549 @@ pub(super) fn numeric_bytes_layouts_differ(
                 .stores_sortable_negative_numeric_bytes()
 }
 
-/// Extracts equi-join keys from a subplan's testexpr for `Semi`/`Anti` joins.
+/// Extracts equi-join keys from a subplan's `testexpr` for `Semi`/`Anti`/`LeftMark` joins.
+/// Supports both single-column `OpExpr` (`outer = $param`) and composite
+/// `BoolExpr(AND_EXPR)` (`outer1 = $p1 AND outer2 = $p2`).
 unsafe fn extract_equi_keys_from_subplan(
     subplan: *mut pg_sys::SubPlan,
     inner_root: *mut pg_sys::PlannerInfo,
     current_node: &RelNode,
     inner_node: &RelNode,
 ) -> Vec<JoinKeyPair> {
-    let mut equi_keys = Vec::new();
     let testexpr = (*subplan).testexpr;
-    if !testexpr.is_null() && (*testexpr).type_ == pg_sys::NodeTag::T_OpExpr {
-        let opexpr = testexpr as *mut pg_sys::OpExpr;
-        let args = PgList::<pg_sys::Node>::from_pg((*opexpr).args);
-        if args.len() == 2 {
-            let (Some(arg0), Some(arg1)) = (args.get_ptr(0), args.get_ptr(1)) else {
-                return equi_keys;
-            };
-
-            let opno = (*opexpr).opno;
-            if lookup_operator(opno) == Some("=") {
-                let stripped_arg0 = strip_wrappers(arg0);
-                let stripped_arg1 = strip_wrappers(arg1);
-                let var_and_param = if let Some(param) = nodecast!(Param, stripped_arg1) {
-                    nodecast!(Var, stripped_arg0).map(|v| (v, param))
-                } else if let Some(param) = nodecast!(Param, stripped_arg0) {
-                    nodecast!(Var, stripped_arg1).map(|v| (v, param))
-                } else {
-                    None
-                };
-
-                if let Some((var_node, param_node)) = var_and_param {
-                    let varno = (*var_node).varno as pg_sys::Index;
-                    let attno = (*var_node).varattno;
-
-                    let current_sources = current_node.sources();
-                    let inner_sources = inner_node.sources();
-
-                    let outer_source = find_source_for_var(&current_sources, varno, attno);
-
-                    let inner_source = resolve_subplan_output_var(inner_root).and_then(
-                        |(inner_varno, inner_attno)| {
-                            find_source_for_var(&inner_sources, inner_varno, inner_attno)
-                        },
-                    );
-
-                    if let (Some((outer_rti, outer_attno)), Some((inner_rti, inner_attno))) =
-                        (outer_source, inner_source)
-                    {
-                        let type_oid = (*var_node).vartype;
-                        let (typlen, typbyval) = get_type_info(type_oid);
-                        let same_type_oid =
-                            (type_oid == (*param_node).paramtype).then_some(type_oid);
-
-                        equi_keys.push(JoinKeyPair {
-                            outer_rti,
-                            outer_attno,
-                            inner_rti,
-                            inner_attno,
-                            same_type_oid,
-                            typlen,
-                            typbyval,
-                        });
-                    }
-                }
-            }
-        }
+    if testexpr.is_null() {
+        return Vec::new();
     }
+
+    let mut op_nodes: Vec<*mut pg_sys::Node> = Vec::new();
+    if (*testexpr).type_ == pg_sys::NodeTag::T_BoolExpr {
+        let bexpr = testexpr as *mut pg_sys::BoolExpr;
+        if (*bexpr).boolop != pg_sys::BoolExprType::AND_EXPR {
+            return Vec::new();
+        }
+        let args = PgList::<pg_sys::Node>::from_pg((*bexpr).args);
+        for arg in args.iter_ptr() {
+            op_nodes.push(arg);
+        }
+    } else {
+        op_nodes.push(testexpr);
+    }
+
+    let param_ids = read_int_list((*subplan).paramIds);
+    let inner_output_vars = resolve_subplan_output_vars(inner_root);
+    let current_sources = current_node.output_sources();
+    let inner_sources = inner_node.output_sources();
+    let mut equi_keys = Vec::with_capacity(op_nodes.len());
+
+    for op_node in op_nodes {
+        let Some(opexpr) = nodecast!(OpExpr, strip_wrappers(op_node)) else {
+            return Vec::new();
+        };
+        let args = PgList::<pg_sys::Node>::from_pg((*opexpr).args);
+        if args.len() != 2 {
+            return Vec::new();
+        }
+        let (Some(arg0), Some(arg1)) = (args.get_ptr(0), args.get_ptr(1)) else {
+            return Vec::new();
+        };
+        if lookup_operator((*opexpr).opno) != Some("=") {
+            return Vec::new();
+        }
+
+        let stripped_arg0 = strip_wrappers(arg0);
+        let stripped_arg1 = strip_wrappers(arg1);
+        let var_and_param = if let Some(param) = nodecast!(Param, stripped_arg1) {
+            nodecast!(Var, stripped_arg0).map(|v| (v, param))
+        } else if let Some(param) = nodecast!(Param, stripped_arg0) {
+            nodecast!(Var, stripped_arg1).map(|v| (v, param))
+        } else {
+            None
+        };
+        let Some((var_node, param_node)) = var_and_param else {
+            return Vec::new();
+        };
+
+        let varno = (*var_node).varno as pg_sys::Index;
+        let attno = (*var_node).varattno;
+        let Some((outer_rti, outer_attno)) = find_source_for_var(&current_sources, varno, attno)
+        else {
+            return Vec::new();
+        };
+
+        let output_idx = if param_ids.is_empty() {
+            0
+        } else {
+            let Some(pos) = param_ids.iter().position(|&id| id == (*param_node).paramid) else {
+                return Vec::new();
+            };
+            pos
+        };
+        let Some(&(inner_varno, inner_var_attno)) = inner_output_vars.get(output_idx) else {
+            return Vec::new();
+        };
+        let Some((inner_rti, inner_attno)) =
+            find_source_for_var(&inner_sources, inner_varno, inner_var_attno)
+        else {
+            return Vec::new();
+        };
+
+        let type_oid = (*var_node).vartype;
+        let (typlen, typbyval) = get_type_info(type_oid);
+        let same_type_oid = (type_oid == (*param_node).paramtype).then_some(type_oid);
+
+        equi_keys.push(JoinKeyPair {
+            outer_rti,
+            outer_attno,
+            inner_rti,
+            inner_attno,
+            same_type_oid,
+            typlen,
+            typbyval,
+        });
+    }
+
     equi_keys
 }
 
-/// Resolve the base-table Var exported by an IN/NOT IN subquery's targetlist.
-fn resolve_subplan_output_var(
+/// Resolve every non-resjunk base-table Var exported by an IN/NOT IN subquery's targetlist,
+/// in targetlist order (matching `SubPlan.paramIds`).
+fn resolve_subplan_output_vars(
     inner_root: *mut pg_sys::PlannerInfo,
-) -> Option<(pg_sys::Index, pg_sys::AttrNumber)> {
+) -> Vec<(pg_sys::Index, pg_sys::AttrNumber)> {
     if inner_root.is_null() || unsafe { (*inner_root).parse.is_null() } {
-        return None;
+        return Vec::new();
     }
     let inner_root = unsafe { &*inner_root };
     let parse = unsafe { &*inner_root.parse };
 
     let targetlist = unsafe { PgList::<pg_sys::TargetEntry>::from_pg(parse.targetList) };
-    let te = targetlist
-        .iter_ptr()
-        .find(|te| unsafe { !(*(*te)).resjunk })?;
-    let te = unsafe { &*te };
-    let expr = strip_wrappers(te.expr.cast());
-    let var = unsafe { nodecast!(Var, expr) }?;
-    let var = unsafe { &*var };
-    Some((var.varno as pg_sys::Index, var.varattno))
+    let mut vars = Vec::new();
+    for te in targetlist.iter_ptr() {
+        let te = unsafe { &*te };
+        if te.resjunk {
+            continue;
+        }
+        let expr = strip_wrappers(te.expr.cast());
+        let Some(var) = (unsafe { nodecast!(Var, expr) }) else {
+            return Vec::new();
+        };
+        let var = unsafe { &*var };
+        vars.push((var.varno as pg_sys::Index, var.varattno));
+    }
+    vars
 }
+
+/// Collect all outer RTIs referenced outside the `RelNode::Filter` predicate itself
+/// (target list, ORDER BY / GROUP BY / DISTINCT expressions in `parse.targetList`,
+/// `processed_tlist`, `havingQual`, `multi_table_clauses`, and lateral unnests).
+///
+/// Any relation in this set cannot have its columns pruned by `LeftMark` lowering.
+pub(crate) unsafe fn collect_external_referenced_rtis(
+    root: *mut pg_sys::PlannerInfo,
+    multi_table_clauses: &[*mut pg_sys::Expr],
+    plan: &RelNode,
+) -> crate::api::HashSet<pg_sys::Index> {
+    let mut rtis = crate::api::HashSet::default();
+    if !root.is_null() {
+        if !(*root).processed_tlist.is_null() {
+            rtis.extend(
+                (*root)
+                    .processed_tlist
+                    .cast::<pg_sys::Node>()
+                    .collect_rtis(),
+            );
+            collect_score_func_rtis((*root).processed_tlist.cast(), &mut rtis);
+        }
+        let parse = (*root).parse;
+        if !parse.is_null() {
+            if !(*parse).targetList.is_null() {
+                rtis.extend((*parse).targetList.cast::<pg_sys::Node>().collect_rtis());
+                collect_score_func_rtis((*parse).targetList.cast(), &mut rtis);
+            }
+            if !(*parse).havingQual.is_null() {
+                rtis.extend((*parse).havingQual.cast::<pg_sys::Node>().collect_rtis());
+                collect_score_func_rtis((*parse).havingQual.cast(), &mut rtis);
+            }
+        }
+    }
+    for &clause in multi_table_clauses {
+        if !clause.is_null() {
+            rtis.extend(clause.cast::<pg_sys::Node>().collect_rtis());
+        }
+    }
+    for u in plan.lateral_unnests() {
+        rtis.insert(u.source_rti.0);
+        rtis.insert(u.function_rti.0);
+    }
+    rtis
+}
+
+unsafe fn collect_score_func_rtis(
+    node: *mut pg_sys::Node,
+    out: &mut crate::api::HashSet<pg_sys::Index>,
+) {
+    let funcoids = score_funcoids();
+    node.walk(|n| {
+        if let Some(funcexpr) = nodecast!(FuncExpr, n)
+            && funcoids.contains(&(*funcexpr).funcid)
+        {
+            let args = PgList::<pg_sys::Node>::from_pg((*funcexpr).args);
+            if args.len() == 1
+                && let Some(var) = nodecast!(Var, strip_wrappers(args.get_ptr(0).unwrap()))
+            {
+                out.insert((*var).varno as pg_sys::Index);
+            }
+        }
+        WalkControl::Continue
+    });
+}
+
+/// Lower unprojected unique-key `LEFT JOIN` (and canonicalized `RIGHT JOIN`) nodes
+/// whose nullable side only participates in positive single-table search arm(s) of
+/// a top-level `OR` filter into `LeftMark` joins with the search arm pushed into
+/// the right scan (`ScanMode::Standard`).
+///
+/// Supports N-table chains (e.g. `(j LEFT JOIN c) LEFT JOIN o` with
+/// `WHERE j @@@ q_j OR c @@@ q_c OR o @@@ q_o`).
+///
+/// Safety invariants verified per candidate join `J` with nullable leaf `c`:
+/// 1. `c` is a single base `RelNode::Scan` with a ParadeDB index.
+/// 2. `c` is NOT in `external_referenced_rtis` (not projected, ordered, grouped,
+///    aggregated, or referenced in `multi_table_clauses` / lateral unnests).
+/// 3. `c`'s RTI is NOT referenced by any other join's `equi_keys` or `filter`
+///    anywhere in `plan`, nor by any inner `RelNode::Filter`.
+/// 4. `J` has non-empty `equi_keys`, and `c`'s ParadeDB index proves uniqueness
+///    across a subset of `c`'s equi-key attributes via a valid, immediate,
+///    non-partial unique index on raw-sortable, non-multi-valued fast fields
+///    (guaranteeing at most one match per preserved row, so `LeftMark` cannot
+///    alter row multiplicity).
+/// 5. In the top-level `RelNode::Filter`, `c` appears ONLY as direct positive
+///    `SingleTablePredicate` arm(s) of a single `JoinLevelExpr::Or` conjunct
+///    that also has at least one arm not referencing `c`.
+pub(crate) fn lower_left_joins_to_mark(
+    plan: &mut RelNode,
+    external_referenced_rtis: &crate::api::HashSet<pg_sys::Index>,
+) {
+    let RelNode::Filter(top_filter) = plan else {
+        return;
+    };
+
+    let mut next_mark_idx = count_mark_joins(&top_filter.input);
+    let mut swapped_any = false;
+
+    // Split top-level predicate into conjuncts so we can inspect/rewrite each OR conjunct.
+    let mut conjuncts: Vec<JoinLevelExpr> =
+        match std::mem::replace(&mut top_filter.predicate, JoinLevelExpr::And(Vec::new())) {
+            JoinLevelExpr::And(cs) => cs,
+            single => vec![single],
+        };
+
+    // Walk preserved join spine beneath `top_filter.input` and lower every eligible
+    // LEFT/RIGHT join leaf we encounter.
+    lower_left_joins_recursive(
+        &mut top_filter.input,
+        &mut conjuncts,
+        external_referenced_rtis,
+        &mut next_mark_idx,
+        &mut swapped_any,
+        &mut crate::api::HashSet::default(),
+    );
+
+    top_filter.predicate = if conjuncts.len() == 1 {
+        conjuncts.pop().unwrap()
+    } else {
+        JoinLevelExpr::And(conjuncts)
+    };
+
+    if swapped_any {
+        plan.assign_plan_positions();
+    }
+}
+
+fn lower_left_joins_recursive(
+    node: &mut RelNode,
+    conjuncts: &mut [JoinLevelExpr],
+    external_referenced_rtis: &crate::api::HashSet<pg_sys::Index>,
+    next_mark_idx: &mut usize,
+    swapped_any: &mut bool,
+    ancestor_referenced_rtis: &mut crate::api::HashSet<pg_sys::Index>,
+) {
+    let RelNode::Join(join) = node else {
+        return;
+    };
+
+    // Collect RTIs referenced by THIS join's equi_keys and filter before recursing
+    // into its children, so children know if an enclosing join depends on them
+    // (e.g. `c.org_id = o.id` prevents lowering `c` while still allowing `o`).
+    let mut child_ancestor_rtis = ancestor_referenced_rtis.clone();
+    for k in &join.equi_keys {
+        child_ancestor_rtis.insert(k.outer_rti);
+        child_ancestor_rtis.insert(k.inner_rti);
+    }
+    if let Some(filter) = &join.filter {
+        let mut vars = Vec::new();
+        filter.collect_input_vars(&mut vars);
+        for (rti, _) in vars {
+            child_ancestor_rtis.insert(rti);
+        }
+    }
+
+    // First try to lower THIS join if it is Left (right leaf) or Right (left leaf).
+    let lowered_this = match join.join_type {
+        JoinType::Left => try_lower_single_join_to_mark(
+            join,
+            false,
+            conjuncts,
+            external_referenced_rtis,
+            ancestor_referenced_rtis,
+            next_mark_idx,
+        ),
+        JoinType::Right => {
+            let lowered = try_lower_single_join_to_mark(
+                join,
+                true,
+                conjuncts,
+                external_referenced_rtis,
+                ancestor_referenced_rtis,
+                next_mark_idx,
+            );
+            if lowered {
+                *swapped_any = true;
+            }
+            lowered
+        }
+        _ => false,
+    };
+
+    // Recurse into preserved child(ren). Note: if this join was just lowered from
+    // `Right` -> `LeftMark`, its preserved child is now `join.left`.
+    if lowered_this {
+        lower_left_joins_recursive(
+            &mut join.left,
+            conjuncts,
+            external_referenced_rtis,
+            next_mark_idx,
+            swapped_any,
+            &mut child_ancestor_rtis,
+        );
+        return;
+    }
+
+    match join.join_type {
+        JoinType::Inner => {
+            lower_left_joins_recursive(
+                &mut join.left,
+                conjuncts,
+                external_referenced_rtis,
+                next_mark_idx,
+                swapped_any,
+                &mut child_ancestor_rtis,
+            );
+            lower_left_joins_recursive(
+                &mut join.right,
+                conjuncts,
+                external_referenced_rtis,
+                next_mark_idx,
+                swapped_any,
+                &mut child_ancestor_rtis,
+            );
+        }
+        JoinType::Left | JoinType::LeftMark | JoinType::Semi | JoinType::Anti { .. } => {
+            lower_left_joins_recursive(
+                &mut join.left,
+                conjuncts,
+                external_referenced_rtis,
+                next_mark_idx,
+                swapped_any,
+                &mut child_ancestor_rtis,
+            );
+        }
+        JoinType::Right | JoinType::RightMark | JoinType::RightSemi | JoinType::RightAnti => {
+            lower_left_joins_recursive(
+                &mut join.right,
+                conjuncts,
+                external_referenced_rtis,
+                next_mark_idx,
+                swapped_any,
+                &mut child_ancestor_rtis,
+            );
+        }
+        JoinType::Full | JoinType::UniqueOuter | JoinType::UniqueInner => {}
+    }
+}
+
+fn try_lower_single_join_to_mark(
+    join: &mut JoinNode,
+    is_right_join: bool,
+    conjuncts: &mut [JoinLevelExpr],
+    external_referenced_rtis: &crate::api::HashSet<pg_sys::Index>,
+    ancestor_referenced_rtis: &crate::api::HashSet<pg_sys::Index>,
+    next_mark_idx: &mut usize,
+) -> bool {
+    if join.equi_keys.is_empty() {
+        return false;
+    }
+
+    let (nullable_child, preserved_child) = if is_right_join {
+        (&join.left, &join.right)
+    } else {
+        (&join.right, &join.left)
+    };
+    let RelNode::Scan(candidate_scan) = nullable_child else {
+        return false;
+    };
+    let c_rti = candidate_scan.scan_info.heap_rti;
+    let c_pos = candidate_scan.plan_position;
+    let c_indexrelid = candidate_scan.scan_info.indexrelid;
+
+    if c_indexrelid == pg_sys::InvalidOid
+        || external_referenced_rtis.contains(&c_rti)
+        || ancestor_referenced_rtis.contains(&c_rti)
+        || preserved_child.contains_rti(c_rti)
+    {
+        return false;
+    }
+
+    // Collect `c`'s equi-key attnos and verify unique-key coverage on `c`.
+    let mut c_key_attnos = Vec::with_capacity(join.equi_keys.len());
+    for k in &join.equi_keys {
+        if let Some(((_, left_att), (_, right_att))) = k.resolve_against(&join.left, &join.right) {
+            c_key_attnos.push(if is_right_join { left_att } else { right_att });
+        } else {
+            return false;
+        }
+    }
+    let index_rel = PgSearchRelation::open(c_indexrelid);
+    if !index_rel.has_unique_index_for_attnos(&c_key_attnos) {
+        return false;
+    }
+
+    // Find the unique OR conjunct where `c` appears ONLY as direct positive
+    // `SingleTablePredicate` arm(s), with at least one other arm not referencing `c`,
+    // and verify no other conjunct references `c`.
+    let mut target_conjunct_idx: Option<usize> = None;
+    for (idx, conjunct) in conjuncts.iter().enumerate() {
+        if !expr_references_source(conjunct, c_pos, c_rti) {
+            continue;
+        }
+        if target_conjunct_idx.is_some() {
+            return false;
+        }
+        let JoinLevelExpr::Or(arms) = conjunct else {
+            return false;
+        };
+        let mut c_arm_count = 0usize;
+        let mut other_arm_count = 0usize;
+        for arm in arms {
+            match arm {
+                JoinLevelExpr::SingleTablePredicate { plan_position, .. }
+                    if *plan_position == c_pos =>
+                {
+                    c_arm_count += 1;
+                }
+                _ if expr_references_source(arm, c_pos, c_rti) => {
+                    return false;
+                }
+                _ => {
+                    other_arm_count += 1;
+                }
+            }
+        }
+        if c_arm_count == 0 || other_arm_count == 0 {
+            return false;
+        }
+        target_conjunct_idx = Some(idx);
+    }
+
+    let Some(target_idx) = target_conjunct_idx else {
+        return false;
+    };
+
+    // Extract `c`'s search query arms and replace them with a single `MarkColumn`.
+    let mark_name = format!("__mark_{}", *next_mark_idx);
+    *next_mark_idx += 1;
+
+    let mut extracted_queries: Vec<SearchQueryInput> = Vec::new();
+    let JoinLevelExpr::Or(arms) = &mut conjuncts[target_idx] else {
+        unreachable!();
+    };
+    let mut new_arms = Vec::with_capacity(arms.len());
+    let mut inserted_mark = false;
+    for arm in std::mem::take(arms) {
+        match arm {
+            JoinLevelExpr::SingleTablePredicate {
+                plan_position,
+                predicate,
+            } if plan_position == c_pos => {
+                extracted_queries.push((*predicate.query).clone());
+                if !inserted_mark {
+                    new_arms.push(JoinLevelExpr::MarkColumn {
+                        name: mark_name.clone(),
+                    });
+                    inserted_mark = true;
+                }
+            }
+            other => new_arms.push(other),
+        }
+    }
+    *arms = new_arms;
+
+    let pushed_query = if extracted_queries.len() == 1 {
+        extracted_queries.pop().unwrap()
+    } else {
+        SearchQueryInput::Boolean {
+            must: Vec::new(),
+            should: extracted_queries,
+            must_not: Vec::new(),
+            minimum_should_match: Some(1),
+        }
+    };
+
+    if is_right_join {
+        std::mem::swap(&mut join.left, &mut join.right);
+        for key in &mut join.equi_keys {
+            key.swap_sides();
+        }
+    }
+    join.join_type = JoinType::LeftMark;
+    join.mark_column = Some(mark_name);
+
+    let RelNode::Scan(c_scan) = &mut join.right else {
+        unreachable!();
+    };
+    let combined_query = match c_scan.scan_info.mode.query().as_ref() {
+        SearchQueryInput::All => pushed_query,
+        existing => SearchQueryInput::Boolean {
+            must: vec![existing.clone(), pushed_query],
+            should: Vec::new(),
+            must_not: Vec::new(),
+            minimum_should_match: None,
+        },
+    };
+    c_scan.scan_info.mode = crate::scan::ScanMode::standard(Arc::new(combined_query));
+    c_scan.scan_info.has_search_predicate = true;
+    c_scan.reestimate_query_rows();
+
+    true
+}
+
+fn expr_references_source(expr: &JoinLevelExpr, plan_position: usize, rti: pg_sys::Index) -> bool {
+    match expr {
+        JoinLevelExpr::SingleTablePredicate {
+            plan_position: pos, ..
+        } => *pos == plan_position,
+        JoinLevelExpr::MarkOrNull {
+            null_test_varno, ..
+        } => *null_test_varno == rti,
+        JoinLevelExpr::PgExpression { input_vars, .. } => input_vars.iter().any(|v| v.rti == rti),
+        JoinLevelExpr::And(children) | JoinLevelExpr::Or(children) => children
+            .iter()
+            .any(|c| expr_references_source(c, plan_position, rti)),
+        JoinLevelExpr::Not(inner) => expr_references_source(inner, plan_position, rti),
+        JoinLevelExpr::MultiTablePredicate { .. } | JoinLevelExpr::MarkColumn { .. } => false,
+    }
+}
+
 /// Parses a given list of `RestrictInfo` nodes to extract equi-join conditions and other join filters.
 /// Iterates over the given restrict list and groups conditions according to whether they are
 /// standard join keys or general functional predicates.

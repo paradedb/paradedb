@@ -681,16 +681,15 @@ fn has_unpushed_join_filter(pushed: bool, dynamic_filters: &[Arc<dyn PhysicalExp
     for df in dynamic_filters {
         match DynamicFilterTracking::classify(df) {
             DynamicFilterTracking::AllComplete => {
-                let resolved = df
-                    .downcast_ref::<DynamicFilterPhysicalExpr>()
-                    .and_then(|dyn_filter| dyn_filter.current().ok());
+                let resolved = crate::scan::pre_filter::snapshot_dynamic_expr(df).ok();
                 let expr = resolved.as_ref().unwrap_or(df);
-                if let Some(lit) = expr.downcast_ref::<Literal>() {
-                    match lit.value() {
-                        ScalarValue::Boolean(Some(false)) => return false,
-                        ScalarValue::Boolean(Some(true)) => continue,
-                        _ => {}
-                    }
+                if let Some(lit) = expr.downcast_ref::<Literal>()
+                    && matches!(lit.value(), ScalarValue::Boolean(Some(false)))
+                {
+                    return false;
+                }
+                if crate::scan::pre_filter::is_trivially_true_expr(expr) {
+                    continue;
                 }
                 saw_unpushed_completed = true;
             }
@@ -806,6 +805,7 @@ impl LazySortStreamState {
             .map(|_| reader.clone());
         let filter_metrics = FilterStepMetrics::init(
             &mut reader,
+            &scanner_config.scan_mode,
             &schema,
             &mut dynamic_filters,
             InListLinearFallback::PushToIndex,

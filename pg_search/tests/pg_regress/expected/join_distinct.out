@@ -919,8 +919,8 @@ WHERE j.id @@@ pdb.parse('title:developer')
   )
 ORDER BY p.id
 LIMIT 50;
-                                                                                                   QUERY PLAN                                                                                                   
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                     QUERY PLAN                                                                                                     
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
@@ -929,15 +929,17 @@ LIMIT 50;
          DataFusion Physical Plan: 
            : SortExec: TopK(fetch=50), expr=[id@0 ASC NULLS LAST], preserve_partitioning=[false]
            :   AggregateExec: mode=Single, gby=[id@0 as id, name@1 as name], aggr=[]
-           :     HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(person_id@0, id@0)]
-           :       CooperativeExec
-           :         PgSearchScan: table=j, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse":{"query_string":"title:developer","lenient":null,"conjunction_mode":null}}}}
-           :       HashJoinExec: mode=CollectLeft, join_type=RightAnti, on=[(person_id@0, id@0)], null_aware
-           :         CooperativeExec
-           :           PgSearchScan: table=j2, segments=1, visibility=eager, query={"with_index":{"query":{"parse":{"query_string":"title:recruiter","lenient":null,"conjunction_mode":null}}}}
-           :         CooperativeExec
-           :           PgSearchScan: table=p, segments=1, dynamic_filters=2, visibility=eager, query="all"
-(16 rows)
+           :     TantivyDecodeExec: decode=[name]
+           :       TantivyFetchExec: fetch=[name]
+           :         HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(person_id@0, id@0)]
+           :           CooperativeExec
+           :             PgSearchScan: table=j, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse":{"query_string":"title:developer","lenient":null,"conjunction_mode":null}}}}
+           :           HashJoinExec: mode=CollectLeft, join_type=RightAnti, on=[(person_id@0, id@0)], null_aware
+           :             CooperativeExec
+           :               PgSearchScan: table=j2, segments=1, visibility=eager, query={"with_index":{"query":{"parse":{"query_string":"title:recruiter","lenient":null,"conjunction_mode":null}}}}
+           :             CooperativeExec
+           :               PgSearchScan: table=p, segments=1, dynamic_filters=2, visibility=eager, query="all"
+(18 rows)
 
 SELECT DISTINCT p.id, p.name
 FROM persons p

@@ -94,6 +94,7 @@ pub fn format_join_level_expr(
                 "(mark = true OR col IS NULL)".to_string()
             }
         }
+        JoinLevelExpr::MarkColumn { name } => name.clone(),
         JoinLevelExpr::PgExpression { pg_node_string, .. } => {
             explainer.deparse_serialized(pg_node_string)
         }

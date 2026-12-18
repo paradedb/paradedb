@@ -2309,3 +2309,377 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
         }
     });
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarkJoinShape {
+    /// Unprojected unique-key `LEFT JOIN` (2-way or 3-way star) -> lowers to `LeftMark`/`RightMark`.
+    LeftJoinUniqueKey { three_way: bool },
+    /// Unprojected unique-key `RIGHT JOIN` -> lowers to `LeftMark`/`RightMark`.
+    RightJoinUniqueKey,
+    /// Non-unique `LEFT JOIN` key (`products.age = users.quantity`) -> must stay `Left` join.
+    LeftJoinNonUniqueKey,
+    /// Unique-key `LEFT JOIN` projecting an inner column -> must stay `Left` join.
+    LeftJoinProjectedInner,
+    /// Correlated `OR EXISTS` (1 or 2 subqueries, unique or non-unique inner key) -> mark join.
+    OrExists {
+        two_subqueries: bool,
+        non_unique_inner_key: bool,
+    },
+    /// Uncorrelated `OR col IN (SELECT ...)` -> mark join.
+    OrIn,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarkOuterArm {
+    Search,
+    NullKey,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MarkQueryKind {
+    TopKFastField,
+    TopKVector([u8; 3]),
+    CountStar,
+}
+
+/// Property test for `LeftMark` / `RightMark` lowering and execution across:
+/// - unprojected unique-key `LEFT JOIN` / `RIGHT JOIN` + cross-table `OR` (2-way and 3-way chains),
+/// - `OR EXISTS` (single and chained, unique and non-unique inner keys) and `OR IN`,
+/// - negative cases (non-unique `LEFT JOIN` key, projected inner column) that must stay `Left`,
+/// - nullable foreign keys (`quantity`), empty inner predicates, MVCC churn,
+/// - `HashJoinExec`, `RankJoinExec`, `RightMark HashJoinExec + lazy_sort`, and `AggregateScan` `COUNT(*)`.
+#[rstest]
+#[case::clean(false)]
+#[case::churn(true)]
+#[tokio::test]
+async fn generated_mark_join(database: Db, #[case] churn_on: bool) {
+    let pool = QgenConnectionPool::new(database);
+
+    let tables_and_sizes = [("users", 40), ("products", 40), ("orders", 40)];
+    let setup_sql = generated_queries_setup(&pool, &tables_and_sizes, COLUMNS);
+    let setup_sql = churn_setup(&pool, setup_sql, &tables_and_sizes, COLUMNS, churn_on);
+
+    let where_columns = columns_named(vec!["name", "color"]);
+
+    let shape_strategy = prop_oneof![
+        3 => proptest::bool::ANY.prop_map(|three_way| MarkJoinShape::LeftJoinUniqueKey { three_way }),
+        2 => Just(MarkJoinShape::RightJoinUniqueKey),
+        1 => Just(MarkJoinShape::LeftJoinNonUniqueKey),
+        1 => Just(MarkJoinShape::LeftJoinProjectedInner),
+        3 => (proptest::bool::ANY, proptest::bool::ANY).prop_map(
+            |(two_subqueries, non_unique_inner_key)| MarkJoinShape::OrExists {
+                two_subqueries,
+                non_unique_inner_key,
+            },
+        ),
+        2 => Just(MarkJoinShape::OrIn),
+    ];
+
+    let outer_arm_strategy = prop_oneof![
+        4 => Just(MarkOuterArm::Search),
+        1 => Just(MarkOuterArm::NullKey),
+        1 => Just(MarkOuterArm::None),
+    ];
+
+    let query_kind_strategy = prop_oneof![
+        3 => Just(MarkQueryKind::TopKFastField),
+        1 => (1..=5u8, 1..=5u8, 1..=5u8)
+            .prop_map(|(x, y, z)| MarkQueryKind::TopKVector([x, y, z])),
+        2 => Just(MarkQueryKind::CountStar),
+    ];
+
+    proptest!(qgen_proptest_config(), |(
+        shape in shape_strategy,
+        outer_arm in outer_arm_strategy,
+        query_kind in query_kind_strategy,
+        u_where in arb_positive_wheres(vec!["users".to_string()], &where_columns, PositiveWhereShape::PureOr),
+        p_where in arb_positive_wheres(vec!["products".to_string()], &where_columns, PositiveWhereShape::PureOr),
+        o_where in arb_positive_wheres(vec!["orders".to_string()], &where_columns, PositiveWhereShape::PureOr),
+        empty_inner in prop_oneof![4 => Just(false), 1 => Just(true)],
+        base_age_boundary in proptest::option::of(1..=60i32),
+        descending in proptest::bool::ANY,
+        limit in 1..=25usize,
+        offset in 0..=10usize,
+        mut gucs in any::<PgGucs>(),
+    )| {
+        let dir = if descending { "DESC" } else { "ASC" };
+        let has_two_inner = matches!(
+            shape,
+            MarkJoinShape::LeftJoinUniqueKey { three_way: true }
+                | MarkJoinShape::OrExists { two_subqueries: true, .. }
+        );
+        // `MarkOuterArm::None` requires 2 inner arms so the WHERE remains a cross-table OR.
+        let effective_outer = if outer_arm == MarkOuterArm::None && !has_two_inner {
+            MarkOuterArm::Search
+        } else {
+            outer_arm
+        };
+
+        let make_preds = |op: &str| {
+            let p_pred = if empty_inner {
+                format!("products.name {op} '__nonexistent_mark_term__'")
+            } else {
+                p_where.to_sql(op)
+            };
+            let o_pred = o_where.to_sql(op);
+            let outer_sql = match effective_outer {
+                MarkOuterArm::Search => Some(format!("({})", u_where.to_sql(op))),
+                MarkOuterArm::NullKey => Some("users.quantity IS NULL".to_string()),
+                MarkOuterArm::None => None,
+            };
+
+            let (from_clause, or_arms): (String, Vec<String>) = match shape {
+                MarkJoinShape::LeftJoinUniqueKey { three_way: false } => (
+                    "FROM users LEFT JOIN products ON products.id = users.quantity".to_string(),
+                    vec![format!("({p_pred})")],
+                ),
+                MarkJoinShape::LeftJoinUniqueKey { three_way: true } => (
+                    "FROM users \
+                     LEFT JOIN products ON products.id = users.quantity \
+                     LEFT JOIN orders ON orders.id = users.age"
+                        .to_string(),
+                    vec![format!("({p_pred})"), format!("({o_pred})")],
+                ),
+                MarkJoinShape::RightJoinUniqueKey => (
+                    "FROM products RIGHT JOIN users ON products.id = users.quantity".to_string(),
+                    vec![format!("({p_pred})")],
+                ),
+                MarkJoinShape::LeftJoinNonUniqueKey => (
+                    "FROM users LEFT JOIN products ON products.age = users.quantity".to_string(),
+                    vec![format!("({p_pred})")],
+                ),
+                MarkJoinShape::LeftJoinProjectedInner => (
+                    "FROM users LEFT JOIN products ON products.id = users.quantity".to_string(),
+                    vec![format!("({p_pred})")],
+                ),
+                MarkJoinShape::OrExists {
+                    two_subqueries,
+                    non_unique_inner_key,
+                } => {
+                    let p_key = if non_unique_inner_key { "age" } else { "id" };
+                    let mut arms = vec![format!(
+                        "EXISTS (SELECT 1 FROM products WHERE products.{p_key} = users.quantity AND ({p_pred}))"
+                    )];
+                    if two_subqueries {
+                        let o_key = if non_unique_inner_key { "age" } else { "id" };
+                        arms.push(format!(
+                            "EXISTS (SELECT 1 FROM orders WHERE orders.{o_key} = users.age AND ({o_pred}))"
+                        ));
+                    }
+                    ("FROM users".to_string(), arms)
+                }
+                MarkJoinShape::OrIn => (
+                    "FROM users".to_string(),
+                    vec![format!(
+                        "users.quantity IN (SELECT products.id FROM products WHERE {p_pred})"
+                    )],
+                ),
+            };
+
+            let mut all_arms = Vec::with_capacity(or_arms.len() + 1);
+            if let Some(o) = outer_sql {
+                all_arms.push(o);
+            }
+            all_arms.extend(or_arms);
+            let disj = all_arms.join(" OR ");
+            let where_clause = match base_age_boundary {
+                Some(b) => format!("({disj}) AND users.age >= {b}"),
+                None => disj,
+            };
+            (from_clause, where_clause)
+        };
+
+        let (pg_from, pg_where) = make_preds(" = ");
+        let (bm25_from, bm25_where) = make_preds("@@@");
+
+        gucs.join_custom_scan = true;
+        gucs.aggregate_custom_scan = true;
+        gucs.custom_scan = true;
+        if matches!(query_kind, MarkQueryKind::TopKVector(_)) {
+            gucs.filter_pushdown = true;
+        }
+        let base_gucs = gucs.set();
+        let pg_baseline_gucs = format!(
+            "{base_gucs}\
+             SET paradedb.enable_join_custom_scan TO off;\n\
+             SET paradedb.enable_aggregate_custom_scan TO off;\n"
+        );
+        let hash_join_gucs = format!(
+            "{base_gucs}\
+             SET paradedb.vector_cluster_max_probe TO 100000;\n\
+             SET paradedb.enable_rank_join TO off;\n"
+        );
+        let rank_join_gucs = format!(
+            "{base_gucs}\
+             SET paradedb.vector_cluster_max_probe TO 100000;\n\
+             SET paradedb.enable_rank_join TO on;\n\
+             SET paradedb.rank_join_min_rows TO 0;\n"
+        );
+        let lazy_sort_gucs = format!(
+            "{base_gucs}\
+             SET paradedb.vector_cluster_max_probe TO 100000;\n\
+             SET paradedb.enable_rank_join TO on;\n\
+             SET paradedb.rank_join_min_rows TO 1;\n\
+             SET paradedb.rank_join_unscored_selectivity_threshold TO 1.0;\n\
+             SET paradedb.vector_rank_join_unscored_selectivity_threshold TO 1.0;\n"
+        );
+
+        let is_mark_eligible_shape = !matches!(
+            shape,
+            MarkJoinShape::LeftJoinNonUniqueKey | MarkJoinShape::LeftJoinProjectedInner
+        );
+
+        match query_kind {
+            MarkQueryKind::CountStar => {
+                let pg_query = format!("SELECT COUNT(*) {pg_from} WHERE {pg_where}");
+                let bm25_query = format!("SELECT COUNT(*) {bm25_from} WHERE {bm25_where}");
+                let hj_sides = Sides {
+                    baseline: pg_baseline_gucs,
+                    candidate: hash_join_gucs,
+                };
+                qgen_oracle!(
+                    "qgen: generated_mark_join - CountStar matches PostgreSQL",
+                    compare_outcome_retrying_on(
+                        &hj_sides,
+                        &pg_query,
+                        &bm25_query,
+                        &pool,
+                        &setup_sql,
+                        |query, _, conn| query.fetch_result::<(i64,)>(conn),
+                    )
+                )?;
+                if is_mark_eligible_shape && gucs.filter_pushdown {
+                    qgen_oracle!(
+                        "qgen: generated_mark_join - CountStar mark join planned",
+                        compare_plan_retrying_on(
+                            &hj_sides,
+                            &pg_query,
+                            &bm25_query,
+                            &pool,
+                            &setup_sql,
+                            &["LeftMark", "RightMark"],
+                            &["join_type=Left,", "join_type=Right,"],
+                        )
+                    )?;
+                }
+            }
+            MarkQueryKind::TopKFastField | MarkQueryKind::TopKVector(_) => {
+                let select_cols = if shape == MarkJoinShape::LeftJoinProjectedInner {
+                    "users.id, COALESCE(products.name, '')"
+                } else {
+                    "users.id, users.name"
+                };
+                let order_by = match query_kind {
+                    MarkQueryKind::TopKFastField => {
+                        format!("users.quantity {dir} NULLS LAST, users.id ASC")
+                    }
+                    MarkQueryKind::TopKVector([x, y, z]) => {
+                        format!("users.embedding <=> '[{x},{y},{z}]'::vector ASC, users.id ASC")
+                    }
+                    MarkQueryKind::CountStar => unreachable!(),
+                };
+                let pg_query = format!(
+                    "SELECT {select_cols} {pg_from} WHERE {pg_where} \
+                     ORDER BY {order_by} LIMIT {limit} OFFSET {offset}"
+                );
+                let bm25_query = format!(
+                    "SELECT {select_cols} {bm25_from} WHERE {bm25_where} \
+                     ORDER BY {order_by} LIMIT {limit} OFFSET {offset}"
+                );
+
+                let hj_sides = Sides {
+                    baseline: pg_baseline_gucs.clone(),
+                    candidate: hash_join_gucs,
+                };
+                qgen_oracle!(
+                    "qgen: generated_mark_join - HashJoinExec matches PostgreSQL",
+                    compare_outcome_retrying_on(
+                        &hj_sides,
+                        &pg_query,
+                        &bm25_query,
+                        &pool,
+                        &setup_sql,
+                        |query, _, conn| query.fetch_result::<(i64, String)>(conn),
+                    )
+                )?;
+
+                let rj_sides = Sides {
+                    baseline: pg_baseline_gucs.clone(),
+                    candidate: rank_join_gucs,
+                };
+                qgen_oracle!(
+                    "qgen: generated_mark_join - RankJoinExec matches PostgreSQL",
+                    compare_outcome_retrying_on(
+                        &rj_sides,
+                        &pg_query,
+                        &bm25_query,
+                        &pool,
+                        &setup_sql,
+                        |query, _, conn| query.fetch_result::<(i64, String)>(conn),
+                    )
+                )?;
+
+                let ls_sides = Sides {
+                    baseline: pg_baseline_gucs,
+                    candidate: lazy_sort_gucs,
+                };
+                qgen_oracle!(
+                    "qgen: generated_mark_join - RightMark lazy_sort matches PostgreSQL",
+                    compare_outcome_retrying_on(
+                        &ls_sides,
+                        &pg_query,
+                        &bm25_query,
+                        &pool,
+                        &setup_sql,
+                        |query, _, conn| query.fetch_result::<(i64, String)>(conn),
+                    )
+                )?;
+
+                if gucs.filter_pushdown && matches!(query_kind, MarkQueryKind::TopKFastField) {
+                    if is_mark_eligible_shape {
+                        qgen_oracle!(
+                            "qgen: generated_mark_join - mark RankJoinExec planned",
+                            compare_plan_retrying_on(
+                                &rj_sides,
+                                &pg_query,
+                                &bm25_query,
+                                &pool,
+                                &setup_sql,
+                                &["RankJoinExec"],
+                                &["join_type=Left,", "join_type=Right,"],
+                            )
+                        )?;
+                        if empty_inner && base_age_boundary.is_none() {
+                            qgen_oracle!(
+                                "qgen: generated_mark_join - RightMark lazy_sort planned",
+                                compare_plan_retrying_on(
+                                    &ls_sides,
+                                    &pg_query,
+                                    &bm25_query,
+                                    &pool,
+                                    &setup_sql,
+                                    &["lazy_sort="],
+                                    &["RankJoinExec", "Sort Key:", "join_type=Left,", "join_type=Right,"],
+                                )
+                            )?;
+                        }
+                    } else {
+                        qgen_oracle!(
+                            "qgen: generated_mark_join - non-mark LEFT JOIN stays Left",
+                            compare_plan_retrying_on(
+                                &hj_sides,
+                                &pg_query,
+                                &bm25_query,
+                                &pool,
+                                &setup_sql,
+                                &["DataFusion Physical Plan"],
+                                &["LeftMark", "RightMark"],
+                            )
+                        )?;
+                    }
+                }
+            }
+        }
+    });
+}

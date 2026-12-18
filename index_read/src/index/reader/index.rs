@@ -1631,6 +1631,11 @@ impl SearchIndexReader {
         Self::directory_segment_num_docs(&self.directory, reader)
     }
 
+    /// Compiles a pre-resolved [`SearchQueryInput`] into a Tantivy [`Query`].
+    pub fn compile_query(&self, query_input: &SearchQueryInput) -> Box<dyn Query> {
+        self.make_query(query_input, None)
+    }
+
     /// Compiles a tantivy `Weight` for a tagged search query.
     pub fn compile_match_weight(
         &self,

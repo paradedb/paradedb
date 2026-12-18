@@ -834,7 +834,7 @@ fn build_relnode_df<'a>(
             }
             RelNode::Filter(filter) => {
                 let df = build_relnode_df(rctx, &filter.input).await?;
-                let sources = filter.input.sources();
+                let sources = filter.input.output_sources();
                 // `custom_expr_idx` must be tracked and advanced across nested `RelNode::Filter`
                 // nodes so that each join filter level consumes its own translated expressions
                 // from `rctx.translated_exprs` instead of repeatedly consuming from index 0.
@@ -845,7 +845,8 @@ fn build_relnode_df<'a>(
                     rctx.translated_exprs,
                     &mut idx,
                     &sources,
-                    /* handle_mark = */ true,
+                    rctx.output_columns,
+                    rctx.lateral_unnests,
                 )?;
                 rctx.custom_expr_idx.set(idx);
                 Ok(df)
@@ -2204,23 +2205,18 @@ fn build_source_df<'a>(
         }
 
         let mut required_early: crate::api::HashSet<String> = Default::default();
-        for jk in join_clause.plan.join_keys() {
-            if source.contains_rti(jk.outer_rti)
-                && let Some(col) = source.column_name(jk.outer_attno)
-            {
-                required_early.insert(col);
-            }
-            if source.contains_rti(jk.inner_rti)
-                && let Some(col) = source.column_name(jk.inner_attno)
+        for (pos, attno) in join_clause.plan.join_key_projections() {
+            if source.plan_position == pos
+                && let Some(col) = source.column_name(attno)
             {
                 required_early.insert(col);
             }
         }
-        // Columns referenced by `JoinNode.filter` (e.g. a disjunctive Semi/Anti
-        // `PgExpression`) must also be materialized eagerly — the filter is
-        // evaluated per row pair before the join emits anything.
-        for (rti, attno) in join_clause.plan.filter_input_vars() {
-            if source.contains_rti(rti)
+        // Columns referenced by `JoinNode.filter` / `RelNode::Filter` (e.g. a
+        // disjunctive Semi/Anti/Mark `PgExpression`) must also be materialized
+        // eagerly so they are available before filter evaluation.
+        for (pos, attno) in join_clause.plan.filter_input_vars() {
+            if source.plan_position == pos
                 && let Some(col) = source.column_name(attno)
             {
                 required_early.insert(col);

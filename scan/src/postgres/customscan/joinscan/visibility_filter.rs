@@ -839,11 +839,11 @@ enum BarrierStatus {
 /// Returns the "barrier status" of the given plan node (either full, partial, or no barrier) — a point where visibility
 /// must be checked before proceeding.
 ///
-/// Partial Barriers include left/left semi/left anti and right/right semi/right anti joins - the null-supplying child must have visibility checked, while
+/// Partial Barriers include left/left semi/left anti/left mark and right/right semi/right anti/right mark joins - the null-supplying/consumed child must have visibility checked, while
 /// the preserved side should remain deferred
 ///
 /// A consumed or null-supplying side cannot check above its join: a dead row
-/// that reaches the join fabricates a semi match, suppresses an anti row, or
+/// that reaches the join fabricates a semi/mark match, suppresses an anti row, or
 /// replaces a null-extension, and its ctid never reaches the plan top anyway.
 /// Null support in the check is what lets the preserved side defer past the
 /// join, but it is not enough to move the other side's check up: the filter
@@ -867,14 +867,16 @@ fn barrier_status(plan: &LogicalPlan) -> BarrierStatus {
         }
         LogicalPlan::Join(join) => match join.join_type {
             datafusion::common::JoinType::Inner => BarrierStatus::None,
-            // specifying that for a left/left semi/left anti join, we want to visiblity-check the right side only and vice-versa
+            // specifying that for a left/left semi/left anti/left mark join, we want to visibility-check the right side only and vice-versa
             // note that the ordering here comes from DataFusion's `inputs` method, which returns left then right children
-            datafusion::common::JoinType::Left => BarrierStatus::Partial(1),
-            datafusion::common::JoinType::LeftSemi => BarrierStatus::Partial(1),
-            datafusion::common::JoinType::LeftAnti => BarrierStatus::Partial(1),
-            datafusion::common::JoinType::Right => BarrierStatus::Partial(0),
-            datafusion::common::JoinType::RightSemi => BarrierStatus::Partial(0),
-            datafusion::common::JoinType::RightAnti => BarrierStatus::Partial(0),
+            datafusion::common::JoinType::Left
+            | datafusion::common::JoinType::LeftSemi
+            | datafusion::common::JoinType::LeftAnti
+            | datafusion::common::JoinType::LeftMark => BarrierStatus::Partial(1),
+            datafusion::common::JoinType::Right
+            | datafusion::common::JoinType::RightSemi
+            | datafusion::common::JoinType::RightAnti
+            | datafusion::common::JoinType::RightMark => BarrierStatus::Partial(0),
             _ => BarrierStatus::Full,
         },
         LogicalPlan::Limit(_) => BarrierStatus::Full,
@@ -2172,6 +2174,12 @@ mod tests {
     #[pg_test]
     fn right_anti_join_defers_preserved_side() -> Result<()> {
         assert_partial_barrier_join(datafusion::common::JoinType::RightAnti, 0)
+    }
+
+    #[pg_test]
+    fn mark_joins_defer_preserved_side() -> Result<()> {
+        assert_partial_barrier_join(datafusion::common::JoinType::LeftMark, 1)?;
+        assert_partial_barrier_join(datafusion::common::JoinType::RightMark, 0)
     }
 
     /// A Full barrier holds every check below it, so with nothing reducing

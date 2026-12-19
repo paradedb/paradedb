@@ -76,6 +76,25 @@ impl VectorMetric {
         }
     }
 
+    /// The metric of a distance operator symbol. Inverse of [`Self::operator`].
+    pub fn from_operator_name(name: &str) -> Option<Self> {
+        match name {
+            "<->" => Some(Self::L2),
+            "<=>" => Some(Self::Cosine),
+            "<#>" => Some(Self::InnerProduct),
+            _ => None,
+        }
+    }
+
+    /// What the distance operator computes, as said in planner warnings.
+    pub fn description(self) -> &'static str {
+        match self {
+            VectorMetric::L2 => "L2 distance",
+            VectorMetric::Cosine => "cosine distance",
+            VectorMetric::InnerProduct => "negative inner product",
+        }
+    }
+
     /// The pgvector distance a tantivy similarity score stands for, as `float8`.
     ///
     /// Each mapping is strictly decreasing in the score, so the highest score is the nearest row.
@@ -122,12 +141,7 @@ impl VectorMetric {
             {
                 return None;
             }
-            match pgrx::name_data_to_str(&operator.oprname) {
-                "<->" => Some(Self::L2),
-                "<=>" => Some(Self::Cosine),
-                "<#>" => Some(Self::InnerProduct),
-                _ => None,
-            }
+            Self::from_operator_name(pgrx::name_data_to_str(&operator.oprname))
         }
     }
 

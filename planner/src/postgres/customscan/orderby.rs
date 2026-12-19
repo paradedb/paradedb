@@ -37,6 +37,7 @@ use crate::postgres::customscan::builders::custom_path::OrderByStyle;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
 use crate::postgres::customscan::node::CustomScanNodeExt;
 use crate::postgres::customscan::score_funcoids;
+use crate::postgres::customscan::vector_sort::{VectorSortDecline, VectorSortReason};
 use crate::postgres::deparse::node_to_string_owned;
 use crate::postgres::index::is_partitioned_index;
 use crate::postgres::node::{NodeExt, WalkControl};
@@ -96,13 +97,8 @@ pub enum UnusableReason {
     PrefixOnly { matched: usize },
     /// Columns are not indexed with fast=true or not sortable
     NotSortable,
-    /// ORDER BY uses a vector distance operator whose implied metric
-    /// disagrees with the index attribute's opclass (e.g. `<=>` on a
-    /// column built with `vector_l2_ops`).
-    VectorMetricMismatch {
-        field_metric: VectorMetric,
-        op_metric: VectorMetric,
-    },
+    /// A vector distance ORDER BY that the vector index does not serve.
+    Vector(VectorSortDecline),
     /// We cannot pushdown collations that are not byte-ordered (C-like)
     UnsafeCollation,
     /// ORDER BY uses an unsupported expression shape containing pdb.score()
@@ -256,7 +252,7 @@ pub unsafe fn analyze_sort_expression(
 }
 
 /// Resolve an indexed vector column through binary-compatible type relabels.
-unsafe fn resolve_vector_expr(
+pub(crate) unsafe fn resolve_vector_expr(
     node: *mut pg_sys::Node,
     context: VarContext,
     source: &SourceContext,
@@ -384,6 +380,7 @@ fn extract_funcexpr_from_placeholder(
     None
 }
 
+<<<<<<< HEAD
 /// Check if a varno is valid for the current relation (rti).
 ///
 /// Returns true if:
@@ -410,6 +407,17 @@ unsafe fn is_varno_valid_for_relation(
     }
 
     false
+=======
+/// A pathkey member's expression, unwrapped from a PlaceHolderVar around a sortable function.
+unsafe fn member_sort_expr(member: *mut pg_sys::EquivalenceMember) -> *mut pg_sys::Node {
+    let expr = (*member).em_expr;
+    if let Some(phv) = nodecast!(PlaceHolderVar, expr)
+        && let Some(funcexpr) = extract_funcexpr_from_placeholder(phv)
+    {
+        return funcexpr.cast();
+    }
+    expr.cast()
+>>>>>>> e598dc8 (fix(vector): warn with a hint when a vector ORDER BY falls back to a Postgres sort (#8015))
 }
 
 /// Find TargetEntry by ressortgroupref
@@ -451,6 +459,8 @@ where
         let members = PgList::<pg_sys::EquivalenceMember>::from_pg((*equivclass).ec_members);
 
         let mut found_valid_member = false;
+        // Why a vector distance member of this pathkey is not served, when one is not.
+        let mut vector_decline: Option<VectorSortDecline> = None;
 
         // If the collation for this pathkey isn't "safe" (C-like), then we can't pushdown as Tantivy uses byte ordering
         let collation = (*equivclass).ec_collation;
@@ -463,20 +473,28 @@ where
         }
 
         for member in members.iter_ptr() {
-            let expr = (*member).em_expr;
+            let expr_to_analyze = member_sort_expr(member);
 
-            // Handle PlaceHolderVar: unwrap to check if it contains a sortable expression.
-            // We support any valid sort expression (Score, Lower, Raw, IndexedExpression)
-            // that might be wrapped.
-            let mut expr_to_analyze = expr;
-            if let Some(phv) = nodecast!(PlaceHolderVar, expr)
-                && let Some(funcexpr) = extract_funcexpr_from_placeholder(phv)
-            {
-                expr_to_analyze = funcexpr.cast();
-            }
-
+<<<<<<< HEAD
             if let Some((sort_type, var, field_name_opt)) = analyze_sort_expression(
                 expr_to_analyze.cast(),
+=======
+            let Some(var) = extract_any_var_from_expr(expr_to_analyze.cast()) else {
+                continue;
+            };
+            let varno = (*var).varno as pg_sys::Index;
+            let Some(translated) = translate_ancestor_expression(
+                root,
+                expr_to_analyze.cast(),
+                varno,
+                context.heap_rti,
+            ) else {
+                continue;
+            };
+
+            if let Some((sort_type, _, field_name_opt)) = analyze_sort_expression(
+                translated.cast(),
+>>>>>>> e598dc8 (fix(vector): warn with a hint when a vector ORDER BY falls back to a Postgres sort (#8015))
                 VarContext::from_planner(root),
                 Some(context),
                 true,
@@ -492,10 +510,14 @@ where
 
                 match sort_type {
                     SortExpressionType::Score => {
-                        if matches!(
-                            pathkey_styles.first(),
-                            Some(OrderByStyle::VectorDistance { .. })
-                        ) {
+                        if let Some(OrderByStyle::VectorDistance { name, metric, .. }) =
+                            pathkey_styles.first()
+                        {
+                            vector_decline.get_or_insert_with(|| VectorSortDecline {
+                                column: name.clone(),
+                                operator: *metric,
+                                reason: VectorSortReason::ScoreTiebreak,
+                            });
                             continue;
                         }
                         pathkey_styles.push(OrderByStyle::Score {
@@ -560,14 +582,22 @@ where
                         if let Some(field_name) = field_name_opt {
                             let style = OrderByStyle::VectorDistance {
                                 pathkey,
-                                name: field_name,
+                                name: field_name.clone(),
                                 rti: context.heap_rti,
                                 query_vector: query_vector.clone(),
                                 metric,
                             };
-                            if !pathkey_styles.is_empty()
-                                || style.direction() != SortDirection::AscNullsLast
-                            {
+                            if let Some(reason) = VectorSortReason::for_distance_key(
+                                root,
+                                context.heap_rti,
+                                pathkey_styles.len(),
+                                style.direction(),
+                            ) {
+                                vector_decline.get_or_insert(VectorSortDecline {
+                                    column: field_name,
+                                    operator: metric,
+                                    reason,
+                                });
                                 continue;
                             }
                             pathkey_styles.push(style);
@@ -583,10 +613,17 @@ where
                         // members — the user clearly intended this
                         // metric and we want the warning to surface
                         // that specific reason.
-                        return PathKeyInfo::Unusable(UnusableReason::VectorMetricMismatch {
-                            field_metric,
-                            op_metric,
-                        });
+                        if let Some(field_name) = field_name_opt {
+                            return PathKeyInfo::Unusable(UnusableReason::Vector(
+                                VectorSortDecline {
+                                    column: field_name,
+                                    operator: op_metric,
+                                    reason: VectorSortReason::MetricMismatch {
+                                        index: field_metric,
+                                    },
+                                },
+                            ));
+                        }
                     }
                 }
             }
@@ -595,6 +632,30 @@ where
         // If we couldn't find any valid member for this pathkey, then we can't handle this series
         // of pathkeys.
         if !found_valid_member {
+            // A distance this function did not recognize as a vector sort, such as a wrapped
+            // distance or a query vector that depends on the row. Past the first key, the
+            // position is the reason.
+            let vector_decline = vector_decline.or_else(|| {
+                let decline = members.iter_ptr().find_map(|member| {
+                    VectorSortDecline::for_expression(
+                        member_sort_expr(member),
+                        VarContext::from_planner(root),
+                        context,
+                        true,
+                    )
+                })?;
+                Some(if pathkey_styles.is_empty() {
+                    decline
+                } else {
+                    VectorSortDecline {
+                        reason: VectorSortReason::NotFirstKey,
+                        ..decline
+                    }
+                })
+            });
+            if let Some(decline) = vector_decline {
+                return PathKeyInfo::Unusable(UnusableReason::Vector(decline));
+            }
             if pathkey_styles.is_empty() {
                 let has_score = members.iter_ptr().any(|m| (*m).em_expr.contains_score());
                 if has_score {
@@ -762,7 +823,15 @@ pub fn validate_topk_compatibility(parse: *mut pg_sys::Query) -> bool {
                 let direction = unsafe {
                     SortDirection::from_sort_op((*sort_clause).sortop, (*sort_clause).nulls_first)
                 };
-                if position != 0 || direction != Some(SortDirection::AscNullsLast) {
+                // In step with `VectorSortReason::for_distance_key`.
+                let score_selected = unsafe {
+                    (*parse)
+                        .targetList
+                        .cast::<pg_sys::Node>()
+                        .contains_score_for_relation(score_funcoids(), varno)
+                };
+                if position != 0 || direction != Some(SortDirection::AscNullsLast) || score_selected
+                {
                     return false;
                 }
             }

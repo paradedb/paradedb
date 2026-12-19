@@ -624,31 +624,16 @@
   "contextual": {
     "options": [
       "copy",
+      "view",
       "mcp",
+      "add-mcp",
       "cursor",
       "vscode",
       "perplexity",
       "chatgpt",
       "claude",
-      {
-        "title": "Share on X",
-        "description": "Share this page on X",
-        "icon": "x",
-        "iconType": "brands",
-        "href": {
-          "base": "https://x.com/intent/tweet",
-          "query": [
-            {
-              "key": "text",
-              "value": "Check out this ParadeDB doc!"
-            },
-            {
-              "key": "url",
-              "value": "https://www.paradedb.com/docs$path"
-            }
-          ]
-        }
-      }
+      "aistudio",
+      "grok"
     ]
   },
   "footer": {

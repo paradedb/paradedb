@@ -765,6 +765,10 @@ impl CustomScan for AggregateScan {
                             // rejects DATE(timestamptz) and non-bare timestamp expressions.
                             || (!has_paradedb_agg && builder.args().has_date_group())
                             || groupby::has_ungrouped_column(builder.args())
+                            // OR-nested SubPlans (e.g. `j @@@ q_j OR EXISTS (...)`) are
+                            // lowered to LeftMark joins on the DataFusion backend; Tantivy
+                            // cannot evaluate SubPlans.
+                            || has_or_subplan_in_baserestrictinfo(builder.args().root, input_rel)
                     };
                 let use_datafusion = use_datafusion && (!has_paradedb_agg || pdb_route.is_some());
                 if use_datafusion {
@@ -1894,9 +1898,24 @@ impl AggregateScan {
             unsafe { extract_join_tree_from_parse(root, &sources, path_info) }
                 .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
 
-        let is_join = input_rel.reloptkind == pg_sys::RelOptKind::RELOPT_JOINREL;
+        // Lower unprojected unique-key LEFT/RIGHT joins with cross-table OR search arms
+        // into LeftMark joins before targetlist extraction and tagging.
+        let external_rtis = unsafe {
+            crate::postgres::customscan::joinscan::planning::collect_external_referenced_rtis(
+                root,
+                &multi_table_clauses,
+                &plan,
+            )
+        };
+        crate::postgres::customscan::joinscan::planning::lower_left_joins_to_mark(
+            &mut plan,
+            &external_rtis,
+        );
+
+        let is_join_or_subplan =
+            input_rel.reloptkind == pg_sys::RelOptKind::RELOPT_JOINREL || plan.has_semi_or_anti();
         // The planner can simplify the operator out of the quals, so the query as written counts too.
-        if is_join
+        if is_join_or_subplan
             && !has_paradedb_agg
             && !gucs::enable_custom_scan_without_operator()
             && !plan.has_search_predicate()
@@ -3289,5 +3308,30 @@ unsafe fn clean_search_query_rhs(
             }
         }
         crate::postgres::node::MutateControl::Continue
+    })
+}
+
+/// Returns true if `input_rel`'s `baserestrictinfo` contains an `OR` expression
+/// with a `SubPlan` (such as `j @@@ q_j OR EXISTS (...)` or `col IS NULL OR col IN (...)`).
+/// Such single-table aggregates must route through the DataFusion backend so
+/// `wrap_with_mark_filter` can lower the subquery into a `LeftMark` join.
+unsafe fn has_or_subplan_in_baserestrictinfo(
+    root: *mut pg_sys::PlannerInfo,
+    input_rel: &pg_sys::RelOptInfo,
+) -> bool {
+    use crate::postgres::customscan::qual_inspect::is_subplan;
+
+    let bri = PgList::<pg_sys::RestrictInfo>::from_pg(input_rel.baserestrictinfo);
+    bri.iter_ptr().any(|ri| {
+        let clause = if !(*ri).orclause.is_null() {
+            (*ri).orclause.cast::<pg_sys::Node>()
+        } else {
+            (*ri).clause.cast::<pg_sys::Node>()
+        };
+        if clause.is_null() || (*clause).type_ != pg_sys::NodeTag::T_BoolExpr {
+            return false;
+        }
+        let bexpr = clause as *mut pg_sys::BoolExpr;
+        (*bexpr).boolop == pg_sys::BoolExprType::OR_EXPR && is_subplan(clause, root)
     })
 }

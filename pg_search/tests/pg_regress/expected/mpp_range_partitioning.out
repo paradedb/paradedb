@@ -911,8 +911,8 @@ WHERE p.title ||| 'post'
 AND (p.user_id IS NULL OR p.user_id IN (SELECT u.user_id FROM mpp_rp_users u))
 ORDER BY p.post_id DESC
 LIMIT 5;
-                                                                                                                                                                   QUERY PLAN                                                                                                                                                                   
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                           QUERY PLAN                                                                                                                                                           
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    Output: p.post_id
    ->  Custom Scan (ParadeDB Join Scan)
@@ -930,16 +930,17 @@ LIMIT 5;
            : └──────────────────────────────────────────────────
            :   ┌───── Stage 1 ── tasks=2, partitions=2
            :   │ SortExec: TopK(fetch=5), expr=[post_id@1 DESC], preserve_partitioning=[true]
-           :   │   FilterExec: mark@3 OR user_id@1 IS NULL, projection=[ctid_0@0, post_id@2]
-           :   │     HashJoinExec: mode=Partitioned, join_type=RightMark, on=[(user_id@0, user_id@1)]
-           :   │       DistributedLeafExec:
-           :   │         t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), visibility=eager, query="all"
-           :   │         t1: PgSearchScan: table=u, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), visibility=eager, query="all"
-           :   │       DistributedLeafExec:
-           :   │         t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-           :   │         t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+           :   │   VisibilityFilterExec: tables=[p]
+           :   │     FilterExec: mark@3 OR user_id@1 IS NULL, projection=[ctid_0@0, post_id@2]
+           :   │       HashJoinExec: mode=Partitioned, join_type=RightMark, on=[(user_id@0, user_id@1)]
+           :   │         DistributedLeafExec:
+           :   │           t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), visibility=eager, query="all"
+           :   │           t1: PgSearchScan: table=u, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), visibility=eager, query="all"
+           :   │         DistributedLeafExec:
+           :   │           t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+           :   │           t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :   └──────────────────────────────────────────────────
-(26 rows)
+(27 rows)
 
 SELECT p.post_id
 FROM mpp_rp_posts p

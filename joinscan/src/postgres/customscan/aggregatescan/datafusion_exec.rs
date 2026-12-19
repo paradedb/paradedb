@@ -1223,7 +1223,8 @@ fn build_relnode_df<'a>(
                     &translated_exprs,
                     &mut 0,
                     &sources,
-                    /* handle_mark = */ false,
+                    &[],
+                    &[],
                 )
             }
             RelNode::Unnest(unnest) => {
@@ -1525,20 +1526,15 @@ async fn build_source_df(
     // the scan: a post-join check trades one check per scanned row for one per joined row,
     // and nothing models when that pays.
     let mut required_early: crate::api::HashSet<String> = Default::default();
-    for jk in plan.join_keys() {
-        if source.contains_rti(jk.outer_rti)
-            && let Some(col) = source.column_name(jk.outer_attno)
-        {
-            required_early.insert(col);
-        }
-        if source.contains_rti(jk.inner_rti)
-            && let Some(col) = source.column_name(jk.inner_attno)
+    for (pos, attno) in plan.join_key_projections() {
+        if source.plan_position == pos
+            && let Some(col) = source.column_name(attno)
         {
             required_early.insert(col);
         }
     }
-    for (rti, attno) in plan.filter_input_vars() {
-        if source.contains_rti(rti)
+    for (pos, attno) in plan.filter_input_vars() {
+        if source.plan_position == pos
             && let Some(col) = source.column_name(attno)
         {
             required_early.insert(col);

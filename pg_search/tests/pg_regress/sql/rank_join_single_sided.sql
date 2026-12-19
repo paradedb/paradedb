@@ -628,4 +628,270 @@ WHERE u.bio @@@ 'rust' AND p.title @@@ 'bm25' AND c.body @@@ 'helpful'
 ORDER BY u.reputation DESC NULLS LAST, u.id ASC, p.id ASC, c.id ASC
 LIMIT 5;
 
+-- ============================================================
+-- Test 8: Mark joins (LeftMark / RightMark) for LEFT JOIN + cross-table OR
+-- and OR EXISTS, covering RankJoinExec (high P_any), RightMark HashJoinExec +
+-- lazy_sort + disjunctive dynamic filter pushdown (low P_any), N-table chains,
+-- empty build sides, NULL foreign keys, COUNT(*), and negative non-lowering cases.
+-- ============================================================
+SET max_parallel_workers_per_gather = 0;
+SET paradedb.enable_aggregate_custom_scan = on;
+SET paradedb.enable_join_custom_scan = on;
+
+-- Make rj_comments.user_id NULL for a few rows so NULL foreign keys are covered.
+UPDATE rj_comments SET user_id = NULL WHERE id % 20 = 0;
+ANALYZE rj_comments;
+
+-- 8a: Unprojected unique-key LEFT JOIN + OR with high P_any -> RankJoinExec (LeftMark)
+SET paradedb.enable_rank_join = on;
+SET paradedb.rank_join_min_rows = 0;
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id, p.views
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE (p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND p.views >= 0
+ORDER BY p.views DESC NULLS LAST, p.id ASC
+LIMIT 5;
+
+SELECT p.id, p.views
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE (p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND p.views >= 0
+ORDER BY p.views DESC NULLS LAST, p.id ASC
+LIMIT 5;
+
+-- 8b: Same query with low-P_any threshold -> RightMark HashJoinExec + lazy_sort + disjunctive dynamic filter
+SET paradedb.rank_join_min_rows = 1;
+SET paradedb.rank_join_unscored_selectivity_threshold = 1.0;
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id, p.views
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE (p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND p.views >= 0
+ORDER BY p.views DESC NULLS LAST, p.id ASC
+LIMIT 5;
+
+SELECT p.id, p.views
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE (p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND p.views >= 0
+ORDER BY p.views DESC NULLS LAST, p.id ASC
+LIMIT 5;
+
+-- 8c: 3-table chained LEFT JOIN + OR (with NULL user_id rows) -> chained Mark joins
+-- First with RankJoinExec, then with RightMark HashJoinExec + lazy_sort, then COUNT(*).
+SET paradedb.rank_join_min_rows = 0;
+RESET paradedb.rank_join_unscored_selectivity_threshold;
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT c.id, c.upvotes
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+
+SELECT c.id, c.upvotes
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+
+SET paradedb.rank_join_min_rows = 1;
+SET paradedb.rank_join_unscored_selectivity_threshold = 1.0;
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT c.id, c.upvotes
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+
+SELECT c.id, c.upvotes
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT COUNT(*)
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0;
+
+SELECT COUNT(*)
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0;
+
+-- 8d: OR EXISTS (RankJoinExec, RightMark lazy_sort, empty inner table, and COUNT(*))
+SET paradedb.rank_join_min_rows = 0;
+RESET paradedb.rank_join_unscored_selectivity_threshold;
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT c.id, c.upvotes
+FROM rj_comments c
+WHERE (
+    c.body @@@ 'great'
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'fast')
+    OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = c.user_id AND u.bio @@@ 'rust')
+)
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+
+SELECT c.id, c.upvotes
+FROM rj_comments c
+WHERE (
+    c.body @@@ 'great'
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'fast')
+    OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = c.user_id AND u.bio @@@ 'rust')
+)
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+
+SET paradedb.rank_join_min_rows = 1;
+SET paradedb.rank_join_unscored_selectivity_threshold = 1.0;
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT c.id, c.upvotes
+FROM rj_comments c
+WHERE (
+    c.body @@@ 'great'
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'nonexistent_term_xyz')
+)
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+
+SELECT c.id, c.upvotes
+FROM rj_comments c
+WHERE (
+    c.body @@@ 'great'
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'nonexistent_term_xyz')
+)
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT COUNT(*)
+FROM rj_comments c
+WHERE (
+    c.body @@@ 'great'
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'fast')
+    OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = c.user_id AND u.bio @@@ 'rust')
+)
+  AND c.upvotes >= 0;
+
+SELECT COUNT(*)
+FROM rj_comments c
+WHERE (
+    c.body @@@ 'great'
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'fast')
+    OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = c.user_id AND u.bio @@@ 'rust')
+)
+  AND c.upvotes >= 0;
+
+-- 8e: Negative cases — projected inner column and non-unique right key must NOT lower to Mark
+SET paradedb.rank_join_min_rows = 0;
+RESET paradedb.rank_join_unscored_selectivity_threshold;
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id, u.bio
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE (p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND p.views >= 0
+ORDER BY p.views DESC NULLS LAST, p.id ASC
+LIMIT 5;
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT u.id, u.reputation
+FROM rj_users u
+LEFT JOIN rj_posts p ON p.user_id = u.id
+WHERE (u.bio @@@ 'rust' OR p.title @@@ 'fast')
+  AND u.reputation >= 0
+ORDER BY u.reputation DESC NULLS LAST, u.id ASC
+LIMIT 10;
+
+SELECT u.id, u.reputation
+FROM rj_users u
+LEFT JOIN rj_posts p ON p.user_id = u.id
+WHERE (u.bio @@@ 'rust' OR p.title @@@ 'fast')
+  AND u.reputation >= 0
+ORDER BY u.reputation DESC NULLS LAST, u.id ASC
+LIMIT 10;
+
+-- Verify exact results against vanilla PostgreSQL (custom scans OFF)
+SET paradedb.enable_join_custom_scan = off;
+SET paradedb.enable_aggregate_custom_scan = off;
+
+SELECT p.id, p.views
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE (p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND p.views >= 0
+ORDER BY p.views DESC NULLS LAST, p.id ASC
+LIMIT 5;
+
+SELECT c.id, c.upvotes
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+
+SELECT COUNT(*)
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0;
+
+SELECT c.id, c.upvotes
+FROM rj_comments c
+WHERE (
+    c.body @@@ 'great'
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'nonexistent_term_xyz')
+)
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+
+SELECT u.id, u.reputation
+FROM rj_users u
+LEFT JOIN rj_posts p ON p.user_id = u.id
+WHERE (u.bio @@@ 'rust' OR p.title @@@ 'fast')
+  AND u.reputation >= 0
+ORDER BY u.reputation DESC NULLS LAST, u.id ASC
+LIMIT 10;
+
+RESET paradedb.enable_join_custom_scan;
+RESET paradedb.enable_aggregate_custom_scan;
+
 DROP TABLE rj_comments, rj_posts, rj_users;

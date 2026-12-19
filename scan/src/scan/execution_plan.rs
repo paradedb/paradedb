@@ -94,7 +94,7 @@ pub use crate::scan::lazy_sort::{
 use crate::scan::pre_filter::{
     DynamicFilterPushdownEligibility, DynamicFilterPushdownOutcome, DynamicFilterStrategySinks,
     InListLinearFallback, PreFilter, classify_dynamic_filter_pushdown, collect_filters,
-    try_dynamic_filter_pushdown,
+    contains_dynamic_filter, snapshot_dynamic_expr, try_dynamic_filter_pushdown,
 };
 use crate::scan::range_partitioning::{
     RangePartitioning, RangeSplitPoints, RangeSplitPointsDataFusionExt,
@@ -189,10 +189,13 @@ pub struct PgSearchScanPlan {
     global_partition_count: usize,
     properties: Arc<PlanProperties>,
     resolved_query: Arc<SearchQueryInput>,
-    /// Dynamic filters pushed down from parent operators (e.g. Top K threshold
-    /// from SortExec, join-key bounds from HashJoinExec). Each batch produced
-    /// by the scanner is filtered against all of these expressions so that rows
-    /// which cannot contribute to the final result are pruned early.
+    /// Dynamic filters pushed down from parent operators: either bare
+    /// `DynamicFilterPhysicalExpr`s (e.g. Top K threshold from `SortExec`, join-key
+    /// bounds from `HashJoinExec`) or disjunctive expressions containing them (e.g.
+    /// `tag OR DF` from `RightMark` joins with an enclosing `FilterExec`). Each batch
+    /// produced by the scanner is filtered against all of these expressions (or
+    /// compiled into a Tantivy query at scan start) so non-contributing rows are
+    /// pruned early.
     dynamic_filters: Vec<Arc<dyn PhysicalExpr>>,
     /// Metrics for EXPLAIN ANALYZE.
     metrics: ExecutionPlanMetricsSet,
@@ -1096,6 +1099,29 @@ impl PgSearchScanPlan {
         )
     }
 
+    /// Returns `true` when `arm` (a non-dynamic-filter branch of a `RightMark` disjunction) can be
+    /// compiled into a Tantivy query by [`try_dynamic_filter_pushdown`].
+    pub fn supports_disjunct_arm(&self, arm: &Arc<dyn PhysicalExpr>) -> bool {
+        let state_guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &*state_guard {
+            ExecutionState::Shared { scan_state, .. }
+            | ExecutionState::RangePartitioned { scan_state, .. } => {
+                crate::postgres::customscan::mpp::run_on_main_thread(|token| {
+                    let ss = scan_state.get(token);
+                    crate::scan::pre_filter::is_disjunct_arm_supported_by_scan(
+                        arm,
+                        &self.scan_mode,
+                        ss.reader.schema(),
+                    )
+                })
+            }
+            ExecutionState::Uninitialized | ExecutionState::Consumed => false,
+        }
+    }
+
     /// Rebuilds this scan with deferred columns moved into it: the `fetch_at_scan` names
     /// leave as term ordinals, the `eager` names leave decoded. An eager column changes the
     /// scan's output type, so its schema and properties are rebuilt and the scanner reads the
@@ -1955,11 +1981,14 @@ impl ExecutionPlan for PgSearchScanPlan {
         let mut changed = false;
 
         for filter_result in &child_pushdown_result.parent_filters {
-            if filter_result.filter.is::<DynamicFilterPhysicalExpr>() {
+            let incoming = &filter_result.filter;
+            if incoming.is::<DynamicFilterPhysicalExpr>() {
                 saw_dynamic = true;
-                let incoming = &filter_result.filter;
                 let id = incoming.expression_id();
-                match dynamic_filters.iter_mut().find(|f| f.expression_id() == id) {
+                match dynamic_filters
+                    .iter_mut()
+                    .find(|f| f.is::<DynamicFilterPhysicalExpr>() && f.expression_id() == id)
+                {
                     Some(slot) if !Arc::ptr_eq(incoming, slot) => {
                         *slot = Arc::clone(incoming);
                         changed = true;
@@ -1970,6 +1999,15 @@ impl ExecutionPlan for PgSearchScanPlan {
                         changed = true;
                     }
                 };
+                filters.push(PushedDown::Yes);
+            } else if contains_dynamic_filter(incoming) {
+                saw_dynamic = true;
+                if !dynamic_filters.iter().any(|f| {
+                    !f.is::<DynamicFilterPhysicalExpr>() && f.as_ref() == incoming.as_ref()
+                }) {
+                    dynamic_filters.push(Arc::clone(incoming));
+                    changed = true;
+                }
                 filters.push(PushedDown::Yes);
             } else {
                 filters.push(filter_result.any());
@@ -2271,6 +2309,7 @@ impl PushdownMetricChannel {
 pub(super) struct FilterStepMetrics {
     inlist: PushdownMetricChannel,
     hash: PushdownMetricChannel,
+    disjunctive: bool,
     /// The highest score threshold pushed into the scorer, registered once one is pushed.
     score_threshold: Option<MaxFloatGaugeMetric>,
     flushed_rows_scanned: usize,
@@ -2280,6 +2319,7 @@ pub(super) struct FilterStepMetrics {
 impl FilterStepMetrics {
     pub(super) fn init(
         reader: &mut SearchIndexReader,
+        scan_mode: &crate::scan::ScanMode,
         scan_schema: &Schema,
         dynamic_filters: &mut Vec<Arc<dyn PhysicalExpr>>,
         linear_fallback: InListLinearFallback,
@@ -2293,6 +2333,7 @@ impl FilterStepMetrics {
         let outcome = if !dynamic_filters.is_empty() {
             try_dynamic_filter_pushdown(
                 reader,
+                scan_mode,
                 scan_schema,
                 dynamic_filters,
                 DynamicFilterStrategySinks::new(Some(inlist_sink.clone()), Some(hash_sink.clone())),
@@ -2312,6 +2353,7 @@ impl FilterStepMetrics {
                 outcome.hash,
                 hash_sink,
             ),
+            disjunctive: outcome.disjunctive,
             score_threshold: None,
             flushed_rows_scanned: 0,
             flushed_rows_pruned: 0,
@@ -2319,7 +2361,7 @@ impl FilterStepMetrics {
     }
 
     pub(super) fn any_pushed(&self) -> bool {
-        self.inlist.is_pushed() || self.hash.is_pushed()
+        self.inlist.is_pushed() || self.hash.is_pushed() || self.disjunctive
     }
 
     pub(super) fn inlist_sink(&self) -> Arc<AtomicU8> {
@@ -2430,6 +2472,7 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
                 let ss = scan_state.get_mut(token);
                 let filter_metrics = FilterStepMetrics::init(
                     &mut ss.reader,
+                    &ss.scanner_config.scan_mode,
                     &schema,
                     &mut dynamic_filters,
                     InListLinearFallback::KeepAsPreFilter,
@@ -2615,24 +2658,14 @@ pub(super) fn build_filters(
     let mut filters = Vec::new();
     let mut score_threshold = None;
     for df in dynamic_filters {
-        if let Some(dynamic) = df.downcast_ref::<DynamicFilterPhysicalExpr>() {
-            let current_expr = dynamic.current()?;
-            collect_filters(
-                &current_expr,
-                schema,
-                &mut filters,
-                score_col_schema_idx,
-                &mut score_threshold,
-            )?;
-        } else {
-            collect_filters(
-                df,
-                schema,
-                &mut filters,
-                score_col_schema_idx,
-                &mut score_threshold,
-            )?;
-        }
+        let current_expr = snapshot_dynamic_expr(df)?;
+        collect_filters(
+            &current_expr,
+            schema,
+            &mut filters,
+            score_col_schema_idx,
+            &mut score_threshold,
+        )?;
     }
     Ok((filters, score_threshold))
 }
@@ -2872,6 +2905,7 @@ fn estimate_routing_match_fraction(
     let base_match_fraction = reader.estimate_vector_match_fraction();
     let eligibility = classify_dynamic_filter_pushdown(
         &scan.dynamic_filters,
+        scan.scan_mode(),
         &scan.schema(),
         reader.schema(),
         crate::gucs::hash_join_filter_pushdown(),

@@ -623,17 +623,14 @@
   },
   "contextual": {
     "options": [
-      "copy",
       "view",
+      "copy",
       "mcp",
       "add-mcp",
-      "cursor",
-      "vscode",
-      "perplexity",
       "chatgpt",
       "claude",
-      "aistudio",
-      "grok"
+      "grok",
+      "perplexity"
     ]
   },
   "footer": {

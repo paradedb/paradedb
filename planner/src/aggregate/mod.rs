@@ -497,6 +497,11 @@ impl<'a> ParallelAggregationWorker<'a> {
         let count_all = matches!(self.aggregation.as_ref(), Some(AggregateRequest::Sql(clause))
                 if clause.is_bare_doc_count()
                     && matches!(clause.aggregates().next(), Some(AggregateType::CountAny { .. })));
+        // A capped count is all a scan can stop early for: another aggregate reads every row,
+        // and so does a query that only groups and has no aggregate.
+        let all_capped = matches!(self.aggregation.as_ref(), Some(AggregateRequest::Sql(clause))
+                if clause.aggregates().next().is_some()
+                    && clause.aggregates().all(|aggregate| aggregate.count_limit().is_some()));
         let mut aggregations: Aggregations = self.aggregation.take().unwrap().try_into()?;
         let include_doc_count = aggregations.contains_key(DocCountKey::NAME);
         let schema = indexrel.schema()?;
@@ -530,7 +535,14 @@ impl<'a> ParallelAggregationWorker<'a> {
         );
 
         let start = std::time::Instant::now();
-        let intermediate_results = if let Some(vischeck) = vischeck {
+        let intermediate_results = if all_capped {
+            match vischeck {
+                Some(vischeck) => reader.collect_until_reached(base_collector, |aggregation| {
+                    InterruptableCollector::new(MVCCFilterCollector::new(aggregation, vischeck))
+                }),
+                None => reader.collect_until_reached(base_collector, InterruptableCollector::new),
+            }
+        } else if let Some(vischeck) = vischeck {
             if count_all {
                 reader.collect(CountAllCollector::new(
                     base_collector,

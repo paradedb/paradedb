@@ -25,6 +25,7 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
+use crate::aggregate::capped_counts_collector::StopWhenReached;
 use crate::aggregate::mvcc_collector::MVCCFilterCollector;
 use crate::api::version::Version;
 use crate::api::{
@@ -3555,6 +3556,25 @@ impl SearchIndexReader {
         collector: C,
     ) -> C::Fruit {
         self.collect_readers(self.segment_readers_in_segments(segment_ids), collector)
+    }
+
+    /// [`Self::collect`] of `wrap(aggregation)` that ends once every capped count of
+    /// `aggregation` is above its limit: between the blocks of a segment, and before the
+    /// next segment is opened. `wrap` must pass on to the aggregation only the rows that
+    /// count.
+    pub fn collect_until_reached<C: Collector>(
+        &self,
+        aggregation: DistributedAggregationCollector,
+        wrap: impl FnOnce(DistributedAggregationCollector) -> C,
+    ) -> C::Fruit {
+        let Some(progress) = aggregation.count_progress().cloned() else {
+            return self.collect(wrap(aggregation));
+        };
+        self.collect_readers(
+            self.candidate_segment_readers()
+                .take_while(|_| !progress.all_reached()),
+            StopWhenReached::new(wrap(aggregation), Arc::clone(&progress)),
+        )
     }
 
     fn collect_readers<'a, C: Collector>(

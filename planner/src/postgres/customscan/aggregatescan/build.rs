@@ -18,7 +18,7 @@
 
 use crate::api::SortDirection;
 use crate::api::version::Version;
-use crate::api::{CTID_FIELD_NAME, HashSet, MvccVisibility};
+use crate::api::{CTID_FIELD_NAME, CountLimit, HashSet, MvccVisibility};
 use crate::gucs;
 use crate::postgres::PgSearchRelation;
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
@@ -456,6 +456,15 @@ impl AggregateCSClause {
             && !unsafe { search_operator_relations::applies_to(args.root, context.heap_rti) }
         {
             return Err(CustomScanBuildError::NotInteresting);
+        }
+
+        let targetlist = extracted_target.targetlist();
+        if !targetlist.grouping_columns().is_empty()
+            && targetlist
+                .aggregates()
+                .any(|aggregate| aggregate.count_limit().is_some())
+        {
+            return Err(CountLimit::WITH_GROUP_BY.into());
         }
 
         // Detect ORDER BY on aggregate for TopK optimization

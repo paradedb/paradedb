@@ -128,7 +128,7 @@ use crate::postgres::{lookup_paradedb_index, rel_get_paradedb_index};
 use crate::query::SearchQueryInput;
 use arrow_array::cast::AsArray;
 use arrow_array::{BooleanArray, RecordBatch};
-use pgrx::{PgList, PgMemoryContexts, PgTupleDesc, pg_sys};
+use pgrx::{IntoDatum, JsonB, PgList, PgMemoryContexts, PgTupleDesc, pg_sys};
 use std::ffi::CStr;
 
 use super::joinscan::build::FunctionRti;
@@ -2655,6 +2655,7 @@ fn uses_doc_count_path(agg_type: &AggregateType, aggregate_clause: &AggregateCSC
 ///
 /// Handles three branches in order:
 /// 1. Empty result row: use the agg type's `nullish` fallback (always F64).
+///    A capped count is an exact zero instead.
 /// 2. `can_use_doc_count` fast path: forward `row.doc_count()` directly,
 ///    bypassing the aggregate iterator. Requires no FILTER and a GROUP BY.
 /// 3. Otherwise: call into [`exec::aggregate_result_to_datum`] with the
@@ -2675,6 +2676,9 @@ unsafe fn aggregate_value_to_datum(
     index_info: &AggIndexInfo,
 ) -> Option<pg_sys::Datum> {
     if row.is_empty() {
+        if let Some(limit) = agg_type.count_limit() {
+            return JsonB(limit.result_of_no_rows()).into_datum();
+        }
         return agg_type.nullish().value.and_then(|value| {
             TantivyValue(PdbOwnedValue::F64(value))
                 .try_into_datum(target_typoid.into())

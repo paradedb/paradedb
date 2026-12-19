@@ -318,6 +318,12 @@ impl AggregateCSClause {
         AggregateType::resolve_visibility(self.aggregates())
     }
 
+    /// [`Self::visibility`] for one execution: a setting given as a query
+    /// parameter is read from `estate`.
+    pub fn visibility_at_execution(&self, estate: *mut pg_sys::EState) -> MvccVisibility {
+        AggregateType::resolve_visibility_at_execution(self.aggregates(), estate)
+    }
+
     /// True when this clause is a single doc-count aggregate with no GROUP BY,
     /// FILTER, or ORDER BY: the shape answerable by `Weight::count` alone.
     /// Matches `COUNT(*)` and pdb.agg value_count over the internal ctid field,

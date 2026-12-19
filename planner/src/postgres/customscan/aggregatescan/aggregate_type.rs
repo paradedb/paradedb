@@ -19,7 +19,8 @@
 use std::sync::Arc;
 
 use crate::api::{
-    CTID_FIELD_NAME, FieldName, HashSet, MvccVisibility, is_agg_funcoid, pdb_agg_spec,
+    AggVisibility, CTID_FIELD_NAME, FieldName, HashSet, MvccVisibility, is_agg_funcoid,
+    pdb_agg_spec,
 };
 use crate::customscan::builders::custom_path::RestrictInfoType;
 use crate::customscan::solve_expr::SolvePostgresExpressions;
@@ -97,7 +98,7 @@ pub enum AggregateType {
         agg_json: serde_json::Value,
         filter: Option<Arc<SearchQueryInput>>,
         indexrelid: pg_sys::Oid,
-        mvcc_visibility: MvccVisibility,
+        mvcc_visibility: AggVisibility,
     },
 }
 
@@ -448,11 +449,13 @@ impl AggregateType {
     /// Get the visibility setting for this aggregate.
     /// Only Custom aggregates (pdb.agg) can have a non-default setting.
     /// All standard SQL aggregates (COUNT, SUM, etc.) use the default (Transaction).
+    /// A setting given as a query parameter is the default: see
+    /// [`Self::resolve_visibility_at_execution`].
     pub fn mvcc_visibility(&self) -> MvccVisibility {
         match self {
             AggregateType::Custom {
                 mvcc_visibility, ..
-            } => *mvcc_visibility,
+            } => mvcc_visibility.planned(),
             // Standard SQL aggregates always use default MVCC behavior
             _ => MvccVisibility::default(),
         }
@@ -460,13 +463,28 @@ impl AggregateType {
 
     /// Determines the single query-level visibility setting for a group of aggregates.
     /// Standard SQL aggregates carry no setting of their own.
+    /// This is the setting to plan with: one given as a query parameter is the default.
     pub fn resolve_visibility<'a>(
         aggregates: impl Iterator<Item = &'a AggregateType>,
     ) -> MvccVisibility {
         MvccVisibility::resolve_shared(aggregates.filter_map(|agg_type| match agg_type {
             AggregateType::Custom {
                 mvcc_visibility, ..
-            } => Some(*mvcc_visibility),
+            } => Some(mvcc_visibility.planned()),
+            _ => None,
+        }))
+    }
+
+    /// [`Self::resolve_visibility`] for one execution: a setting given as a query
+    /// parameter is read from `estate`.
+    pub fn resolve_visibility_at_execution<'a>(
+        aggregates: impl Iterator<Item = &'a AggregateType>,
+        estate: *mut pg_sys::EState,
+    ) -> MvccVisibility {
+        MvccVisibility::resolve_shared(aggregates.filter_map(|agg_type| match agg_type {
+            AggregateType::Custom {
+                mvcc_visibility, ..
+            } => Some(mvcc_visibility.at_execution(estate)),
             _ => None,
         }))
     }

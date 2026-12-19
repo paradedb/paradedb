@@ -157,7 +157,7 @@ pub fn aggregation_results_iter(
     let query = aggregate_clause.query().clone();
 
     let bucket_limit: u32 = gucs::max_term_agg_buckets() as u32;
-    let visibility = aggregate_clause.visibility();
+    let visibility = aggregate_clause.visibility_at_execution(state.csstate.ss.ps.state);
     let grouping_fields: Vec<String> = aggregate_clause
         .grouping_columns()
         .into_iter()
@@ -1961,8 +1961,11 @@ impl AggregateScan {
 
         // `pdb.agg()` decides the visibility check for the whole query, so every
         // source scans under the one resolved mode.
-        let visibility =
-            MvccVisibility::resolve_shared(targetlist.pdb_agg_requests().map(|r| r.visibility));
+        let visibility = MvccVisibility::resolve_shared(
+            targetlist
+                .pdb_agg_requests()
+                .map(|r| r.visibility.planned()),
+        );
         for source in plan.sources_mut() {
             source.scan_info.mvcc_visibility = visibility;
         }
@@ -2286,6 +2289,7 @@ impl AggregateScan {
                     .datafusion_state
                     .as_mut()
                     .expect("DataFusion state must be initialized");
+                Self::resolve_visibility_params(df_state, estate);
                 Self::resolve_threshold_visibility(df_state);
                 Self::build_agg_physical_plan(
                     df_state,
@@ -2476,6 +2480,27 @@ impl AggregateScan {
 }
 
 impl AggregateScan {
+    /// Sets on the sources the visibility that query parameters hold for this
+    /// execution. They were planned under the default.
+    fn resolve_visibility_params(
+        df_state: &mut scan_state::DataFusionAggState,
+        estate: *mut pg_sys::EState,
+    ) {
+        let mut requests = df_state.targetlist.pdb_agg_requests();
+        if !requests.any(|request| request.visibility.is_param()) {
+            return;
+        }
+        let visibility = MvccVisibility::resolve_shared(
+            df_state
+                .targetlist
+                .pdb_agg_requests()
+                .map(|request| request.visibility.at_execution(estate)),
+        );
+        for source in df_state.plan.sources_mut() {
+            source.scan_info.mvcc_visibility = visibility;
+        }
+    }
+
     /// Settle a `threshold` visibility for the whole query before the providers
     /// are built, so every source scans under the same decision. Resolved per
     /// execution, like the Tantivy backend, because the row estimate can move

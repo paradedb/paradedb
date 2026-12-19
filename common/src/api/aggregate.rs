@@ -20,7 +20,8 @@ use pgrx::{FromDatum, JsonB};
 use serde::{Deserialize, Serialize};
 
 use crate::nodecast;
-use crate::postgres::utils::lookup_pdb_function;
+use crate::postgres::customscan::parameterized_value::ParameterizedValue;
+use crate::postgres::utils::{lookup_pdb_function, strip_relabel};
 
 /// Get the OID of the pdb.combine_agg(jsonb) aggregate function.
 /// Returns InvalidOid if the function doesn't exist yet (e.g., during extension creation).
@@ -71,34 +72,58 @@ pub fn is_agg_funcoid(aggfnoid: u32) -> bool {
     agg_funcoids().contains(&aggfnoid)
 }
 
+/// The visibility argument of a `pdb.agg()` call: a value known when the query
+/// is planned, or a query parameter whose value each execution brings.
+pub type AggVisibility = ParameterizedValue<MvccVisibility>;
+
+impl AggVisibility {
+    /// The visibility to plan with. A query parameter has no value yet, and
+    /// stands for the default.
+    pub fn planned(&self) -> MvccVisibility {
+        self.static_value().copied().unwrap_or_default()
+    }
+
+    /// The visibility of this execution, with a query parameter read from `estate`.
+    pub fn at_execution(&self, estate: *mut pgrx::pg_sys::EState) -> MvccVisibility {
+        self.resolve(estate)
+            .expect("pdb.agg() visibility must be resolvable from EState (param missing)")
+    }
+}
+
 /// Decode the visibility argument of a `pdb.agg()` call.
 ///
 /// `second_arg` is the second argument's expression, or `None` for the one-argument
-/// overload. A non-`Const` or NULL argument, and any overload without a visibility
-/// argument, yield the default: an undecodable mode must not silently downgrade
-/// accuracy.
+/// overload. A NULL argument, and any overload without a visibility argument, yield
+/// the default: an undecodable mode must not silently downgrade accuracy. An argument
+/// that is neither a constant nor a query parameter is an error.
 ///
 /// # Safety
 /// The caller must ensure `second_arg`, when present, is a valid `Node` pointer.
 pub unsafe fn visibility_from_agg_arg(
     aggfnoid: u32,
     second_arg: Option<*mut pgrx::pg_sys::Node>,
-) -> MvccVisibility {
-    let Some(const_node) = second_arg.and_then(|node| nodecast!(Const, node)) else {
-        return MvccVisibility::default();
+) -> AggVisibility {
+    let default = AggVisibility::Static(MvccVisibility::default());
+    let Some(arg) = second_arg else {
+        return default;
     };
-
-    if aggfnoid == agg_with_solve_mvcc_funcoid().to_u32() {
-        if extract_solve_mvcc_from_const(const_node) {
-            MvccVisibility::Transaction
-        } else {
-            MvccVisibility::Raw
-        }
-    } else if aggfnoid == agg_with_visibility_funcoid().to_u32() {
-        extract_visibility_from_const(const_node)
-    } else {
-        MvccVisibility::default()
+    // What follows the spec of the one-argument overload is an ORDER BY expression.
+    if aggfnoid == agg_funcoid().to_u32() {
+        return default;
     }
+    // `from_node` also reads a parameter under a function call or a cast that
+    // converts it, whose result is not the parameter's value.
+    let arg = strip_relabel(arg);
+    let readable = nodecast!(Const, arg).is_some() || nodecast!(Param, arg).is_some();
+    readable
+        .then(|| AggVisibility::from_node(arg))
+        .flatten()
+        .unwrap_or_else(|| {
+            pgrx::error!(
+                "pdb.agg() visibility must be a constant or a query parameter by itself, \
+                 not an expression or a cast of one"
+            )
+        })
 }
 
 /// The spec and visibility of a `pdb.agg()` call, or `None` when the spec is not
@@ -112,33 +137,10 @@ pub unsafe fn pdb_agg_spec(
     aggfnoid: u32,
     spec_arg: *mut pgrx::pg_sys::Node,
     visibility_arg: Option<*mut pgrx::pg_sys::Node>,
-) -> Option<(serde_json::Value, MvccVisibility)> {
+) -> Option<(serde_json::Value, AggVisibility)> {
     let const_node = nodecast!(Const, spec_arg)?;
     let spec = JsonB::from_datum((*const_node).constvalue, (*const_node).constisnull)?.0;
     Some((spec, visibility_from_agg_arg(aggfnoid, visibility_arg)))
-}
-
-/// Extract solve_mvcc boolean from a Const node.
-/// Returns true (MVCC enabled) if the value can't be extracted or is null.
-fn extract_solve_mvcc_from_const(const_node: *mut pgrx::pg_sys::Const) -> bool {
-    if const_node.is_null() || unsafe { (*const_node).constisnull } {
-        return true;
-    }
-    let bool_datum = unsafe { (*const_node).constvalue };
-    unsafe { pgrx::FromDatum::from_datum(bool_datum, false) }.unwrap_or(true)
-}
-
-/// Extract a `visibility` mode from a `text` Const node. A NULL or undecodable
-/// value yields the default; an unrecognized string is an error.
-fn extract_visibility_from_const(const_node: *mut pgrx::pg_sys::Const) -> MvccVisibility {
-    if const_node.is_null() || unsafe { (*const_node).constisnull } {
-        return MvccVisibility::default();
-    }
-    let datum = unsafe { (*const_node).constvalue };
-    match unsafe { <String as pgrx::FromDatum>::from_datum(datum, false) } {
-        Some(value) => MvccVisibility::from_sql_value(&value),
-        None => MvccVisibility::default(),
-    }
 }
 
 /// Controls transaction visibility filtering for aggregate computations.
@@ -161,6 +163,31 @@ pub enum MvccVisibility {
     /// count is below `paradedb.visibility_threshold`. Resolved per execution,
     /// not per plan.
     Threshold,
+}
+
+/// The boolean of the deprecated `solve_mvcc` overload, or the name of a mode.
+/// NULL is the default.
+impl FromDatum for MvccVisibility {
+    unsafe fn from_polymorphic_datum(
+        datum: pgrx::pg_sys::Datum,
+        is_null: bool,
+        typoid: pgrx::pg_sys::Oid,
+    ) -> Option<Self> {
+        if is_null {
+            return Some(Self::default());
+        }
+        // A value read as a type it is not can crash the backend, so only these are read.
+        match pgrx::pg_sys::getBaseType(typoid) {
+            pgrx::pg_sys::BOOLOID => Some(match bool::from_datum(datum, false)? {
+                true => Self::Transaction,
+                false => Self::Raw,
+            }),
+            pgrx::pg_sys::TEXTOID | pgrx::pg_sys::VARCHAROID => {
+                Some(Self::from_sql_value(&String::from_datum(datum, false)?))
+            }
+            _ => pgrx::error!("pdb.agg() visibility must be text or boolean"),
+        }
+    }
 }
 
 impl MvccVisibility {

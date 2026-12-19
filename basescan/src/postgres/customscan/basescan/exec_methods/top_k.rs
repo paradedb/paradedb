@@ -23,8 +23,8 @@ use datafusion::physical_plan::ExecutionPlan;
 
 use crate::aggregate::exec::AggregationExec;
 use crate::api::HashMap;
-use crate::api::MvccVisibilityExt;
 use crate::api::version::VersionInfo;
+use crate::api::{MvccVisibility, MvccVisibilityExt};
 use crate::gucs;
 use crate::gucs::WorkMem;
 use crate::index::fast_fields_helper::{FFHelper, WhichFastField, build_arrow_schema};
@@ -76,6 +76,9 @@ pub struct TopKScanExecState {
     visibility_selectivity: TopKSelectivity,
     // Window aggregates to compute
     window_aggregates: Vec<WindowAggregateInfo>,
+    /// The query-level visibility setting of the window aggregates, for this execution.
+    /// Resolved in `init`.
+    agg_visibility: Option<MvccVisibility>,
 
     stream: Option<SendableRecordBatchStream>,
     telemetry: Option<LazySortTelemetry>,
@@ -100,6 +103,7 @@ impl TopKScanExecState {
             stop_at_limit: true,
             visibility_selectivity,
             window_aggregates: Vec::new(),
+            agg_visibility: None,
             runtime: None,
             stream: None,
             telemetry: None,
@@ -135,10 +139,10 @@ impl TopKScanExecState {
             }
         }
 
-        // Determine the query-level visibility setting, erroring on contradicting
-        // settings, then resolve it against this execution. Only Custom aggregates
-        // (pdb.agg) carry a setting; standard SQL aggregates always use the default.
-        let mvcc_enabled = AggregateType::resolve_visibility(combined_agg_types.iter())
+        // Resolve the query-level visibility setting against this execution.
+        let mvcc_enabled = self
+            .agg_visibility
+            .expect("window aggregate visibility must be resolved before query execution")
             .resolve_filtering(state.indexrel(), state.search_query_input(), None);
 
         // Convert aggregates to Tantivy Aggregations
@@ -413,6 +417,13 @@ impl ExecMethod for TopKScanExecState {
 
         // Transfer window aggregates from scan state to exec state
         self.window_aggregates = state.window_aggregates.clone();
+        // Only Custom aggregates (pdb.agg) carry a setting; standard SQL aggregates
+        // always use the default.
+        let aggregates = self.window_aggregates.iter();
+        self.agg_visibility = Some(AggregateType::resolve_visibility_at_execution(
+            aggregates.flat_map(|info| info.targetlist.aggregates()),
+            estate,
+        ));
     }
 
     fn query(&mut self, state: &mut BaseScanState) -> bool {

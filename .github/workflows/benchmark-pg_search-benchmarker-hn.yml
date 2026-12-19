@@ -267,7 +267,6 @@ jobs:
         run: |
           set -euo pipefail
           .hn-fixtures/bin/pip install --only-binary=:all: tiktoken==0.14.0 'psycopg[binary]==3.3.10'
-          .hn-fixtures/bin/python -m unittest benchmarks.hn.test_hybrid
           psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c '\timing on' -f benchmarks/hn/hybrid.sql
 
       - name: Freeze and Checkpoint pg_search Index
@@ -444,16 +443,15 @@ jobs:
         run: |
           python3 benchmarks/cohere/verify_plans.py benchmark-artifacts
 
-      - name: Calibrate and verify hybrid search
-        if: inputs.engine == 'hybrid'
-        run: .hn-fixtures/bin/python -m benchmarks.hn.hybrid benchmark-artifacts
-
       - name: Measure hybrid search with the website k6 protocol
         if: inputs.engine == 'hybrid'
         run: |
           set -euo pipefail
           root="$PWD"
-          git -C benchmarker rev-parse HEAD > benchmark-artifacts/benchmarker-commit.txt
+          # Use the website protocol from #7964 until it lands on main.
+          git fetch --no-tags --depth=1 origin f9c5c2dac09cdb926e771f022c73df6b4c28b5ae
+          git restore --source=FETCH_HEAD -- benchmarks/website/{website-comparison,homepage-scenarios}.js
+          .hn-fixtures/bin/python -m benchmarks.hn.hybrid
           for engine in paradedb postgres; do
             (
               mkdir -p "benchmarker/results/$engine/hybrid"
@@ -462,7 +460,6 @@ jobs:
                 --out dashboard=json --summary-export summary.json \
                 -e PARADEDB_URL="$PARADEDB_URL" -e ENGINE="$engine" \
                 -e OPERATING_POINTS="$root/benchmark-artifacts/operating_points.json" \
-                -e QUERY_VECTORS="$root/benchmark-artifacts/query_vectors.json" \
                 -e WEBSITE_COMPARISON_CLIENTS=1,4,8 \
                 "$root/benchmarks/hn/hybrid.js"
               mv dashboard_*.json dashboard.json

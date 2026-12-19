@@ -2,24 +2,16 @@ import db from "k6/x/database";
 import { comparisonWorkload } from "../website/website-comparison.js";
 
 const points = JSON.parse(open(__ENV.OPERATING_POINTS));
-const point = points.find((item) => item.engine === __ENV.ENGINE);
-const vectors = JSON.parse(open(__ENV.QUERY_VECTORS));
-if (
-  !point?.reached ||
-  !vectors.length ||
-  vectors.length !== point.keywords.length
-)
-  throw new Error("Missing calibrated hybrid query pairs");
-
-const alias = point.engine === "postgres" ? "fts" : "paradedb";
-const settings = { ...point.session, [point.param]: point.probe };
-const optionsString = Object.entries(settings)
+const engine = __ENV.ENGINE;
+const { session, sql } = points[engine];
+const alias = engine === "postgres" ? "fts" : "paradedb";
+const optionsString = Object.entries(session)
   .map(([key, value]) => `-c ${key}=${value}`)
   .join(" ");
 const backends = db.backends({
   backends: [
     {
-      type: point.engine,
+      type: engine,
       alias,
       connection: `${__ENV.PARADEDB_URL}?default_query_exec_mode=exec&options=${encodeURIComponent(optionsString)}`,
       container: __ENV.PARADEDB_CONTAINER || "paradedb",
@@ -29,11 +21,11 @@ const backends = db.backends({
 const comparison = comparisonWorkload({
   backends,
   aliases: [alias],
-  inputs: vectors.map((vector, i) => [vector, point.keywords[i]]),
+  inputs: points.pairs,
   chart: (clients) => `hybrid_c${clients}`,
   runQuery: (backend, [vector, keywords]) =>
-    backends.get(backend).query(point.sql, vector, keywords),
-  validResult: (result) => result.hits === point.neighbors,
+    backends.get(backend).query(sql, vector, keywords),
+  validResult: (result) => result.hits === points.neighbors,
 });
 export const options = {
   scenarios: comparison.scenarios,

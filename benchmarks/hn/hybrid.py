@@ -1,19 +1,21 @@
 """Prepare matched HN hybrid queries and validate the vector branch before k6."""
 
-import argparse
 import json
 import os
 from pathlib import Path
 
 import duckdb
+
+# pylint: disable=import-error
 import psycopg
 import tiktoken
 import tomllib  # pylint: disable=wrong-import-order
-from psycopg import sql
 
 from benchmarks.cohere.prepare_k6 import HN_FILTER_FIELDS, SUITES
 from benchmarks.cohere.verify_plans import verify, verify_ann
 from benchmarks.hn.prepare import ASSETS, verify_vectors
+
+# pylint: enable=import-error
 
 WORKLOAD = "range_10pct"
 NEIGHBORS = SUITES["hn"][WORKLOAD]
@@ -65,7 +67,7 @@ def inputs(conn, output):
     ).fetchall()
     if [i for i, _ in truth] != list(range(QUERY_COUNT)):
         raise ValueError("Incomplete HN vector ground truth")
-    return vectors, keywords, [set(ids) for _, ids in truth]
+    return list(zip(vectors, keywords, strict=True)), [set(ids) for _, ids in truth]
 
 
 def queries(engine):
@@ -107,12 +109,11 @@ FROM ranks GROUP BY _id ORDER BY score DESC, _id LIMIT {NEIGHBORS}"""
 
 def calibrate(conn, vector, samples, param, probes):
     """Require recall and full result counts across the entire query pool."""
-    attempts = []
     for probe in probes:
         conn.execute("SELECT set_config(%s, %s, false)", (param, str(probe)))
         hits = 0
         complete = True
-        for value, expected in samples:
+        for (value, _), expected in samples:
             rows = conn.execute(
                 vector.replace("$1", "%(vec)s"), {"vec": value}
             ).fetchall()
@@ -120,10 +121,9 @@ def calibrate(conn, vector, samples, param, probes):
             complete &= len(ids) == NEIGHBORS
             hits += len(ids & expected)
         recall = hits / (len(samples) * NEIGHBORS)
-        attempts.append({"probe": probe, "recall": recall, "complete": complete})
-        print(param, attempts[-1], flush=True)
+        print(param, probe, recall, complete, flush=True)
         if complete and recall >= RECALL_TARGET:
-            return attempts
+            return probe, recall
     raise ValueError(f"{param} failed recall or returned short results")
 
 
@@ -153,12 +153,8 @@ def configure(conn, engine):
         param, probes = PROFILE["search"]["sweep"]["param"], PROBES
     else:
         session = {k: v for k, v in session.items() if not k.startswith("paradedb.")}
-        session.update(
-            {
-                "paradedb.enable_custom_scan": "off",
-                "hnsw.iterative_scan": "strict_order",
-            }
-        )
+        session["paradedb.enable_custom_scan"] = "off"
+        session["hnsw.iterative_scan"] = "strict_order"
         param, probes = "hnsw.ef_search", HNSW_EF
     conn.execute("RESET ALL")
     for key, value in session.items():
@@ -168,48 +164,24 @@ def configure(conn, engine):
 
 def prepare(conn, output):
     """Write verified operating points for both backends."""
-    vectors, keywords, truth = inputs(conn, output)
-    points = []
+    pairs, truth = inputs(conn, output)
+    samples = list(zip(pairs, truth, strict=True))
+    points = {"pairs": pairs, "neighbors": NEIGHBORS}
     for engine in ("paradedb", "postgres"):
         session, param, probes = configure(conn, engine)
         vector, hybrid = queries(engine)
-        attempts = calibrate(
-            conn, vector, list(zip(vectors, truth, strict=True)), param, probes
-        )
-        name = f"hybrid_{engine}"
-        conn.execute(
-            sql.SQL("PREPARE {} (vector, text) AS ").format(sql.Identifier(name))
-            + sql.SQL(hybrid)
-        )
+        session[param], recall = calibrate(conn, vector, samples, param, probes)
+        query = hybrid.replace("$1", "%(vec)s").replace("$2", "%(terms)s")
         plan = conn.execute(
-            sql.SQL(
-                "EXPLAIN (ANALYZE, VERBOSE, BUFFERS, FORMAT JSON) EXECUTE {} ({}, {})"
-            ).format(
-                sql.Identifier(name), sql.Literal(vectors[0]), sql.Literal(keywords[0])
-            )
+            "EXPLAIN (ANALYZE, VERBOSE, BUFFERS, FORMAT JSON) " + query,
+            {"vec": pairs[0][0], "terms": pairs[0][1]},
         ).fetchone()[0]
-        (output / f"{name}.plan.json").write_text(json.dumps(plan, indent=2))
+        (output / f"hybrid_{engine}.plan.json").write_text(json.dumps(plan))
         verify_hybrid(plan, engine)
-        points.append(
-            {
-                "name": name,
-                "backend": engine,
-                "engine": engine,
-                "session": session,
-                "param": param,
-                "probe": attempts[-1]["probe"],
-                "reached": True,
-                "calibration": attempts,
-                "neighbors": NEIGHBORS,
-                "sql": hybrid,
-                "keywords": keywords,
-            }
-        )
-    (output / "operating_points.json").write_text(json.dumps(points, indent=2))
+        points[engine] = {"session": session, "sql": hybrid, "recall": recall}
+    (output / "operating_points.json").write_text(json.dumps(points))
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path)
     with psycopg.connect(os.environ["PARADEDB_URL"], autocommit=True) as connection:
-        prepare(connection, parser.parse_args().output)
+        prepare(connection, Path("benchmark-artifacts"))

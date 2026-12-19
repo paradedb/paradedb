@@ -2,10 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use std::any::Any;
-use std::io;
 use std::sync::Arc;
 
-use tantivy::directory::CompositeWrite;
 use tantivy::index::{Segment, SegmentComponent};
 use tantivy::indexer::DocIdMapping;
 use tantivy::{Index, PluginMergeContext, PluginWriter, PluginWriterContext, SegmentPlugin};
@@ -30,10 +28,7 @@ impl SegmentPlugin for CtidMapPlugin {
     }
 
     fn merge(&self, ctx: PluginMergeContext) -> tantivy::Result<()> {
-        let mut output = CompositeWrite::wrap(ctx.target_segment.open_write(component())?);
-        super::write(ctx.target_segment, &mut output).map_err(io::Error::other)?;
-        output.close()?;
-        Ok(())
+        super::write_segment(ctx.target_segment)
     }
 }
 
@@ -43,10 +38,7 @@ impl PluginWriter for CtidMapWriter {
         segment: &Segment,
         _doc_id_map: Option<&DocIdMapping>,
     ) -> tantivy::Result<()> {
-        let mut output = CompositeWrite::wrap(segment.open_write(component())?);
-        super::write(segment, &mut output).map_err(io::Error::other)?;
-        output.close()?;
-        Ok(())
+        super::write_segment(segment)
     }
 
     // No buffered state during indexing; temporary column buffers exist only during serialization.

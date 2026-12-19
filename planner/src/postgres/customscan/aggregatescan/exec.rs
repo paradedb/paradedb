@@ -404,7 +404,7 @@ impl AggregationResults {
                     aggregates.push(Some(MetricResult(metric).into()));
                 }
                 TantivyAggregationResult::BucketResult(BucketResult::Filter(filter_bucket))
-                    if !is_custom =>
+                    if !is_custom || filter_bucket.sub_aggregations.0.is_empty() =>
                 {
                     if filter_bucket.sub_aggregations.0.is_empty() {
                         aggregates.push(Some(AggregateResult::Metric(TantivySingleMetricResult {

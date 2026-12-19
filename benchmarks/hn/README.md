@@ -32,6 +32,36 @@ restore the heap, build the index, and publish the snapshot on a miss (pass
 `-f rebuild_index=true` to force a rebuild; index build metrics are only published
 on misses).
 
+## Hybrid search
+
+Run the paired comparison manually on the branch containing the workflow.
+
+```sh
+gh workflow run benchmark-pg_search-benchmarker-hn.yml \
+  --repo paradedb/paradedb --ref "$(git branch --show-current)" -f engine=hybrid
+```
+
+The hybrid run restores the same heap and builds fresh indexes in one database.
+It leaves vector snapshots and scheduled baselines untouched. ParadeDB uses one
+index on text, time and embeddings. Postgres uses GIN, B-tree and pgvector HNSW
+with ParadeDB custom scans disabled.
+
+The first 100 held-out embeddings are paired by ID with the first three distinct
+English words that survive stop-word removal from their decoded inputs. Both
+branches apply the published `range_10pct` timestamp cutoff. Each retrieves ten
+candidates. Equal-weight reciprocal rank fusion with k = 60 returns ten results.
+The published neighbors validate only the vector branch. Each engine must return
+ten neighbors for every query and average at least 95% recall@10.
+
+The diagnostics artifact contains the selected settings, SQL, keywords, recall
+sweeps, executed plans and k6 dashboards for both engines. The run uses the
+[website comparison helper](https://github.com/paradedb/paradedb/pull/7964)
+with the HN vector CPU and memory limits. It warms each engine once across the
+input pool (five-minute cap), then measures 1, 4 and 8 clients for 120 seconds
+each with a 30-second query timeout. Each engine writes `hybrid/dashboard.json`
+and `hybrid/summary.json` under its own results directory. These are standalone
+artifacts. The website refresh does not yet import this workload.
+
 ## Workloads and results
 
 Six workloads cover timestamp ranges at 10%, 1%, and 0.1% selectivity, and exact

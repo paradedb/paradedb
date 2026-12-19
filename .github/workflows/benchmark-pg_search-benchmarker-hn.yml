@@ -28,6 +28,7 @@ on:
         type: choice
         options:
           - pg_search
+          - hybrid
           - pg_vectorsearch
           - vectorchord
           - vectorchord-prefilter
@@ -58,11 +59,11 @@ jobs:
       contents: read
       pull-requests: write
       id-token: write
-    name: HN vector 28m (${{ matrix.engine }}${{ matrix.engine == 'vectorchord' && format(', prefilter {0}', matrix.prefilter) || '' }})
+    name: HN vector 28m (${{ inputs.engine == 'hybrid' && 'hybrid' || matrix.engine }}${{ matrix.engine == 'vectorchord' && format(', prefilter {0}', matrix.prefilter) || '' }})
     if: >-
       github.event_name != 'pull_request' ||
       contains(fromJSON('["benchmark-hn-pg-search", "benchmark-hn-vector", "benchmark-hn-pg-vectorsearch", "benchmark-hn-pg_vectorsearch", "benchmark-hn-vectorchord", "benchmark-hn-vectorchord-prefilter"]'), github.event.label.name)
-    timeout-minutes: ${{ matrix.engine != 'pg_search' && 1440 || 720 }}
+    timeout-minutes: ${{ (inputs.engine == 'hybrid' || matrix.engine != 'pg_search') && 1440 || 720 }}
     strategy:
       matrix:
         engine: >-
@@ -90,7 +91,7 @@ jobs:
       PG_VECTORSEARCH_REF: 93567fd1a10096a28f11a247151fe5acae8ee2d9
       VECTORCHORD_PREFILTER: ${{ matrix.prefilter }}
       VECTORCHORD_REF: 68886c5590de12f756dc8161f71e20552b05900e # Pigsty vchord 1.5.0 for PG18 and PG19.
-      RESULTS_DATASET: hackernews-vector-28m${{ matrix.engine == 'pg_vectorsearch' && '-pg-vectorsearch' || matrix.engine == 'vectorchord' && (matrix.prefilter == 'on' && '-vectorchord-prefilter' || '-vectorchord') || '' }}-8cpu-32gb
+      RESULTS_DATASET: hackernews-${{ inputs.engine == 'hybrid' && 'hybrid' || 'vector' }}-28m${{ matrix.engine == 'pg_vectorsearch' && '-pg-vectorsearch' || matrix.engine == 'vectorchord' && (matrix.prefilter == 'on' && '-vectorchord-prefilter' || '-vectorchord') || '' }}-8cpu-32gb
       HN_CONFIG: benchmarks/hn/${{ matrix.engine == 'pg_vectorsearch' && '28m-pgvectorsearch' || matrix.engine == 'vectorchord' && (matrix.prefilter == 'on' && '28m-vectorchord-prefilter' || '28m-vectorchord') || '28m' }}.toml
 
     steps:
@@ -179,7 +180,7 @@ jobs:
           max_parallel_workers: "8"
           max_parallel_maintenance_workers: "7"
           max_parallel_workers_per_gather: "4"
-          index_name: ${{ matrix.engine }}
+          index_name: ${{ inputs.engine != 'hybrid' && matrix.engine || '' }}
           use_paradedb_closure: ${{ matrix.engine == 'pg_search' }}
           backfill: ${{ inputs.commit != '' }}
           force_rebuild_index: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_index }}
@@ -226,7 +227,7 @@ jobs:
       - name: Set Up Benchmarker
         uses: ./.github/actions/setup-benchmarker
         with:
-          ref: ${{ env.BENCHMARKER_REF }}
+          ref: ${{ inputs.engine == 'hybrid' && 'b2731a9591f588db90ec60666e07ebea10cb1ffc' || env.BENCHMARKER_REF }}
 
       - name: Install Fixture Reader
         uses: paradedb/actions/apt-install@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
@@ -254,12 +255,20 @@ jobs:
         run: (cd benchmarks && cargo run --release -- refresh-extension --mode heap --url "$PARADEDB_URL")
 
       - name: Build pg_search Index and Report Metrics
-        if: matrix.engine == 'pg_search' && steps.cluster.outputs.cache_hit != 'true'
+        if: inputs.engine != 'hybrid' && matrix.engine == 'pg_search' && steps.cluster.outputs.cache_hit != 'true'
         uses: ./.github/actions/build-vector-benchmark-index
         with:
           config: configs/load/hn-full-paradedb.yaml
           artifact_name: ${{ env.RESULTS_DATASET }}-load-report
           max_parallel_maintenance_workers: "7"
+
+      - name: Build hybrid indexes on the restored heap
+        if: inputs.engine == 'hybrid'
+        run: |
+          set -euo pipefail
+          .hn-fixtures/bin/pip install --only-binary=:all: tiktoken==0.14.0 'psycopg[binary]==3.3.10'
+          .hn-fixtures/bin/python -m unittest benchmarks.hn.test_hybrid
+          psql "$PARADEDB_URL" -X -v ON_ERROR_STOP=1 -c '\timing on' -f benchmarks/hn/hybrid.sql
 
       - name: Freeze and Checkpoint pg_search Index
         if: matrix.engine == 'pg_search' && steps.cluster.outputs.cache_hit != 'true'
@@ -311,7 +320,7 @@ jobs:
           postgres_url: ${{ env.PARADEDB_URL }}
 
       - name: Verify Eight-segment Index
-        if: matrix.engine == 'pg_search'
+        if: inputs.engine != 'hybrid' && matrix.engine == 'pg_search'
         run: |
           set -euo pipefail
           psql "$PARADEDB_URL" -XqAt -v ON_ERROR_STOP=1 \
@@ -369,6 +378,7 @@ jobs:
             pdbench-hints-v1-hn-28m-${{ matrix.engine }}-${{ matrix.engine == 'vectorchord' && env.VECTORCHORD_REF || env.PG_VECTORSEARCH_REF }}-${{ hashFiles(env.HN_CONFIG, 'benchmarks/assets/hn/**') }}-
 
       - name: Sweep Recall with pdbench
+        if: inputs.engine != 'hybrid'
         run: |
           set -euo pipefail
           for sql in benchmarks/assets/hn/queries/*.sql; do
@@ -387,6 +397,7 @@ jobs:
           key: ${{ steps.recall-cache.outputs.cache-primary-key }}
 
       - name: Prepare k6 Operating Points
+        if: inputs.engine != 'hybrid'
         env:
           TANTIVY_SHA: ${{ steps.commit_info.outputs.tantivy_sha }}
           CACHE_SUMMARY: ${{ steps.cluster.outputs.cache_summary }}
@@ -429,10 +440,37 @@ jobs:
           fi
 
       - name: Verify k6 Vector Query Plans
+        if: inputs.engine != 'hybrid'
         run: |
           python3 benchmarks/cohere/verify_plans.py benchmark-artifacts
 
+      - name: Calibrate and verify hybrid search
+        if: inputs.engine == 'hybrid'
+        run: .hn-fixtures/bin/python -m benchmarks.hn.hybrid benchmark-artifacts
+
+      - name: Measure hybrid search with the website k6 protocol
+        if: inputs.engine == 'hybrid'
+        run: |
+          set -euo pipefail
+          root="$PWD"
+          git -C benchmarker rev-parse HEAD > benchmark-artifacts/benchmarker-commit.txt
+          for engine in paradedb postgres; do
+            (
+              mkdir -p "benchmarker/results/$engine/hybrid"
+              cd "benchmarker/results/$engine/hybrid"
+              taskset -c 64-67 "$root/benchmarker/k6" run --quiet --no-color \
+                --out dashboard=json --summary-export summary.json \
+                -e PARADEDB_URL="$PARADEDB_URL" -e ENGINE="$engine" \
+                -e OPERATING_POINTS="$root/benchmark-artifacts/operating_points.json" \
+                -e QUERY_VECTORS="$root/benchmark-artifacts/query_vectors.json" \
+                -e WEBSITE_COMPARISON_CLIENTS=1,4,8 \
+                "$root/benchmarks/hn/hybrid.js"
+              mv dashboard_*.json dashboard.json
+            )
+          done
+
       - name: Measure Selected Operating Points with k6
+        if: inputs.engine != 'hybrid'
         uses: ./.github/actions/benchmark-vector-k6
         with:
           dataset: ${{ env.RESULTS_DATASET }}
@@ -441,6 +479,7 @@ jobs:
             {"commit":"${{ steps.commit_info.outputs.commit_sha }}","ref":"${{ env.BENCHMARK_REF }}","pdbench":"${{ env.PDBENCH_REF }}","benchmarker":"${{ env.BENCHMARKER_REF }}","engine":"${{ matrix.engine }}","pg_vectorsearch":"${{ matrix.engine == 'pg_vectorsearch' && env.PG_VECTORSEARCH_REF || '' }}","vectorchord":"${{ matrix.engine == 'vectorchord' && env.VECTORCHORD_REF || '' }}","vectorchord_prefilter":"${{ matrix.engine == 'vectorchord' && matrix.prefilter || '' }}","tantivy":"${{ steps.commit_info.outputs.tantivy_sha }}"}
 
       - name: Stage Benchmarker Results
+        if: inputs.engine != 'hybrid'
         uses: ./.github/actions/stage-benchmark-results
         with:
           benchmark_type: benchmarker
@@ -480,7 +519,7 @@ jobs:
   publish-results:
     name: Publish Benchmark Results
     needs: hn
-    if: always() && !cancelled() && (needs.hn.result == 'success' || needs.hn.result == 'failure')
+    if: always() && inputs.engine != 'hybrid' && !cancelled() && (needs.hn.result == 'success' || needs.hn.result == 'failure')
     permissions:
       actions: read
       contents: write

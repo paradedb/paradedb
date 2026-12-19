@@ -875,6 +875,7 @@ pub unsafe fn scalar_datum_to_tantivy_value(
         SearchFieldType::NumericBytes(..) => {
             TantivyValue::try_from_numeric_bytes(datum, created_by_version)
         }
+        SearchFieldType::UuidBytes(_) => TantivyValue::try_from_uuid_bytes(datum),
         SearchFieldType::Range(oid) if oid == pg_sys::NUMRANGEOID => {
             TantivyValue::try_from_numrange(datum, created_by_version)
         }

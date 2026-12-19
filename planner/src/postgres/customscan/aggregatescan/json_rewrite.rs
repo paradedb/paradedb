@@ -25,6 +25,7 @@ use crate::postgres::datetime::{
     PostgresDateTime, unix_micros_to_pg_micros, unix_millis_to_pg_micros,
 };
 use crate::postgres::types::is_pgoid_datetime_type;
+use crate::query::pdb_query::uuid_text_from_base64;
 use crate::schema::SearchIndexSchema;
 
 fn is_a_datetime_field(key: &str, schema: &SearchIndexSchema) -> bool {
@@ -188,6 +189,52 @@ pub fn rewrite_aggregate_result_json_timestamps_with(
                 }
             }
         }
+    }
+}
+
+/// Rewrites the `top_hits` values of the `uuid` fields that `schema` stores as bytes to the
+/// text of each `uuid`. Tantivy prints the value of a bytes column as Base64.
+pub fn rewrite_aggregate_result_json_uuids(
+    output_json: &mut serde_json::Value,
+    agg_json: &serde_json::Value,
+    schema: &SearchIndexSchema,
+) {
+    if agg_json.get("top_hits").is_some()
+        && let Some(hits) = output_json.get_mut("hits").and_then(|v| v.as_array_mut())
+    {
+        let docvalue_fields = hits
+            .iter_mut()
+            .filter_map(|hit| hit.get_mut("docvalue_fields")?.as_object_mut());
+        for (name, values) in docvalue_fields.flatten() {
+            if !schema
+                .search_field(name)
+                .is_some_and(|field| field.is_uuid_bytes())
+            {
+                continue;
+            }
+            for value in values.as_array_mut().into_iter().flatten() {
+                if let Some(text) = value.as_str().and_then(uuid_text_from_base64) {
+                    *value = serde_json::Value::String(text);
+                }
+            }
+        }
+    }
+
+    let Some(sub_aggs) = agg_json.get("aggs").and_then(|v| v.as_object()) else {
+        return;
+    };
+    let rewrite_sub_aggs = |parent: &mut serde_json::Value| {
+        for (name, sub_agg_json) in sub_aggs {
+            if let Some(sub_output_json) = parent.get_mut(name) {
+                rewrite_aggregate_result_json_uuids(sub_output_json, sub_agg_json, schema);
+            }
+        }
+    };
+    match output_json.get_mut("buckets") {
+        Some(serde_json::Value::Array(buckets)) => buckets.iter_mut().for_each(rewrite_sub_aggs),
+        Some(serde_json::Value::Object(buckets)) => buckets.values_mut().for_each(rewrite_sub_aggs),
+        // A single-bucket aggregation, such as `filter`, has no `buckets` around its results.
+        _ => rewrite_sub_aggs(output_json),
     }
 }
 

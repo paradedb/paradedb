@@ -32,8 +32,8 @@ use crate::query::estimate::RangeQueryWithEstimate;
 use crate::query::more_like_this::MoreLikeThisQueryBuilder;
 use crate::query::numeric::{
     clamp_int_bounds, convert_value_for_field, convert_value_for_range_field,
-    is_outside_int_domain, map_bound, numeric_bound_to_bytes, string_to_f64, string_to_i64,
-    string_to_json_numeric,
+    is_outside_int_domain, is_outside_uuid_domain, map_bound, numeric_bound_to_bytes,
+    string_to_f64, string_to_i64, string_to_json_numeric, uuid_bound_to_bytes,
 };
 use crate::query::pdb_query::pdb::{FuzzyData, ScoreAdjustStyle, SlopData};
 use crate::query::proximity::ProximityClause;
@@ -44,6 +44,7 @@ use crate::query::{
 };
 use crate::schema::{
     IndexRecordOption, SearchField, SearchFieldQueryExt, SearchFieldType, SearchIndexSchema,
+    uuid_bytes_to_term, uuid_term_to_bytes,
 };
 use anyhow::Context;
 use base64::Engine;
@@ -583,6 +584,14 @@ impl pdb::Query {
         searcher: &Searcher,
         index_oid: pgrx::pg_sys::Oid,
     ) -> anyhow::Result<Box<dyn TantivyQuery>> {
+        if self.matches_term_text()
+            && schema
+                .search_field(field.root())
+                .is_some_and(|search_field| search_field.is_uuid_bytes())
+        {
+            return Err(QueryError::UuidHasNoText(field).into());
+        }
+
         let query: Box<dyn TantivyQuery> = match self {
             pdb::Query::All => Box::new(AllQuery),
             pdb::Query::Empty => Box::new(EmptyQuery),
@@ -823,6 +832,29 @@ impl pdb::Query {
         };
 
         Ok(query)
+    }
+
+    /// Whether the query matches tokens, characters or a pattern in the text of a value, and
+    /// not the value as a whole.
+    fn matches_term_text(&self) -> bool {
+        match self {
+            pdb::Query::FuzzyTerm { .. }
+            | pdb::Query::Match { .. }
+            | pdb::Query::MatchArray { .. }
+            | pdb::Query::Phrase { .. }
+            | pdb::Query::PhraseArray { .. }
+            | pdb::Query::PhrasePrefix { .. }
+            | pdb::Query::Proximity { .. }
+            | pdb::Query::TokenizedPhrase { .. }
+            | pdb::Query::Regex { .. }
+            | pdb::Query::RegexPhrase { .. } => true,
+            pdb::Query::ParseWithField {
+                fuzzy_data,
+                synonyms,
+                ..
+            } => fuzzy_data.is_some() || synonyms.is_some(),
+            _ => false,
+        }
     }
 
     pub fn need_scores(&self) -> bool {
@@ -1080,6 +1112,7 @@ fn term_set(
         .into_iter()
         // A number that no integer of the field equals matches nothing, so it is left out.
         .filter(|term| !is_outside_int_domain(term, &search_field_type))
+        .filter(|term| !is_outside_uuid_domain(term, &search_field_type))
         .map(|term| convert_value_for_field(term, &search_field_type, index_created_by_version))
         .collect::<anyhow::Result<Vec<PdbOwnedValue>>>()?;
 
@@ -1110,7 +1143,9 @@ fn term(
     let search_field_type = search_field.field_type();
 
     // A number that no integer of the field equals matches nothing.
-    if is_outside_int_domain(value, &search_field_type) {
+    if is_outside_int_domain(value, &search_field_type)
+        || is_outside_uuid_domain(value, &search_field_type)
+    {
         return Ok(Box::new(EmptyQuery));
     }
 
@@ -1807,6 +1842,10 @@ pub fn canonicalize_range_bounds_for_field(
             let upper = numeric_bound_to_bytes(upper_bound, index_created_by_version)?;
             (lower, upper)
         }
+        SearchFieldType::UuidBytes(_) => (
+            uuid_bound_to_bytes(lower_bound)?,
+            uuid_bound_to_bytes(upper_bound)?,
+        ),
         SearchFieldType::Json(_) => {
             // For JSON fields, convert string numeric values to appropriate JSON types.
             // A JSON path can also hold fractional values, so integer bounds keep their kind
@@ -3222,7 +3261,7 @@ fn rewrite_field_literals(
                     entry.is_indexed()
                         && schema
                             .search_field(entry.name())
-                            .is_some_and(|field| field.field_type().is_numeric())
+                            .is_some_and(|field| needs_literal_rewrite(field.field_type()))
                 })
             {
                 *ast = rewrite_unfielded_literal(
@@ -3258,7 +3297,7 @@ fn rewrite_unfielded_literal(
         let mut leaf = UserInputLeaf::Literal(field_literal);
         if schema
             .search_field(entry.name())
-            .is_some_and(|field| field.field_type().is_numeric())
+            .is_some_and(|field| needs_literal_rewrite(field.field_type()))
             && let Err(error) = rewrite_leaf(&mut leaf, schema, index_created_by_version, false)
         {
             first_error.get_or_insert(error);
@@ -3356,6 +3395,23 @@ fn rewrite_leaf(
                         *lower = to_user_bound(lower_bound);
                         *upper = to_user_bound(upper_bound);
                     }
+                    SearchFieldType::UuidBytes(_) => {
+                        for bound in [lower, upper] {
+                            let (UserInputBound::Inclusive(phrase)
+                            | UserInputBound::Exclusive(phrase)) = &mut *bound
+                            else {
+                                continue;
+                            };
+                            match uuid_phrase_to_bytes_phrase(phrase) {
+                                Some(replacement) => *phrase = replacement,
+                                // Tantivy drops a bound it cannot parse in lenient mode.
+                                None if lenient => *bound = UserInputBound::Unbounded,
+                                None => anyhow::bail!(
+                                    "invalid uuid value '{phrase}' for field '{name}'"
+                                ),
+                            }
+                        }
+                    }
                     _ => {
                         for bound in [lower, upper] {
                             if let UserInputBound::Inclusive(phrase)
@@ -3438,11 +3494,33 @@ fn rewrite_phrase(
                 Err(err) => Err(err),
             }
         }
+        // A phrase that is not a `uuid` equals no value of the field.
+        SearchFieldType::UuidBytes(_) => Ok(uuid_phrase_to_bytes_phrase(phrase)
+            .map_or(PhraseRewrite::NoMatch, PhraseRewrite::Replace)),
         _ => Ok(
             phrase_to_pg_micros_string(phrase, field_type.typeoid(), index_created_by_version)
                 .map_or(PhraseRewrite::Keep, PhraseRewrite::Replace),
         ),
     }
+}
+
+/// Whether Tantivy's query parser cannot read a literal of this field as the user typed it,
+/// so [`rewrite_phrase`] converts it first.
+fn needs_literal_rewrite(field_type: SearchFieldType) -> bool {
+    field_type.is_numeric() || field_type.is_uuid_bytes()
+}
+
+/// The phrase Tantivy's query parser reads for the 16 bytes of the `uuid` in `phrase`, or
+/// `None` if `phrase` is not a `uuid`.
+fn uuid_phrase_to_bytes_phrase(phrase: &str) -> Option<String> {
+    // Tantivy's QueryParser decodes Bytes terms and boundaries as standard Base64.
+    uuid_term_to_bytes(phrase.trim().as_bytes()).map(|bytes| STANDARD.encode(bytes))
+}
+
+/// The text of the `uuid` whose 16 bytes Tantivy printed as Base64 in `encoded`, as it does
+/// in an aggregation result. `None` if `encoded` is not such a value.
+pub fn uuid_text_from_base64(encoded: &str) -> Option<String> {
+    uuid_bytes_to_term(&STANDARD.decode(encoded).ok()?)
 }
 
 /// Converts a NUMERIC query literal to the value its field stores. Returns `None` when the

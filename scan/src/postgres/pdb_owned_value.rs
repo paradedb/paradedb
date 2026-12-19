@@ -165,8 +165,11 @@ impl PdbOwnedValueScalarExt for PdbOwnedValue {
                 | ScalarValue::Utf8View(Some(v)),
                 SearchFieldType::Text(_)
                 | SearchFieldType::Tokenized(..)
-                | SearchFieldType::Uuid(_),
+                | SearchFieldType::Uuid(_)
+                | SearchFieldType::UuidBytes(_),
             ) => Some(PdbOwnedValue::Str(v.clone())),
+            // A `uuid` is its text for both layouts. The query builder converts it for a
+            // `UuidBytes` field, and the JSON of a query sent to a worker has no bytes type.
             (ScalarValue::FixedSizeBinary(UUID_BYTE_WIDTH, Some(v)), field_type)
                 if field_type.is_uuid() =>
             {
@@ -192,6 +195,11 @@ impl PdbOwnedValueScalarExt for PdbOwnedValue {
             (ScalarValue::Int64(Some(v)), SearchFieldType::Numeric64(_, _)) => {
                 Some(PdbOwnedValue::I64(*v))
             }
+            // The 16 bytes of a join key are the term of a `UuidBytes` field.
+            (
+                ScalarValue::FixedSizeBinary(UUID_BYTE_WIDTH, Some(v)),
+                SearchFieldType::UuidBytes(_),
+            ) => Some(PdbOwnedValue::Bytes(v.clone())),
             _ => Self::from_scalar(scalar, field_type),
         }
     }
@@ -257,6 +265,14 @@ impl PdbOwnedValueScalarExt for PdbOwnedValue {
                 Some(ScalarValue::FixedSizeBinary(
                     UUID_BYTE_WIDTH,
                     Some(uuid_term_to_bytes(v.as_bytes())?.to_vec()),
+                ))
+            }
+            (DataType::FixedSizeBinary(UUID_BYTE_WIDTH), PdbOwnedValue::Bytes(v))
+                if v.len() == UUID_BYTE_WIDTH as usize =>
+            {
+                Some(ScalarValue::FixedSizeBinary(
+                    UUID_BYTE_WIDTH,
+                    Some(v.clone()),
                 ))
             }
             // Fast fields store Timestamp/Date values as i64 microseconds.
@@ -351,6 +367,18 @@ mod tests {
         assert_eq!(
             PdbOwnedValue::from_arrow(scalar.to_array().unwrap().as_ref(), 0),
             Some(PdbOwnedValue::Str(term.into()))
+        );
+
+        let bytes_field = SearchFieldType::UuidBytes(pg_sys::UUIDOID);
+        assert_eq!(
+            PdbOwnedValue::from_scalar(&scalar, &bytes_field),
+            Some(PdbOwnedValue::Str(term.into()))
+        );
+        assert_eq!(
+            PdbOwnedValue::from_execution_scalar(&scalar, &bytes_field),
+            Some(PdbOwnedValue::Bytes(
+                uuid_term_to_bytes(term.as_bytes()).unwrap().to_vec()
+            ))
         );
         assert_eq!(
             PdbOwnedValue::Str("not a uuid".into()).to_scalar(&field.arrow_data_type()),

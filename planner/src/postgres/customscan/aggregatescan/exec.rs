@@ -21,7 +21,9 @@ use crate::api::version::VersionInfo;
 use crate::customscan::aggregatescan::build::{
     AggregationKey, DocCountKey, FilterSentinelKey, GroupedKey,
 };
-use crate::postgres::customscan::aggregatescan::json_rewrite::rewrite_aggregate_result_json_timestamps;
+use crate::postgres::customscan::aggregatescan::json_rewrite::{
+    rewrite_aggregate_result_json_timestamps, rewrite_aggregate_result_json_uuids,
+};
 use crate::postgres::customscan::aggregatescan::{AggIndexInfo, AggregateType};
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
@@ -164,6 +166,9 @@ pub fn aggregate_result_to_datum(
                     agg_json,
                     &index_info.schema,
                 );
+            }
+            if let Some(agg_json) = agg_type.custom_agg_json() {
+                rewrite_aggregate_result_json_uuids(&mut json_value, agg_json, &index_info.schema);
             }
             JsonB(json_value).into_datum()
         }

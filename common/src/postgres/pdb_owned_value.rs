@@ -238,6 +238,7 @@ impl PdbOwnedValue {
                     SearchFieldType::Text(_)
                         | SearchFieldType::Tokenized(..)
                         | SearchFieldType::Uuid(_)
+                        | SearchFieldType::UuidBytes(_)
                 )
                 | (
                     DataType::Int64 | DataType::Float64,

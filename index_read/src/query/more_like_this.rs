@@ -168,6 +168,7 @@ impl MoreLikeThisQueryBuilder {
                 // to return an empty result with no explanation.
                 let is_numeric_bytes =
                     matches!(search_field.field_type(), SearchFieldType::NumericBytes(..));
+                let is_uuid_bytes = search_field.is_uuid_bytes();
                 if let Some(ref fields) = fields {
                     if !fields.contains(&search_field.field_name().clone().into_inner()) {
                         return false;
@@ -186,8 +187,14 @@ impl MoreLikeThisQueryBuilder {
                             search_field.field_name()
                         );
                     }
+                    if is_uuid_bytes {
+                        panic!(
+                            "{}",
+                            QueryError::UuidHasNoText(search_field.field_name().clone())
+                        );
+                    }
                 }
-                !categorized.is_json && !is_vector && !is_numeric_bytes
+                !categorized.is_json && !is_vector && !is_numeric_bytes && !is_uuid_bytes
             })
             .collect::<Vec<_>>();
         let expressions = index_relation.index_expressions();
@@ -318,6 +325,9 @@ impl MoreLikeThisQueryBuilder {
             let search_field = schema
                 .search_field(&field)
                 .ok_or(QueryError::NonIndexedField(field.into()))?;
+            if search_field.is_uuid_bytes() {
+                return Err(QueryError::UuidHasNoText(search_field.field_name().clone()).into());
+            }
             search_field.try_coerce(&mut value)?;
             doc_fields
                 .entry(search_field.field())

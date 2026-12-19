@@ -1,6 +1,6 @@
 -- Hash-join InList dynamic filters on string-backed join keys.
 --
--- `uuid` and tokenizer-cast text columns both store their terms as text, the
+-- `uuid` and tokenizer-cast text columns both have a term dictionary, the
 -- same as a plain `text` field, but only `text` used to convert the join-derived
 -- InList into a TermSetQuery. The others fell back to a post-search pre-filter,
 -- so the probe side read every document in the index.
@@ -110,6 +110,44 @@ ORDER BY b.ordinal ASC
 LIMIT 10;
 
 RESET paradedb.hash_join_inlist_max_distinct_values;
+
+-- =============================================================================
+-- TEST 4: dense uuid InList
+-- =============================================================================
+-- 1,000 of 5,000 keys is past `paradedb.term_set_bitset_max_density_multi`. A numeric key
+-- of that density stays a pre-filter. A `uuid` key is still pushed into the index.
+
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT b.ordinal
+FROM strkey_build b
+JOIN strkey_probe p ON p.fk_uuid = b.id
+WHERE b.id @@@ pdb.all() AND b.ordinal <= 1000 AND p.amount >= 0
+ORDER BY b.ordinal ASC
+LIMIT 10;
+
+SELECT b.ordinal
+FROM strkey_build b
+JOIN strkey_probe p ON p.fk_uuid = b.id
+WHERE b.id @@@ pdb.all() AND b.ordinal <= 1000 AND p.amount >= 0
+ORDER BY b.ordinal ASC
+LIMIT 10;
+
+-- 3,000 keys is more than half of the terms, so the term set reads the column, not the postings.
+
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT b.ordinal
+FROM strkey_build b
+JOIN strkey_probe p ON p.fk_uuid = b.id
+WHERE b.id @@@ pdb.all() AND b.ordinal <= 3000 AND p.amount >= 0
+ORDER BY b.ordinal ASC
+LIMIT 10;
+
+SELECT b.ordinal
+FROM strkey_build b
+JOIN strkey_probe p ON p.fk_uuid = b.id
+WHERE b.id @@@ pdb.all() AND b.ordinal <= 3000 AND p.amount >= 0
+ORDER BY b.ordinal ASC
+LIMIT 10;
 
 DROP TABLE strkey_probe;
 DROP TABLE strkey_build;

@@ -210,8 +210,12 @@ impl AggregateType {
                     && !schema.supports_tantivy_aggregate(field_name)
                 {
                     bail!(
-                        "field '{}' does not support aggregate pushdown (NUMERIC)",
-                        field_name
+                        uuid_aggregate_error(&schema, field_name).unwrap_or_else(|| {
+                            format!(
+                                "field '{}' does not support aggregate pushdown (NUMERIC)",
+                                field_name
+                            )
+                        })
                     );
                 }
             }
@@ -496,11 +500,13 @@ impl AggregateType {
         if let Some(field) = self.field_name()
             && !schema.supports_tantivy_aggregate(&field)
         {
-            return Err(format!(
-                "Aggregate on NUMERIC field '{}' cannot be pushed down. \
+            return Err(uuid_aggregate_error(schema, &field).unwrap_or_else(|| {
+                format!(
+                    "Aggregate on NUMERIC field '{}' cannot be pushed down. \
                      NUMERIC columns do not support aggregate pushdown.",
-                field
-            ));
+                    field
+                )
+            }));
         }
 
         // For Custom aggregates, validate field existence and NUMERIC support
@@ -517,6 +523,21 @@ impl AggregateType {
             None
         }
     }
+}
+
+/// The error for an aggregate that the Tantivy backend runs over a `uuid` field stored as
+/// bytes, which it cannot read.
+fn uuid_aggregate_error(schema: &SearchIndexSchema, field: &str) -> Option<String> {
+    schema
+        .search_field(field)
+        .is_some_and(|search_field| search_field.is_uuid_bytes())
+        .then(|| {
+            format!(
+                "Aggregation references uuid field '{field}', which this aggregate cannot read \
+                 from the index. Add `({field}::pdb.literal('alias={field}_text'))` to the index \
+                 and use the field '{field}_text' instead."
+            )
+        })
 }
 
 /// Validate that all fields referenced in a JSON aggregation request exist in the
@@ -560,11 +581,13 @@ pub fn validate_agg_json_fields(
         }
         // Check NUMERIC support
         if !schema.supports_tantivy_aggregate(field) {
-            return Err(format!(
-                "Aggregation references NUMERIC field '{}' which cannot be aggregated. \
-                 NUMERIC columns do not support aggregate pushdown.",
-                field
-            ));
+            return Err(uuid_aggregate_error(schema, field).unwrap_or_else(|| {
+                format!(
+                    "Aggregation references NUMERIC field '{}' which cannot be aggregated. \
+                     NUMERIC columns do not support aggregate pushdown.",
+                    field
+                )
+            }));
         }
     }
 

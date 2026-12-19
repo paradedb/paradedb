@@ -653,10 +653,11 @@
   },
   "footer": {
     "socials": {
+      "slack": "https://www.paradedb.com/slack",
       "github": "https://github.com/paradedb/paradedb",
-      "twitter": "https://x.com/paradedb",
-      "linkedin": "https://www.linkedin.com/company/paradedb",
-      "slack": "https://www.paradedb.com/slack"
+      "x": "https://x.com/paradedb",
+      "bluesky": "https://bsky.app/profile/paradedb.com",
+      "linkedin": "https://www.linkedin.com/company/paradedb"
     }
   },
   "seo": {

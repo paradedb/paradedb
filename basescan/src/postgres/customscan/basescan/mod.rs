@@ -954,20 +954,20 @@ impl CustomScan for BaseScan {
             #[cfg(not(feature = "pg15"))]
             let baserels = (*builder.args().root).all_query_rels;
 
+            let vector_decline = match &topk_pathkey_info {
+                PathKeyInfo::Unusable(UnusableReason::Vector(decline))
+                    if raw_limit_offset.is_some() =>
+                {
+                    Some(decline)
+                }
+                _ => None,
+            };
             if matches!(ri_type, RestrictInfoType::None)
                 && !has_window_aggs
                 && !whole_where_folded_away
                 && !has_vector_orderby
+                && vector_decline.is_none()
             {
-                // With no search predicate, only a vector ORDER BY brings this scan in. Only the
-                // query's one base relation warns: a join gets Join Scan's warning.
-                if raw_limit_offset.is_some()
-                    && pg_sys::bms_equal((*rel).relids, baserels)
-                    && let PathKeyInfo::Unusable(UnusableReason::Vector(decline)) =
-                        &topk_pathkey_info
-                {
-                    warn_vector_sort(decline, source_context.heaprel.name());
-                }
                 return None;
             }
 
@@ -1019,6 +1019,7 @@ impl CustomScan for BaseScan {
             };
             let extract_scan_quals =
                 |builder: &mut CustomPathBuilder<BaseScan>,
+                 has_vector_orderby: bool,
                  provisional_null_tests: &[*mut pg_sys::Node],
                  deferred_plan_quals: &mut Vec<String>| {
                     Self::extract_all_possible_quals(
@@ -1035,7 +1036,12 @@ impl CustomScan for BaseScan {
                         deferred_plan_quals,
                     )
                 };
-            let quals = extract_scan_quals(&mut builder, &ann_null_tests, &mut deferred_plan_quals);
+            let quals = extract_scan_quals(
+                &mut builder,
+                has_vector_orderby,
+                &ann_null_tests,
+                &mut deferred_plan_quals,
+            );
             // Computed after extraction, which may defer clauses of its own.
             let has_deferred_quals = !deferred_plan_quals.is_empty();
 
@@ -1048,34 +1054,31 @@ impl CustomScan for BaseScan {
                 pgrx::error!("Cannot execute window aggregate: {}", reason.message);
             }
 
+            if missing_partial_index_predicate(paradedb_index.rd_indpred, &restrict_info) {
+                return None;
+            }
+
             // Resolve quals for the custom scan path:
             // - `Some(q)`: Use extracted pushdown or HeapExpr quals.
             // - `None` with `has_window_aggs`: No quals were extracted (e.g., no WHERE clause),
             //   but pdb.agg() window functions require ParadeDB custom scan execution, so default to Qual::All.
             // - `None` without `has_window_aggs`: Neither quals nor window aggs exist; decline custom path.
-            let mut quals = match quals {
-                Some(q) => q,
-                None if has_window_aggs => Qual::All,
+            let (mut quals, warn_only) = match quals {
+                Some(q) => (q, None),
+                None if has_window_aggs => (Qual::All, None),
                 None if whole_where_folded_away => {
                     warn_search_operator_simplified_away(builder.args().rte());
-                    Qual::All
+                    (Qual::All, None)
                 }
-                None => return None,
+                None => {
+                    let decline = vector_decline?;
+                    // A supported vector order enables plain SQL filters even without @@@.
+                    // Recheck those filters only to decide whether to warn.
+                    let candidate =
+                        extract_scan_quals(&mut builder, true, &[], &mut deferred_plan_quals)?;
+                    (candidate, Some(decline))
+                }
             };
-
-            if missing_partial_index_predicate(paradedb_index.rd_indpred, &restrict_info) {
-                return None;
-            }
-
-            //
-            // ===================
-            // If we make it this far, we're going to submit a path... it better be a good one!
-            // ====================
-            //
-
-            // TODO: `impl Default for PrivateData` requires that many fields are in invalid
-            // states. Should consider having a separate builder for PrivateData.
-            let mut custom_private = PrivateData::default();
 
             // Detect if we are in a join context (more than 1 base relation in the query)
             // If so, we want to be aggressive with parallelism to enable Parallel Hash Join
@@ -1118,15 +1121,37 @@ impl CustomScan for BaseScan {
                         rti,
                         &topk_pathkey_info,
                         &Some(quals.clone()),
-                        has_deferred_quals,
+                        !deferred_plan_quals.is_empty(),
                     )
             });
+
+            if let Some(decline) = warn_only {
+                if limit_offset.is_some() {
+                    warn_vector_sort(decline, source_context.heaprel.name());
+                }
+                return None;
+            }
+
+            //
+            // ===================
+            // If we make it this far, we're going to submit a path... it better be a good one!
+            // ====================
+            //
+
+            // TODO: `impl Default for PrivateData` requires that many fields are in invalid
+            // states. Should consider having a separate builder for PrivateData.
+            let mut custom_private = PrivateData::default();
 
             if !ann_null_tests.is_empty() {
                 if limit_offset.is_some() {
                     quals.elide_ann_null_tests(&ann_null_tests);
                 } else if !has_deferred_quals {
-                    quals = extract_scan_quals(&mut builder, &[], &mut deferred_plan_quals)?;
+                    quals = extract_scan_quals(
+                        &mut builder,
+                        has_vector_orderby,
+                        &[],
+                        &mut deferred_plan_quals,
+                    )?;
                 }
             }
             optimize_quals_with_heap_expr(&mut quals);

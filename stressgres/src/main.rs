@@ -30,6 +30,7 @@ mod sqlscanner;
 mod suite;
 mod table_helper;
 mod tui;
+mod vectors;
 
 use crate::auto::{ServerHandler, setup_server};
 use crate::cli::{AutoArgs, Cli, Command};
@@ -61,6 +62,7 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Command::Vectors(args) => vectors::run(args)?,
         // When using the "ui" subcommand.
         Command::Ui(args) => {
             let suite = load_suite(&args.suite_path, args.pgversion, None)?;

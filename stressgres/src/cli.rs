@@ -17,6 +17,7 @@
 
 use crate::fault_tolerance::GraceWindow;
 use crate::suite::PgVersion;
+use crate::vectors::VectorArgs;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -95,6 +96,9 @@ pub enum Command {
     /// Given the location of a `pg_config`, automatically spin up a transient Postgres cluster
     /// (or two, if logical replication is enabled).
     Auto(AutoArgs),
+
+    /// Exercise vector index maintenance and measure ANN recall.
+    Vectors(VectorArgs),
 }
 
 /// Arguments for running the suite in interactive (TUI) mode.

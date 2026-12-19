@@ -380,7 +380,6 @@ fn extract_funcexpr_from_placeholder(
     None
 }
 
-<<<<<<< HEAD
 /// Check if a varno is valid for the current relation (rti).
 ///
 /// Returns true if:
@@ -407,7 +406,8 @@ unsafe fn is_varno_valid_for_relation(
     }
 
     false
-=======
+}
+
 /// A pathkey member's expression, unwrapped from a PlaceHolderVar around a sortable function.
 unsafe fn member_sort_expr(member: *mut pg_sys::EquivalenceMember) -> *mut pg_sys::Node {
     let expr = (*member).em_expr;
@@ -417,7 +417,6 @@ unsafe fn member_sort_expr(member: *mut pg_sys::EquivalenceMember) -> *mut pg_sy
         return funcexpr.cast();
     }
     expr.cast()
->>>>>>> e598dc8 (fix(vector): warn with a hint when a vector ORDER BY falls back to a Postgres sort (#8015))
 }
 
 /// Find TargetEntry by ressortgroupref
@@ -475,26 +474,8 @@ where
         for member in members.iter_ptr() {
             let expr_to_analyze = member_sort_expr(member);
 
-<<<<<<< HEAD
             if let Some((sort_type, var, field_name_opt)) = analyze_sort_expression(
                 expr_to_analyze.cast(),
-=======
-            let Some(var) = extract_any_var_from_expr(expr_to_analyze.cast()) else {
-                continue;
-            };
-            let varno = (*var).varno as pg_sys::Index;
-            let Some(translated) = translate_ancestor_expression(
-                root,
-                expr_to_analyze.cast(),
-                varno,
-                context.heap_rti,
-            ) else {
-                continue;
-            };
-
-            if let Some((sort_type, _, field_name_opt)) = analyze_sort_expression(
-                translated.cast(),
->>>>>>> e598dc8 (fix(vector): warn with a hint when a vector ORDER BY falls back to a Postgres sort (#8015))
                 VarContext::from_planner(root),
                 Some(context),
                 true,

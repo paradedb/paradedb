@@ -9,11 +9,7 @@ Use this page when a vector query is slow, returns unexpected rows, or raises a 
 
 ## A Query Does Not Use the Vector Index
 
-<<<<<<< HEAD
-A query that uses the vector index has `Exec Method: TopKScanExecState` in its `EXPLAIN` plan and no `Sort` node. When it does not, find the cause here.
-=======
 Look for `Exec Method: TopKScanExecState` and check whether the plan has a `Sort` node. When the index cannot serve a vector `ORDER BY ... LIMIT`, Postgres sorts the rows and ParadeDB raises a warning that names the vector column and the cause. Its `HINT` gives the fix or, for a shape that is not supported yet, the query that works today and a link to request the shape:
->>>>>>> e598dc8 (fix(vector): warn with a hint when a vector ORDER BY falls back to a Postgres sort (#8015))
 
 ```csv
 WARNING:  ORDER BY on "embedding" does not use the ParadeDB index because the distance is sorted DESC, so PostgreSQL sorts every matching row (table: mock_items)

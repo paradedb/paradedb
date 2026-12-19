@@ -34,7 +34,9 @@ use crate::postgres::build_partitioning::{
 };
 use crate::postgres::build_status::{BuildStatus, IndexBuild, ParticipantReport, Partition};
 use crate::postgres::composite::CompositeSlotValues;
-use crate::postgres::dsm_shuffle::{Inbox, Outbox, Routed, Shuffle, ShuffleError, ShuffleLayout};
+use crate::postgres::dsm_shuffle::{
+    Inbox, OrderedMerge, Outbox, Routed, Shuffle, ShuffleError, ShuffleLayout,
+};
 use crate::postgres::heap::{ExpressionState, HeapDocFetcher, HeapFetchState, PrefetchWindow};
 use crate::postgres::locks::Spinlock;
 use crate::postgres::rel::PgSearchRelation;
@@ -59,6 +61,8 @@ use tantivy::{SegmentMeta, TantivyDocument};
 
 const TUPLES_DONE_BATCH_SIZE: usize = 5;
 const INBOX_READ_INTERVAL: u64 = 16;
+const LIVE_SCAN_CHUNK_BLOCKS: u32 = 64;
+const LIVE_MAX_BLOCK_LEAD: u32 = 2048;
 const ABORTED_PEER_GRACE: Duration = Duration::from_secs(10);
 /// General, immutable configuration used for the workers
 #[derive(Copy, Clone, Debug)]
@@ -66,6 +70,7 @@ const ABORTED_PEER_GRACE: Duration = Duration::from_secs(10);
 struct WorkerConfig {
     heaprelid: pg_sys::Oid,
     indexrelid: pg_sys::Oid,
+    nblocks: u32,
     concurrent: u8,
     need_wal: u8,
     stream_vectors: u8,
@@ -73,7 +78,7 @@ struct WorkerConfig {
 }
 
 // SAFETY: WorkerConfig is #[repr(C)] with explicit padding. All fields
-// are integer types (Oid = u32 wrapper, u8). Every bit pattern is valid.
+// are integer types (Oid = u32 wrapper, u32, u8). Every bit pattern is valid.
 unsafe impl bytemuck::Zeroable for WorkerConfig {}
 unsafe impl bytemuck::Pod for WorkerConfig {}
 
@@ -81,6 +86,7 @@ impl WorkerConfig {
     fn new(
         heaprelid: pg_sys::Oid,
         indexrelid: pg_sys::Oid,
+        nblocks: u32,
         concurrent: bool,
         need_wal: bool,
         stream_vectors: bool,
@@ -88,6 +94,7 @@ impl WorkerConfig {
         Self {
             heaprelid,
             indexrelid,
+            nblocks,
             concurrent: concurrent as u8,
             need_wal: need_wal as u8,
             stream_vectors: stream_vectors as u8,
@@ -127,6 +134,8 @@ struct WorkerCoordination {
     ntuples_staged: usize,
     /// Participants whose partitioned-build scan is over and whose spill files are closed.
     nspilled: usize,
+    next_block: usize,
+    blocks_done: usize,
 }
 
 // SAFETY: WorkerCoordination is #[repr(C)] with explicit padding. All
@@ -142,8 +151,8 @@ impl ParallelStateType for ShuffleLayout {}
 // SharedFileSet is a foreign bindgen type that cannot implement Pod.
 // It is accessed through object_raw() instead of the typed object() path.
 
-const _: () = assert!(size_of::<WorkerConfig>() == 12);
-const _: () = assert!(size_of::<WorkerCoordination>() == 56);
+const _: () = assert!(size_of::<WorkerConfig>() == 16);
+const _: () = assert!(size_of::<WorkerCoordination>() == 72);
 
 impl WorkerCoordination {
     fn inc_nstarted(&mut self) {
@@ -191,6 +200,22 @@ impl WorkerCoordination {
     fn nspilled(&mut self) -> usize {
         let _lock = self.mutex.acquire();
         self.nspilled
+    }
+    fn claim_blocks(&mut self, chunk: u32, nblocks: u32) -> Option<(u32, u32)> {
+        let _lock = self.mutex.acquire();
+        let start = self.next_block;
+        if start >= nblocks as usize {
+            return None;
+        }
+        let remaining = nblocks as usize - start;
+        let count = remaining.min(chunk as usize);
+        self.next_block = start + count;
+        Some((start as u32, count as u32))
+    }
+    fn add_blocks_done(&mut self, count: u32) -> usize {
+        let _lock = self.mutex.acquire();
+        self.blocks_done += count as usize;
+        self.blocks_done
     }
 }
 
@@ -455,8 +480,11 @@ impl<'a> BuildWorker<'a> {
                 "build_worker {worker_number}: target_segment_count: {target_segment_count}, nparticipants: {nparticipants}, worker_segment_target: {worker_segment_target}"
             );
 
+            let allow_ordered_live =
+                (*self.heaprel.as_ptr()).rd_tableam == pg_sys::GetHeapamTableAmRoutine();
+            let stream_vectors = self.config.stream_vectors();
             let live = self.partitioning.is_some()
-                && !self.config.stream_vectors()
+                && (!stream_vectors || allow_ordered_live)
                 && per_worker_memory_budget / worker_segment_target.max(1)
                     >= gucs::limits::MEMORY_BUDGET_NUM_BYTES_MIN
                 && (nparticipants == 1
@@ -484,19 +512,20 @@ impl<'a> BuildWorker<'a> {
                 (partitioning, sink)
             });
 
-            // Only a partitioned drain re-fetches, and only a concurrent one has to land on the
-            // versions its scan chose. The snapshot for that comes off the shared scan
-            // descriptor on the parallel path, and from `build_index` on the serial one. The
-            // scan ends before the drain runs and unregisters what it registered, so this
-            // registration keeps the snapshot alive until the drain is done with it.
-            let build_snapshot = (partitioning.is_some() && !live && self.config.concurrent())
-                .then(|| {
-                    self.table_scan_desc
-                        .map(|scan| (*scan.as_ptr()).rs_snapshot)
-                        .or(self.serial_snapshot)
-                })
-                .flatten()
-                .map(|snapshot| pg_sys::RegisterSnapshot(snapshot));
+            let scan_snapshot = self
+                .table_scan_desc
+                .map(|scan| (*scan.as_ptr()).rs_snapshot)
+                .or(self.serial_snapshot)
+                .expect("build worker should have a scan snapshot");
+
+            // A concurrent build's snapshot comes off the shared scan descriptor on the parallel
+            // path, and from `build_index` on the serial one. Ending that scan unregisters what
+            // it registered, so this registration keeps the snapshot alive across chunked ordered
+            // scans and partitioned drains.
+            let ordered_live = live && stream_vectors && allow_ordered_live;
+            let build_snapshot =
+                (partitioning.is_some() && self.config.concurrent() && (!live || ordered_live))
+                    .then(|| RegisteredSnapshotGuard(pg_sys::RegisterSnapshot(scan_snapshot)));
 
             let mut build_state = WorkerBuildState::new(
                 &self.heaprel,
@@ -510,7 +539,10 @@ impl<'a> BuildWorker<'a> {
                 worker_number,
                 participant,
                 partitioning,
-                build_snapshot,
+                (!live)
+                    .then(|| build_snapshot.as_ref().map(|g| g.0))
+                    .flatten(),
+                ordered_live,
             )?;
 
             build_state.status.enter(match build_state.partitioning {
@@ -518,19 +550,81 @@ impl<'a> BuildWorker<'a> {
                 _ => BuildPhase::Indexing,
             });
             let scan = Instant::now();
-            let reltuples = pg_sys::table_index_build_scan(
-                self.heaprel.as_ptr(),
-                self.indexrel.as_ptr(),
-                index_info,
-                true,
-                true,
-                Some(build_callback),
-                addr_of_mut!(build_state).cast(),
-                self.table_scan_desc
+            let reltuples = if build_state.is_ordered_live() {
+                if let Some(scan_desc) = self.table_scan_desc.take() {
+                    pg_sys::table_endscan(scan_desc.as_ptr());
+                }
+                let scan_snapshot = build_snapshot
                     .as_ref()
+                    .map_or(scan_snapshot, |guard| guard.0);
+                let nblocks = self.config.nblocks;
+                if pg_sys::ParallelWorkerNumber < 0 {
+                    pg_sys::pgstat_progress_update_param(
+                        pg_sys::PROGRESS_SCAN_BLOCKS_TOTAL as i32,
+                        nblocks as i64,
+                    );
+                }
+                let mut total = 0.0f64;
+                while let Some((start, count)) = build_state
+                    .coordination
+                    .claim_blocks(LIVE_SCAN_CHUNK_BLOCKS, nblocks)
+                {
+                    build_state.wait_for_live_peers(start)?;
+                    let chunk_scan = pg_sys::table_beginscan_strat(
+                        self.heaprel.as_ptr(),
+                        scan_snapshot,
+                        0,
+                        std::ptr::null_mut(),
+                        true,
+                        false,
+                    );
+                    pg_sys::heap_setscanlimits(chunk_scan, start, count);
+                    total += pg_sys::table_index_build_scan(
+                        self.heaprel.as_ptr(),
+                        self.indexrel.as_ptr(),
+                        index_info,
+                        true,
+                        false,
+                        Some(build_callback),
+                        addr_of_mut!(build_state).cast(),
+                        chunk_scan,
+                    );
+                    build_state.finish_live_chunk(start + count)?;
+                    let done = build_state.coordination.add_blocks_done(count);
+                    if pg_sys::ParallelWorkerNumber < 0 {
+                        pg_sys::pgstat_progress_update_param(
+                            pg_sys::PROGRESS_SCAN_BLOCKS_DONE as i32,
+                            done as i64,
+                        );
+                    }
+                }
+                total
+            } else {
+                let scan_desc = self
+                    .table_scan_desc
+                    .take()
                     .map(|x| x.as_ptr())
-                    .unwrap_or(std::ptr::null_mut()),
-            );
+                    .unwrap_or_else(|| {
+                        pg_sys::table_beginscan_strat(
+                            self.heaprel.as_ptr(),
+                            scan_snapshot,
+                            0,
+                            std::ptr::null_mut(),
+                            true,
+                            true,
+                        )
+                    });
+                pg_sys::table_index_build_scan(
+                    self.heaprel.as_ptr(),
+                    self.indexrel.as_ptr(),
+                    index_info,
+                    true,
+                    true,
+                    Some(build_callback),
+                    addr_of_mut!(build_state).cast(),
+                    scan_desc,
+                )
+            };
 
             pgrx::debug1!(
                 "build_worker {worker_number}: scanned {reltuples} tuples in {:.3}s",
@@ -547,9 +641,7 @@ impl<'a> BuildWorker<'a> {
                 Some(Partitioned::Spill(_)) => build_state.drain_partitioned(),
                 Some(Partitioned::Live(_)) => build_state.finish_live(),
             };
-            if let Some(snapshot) = build_snapshot {
-                pg_sys::UnregisterSnapshot(snapshot);
-            }
+            drop(build_snapshot);
             drained?;
             build_state
                 .status
@@ -558,6 +650,14 @@ impl<'a> BuildWorker<'a> {
         }
     }
 }
+
+struct RegisteredSnapshotGuard(pg_sys::Snapshot);
+
+crate::impl_safe_drop!(RegisteredSnapshotGuard, |self| {
+    unsafe {
+        pg_sys::UnregisterSnapshot(self.0);
+    }
+});
 
 /// Pops the snapshot a partitioned drain made active, on every path out of it.
 struct ActiveSnapshotGuard;
@@ -779,6 +879,12 @@ fn gather_budget(per_worker_budget: NonZeroUsize) -> usize {
         .max(1)
 }
 
+fn live_reorder_budget(per_worker_budget: NonZeroUsize, worker_segment_target: usize) -> usize {
+    let budget = per_worker_budget.get();
+    let writers_floor = worker_segment_target * gucs::limits::MEMORY_BUDGET_NUM_BYTES_MIN;
+    (budget / 8).min(budget.saturating_sub(writers_floor))
+}
+
 /// Phase-1 state for a partitioned build: rows are not indexed during the scan. Each row is
 /// routed to a partition by the leader's shared model and its ctid appended to that
 /// partition's spill file. Phase 2 assigns every partition to one participant, which drains it from all
@@ -824,8 +930,8 @@ unsafe fn route_row(
 }
 
 enum Partitioned {
-    Spill(PartitionSpill),
-    Live(LivePartitions),
+    Spill(Box<PartitionSpill>),
+    Live(Box<LivePartitions>),
 }
 
 enum PartitionSink {
@@ -842,6 +948,11 @@ struct LivePartitions {
     peers: Option<(Outbox, Inbox)>,
     vector_attnos: Vec<usize>,
     scanned: u64,
+    ordered: Option<OrderedMerge>,
+    pending_block: Option<u32>,
+    page_rows: Vec<(u64, usize, TantivyDocument)>,
+    ready: Vec<Routed>,
+    nap_count: u64,
 }
 
 struct LiveSlot {
@@ -860,6 +971,7 @@ impl LivePartitions {
         shuffle: Option<Shuffle>,
         participant: usize,
         nparticipants: usize,
+        stream_vectors: bool,
     ) -> anyhow::Result<Self> {
         let partition_count = model.partition_count();
         assert!(partition_count.is_multiple_of(nparticipants));
@@ -903,7 +1015,16 @@ impl LivePartitions {
             }),
             vector_attnos,
             scanned: 0,
+            ordered: stream_vectors.then(|| OrderedMerge::new(participant, nparticipants)),
+            pending_block: None,
+            page_rows: Vec::new(),
+            ready: Vec::new(),
+            nap_count: 0,
         })
+    }
+
+    fn shuffle(&self) -> Option<Shuffle> {
+        self.peers.as_ref().map(|(_, inbox)| inbox.shuffle())
     }
 
     fn owner(&self, partition: usize) -> usize {
@@ -948,6 +1069,18 @@ fn nap(timeout_ms: c_long) {
             pg_sys::PG_WAIT_EXTENSION,
         );
         pg_sys::ResetLatch(pg_sys::MyLatch);
+    }
+}
+
+fn yield_or_nap(idle_spins: &mut u32, naps: &mut u64) {
+    *idle_spins = idle_spins.saturating_add(1);
+    if *idle_spins <= 64 {
+        std::hint::spin_loop();
+    } else if *idle_spins <= 256 {
+        std::thread::yield_now();
+    } else {
+        *naps += 1;
+        nap(1);
     }
 }
 
@@ -999,6 +1132,7 @@ struct WorkerBuildState<'a> {
     partitioning: Option<Partitioned>,
     // The budget of the sort that orders one partition's ctids on the partitioned drain.
     gather_budget: usize,
+    reorder_budget: usize,
     per_worker_memory_budget: NonZeroUsize,
     // The writer config, kept to reopen the per-partition writers on the partitioned drain.
     writer_config: IndexWriterConfig,
@@ -1027,6 +1161,7 @@ impl<'a> WorkerBuildState<'a> {
         participant: usize,
         partitioning: Option<(BuildPartitioning, PartitionSink)>,
         build_snapshot: Option<pg_sys::Snapshot>,
+        ordered_live: bool,
     ) -> anyhow::Result<Self> {
         // If we're making more than one segment, do an early cutoff based on doc
         // count in case the memory budget is so high that all the docs fit into one
@@ -1049,17 +1184,27 @@ impl<'a> WorkerBuildState<'a> {
         // `maintenance_work_mem` that `adjust_maintenance_work_mem` sized. Phase 1 holds only
         // the spill files' write buffers. A live build holds a writer per owned partition at
         // once, so they split the worker budget.
-        let (gather_budget, per_writer_budget) = match &partitioning {
-            None => (0, per_worker_memory_budget.get()),
+        let (gather_budget, reorder_budget, per_writer_budget) = match &partitioning {
+            None => (0, 0, per_worker_memory_budget.get()),
             Some((_, PartitionSink::Spill(_))) => {
                 let gather_budget = gather_budget(per_worker_memory_budget);
                 (
                     gather_budget,
+                    0,
                     per_worker_memory_budget.get() - gather_budget,
                 )
             }
             Some((_, PartitionSink::Live(_))) => {
-                (0, per_worker_memory_budget.get() / worker_segment_target)
+                let reorder_budget = if ordered_live {
+                    live_reorder_budget(per_worker_memory_budget, worker_segment_target)
+                } else {
+                    0
+                };
+                (
+                    0,
+                    reorder_budget,
+                    (per_worker_memory_budget.get() - reorder_budget) / worker_segment_target,
+                )
             }
         };
         let per_writer_budget =
@@ -1084,7 +1229,8 @@ impl<'a> WorkerBuildState<'a> {
         let partitioning = partitioning
             .map(|(model, sink)| match sink {
                 PartitionSink::Spill(files) => {
-                    PartitionSpill::new(model, &categorized_fields, files).map(Partitioned::Spill)
+                    PartitionSpill::new(model, &categorized_fields, files)
+                        .map(|spill| Partitioned::Spill(Box::new(spill)))
                 }
                 PartitionSink::Live(shuffle) => LivePartitions::new(
                     model,
@@ -1092,8 +1238,9 @@ impl<'a> WorkerBuildState<'a> {
                     shuffle,
                     participant,
                     nparticipants,
+                    ordered_live,
                 )
-                .map(Partitioned::Live),
+                .map(|live| Partitioned::Live(Box::new(live))),
             })
             .transpose()?;
 
@@ -1116,6 +1263,7 @@ impl<'a> WorkerBuildState<'a> {
             sampled_segment_bytes: None,
             partitioning,
             gather_budget,
+            reorder_budget,
             per_worker_memory_budget,
             writer_config: config,
             worker_number,
@@ -1363,11 +1511,10 @@ impl<'a> WorkerBuildState<'a> {
     /// ahead prefetched. Only one writer is alive at a time, and each partition finalizes into its own
     /// segment, whichever participants scanned its rows.
     fn drain_partitioned(&mut self) -> anyhow::Result<()> {
-        let Some(Partitioned::Spill(PartitionSpill { router, mut files })) =
-            self.partitioning.take()
-        else {
+        let Some(Partitioned::Spill(spill)) = self.partitioning.take() else {
             panic!("drain_partitioned: spill state should be set");
         };
+        let PartitionSpill { router, mut files } = *spill;
         let model = router.into_model();
         unsafe { files.finish_writes() };
         self.status.enter(BuildPhase::Waiting);
@@ -1553,6 +1700,118 @@ impl<'a> WorkerBuildState<'a> {
         Ok(())
     }
 
+    fn is_ordered_live(&self) -> bool {
+        matches!(
+            &self.partitioning,
+            Some(Partitioned::Live(live)) if live.ordered.is_some()
+        )
+    }
+
+    fn backoff_live(&mut self, idle_spins: &mut u32, progress: usize) {
+        if progress > 0 {
+            *idle_spins = 0;
+        } else {
+            yield_or_nap(idle_spins, &mut live_of(&mut self.partitioning).nap_count);
+        }
+    }
+
+    fn wait_for_live_peers(&mut self, start_block: u32) -> anyhow::Result<()> {
+        let Some(shuffle) = live_of(&mut self.partitioning).shuffle() else {
+            return Ok(());
+        };
+        let mut idle_spins = 0u32;
+        loop {
+            check_for_interrupts();
+            if shuffle.is_aborted() {
+                return Err(shuffle_error(ShuffleError::Aborted));
+            }
+            let peer_min = shuffle.min_peer_watermark(self.participant, self.nparticipants);
+            let my_wm = shuffle.watermark(self.participant);
+            let min_blk = (peer_min >> 16) as u32;
+            let over_block_lead = start_block.saturating_sub(min_blk) > LIVE_MAX_BLOCK_LEAD;
+            let over_byte_budget =
+                shuffle.max_queued_bytes(self.nparticipants) > self.reorder_budget;
+            if peer_min >= my_wm || (!over_block_lead && !over_byte_budget) {
+                return Ok(());
+            }
+            let progress = self.drain_ordered_inbox()?;
+            self.backoff_live(&mut idle_spins, progress);
+        }
+    }
+
+    fn finish_live_chunk(&mut self, end_block: u32) -> anyhow::Result<()> {
+        self.flush_page_rows()?;
+        let live = live_of(&mut self.partitioning);
+        let shuffle = live.shuffle();
+        let chunk_end_ctid = ((end_block as u64) << 16).saturating_sub(1);
+        if let Some(ordered) = live.ordered.as_mut() {
+            ordered.advance_self(shuffle, chunk_end_ctid);
+        }
+        self.drain_ordered_inbox()?;
+        Ok(())
+    }
+
+    fn flush_page_rows(&mut self) -> anyhow::Result<()> {
+        let mut rows = {
+            let live = live_of(&mut self.partitioning);
+            live.pending_block = None;
+            if live.page_rows.is_empty() {
+                return Ok(());
+            }
+            std::mem::take(&mut live.page_rows)
+        };
+        rows.sort_unstable_by_key(|(ctid, _, _)| *ctid);
+        let max_ctid = rows.last().expect("page_rows is non-empty").0;
+        for (row_ctid, partition, doc) in rows.drain(..) {
+            let live = live_of(&mut self.partitioning);
+            let owner = live.owner(partition);
+            if owner == self.participant {
+                let shuffle = live.shuffle();
+                live.ordered
+                    .as_mut()
+                    .expect("ordered live state")
+                    .push_local(
+                        shuffle,
+                        Routed {
+                            partition,
+                            ctid: row_ctid,
+                            doc,
+                        },
+                    );
+            } else {
+                self.send_live(owner, partition, row_ctid, &doc)?;
+            }
+        }
+        let live = live_of(&mut self.partitioning);
+        live.page_rows = rows;
+        let shuffle = live.shuffle();
+        live.ordered
+            .as_mut()
+            .expect("ordered live state")
+            .advance_self(shuffle, max_ctid);
+        self.drain_ordered_inbox()?;
+        Ok(())
+    }
+
+    fn drain_ordered_inbox(&mut self) -> anyhow::Result<usize> {
+        let (drained, mut ready) = {
+            let live = live_of(&mut self.partitioning);
+            let mut ready = std::mem::take(&mut live.ready);
+            let inbox = live.peers.as_mut().map(|(_, inbox)| inbox);
+            let ordered = live.ordered.as_mut().expect("ordered live state");
+            let (drained, emitted) = ordered
+                .drain_ready(inbox, &mut ready)
+                .map_err(shuffle_error)?;
+            (drained + emitted, ready)
+        };
+        for routed in ready.drain(..) {
+            check_for_interrupts();
+            self.insert_live(routed.partition, routed.ctid, routed.doc)?;
+        }
+        live_of(&mut self.partitioning).ready = ready;
+        Ok(drained)
+    }
+
     unsafe fn index_live(
         &mut self,
         values: *mut pg_sys::Datum,
@@ -1607,6 +1866,17 @@ impl<'a> WorkerBuildState<'a> {
         self.status.add_scanned(1);
 
         let live = live_of(&mut self.partitioning);
+        if live.ordered.is_some() {
+            let blkno = (ctid >> 16) as u32;
+            if live.pending_block.is_some_and(|prev| prev != blkno) {
+                self.flush_page_rows()?;
+            }
+            let live = live_of(&mut self.partitioning);
+            live.pending_block = Some(blkno);
+            live.page_rows.push((ctid, partition, doc));
+            return Ok(());
+        }
+
         let owner = live.owner(partition);
         live.scanned += 1;
         let read_inbox = live.scanned.is_multiple_of(INBOX_READ_INTERVAL);
@@ -1648,6 +1918,7 @@ impl<'a> WorkerBuildState<'a> {
 
     fn select_live_writer(&mut self, partition: usize) -> anyhow::Result<usize> {
         let live = live_of(&mut self.partitioning);
+        let stream_vectors = live.ordered.is_some();
         let slot = partition
             .checked_sub(live.first)
             .filter(|&slot| slot < live.slots.len())
@@ -1679,6 +1950,9 @@ impl<'a> WorkerBuildState<'a> {
                 .writer
                 .as_mut()
                 .expect("select_live_writer: writer should be set");
+            if stream_vectors {
+                writer.begin_partition(usize::MAX);
+            }
             writer.set_logical_bounds(bounds);
             writer.set_vector_partition(vector_partition);
         }
@@ -1693,20 +1967,27 @@ impl<'a> WorkerBuildState<'a> {
         doc: &TantivyDocument,
     ) -> anyhow::Result<()> {
         let partition = u16::try_from(partition)?;
+        let is_ordered = live_of(&mut self.partitioning).ordered.is_some();
         live_of(&mut self.partitioning)
             .outbox()
             .stage(owner, partition, ctid, doc);
-        while !live_of(&mut self.partitioning)
-            .outbox()
-            .flush()
-            .map_err(shuffle_error)?
-        {
-            check_for_interrupts();
-            if self.drain_inbox()? == 0 {
-                nap(1);
+        let mut idle_spins = 0u32;
+        loop {
+            let (done, wrote) = live_of(&mut self.partitioning)
+                .outbox()
+                .flush_progress()
+                .map_err(shuffle_error)?;
+            if done {
+                return Ok(());
             }
+            check_for_interrupts();
+            let drained = if is_ordered {
+                self.drain_ordered_inbox()?
+            } else {
+                self.drain_inbox()?
+            };
+            self.backoff_live(&mut idle_spins, wrote + drained);
         }
-        Ok(())
     }
 
     fn drain_inbox(&mut self) -> anyhow::Result<usize> {
@@ -1731,23 +2012,44 @@ impl<'a> WorkerBuildState<'a> {
 
     fn finish_live(&mut self) -> anyhow::Result<()> {
         let finish = Instant::now();
-        if let Some((outbox, _)) = &mut live_of(&mut self.partitioning).peers {
+        let is_ordered = live_of(&mut self.partitioning).ordered.is_some();
+        if is_ordered {
+            self.flush_page_rows()?;
+        }
+        let live = live_of(&mut self.partitioning);
+        let shuffle = live.shuffle();
+        if let Some((outbox, _)) = &mut live.peers {
             outbox.close();
         }
-        while live_of(&mut self.partitioning)
-            .peers
-            .as_ref()
-            .is_some_and(|(_, inbox)| !inbox.is_finished())
-        {
-            check_for_interrupts();
-            if self.drain_inbox()? == 0 {
-                nap(1);
+        if let Some(ordered) = live.ordered.as_mut() {
+            ordered.advance_self(shuffle, u64::MAX);
+        }
+        let mut idle_spins = 0u32;
+        loop {
+            let done = {
+                let live = live_of(&mut self.partitioning);
+                let inbox_done = live
+                    .peers
+                    .as_ref()
+                    .is_none_or(|(_, inbox)| inbox.is_finished());
+                inbox_done && live.ordered.as_ref().is_none_or(OrderedMerge::is_empty)
+            };
+            if done {
+                break;
             }
+            check_for_interrupts();
+            let progress = if is_ordered {
+                self.drain_ordered_inbox()?
+            } else {
+                self.drain_inbox()?
+            };
+            self.backoff_live(&mut idle_spins, progress);
         }
         pgrx::debug1!(
-            "build_worker {}: every peer's rows arrived {:.3}s after the scan",
+            "build_worker {}: every peer's rows arrived {:.3}s after the scan (naps={})",
             self.worker_number,
-            finish.elapsed().as_secs_f64()
+            finish.elapsed().as_secs_f64(),
+            live_of(&mut self.partitioning).nap_count,
         );
 
         let live = live_of(&mut self.partitioning);
@@ -1918,6 +2220,10 @@ pub(super) fn build_index(
         }
     });
 
+    let nblocks = unsafe {
+        pg_sys::RelationGetNumberOfBlocksInFork(heaprel.as_ptr(), pg_sys::ForkNumber::MAIN_FORKNUM)
+    };
+
     // Boundaries are fixed before any worker starts, so every worker cuts on the same ones.
     // A concurrent build samples under its registered snapshot, and its drain re-fetches
     // under the same one, so it partitions like a plain build.
@@ -1950,6 +2256,7 @@ pub(super) fn build_index(
     let config = WorkerConfig::new(
         heaprel.oid(),
         indexrel.oid(),
+        nblocks,
         concurrent,
         indexrel.need_wal(),
         stream_vectors,
@@ -1972,7 +2279,9 @@ pub(super) fn build_index(
         None => Vec::new(),
     };
 
-    let shuffle_layout = if is_partitioned && !stream_vectors {
+    let allow_ordered_live =
+        unsafe { (*heaprel.as_ptr()).rd_tableam == pg_sys::GetHeapamTableAmRoutine() };
+    let shuffle_layout = if is_partitioned && (!stream_vectors || allow_ordered_live) {
         ShuffleLayout::plan(
             nworkers + usize::from(unsafe { pg_sys::parallel_leader_participation }),
         )
@@ -2741,6 +3050,79 @@ mod tests {
 
         // Without a sort the build stages its rows and exceeds the limit.
         Spi::run("DROP INDEX streamed_build_idx").unwrap();
+        Spi::run(&format!(
+            "DO $$
+             BEGIN
+                 {};
+                 RAISE EXCEPTION 'build unexpectedly succeeded';
+             EXCEPTION WHEN configuration_limit_exceeded THEN
+                 NULL;
+             END $$;",
+            create(", sort_by = 'none'")
+        ))
+        .unwrap();
+        Spi::run("SET temp_file_limit = '-1'").unwrap();
+        Spi::run(&create(", sort_by = 'none'")).unwrap();
+        assert_eq!(nearest(), streamed);
+    }
+
+    #[pg_test]
+    fn test_vector_build_streams_rows_past_temp_file_limit_parallel() {
+        Spi::run(
+            r#"
+            CREATE EXTENSION IF NOT EXISTS vector;
+            SET maintenance_work_mem = '64MB';
+            SET max_parallel_maintenance_workers = 2;
+            SET max_parallel_workers_per_gather = 0;
+            SET paradedb.vector_clustering_threshold = 1;
+            SET paradedb.vector_adaptive_probing = off;
+            SET paradedb.vector_cluster_max_probe = 100000;
+            CREATE TABLE streamed_build_par (id BIGINT, emb vector(64));
+            INSERT INTO streamed_build_par
+            SELECT i, CASE WHEN i % 97 = 0 THEN NULL ELSE (
+                SELECT array_agg(
+                    sin(i * (d + 1) * 0.37)::real + CASE WHEN d = i % 64 THEN 3 ELSE 0 END
+                    ORDER BY d)
+                FROM generate_series(0, 63) d)::vector END
+            FROM generate_series(1, 30000) i;
+            "#,
+        )
+        .unwrap();
+        let create = |options: &str| {
+            format!(
+                "CREATE INDEX streamed_build_par_idx ON streamed_build_par USING paradedb \
+                 (id, emb vector_cosine_ops) WITH (target_segment_count = 2{options})"
+            )
+        };
+        let query_vector =
+            Spi::get_one::<String>("SELECT emb::text FROM streamed_build_par WHERE id = 12345")
+                .unwrap()
+                .unwrap();
+        let nearest = || {
+            Spi::get_one::<Vec<i64>>(&format!(
+                "SELECT array_agg(id) FROM (SELECT id FROM streamed_build_par \
+                 WHERE id @@@ paradedb.all() ORDER BY emb <=> '{query_vector}' LIMIT 10) q"
+            ))
+            .unwrap()
+            .unwrap()
+        };
+
+        Spi::run("SET temp_file_limit = '2MB'").unwrap();
+        Spi::run(&create("")).unwrap();
+        assert_eq!(
+            Spi::get_one::<bool>(
+                "SELECT count(*) = 2 AND bool_and(vector_format = 'ivf') AND bool_and(quantized)
+                 AND sum(vector_num_vectors) = 30000 - 309
+                 FROM pdb.vector_info('streamed_build_par_idx', 'emb')"
+            )
+            .unwrap(),
+            Some(true)
+        );
+        let streamed = nearest();
+        assert_eq!(streamed.len(), 10);
+        assert_eq!(streamed[0], 12345);
+
+        Spi::run("DROP INDEX streamed_build_par_idx").unwrap();
         Spi::run(&format!(
             "DO $$
              BEGIN

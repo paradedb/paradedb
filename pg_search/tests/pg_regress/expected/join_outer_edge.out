@@ -346,7 +346,10 @@ SELECT a.id, b.id FROM oj_fact a LEFT JOIN oj_dim b ON a.dim_id = b.id WHERE a.t
 
 SELECT a.id, b.id FROM oj_fact a LEFT JOIN oj_dim b ON a.dim_id = b.id WHERE a.txt ||| 'alpha' OR b.txt ||| 'beta' ORDER BY a.id LIMIT 8;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+Run EXPLAIN on the query and find where table "oj_fact" is read. A ParadeDB Custom Scan would run the search through index "oj_fact_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
  id | id 
 ----+----
   1 |  2

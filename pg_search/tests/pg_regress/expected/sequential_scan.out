@@ -50,9 +50,11 @@ DECLARE sequential_scan_cursor CURSOR FOR
 SELECT id FROM sequential_scan WHERE body ||| 'keyword';
 SAVEPOINT before_first_fetch;
 FETCH 1 FROM sequential_scan_cursor;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
-WARNING:  the query's filter match set exceeded work_mem and spilled to a temporary file; query performance may be degraded
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
+WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded
+The search runs as a filter on each row of table "sequential_scan". It first collects every row that the search matches, before the other conditions of the query apply, so this set can be much larger than the query result.
+Let a ParadeDB Custom Scan run the search instead of this filter, or make the search more selective. To raise the limit for one transaction only, use SET LOCAL work_mem.
  id 
 ----
   1
@@ -75,9 +77,11 @@ DECLARE sequential_scan_cursor CURSOR FOR
 SELECT id, 1 / (id - 2) FROM sequential_scan WHERE body ||| 'keyword';
 SAVEPOINT before_first_fetch;
 FETCH 1 FROM sequential_scan_cursor;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
-WARNING:  the query's filter match set exceeded work_mem and spilled to a temporary file; query performance may be degraded
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
+WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded
+The search runs as a filter on each row of table "sequential_scan". It first collects every row that the search matches, before the other conditions of the query apply, so this set can be much larger than the query result.
+Let a ParadeDB Custom Scan run the search instead of this filter, or make the search more selective. To raise the limit for one transaction only, use SET LOCAL work_mem.
  id | ?column? 
 ----+----------
   1 |       -1
@@ -103,8 +107,14 @@ SELECT explain_redact_oid($$SELECT id FROM sequential_scan WHERE body ||| 'keywo
 
 SELECT id FROM sequential_scan WHERE body ||| 'keyword' AND id IN (1, 10000, 20000) ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
-WARNING:  the query's filter match set exceeded work_mem and spilled to a temporary file; query performance may be degraded
+Run EXPLAIN on the query and find where table "sequential_scan" is read. A ParadeDB Custom Scan would run the search through index "sequential_scan_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+Partial index "sequential_scan_idx" has only the rows where keep, and this query may need other rows. If the query needs those rows, recreate index "sequential_scan_idx" without its WHERE clause.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
+WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded
+The search runs as a filter on each row of table "sequential_scan". It first collects every row that the search matches, before the other conditions of the query apply, so this set can be much larger than the query result.
+Let a ParadeDB Custom Scan run the search instead of this filter, or make the search more selective. To raise the limit for one transaction only, use SET LOCAL work_mem.
   id   
 -------
      1
@@ -149,7 +159,11 @@ WARNING:  Aggregate Scan not used: query does not imply the partial index predic
 -- Duplicate and NULL first-indexed values do not participate in row identity.
 SELECT id FROM sequential_scan WHERE body ||| 'target' ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+Run EXPLAIN on the query and find where table "sequential_scan" is read. A ParadeDB Custom Scan would run the search through index "sequential_scan_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+Partial index "sequential_scan_idx" has only the rows where keep, and this query may need other rows. If the query needs those rows, recreate index "sequential_scan_idx" without its WHERE clause.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
  id 
 ----
   1
@@ -170,8 +184,8 @@ SELECT explain_redact_oid($$SELECT id FROM sequential_scan WHERE anchor = 'dupli
 (3 rows)
 
 SELECT id FROM sequential_scan WHERE anchor = 'duplicate' AND body ||| 'target';
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   1
@@ -242,7 +256,11 @@ SELECT ctid AS root_ctid FROM sequential_scan WHERE id = 1;
 UPDATE sequential_scan SET note = 'hot updated' WHERE id = 1;
 SELECT id FROM sequential_scan WHERE body ||| 'target' ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+Run EXPLAIN on the query and find where table "sequential_scan" is read. A ParadeDB Custom Scan would run the search through index "sequential_scan_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+Partial index "sequential_scan_idx" has only the rows where keep, and this query may need other rows. If the query needs those rows, recreate index "sequential_scan_idx" without its WHERE clause.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
  id 
 ----
   1
@@ -273,7 +291,11 @@ WHERE lp = (SELECT (root_ctid::text::point)[1]::smallint FROM sequential_scan_ho
 
 SELECT id FROM sequential_scan WHERE body ||| 'target' ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+Run EXPLAIN on the query and find where table "sequential_scan" is read. A ParadeDB Custom Scan would run the search through index "sequential_scan_idx".
+If the Filter of a different scan calls a paradedb.search_with_query_input function, check that the index includes every column that the query searches.
+If a Join Filter calls it, the condition uses columns of more than one table, so one index scan cannot run it.
+Partial index "sequential_scan_idx" has only the rows where keep, and this query may need other rows. If the query needs those rows, recreate index "sequential_scan_idx" without its WHERE clause.
+If the cause is still unclear, file an issue at https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.
  id 
 ----
   1
@@ -337,8 +359,8 @@ SELECT id, color @@@ pdb.all() AS field_all,
        color @@@ pdb.empty() AS field_empty,
        id @@@ pdb.all() AS all_rows
 FROM sequential_scan_nulls ORDER BY id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id | field_all | boosted_all | constant_all | field_empty | all_rows 
 ----+-----------+-------------+--------------+-------------+----------
   1 | t         | t           | t            | f           | t
@@ -353,8 +375,8 @@ WARNING:  paradedb.boost() uses the deprecated ParadeDB V1 API. Apply the scorin
 WARNING:  paradedb.const_score() uses the deprecated ParadeDB V1 API. Apply the scoring cast shown in the HINT to the individual search operand.
 WARNING:  paradedb.exists() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the SQL comparison shown in the HINT.
 WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id | field_match | wrapped_match | missing | compound | wrapped_compound 
 ----+-------------+---------------+---------+----------+------------------
   1 | t           | t             | f       | t        | t
@@ -368,8 +390,8 @@ WARNING:  paradedb.boost() uses the deprecated ParadeDB V1 API. Apply the scorin
 WARNING:  paradedb.const_score() uses the deprecated ParadeDB V1 API. Apply the scoring cast shown in the HINT to the individual search operand.
 WARNING:  paradedb.exists() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the SQL comparison shown in the HINT.
 WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   2
@@ -381,8 +403,8 @@ WARNING:  paradedb.boost() uses the deprecated ParadeDB V1 API. Apply the scorin
 WARNING:  paradedb.const_score() uses the deprecated ParadeDB V1 API. Apply the scoring cast shown in the HINT to the individual search operand.
 WARNING:  paradedb.exists() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the SQL comparison shown in the HINT.
 WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   2
@@ -406,8 +428,8 @@ WARNING:  paradedb.boost() uses the deprecated ParadeDB V1 API. Apply the scorin
 WARNING:  paradedb.const_score() uses the deprecated ParadeDB V1 API. Apply the scoring cast shown in the HINT to the individual search operand.
 WARNING:  paradedb.exists() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the SQL comparison shown in the HINT.
 WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   2
@@ -420,8 +442,8 @@ WARNING:  paradedb.boost() uses the deprecated ParadeDB V1 API. Apply the scorin
 WARNING:  paradedb.const_score() uses the deprecated ParadeDB V1 API. Apply the scoring cast shown in the HINT to the individual search operand.
 WARNING:  paradedb.exists() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the SQL comparison shown in the HINT.
 WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id | query_and | query_or | sql_and | sql_or 
 ----+-----------+----------+---------+--------
   1 | f         | t        | f       | t
@@ -435,8 +457,8 @@ WARNING:  paradedb.boost() uses the deprecated ParadeDB V1 API. Apply the scorin
 WARNING:  paradedb.const_score() uses the deprecated ParadeDB V1 API. Apply the scoring cast shown in the HINT to the individual search operand.
 WARNING:  paradedb.exists() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the SQL comparison shown in the HINT.
 WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   1
@@ -450,8 +472,8 @@ WARNING:  paradedb.boost() uses the deprecated ParadeDB V1 API. Apply the scorin
 WARNING:  paradedb.const_score() uses the deprecated ParadeDB V1 API. Apply the scoring cast shown in the HINT to the individual search operand.
 WARNING:  paradedb.exists() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the SQL comparison shown in the HINT.
 WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   3
@@ -463,8 +485,8 @@ WARNING:  paradedb.boost() uses the deprecated ParadeDB V1 API. Apply the scorin
 WARNING:  paradedb.const_score() uses the deprecated ParadeDB V1 API. Apply the scoring cast shown in the HINT to the individual search operand.
 WARNING:  paradedb.exists() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the SQL comparison shown in the HINT.
 WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   1
@@ -477,8 +499,8 @@ WARNING:  paradedb.boost() uses the deprecated ParadeDB V1 API. Apply the scorin
 WARNING:  paradedb.const_score() uses the deprecated ParadeDB V1 API. Apply the scoring cast shown in the HINT to the individual search operand.
 WARNING:  paradedb.exists() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the SQL comparison shown in the HINT.
 WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
 (0 rows)
@@ -707,8 +729,8 @@ SELECT paradedb.search_with_query_input_ctid(
        paradedb.search_with_query_input_ctid_strict(
            NULL::int, paradedb.empty(), '(0,1)'::tid
        ) IS NULL AS strict_anchor;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  null_query | null_ctid | nullable_anchor | strict_anchor 
 ------------+-----------+-----------------+---------------
  t          | t         | t               | t
@@ -797,8 +819,8 @@ USING paradedb (id, (color::pdb.literal)) WHERE covered;
 SELECT id, color @@@ pdb.all() AS field_all,
        color @@@ pdb.all()::pdb.boost(2) AS boosted_all
 FROM sequential_scan_nulls WHERE covered AND id <= 3 ORDER BY id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id | field_all | boosted_all 
 ----+-----------+-------------
   1 | t         | t
@@ -814,9 +836,11 @@ DECLARE sequential_scan_null_cursor CURSOR FOR
 SELECT id, color @@@ pdb.all() IS NULL AS missing FROM sequential_scan_nulls WHERE covered;
 SAVEPOINT before_first_fetch;
 FETCH 1 FROM sequential_scan_null_cursor;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
-WARNING:  the query's filter match set exceeded work_mem and spilled to a temporary file; query performance may be degraded
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
+WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded
+The search runs as a filter on each row of table "sequential_scan_nulls". It first collects every row that the search matches and every row where the searched field has no value, before the other conditions of the query apply. These sets can be much larger than the query result.
+Let a ParadeDB Custom Scan run the search instead of this filter, or make the search more selective. To raise the limit for one transaction only, use SET LOCAL work_mem.
  id | missing 
 ----+---------
   1 | f
@@ -855,16 +879,16 @@ SELECT explain_redact_oid($$SELECT id FROM sequential_scan_expr_first WHERE lowe
 (2 rows)
 
 SELECT id FROM sequential_scan_expr_first WHERE lower(body) === 'alpha';
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   1
 (1 row)
 
 SELECT id, lower(body) === 'alpha' AS matches FROM sequential_scan_expr_first ORDER BY id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id | matches 
 ----+---------
   1 | t
@@ -876,8 +900,8 @@ if you are not sure why, please file an issue: https://github.com/paradedb/parad
 SELECT p.id, e.id, lower(e.body) === 'alpha' AS matches
 FROM (VALUES (1), (2), (3), (4)) p(id)
 LEFT JOIN sequential_scan_expr_first e ON e.id = p.id ORDER BY p.id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id | id | matches 
 ----+----+---------
   1 |  1 | t
@@ -922,8 +946,8 @@ SELECT explain_redact_oid($$SELECT id FROM sequential_scan_expr_first WHERE lowe
 (4 rows)
 
 SELECT id FROM sequential_scan_expr_first WHERE lower(body) === 'alpha';
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   1
@@ -954,8 +978,8 @@ SELECT id FROM sequential_scan_expr_first WHERE lower(note) === 'needle' ORDER B
 SET enable_indexscan = off;
 SET enable_seqscan = on;
 SELECT id FROM sequential_scan_expr_first WHERE lower(note) === 'needle' ORDER BY id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   1
@@ -970,8 +994,8 @@ CREATE INDEX sequential_scan_expr_first_idx ON sequential_scan_expr_first USING 
 SELECT p.id, (lower(e.body) || ':' || e.note) === 'alpha:needle' AS matches
 FROM (VALUES (1), (2), (3), (4)) p(id)
 LEFT JOIN sequential_scan_expr_first e ON e.id = p.id ORDER BY p.id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id | matches 
 ----+---------
   1 | t
@@ -1025,8 +1049,8 @@ WARNING:  paradedb.searchqueryinput uses the deprecated ParadeDB V1 API. Rewrite
 
 SELECT id FROM sequential_scan_arrays
 WHERE body === 'alpha' OR body === 'beta' ORDER BY id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   1
@@ -1034,8 +1058,8 @@ if you are not sure why, please file an issue: https://github.com/paradedb/parad
 (2 rows)
 
 SELECT id FROM sequential_scan_arrays WHERE body === ARRAY['alpha', 'beta'] ORDER BY id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  id 
 ----
   1
@@ -1048,8 +1072,8 @@ SELECT paradedb.search_with_query_input(1, paradedb.empty()) AS direct_empty,
 WARNING:  paradedb.all() uses the deprecated ParadeDB V1 API. Replace this call with the search expression shown in the HINT.
 WARNING:  paradedb.empty() uses the deprecated ParadeDB V1 API. Replace this call with the search expression shown in the HINT.
 WARNING:  paradedb.with_index() uses the deprecated ParadeDB V1 API. Apply the predicate to the indexed table or column as shown in the HINT.
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
+Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
  direct_empty | direct_all 
 --------------+------------
  f            | t

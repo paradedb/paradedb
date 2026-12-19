@@ -60,8 +60,10 @@ jobs:
       id-token: write
     name: HN vector 28m (${{ matrix.engine }}${{ matrix.engine == 'vectorchord' && format(', prefilter {0}', matrix.prefilter) || '' }})
     if: >-
-      github.event_name != 'pull_request' ||
-      contains(fromJSON('["benchmark-hn-pg-search", "benchmark-hn-vector", "benchmark-hn-pg-vectorsearch", "benchmark-hn-pg_vectorsearch", "benchmark-hn-vectorchord", "benchmark-hn-vectorchord-prefilter"]'), github.event.label.name)
+      (github.event_name == 'schedule' && github.repository == 'paradedb/paradedb') ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+      contains(fromJSON('["benchmark-hn-pg-search", "benchmark-hn-vector", "benchmark-hn-pg-vectorsearch", "benchmark-hn-pg_vectorsearch", "benchmark-hn-vectorchord", "benchmark-hn-vectorchord-prefilter"]'), github.event.label.name))
     timeout-minutes: ${{ matrix.engine != 'pg_search' && 1440 || 720 }}
     strategy:
       matrix:

@@ -71,7 +71,10 @@ runs:
         from pathlib import Path
 
         prefix = "window.BENCHMARK_DATA = "
-        history_path = Path("benchmark-data-repository") / os.environ["DATA_DIRECTORY"] / "data.js"
+        baseline = Path("benchmark-data-repository")
+        if os.environ["PUBLISH_BASELINE"] != "true" and Path("community-baseline").is_dir():
+            baseline = Path("community-baseline")
+        history_path = baseline / os.environ["DATA_DIRECTORY"] / "data.js"
         history = {"lastUpdate": 0, "repoUrl": "", "entries": {}}
         entries = []
         if history_path.exists():

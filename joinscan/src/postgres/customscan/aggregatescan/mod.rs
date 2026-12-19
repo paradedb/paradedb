@@ -29,7 +29,7 @@ pub mod privdat;
 pub mod scan_state;
 mod vector_distinct;
 
-use crate::api::MvccVisibilityExt;
+use crate::api::{CountLimit, MvccVisibilityExt};
 use crate::gucs::WorkMem;
 use crate::postgres::customscan::orderby::validate_topk_compatibility;
 use crate::postgres::node::NodeExt;
@@ -2496,6 +2496,9 @@ impl AggregateScan {
                 .pdb_agg_requests()
                 .map(|request| request.visibility.at_execution(estate)),
         );
+        for request in df_state.targetlist.pdb_agg_requests() {
+            CountLimit::check_visibility(&request.agg_json, visibility);
+        }
         for source in df_state.plan.sources_mut() {
             source.scan_info.mvcc_visibility = visibility;
         }

@@ -225,6 +225,19 @@ SELECT brand, pdb.agg('{"count": {"up_to": 1500}}'::jsonb)
 FROM total_hits WHERE description ||| 'shoes'
 GROUP BY brand ORDER BY brand;
 ERROR:  Cannot execute pdb.agg: `count` is not supported with GROUP BY: for a count per group, nest it under `terms` in the pdb.agg() spec
+-- Nor with a GROUP BY that has no column to group on. The message differs
+-- between PostgreSQL versions, so only the refusal is shown.
+DO $$
+BEGIN
+    PERFORM pdb.agg('{"count": {"up_to": 1500}}'::jsonb)
+    FROM total_hits WHERE description ||| 'shoes'
+    GROUP BY 1 + 0;
+    RAISE WARNING 'accepted';
+EXCEPTION WHEN OTHERS THEN
+    RAISE WARNING 'refused for its GROUP BY: %', SQLERRM LIKE '%GROUP BY%';
+END
+$$;
+WARNING:  refused for its GROUP BY: t
 -- With FILTER the limit applies to the filtered count (3000 nike rows).
 SELECT pdb.agg('{"count": {"up_to": 1000}}'::jsonb) FILTER (WHERE brand = 'nike') AS nike,
        pdb.agg('{"count": {"up_to": 5000}}'::jsonb) FILTER (WHERE brand = 'nike') AS nike_exact
@@ -372,16 +385,260 @@ WARNING:  Query on table "total_hits" has predicate not covered by the index: (p
  3 | {"value": 1000, "relation": "gte"}
 (3 rows)
 
--- A count of rows is for one table.
+-- Over a join the count is of the joined rows. Every 'shoes' row joins one
+-- brand row, so the join has 6000 rows: 3000 'us', 3000 'de'.
 CREATE TABLE total_hits_brand (id INT PRIMARY KEY, name TEXT, country TEXT);
 INSERT INTO total_hits_brand VALUES
     (1, 'nike', 'us'), (2, 'adidas', 'de'), (3, 'puma', 'de'), (4, 'none', 'xx');
 CREATE INDEX total_hits_brand_idx ON total_hits_brand
 USING paradedb (id, (name::pdb.literal), (country::pdb.literal));
+-- The plan ends the join with `CappedCountsExec` under the aggregate.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT pdb.agg('{"count": {"up_to": 1000}}'::jsonb)
 FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
 WHERE c.description ||| 'shoes' AND b.country ||| 'de';
-ERROR:  Cannot execute pdb.agg: `count` aggregations are not supported over joins
+                                                                                                                                  QUERY PLAN                                                                                                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: total_hits_idx (c), total_hits_brand_idx (b)
+   Aggregates: pdb.agg({"count":{"up_to":1000}})
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[], aggr=[pdb_capped_count(1000) as __pdb_m0]
+     :   CappedCountsExec: up_to=[1000]
+     :     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(name@0, brand@0)], projection=[]
+     :       CooperativeExec
+     :         PgSearchScan: table=b, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"country","value":"de","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :       CooperativeExec
+     :         PgSearchScan: table=c, segments=4, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(12 rows)
+
+SELECT pdb.agg('{"count": {"up_to": 2999}}'::jsonb) AS below,
+       pdb.agg('{"count": {"up_to": 3000}}'::jsonb) AS exact,
+       pdb.agg('{"count": {"up_to": 3001}}'::jsonb) AS above,
+       count(*) AS plain
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country ||| 'de';
+               below                |               exact               |               above               | plain 
+------------------------------------+-----------------------------------+-----------------------------------+-------
+ {"value": 2999, "relation": "gte"} | {"value": 3000, "relation": "eq"} | {"value": 3000, "relation": "eq"} |  3000
+(1 row)
+
+-- Each count has its own limit and its own FILTER. The join ends once every
+-- count is settled: the second one never is, so this reads every row.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT pdb.agg('{"count": {"up_to": 1000}}'::jsonb)
+       FILTER (WHERE b.country = 'de') AS german,
+       pdb.agg('{"count": {"up_to": 5000}}'::jsonb)
+       FILTER (WHERE b.country = 'us') AS american
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all();
+                                                                                                                                  QUERY PLAN                                                                                                                                  
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: total_hits_idx (c), total_hits_brand_idx (b)
+   Aggregates: pdb.agg({"count":{"up_to":1000}}), pdb.agg({"count":{"up_to":5000}})
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[], aggr=[pdb_capped_count(1000) FILTER (WHERE b_1.country = Utf8View("de")) as __pdb_m0, pdb_capped_count(5000) FILTER (WHERE b_1.country = Utf8View("us")) as __pdb_m1]
+     :   CappedCountsExec: up_to=[1000 FILTER (WHERE country@0 = de), 5000 FILTER (WHERE country@0 = us)]
+     :     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(name@1, brand@0)], projection=[country@0]
+     :       CooperativeExec
+     :         PgSearchScan: table=b, segments=1, eager=[country], visibility=eager, query={"with_index":{"query":{"all":{"field":"country"}}}}
+     :       CooperativeExec
+     :         PgSearchScan: table=c, segments=4, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(12 rows)
+
+SELECT pdb.agg('{"count": {"up_to": 1000}}'::jsonb)
+       FILTER (WHERE b.country = 'de') AS german,
+       pdb.agg('{"count": {"up_to": 5000}}'::jsonb)
+       FILTER (WHERE b.country = 'us') AS american
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all();
+               german               |             american              
+------------------------------------+-----------------------------------
+ {"value": 1000, "relation": "gte"} | {"value": 3000, "relation": "eq"}
+(1 row)
+
+-- Counts with the same FILTER keep their own limits.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT pdb.agg('{"count": {"up_to": 10}}'::jsonb)
+       FILTER (WHERE b.country = 'de') AS small,
+       pdb.agg('{"count": {"up_to": 20}}'::jsonb)
+       FILTER (WHERE 'de' = b.country) AS large,
+       pdb.agg('{"count": {"up_to": 5000}}'::jsonb) AS every
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all();
+                                                                                                                                   QUERY PLAN                                                                                                                                   
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: total_hits_idx (c), total_hits_brand_idx (b)
+   Aggregates: pdb.agg({"count":{"up_to":10}}), pdb.agg({"count":{"up_to":20}}), pdb.agg({"count":{"up_to":5000}})
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[], aggr=[pdb_capped_count(10) FILTER (WHERE __common_expr_1) as __pdb_m0, pdb_capped_count(20) FILTER (WHERE __common_expr_1) as __pdb_m1, pdb_capped_count(5000) as __pdb_m2]
+     :   CappedCountsExec: up_to=[10 FILTER (WHERE __common_expr_1@0), 20 FILTER (WHERE __common_expr_1@0), 5000]
+     :     ProjectionExec: expr=[country@1 = de as __common_expr_1]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(name@1, brand@0)], projection=[brand@2, country@0, name@1]
+     :         CooperativeExec
+     :           PgSearchScan: table=b, segments=1, eager=[country], visibility=eager, query={"with_index":{"query":{"all":{"field":"country"}}}}
+     :         CooperativeExec
+     :           PgSearchScan: table=c, segments=4, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(13 rows)
+
+SELECT pdb.agg('{"count": {"up_to": 10}}'::jsonb)
+       FILTER (WHERE b.country = 'de') AS small,
+       pdb.agg('{"count": {"up_to": 20}}'::jsonb)
+       FILTER (WHERE 'de' = b.country) AS large,
+       pdb.agg('{"count": {"up_to": 5000}}'::jsonb) AS every
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all();
+              small               |              large               |               every                
+----------------------------------+----------------------------------+------------------------------------
+ {"value": 10, "relation": "gte"} | {"value": 20, "relation": "gte"} | {"value": 5000, "relation": "gte"}
+(1 row)
+
+-- A row without a brand still counts in a LEFT JOIN.
+SELECT pdb.agg('{"count": {"up_to": 1000000}}'::jsonb) AS joined
+FROM total_hits c LEFT JOIN total_hits_brand b ON c.brand = b.name AND b.country = 'de'
+WHERE c.description ||| 'shoes';
+              joined               
+-----------------------------------
+ {"value": 6000, "relation": "eq"}
+(1 row)
+
+-- Under a bucket, a count is of that bucket's joined rows: 3000 nike,
+-- 2000 adidas, 1000 puma.
+SELECT pdb.agg('{"terms": {"field": "b.name"}, "aggs": {"n": {"count": {"up_to": 1500}}}}'::jsonb) -> 'buckets'
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all();
+                                                                                                                 ?column?                                                                                                                 
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ [{"n": {"value": 1500, "relation": "gte"}, "key": "nike", "doc_count": 3000}, {"n": {"value": 1500, "relation": "gte"}, "key": "adidas", "doc_count": 2000}, {"n": {"value": 1000, "relation": "eq"}, "key": "puma", "doc_count": 1000}]
+(1 row)
+
+-- Beside another aggregate every joined row is read, and the count is still capped.
+SELECT pdb.agg('{"count": {"up_to": 1000}}'::jsonb) AS capped,
+       pdb.agg('{"sum": {"field": "c.price"}}'::jsonb) AS total
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all();
+               capped               |         total         
+------------------------------------+-----------------------
+ {"value": 1000, "relation": "gte"} | {"value": 29995000.0}
+(1 row)
+
+-- No rows.
+SELECT pdb.agg('{"count": {"up_to": 1000}}'::jsonb)
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'nothing' AND b.country @@@ pdb.all();
+              agg               
+--------------------------------
+ {"value": 0, "relation": "eq"}
+(1 row)
+
+-- Not with GROUP BY, nor inside `pdb.combine_agg`.
+SELECT b.name, pdb.agg('{"count": {"up_to": 1500}}'::jsonb)
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all()
+GROUP BY b.name ORDER BY b.name;
+ERROR:  Cannot execute pdb.agg: `count` is not supported with GROUP BY: for a count per group, nest it under `terms` in the pdb.agg() spec
+DO $$
+BEGIN
+    PERFORM pdb.agg('{"count": {"up_to": 1500}}'::jsonb)
+    FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+    WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all()
+    GROUP BY 1 + 0;
+    RAISE WARNING 'accepted';
+EXCEPTION WHEN OTHERS THEN
+    RAISE WARNING 'refused for its GROUP BY: %', SQLERRM LIKE '%GROUP BY%';
+END
+$$;
+WARNING:  refused for its GROUP BY: t
+SELECT b.name,
+       pdb.combine_agg(pdb.agg('{"count": {"up_to": 1500}}'::jsonb)) OVER ()
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all()
+GROUP BY b.name ORDER BY b.name;
+ERROR:  Cannot execute pdb.combine_agg: `count` is not supported inside `pdb.combine_agg()`: call `pdb.agg()` with it directly
+-- The window form over a join reads every joined row.
+SELECT c.id, pdb.agg('{"count": {"up_to": 1000}}'::jsonb) OVER ()
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all()
+ORDER BY c.price DESC LIMIT 3;
+  id   |                agg                 
+-------+------------------------------------
+ 10000 | {"value": 1000, "relation": "gte"}
+  9995 | {"value": 1000, "relation": "gte"}
+  9994 | {"value": 1000, "relation": "gte"}
+(3 rows)
+
+-- A join that runs once per outer row starts every run with its counts at zero.
+SELECT g, x.n
+FROM generate_series(1, 3) g, LATERAL (
+    SELECT pdb.agg('{"count": {"up_to": 1000}}'::jsonb) AS n
+    FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+    WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all() AND c.price > g
+) x
+ORDER BY g;
+WARNING:  Query on table "total_hits" has predicate not covered by the index: (price > $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ g |                 n                  
+---+------------------------------------
+ 1 | {"value": 1000, "relation": "gte"}
+ 2 | {"value": 1000, "relation": "gte"}
+ 3 | {"value": 1000, "relation": "gte"}
+(3 rows)
+
+-- A visibility parameter is checked by each execution over a join too.
+PREPARE capped_join_visibility(text) AS
+SELECT pdb.agg('{"count": {"up_to": 1000}}'::jsonb, $1)
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all();
+SET plan_cache_mode = force_generic_plan;
+EXECUTE capped_join_visibility('raw');
+ERROR:  pdb.agg() `count` only supports visibility 'transaction'
+EXECUTE capped_join_visibility('transaction');
+                agg                 
+------------------------------------
+ {"value": 1000, "relation": "gte"}
+(1 row)
+
+RESET plan_cache_mode;
+DEALLOCATE capped_join_visibility;
+-- With parallel workers, and distributed: the same answers.
+SET max_parallel_workers_per_gather = 4;
+SET max_parallel_workers = 8;
+SELECT pdb.agg('{"count": {"up_to": 1000}}'::jsonb) AS capped,
+       pdb.agg('{"count": {"up_to": 10000}}'::jsonb) AS exact
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all();
+               capped               |               exact               
+------------------------------------+-----------------------------------
+ {"value": 1000, "relation": "gte"} | {"value": 6000, "relation": "eq"}
+(1 row)
+
+SET paradedb.mpp_min_rows = 0;
+SELECT pdb.agg('{"count": {"up_to": 1000}}'::jsonb) AS capped,
+       pdb.agg('{"count": {"up_to": 10000}}'::jsonb) AS exact
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all();
+               capped               |               exact               
+------------------------------------+-----------------------------------
+ {"value": 1000, "relation": "gte"} | {"value": 6000, "relation": "eq"}
+(1 row)
+
+SELECT pdb.agg('{"count": {"up_to": 1000}}'::jsonb)
+       FILTER (WHERE b.country = 'de') AS german,
+       pdb.agg('{"count": {"up_to": 5000}}'::jsonb)
+       FILTER (WHERE b.country = 'us') AS american
+FROM total_hits c JOIN total_hits_brand b ON c.brand = b.name
+WHERE c.description ||| 'shoes' AND b.country @@@ pdb.all();
+               german               |             american              
+------------------------------------+-----------------------------------
+ {"value": 1000, "relation": "gte"} | {"value": 3000, "relation": "eq"}
+(1 row)
+
+RESET paradedb.mpp_min_rows;
+SET max_parallel_workers_per_gather = 0;
 DROP TABLE total_hits_brand;
 -- =====================================================================
 -- SECTION 7: Deleted rows do not count towards the limit

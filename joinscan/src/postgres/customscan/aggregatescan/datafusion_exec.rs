@@ -47,6 +47,7 @@ use crate::postgres::customscan::aggregatescan::join_targetlist::{
 use crate::postgres::customscan::aggregatescan::privdat::{
     ColumnRef, CompareOp, DataFusionTopK, FilterExpr, TopKSortTarget,
 };
+use crate::postgres::customscan::datafusion::capped_count::capped_count_udaf;
 use crate::postgres::customscan::datafusion::cardinality_agg::tantivy_cardinality_udaf;
 use crate::postgres::customscan::datafusion::carry_value::carry_value;
 use crate::postgres::customscan::datafusion::numeric_agg::{
@@ -985,7 +986,7 @@ pub(crate) fn pdb_key_expr(key: &PdbKeySpec, plan: &RelNode) -> Expr {
 }
 
 /// A metric as an aggregate call: the function, its arguments, and the Arrow
-/// `DataType` of its column argument (`None` for `DocCount`).
+/// `DataType` of its column argument (`None` for `DocCount` and `CappedCount`).
 pub(crate) struct PdbMetricCall {
     pub udaf: Arc<AggregateUDF>,
     pub args: Vec<Expr>,
@@ -1000,18 +1001,27 @@ pub(crate) fn pdb_metric_call(
     metric: &PdbMetricSpec,
     column: impl FnOnce(&PdbAggFieldRef) -> Expr,
 ) -> PdbMetricCall {
-    let PdbMetricSpec::Stat {
-        stat,
-        field,
-        missing,
-        ..
-    } = metric
-    else {
-        return PdbMetricCall {
-            udaf: count_udaf(),
-            args: vec![lit(1)],
-            arg0_type: None,
-        };
+    let (stat, field, missing) = match metric {
+        PdbMetricSpec::DocCount { .. } => {
+            return PdbMetricCall {
+                udaf: count_udaf(),
+                args: vec![lit(1)],
+                arg0_type: None,
+            };
+        }
+        PdbMetricSpec::CappedCount { up_to, .. } => {
+            return PdbMetricCall {
+                udaf: capped_count_udaf(),
+                args: vec![lit(*up_to)],
+                arg0_type: None,
+            };
+        }
+        PdbMetricSpec::Stat {
+            stat,
+            field,
+            missing,
+            ..
+        } => (stat, field, missing),
     };
     let column = pdb_value_expr(column(field), field, missing.as_ref());
     // A sum runs in f64 like Tantivy's, which also keeps an integer sum
@@ -1063,8 +1073,9 @@ fn pdb_metric_expr(
         make_plan_position_col(plan, field.plan_position, &field.field_name)
     });
     let expr = call.udaf.call(call.args);
-    let (PdbMetricSpec::DocCount { entry_filter } | PdbMetricSpec::Stat { entry_filter, .. }) =
-        metric;
+    let (PdbMetricSpec::DocCount { entry_filter }
+    | PdbMetricSpec::CappedCount { entry_filter, .. }
+    | PdbMetricSpec::Stat { entry_filter, .. }) = metric;
     match entry_filter.and_then(|i| pdb_filters.get(&i)) {
         Some(filter) => with_filter(expr, filter.clone()),
         None => expr,

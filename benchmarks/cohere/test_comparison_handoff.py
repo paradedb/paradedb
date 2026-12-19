@@ -136,6 +136,20 @@ class ComparisonHandoffTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "same dataset, index, and session"):
             operating_points(reports)
 
+    def test_single_query_handoff_preserves_r95_selection(self):
+        """Check R95 selection for a single filtered workload."""
+        query = "knn_top10_1pct"
+        reports = reports_for("vectorchord-prefilter")
+        report = next(
+            report for report in reports if query in report["data"]["variants"]
+        )
+        points = operating_points([report], workload=query)
+        r95 = next(point for point in points if point["target"] == 0.95)
+        self.assertEqual(r95["probe"], SELECTED_PROBE)
+        self.assertEqual(r95["recall"], VALIDATED_RECALL)
+        with self.assertRaisesRegex(ValueError, "Unexpected or duplicate query"):
+            operating_points(reports, workload=query)
+
 
 if __name__ == "__main__":
     unittest.main()

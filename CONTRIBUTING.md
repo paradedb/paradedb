@@ -91,7 +91,7 @@ If your PR modifies the SQL schema/DDL of `pg_search` (such as adding or modifyi
 
 **Fragment Rules & Dependencies:**
 
-- **Atomic & Identical:** Fragments on stable branches (`0.*.x`) must be byte-for-byte identical to their counterpart on `main`.
+- **Atomic & Identical:** Fragments on stable branches (`0.*.x`) must match their counterpart on `main` (either in `pg_search/sql/unreleased/` or already assembled into a shipped script in `pg_search/sql/`), so maintenance releases can be automatically bridged onto newer minor lines.
 - **Separate Released vs. Unreleased Modifications:** Never modify an object introduced in an unreleased fragment in the same fragment that modifies previously released objects. If a PR touches both (e.g. adding `PARALLEL = SAFE` to an existing function and a newly introduced function), split them into two fragments:
   1. `<PR_NUMBER>.<desc>.sql`: touches released objects only (can be safely backported to stable branches).
   2. `<PR_NUMBER>.<desc>_<feature>.sql`: touches the unreleased object, with `-- depends-on: <ORIGINAL_PR>` in the header (remains on `main` only).

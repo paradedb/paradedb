@@ -54,12 +54,9 @@ EXTERNAL_INDEXES = (
     "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-"
 )
 SYNONYMS = "reference__full-text__synonyms__"
-SYNONYM_SETUP = SYNONYMS + "getting-started__group-001"
-SYNONYM_INDEX = SYNONYMS + "getting-started__group-002"
 CHUNKING = "reference__vector__chunked-search__"
-CHUNK_SETUP = CHUNKING + "group-001"
-CHUNK_INDEX = CHUNKING + "group-002"
-# SQL prerequisites can come from standalone fences or a CodeGroup's SQL tab.
+# The shared SQL setup on each quickstart page applies to its later examples.
+SHARED_TABLES = {SYNONYMS: "shop_synonyms", CHUNKING: "document_chunks"}
 CODEGROUP_SETUP = {
     "reference__filtering-and-sorting__filtering__external-indexes__group-002": [
         EXTERNAL_INDEXES + "001"
@@ -70,12 +67,13 @@ CODEGROUP_SETUP = {
 }
 # These groups define ORM models for later examples on the same page.
 MODEL_GROUPS = {
+    SYNONYMS + "getting-started__group-001": "ShopSynonym",
+    CHUNKING + "group-001": "DocumentChunk",
     "reference__full-text__score__group-003": "Order",
     "reference__filtering-and-sorting__filtering__external-indexes__group-001": "MockItemGeo",
     "reference__filtering-and-sorting__filtering__external-indexes__group-003": "MockItemPath",
     "reference__indexing__field-types__arrays__group-001": "ArrayDemo",
 }
-SYNONYM_MODEL = "reference/full-text/synonyms/getting-started.mdx::fence-007"
 SCRIPT_DIR = Path(__file__).resolve().parent
 DOCS_ROOT = SCRIPT_DIR.parent.parent / "docs"
 OUTPUT_ROOT = SCRIPT_DIR / "verify"
@@ -208,9 +206,7 @@ def resolve_coverage(outside, exceptions):
     for key, fence in outside.items():
         if key in coverage:
             continue
-        if key == SYNONYM_MODEL:
-            mode = "model"
-        elif key.startswith(
+        if key.startswith(
             (
                 "start/configure-your-environment.mdx::",
                 "start/create-your-first-index.mdx::",
@@ -232,20 +228,34 @@ def resolve_coverage(outside, exceptions):
     return coverage
 
 
+def sql_sources(outside):
+    """Find each tutorial's shared setup by table, independent of fence order."""
+    sources = {key: fence["body"] for key, fence in outside.items()}
+    for prefix, table in SHARED_TABLES.items():
+        matches = [
+            fence["body"]
+            for key, fence in outside.items()
+            if key.replace("/", "__").replace(".mdx::", "__").startswith(prefix)
+            and fence["info"] == "sql"
+            and re.search(
+                rf"\bCREATE\s+TABLE\s+{table}\b", fence["body"], re.IGNORECASE
+            )
+        ]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one SQL setup block for {table}")
+        sources[table] = matches[0]
+    return sources
+
+
 def snippet_setup(name, sql, sources):
     """Start from clean tables, leaving index creation to DDL examples."""
     setup = f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
     if "CREATE INDEX" not in sql:
         setup += f"\\i {SCRIPT_DIR / 'create_code_snippet_indexes.sql'}\n"
     setup += "".join(sources[key] for key in CODEGROUP_SETUP.get(name, []))
-    for prefix, table, index in (
-        (SYNONYMS, SYNONYM_SETUP, SYNONYM_INDEX),
-        (CHUNKING, CHUNK_SETUP, CHUNK_INDEX),
-    ):
-        if name.startswith(prefix) and name != table:
+    for prefix, table in SHARED_TABLES.items():
+        if name.startswith(prefix) and sql.strip() != sources[table].strip():
             setup += sources[table]
-            if name != index:
-                setup += sources[index]
     return setup
 
 
@@ -339,7 +349,7 @@ def efcore_program(example, program):
     return before + example + after
 
 
-def write_tutorial_fixtures(sources):
+def write_tutorial_fixtures():
     """Use the same model files and bindings readers create during setup."""
     fixtures = OUTPUT_ROOT / "fixtures"
     shutil.rmtree(fixtures, ignore_errors=True)
@@ -347,7 +357,6 @@ def write_tutorial_fixtures(sources):
     (fixtures / "synonyms.txt").write_text(
         "tv, television\n# comment\n\nfoo\\,bar, baz\n"
     )
-    (fixtures / "ShopSynonym.cs").write_text(sources[SYNONYM_MODEL])
     config = (DOCS_ROOT / "start/configure-your-environment.mdx").read_text()
     setup = dict(FENCE_PATTERN.findall(config))
     (fixtures / "models.py").write_text(setup["python models.py"])
@@ -383,18 +392,6 @@ def model_definitions(groups):
         (fixtures / f"{model}.cs").write_text(snippets.pop("efcore"))
         models[model] = snippets
 
-    # Reuse the model declarations from the setup blocks without rerunning DDL.
-    for name, model in [(CHUNK_SETUP, "DocumentChunk"), (SYNONYM_SETUP, "ShopSynonym")]:
-        models[model] = {}
-        for target, body in extract_snippets(groups[name]).items():
-            if target in ("rails", "django", "sqlalchemy"):
-                imports = [
-                    line for line in body.splitlines() if line.startswith("from ")
-                ]
-                declaration = body[body.index(f"class {model}") :]
-                models[model][target] = "\n".join([*imports, declaration])
-            elif target == "drizzle" and model == "ShopSynonym":
-                models[model][target] = body[body.index("var shopSynonyms =") :]
     return models
 
 
@@ -403,6 +400,7 @@ DRIZZLE_TABLES = {
     "MockItemGeo": "mockItemsGeo",
     "MockItemPath": "mockItemsPaths",
     "ShopSynonym": "shopSynonyms",
+    "DocumentChunk": "documentChunks",
 }
 
 
@@ -421,17 +419,12 @@ def extract():
     if not groups:
         raise ValueError("No documentation CodeGroups found")
     coverage = resolve_coverage(outside, json.loads(COVERAGE_PATH.read_text()))
-    sources = {key: fence["body"] for key, fence in outside.items()}
-    sources.update(
-        (name, extract_snippets(group)["sql"])
-        for name, group in groups.items()
-        if name in (SYNONYM_SETUP, SYNONYM_INDEX, CHUNK_SETUP, CHUNK_INDEX)
-    )
+    sources = sql_sources(outside)
     outputs = {target: OUTPUT_ROOT / target for target in TARGET_SUFFIXES}
     for path in outputs.values():
         shutil.rmtree(path, ignore_errors=True)
         path.mkdir(parents=True, exist_ok=True)
-    program = write_tutorial_fixtures(sources)
+    program = write_tutorial_fixtures()
     models = model_definitions(groups)
     counts = Counter()
     for name, group in groups.items():
@@ -453,8 +446,7 @@ def extract():
                 body = body.replace(
                     "synonyms.txt", str(OUTPUT_ROOT / "fixtures/synonyms.txt")
                 )
-            if name not in (SYNONYM_SETUP, CHUNK_SETUP):
-                body = with_models(target, body, models)
+            body = with_models(target, body, models)
             if target == "efcore":
                 body = efcore_program(body, program)
             (outputs[target] / f"{name}.{TARGET_SUFFIXES[target]}").write_text(body)

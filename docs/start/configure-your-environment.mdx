@@ -13,8 +13,15 @@ canonical: https://www.paradedb.com/docs/start/configure-your-environment
 
 ## Create the sample table
 
-Run this in the SQL client you used to install ParadeDB. The procedure creates
-`public.mock_items` and fills it with sample data.
+Connect to ParadeDB using your preferred SQL client. If you're using Docker
+and aren't already connected, run this in your terminal:
+
+```bash
+docker exec -it paradedb psql -U postgres -d paradedb
+```
+
+In your SQL client, run the following procedure to create `public.mock_items`
+and fill it with sample data:
 
 ```sql
 CALL pdb.create_paradedb_test_table(

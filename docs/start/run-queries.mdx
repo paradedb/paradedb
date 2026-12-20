@@ -607,20 +607,16 @@ base = (
 
 stmt = facets.with_rows(base, agg={"filter": "*"}, field=MockItem.id)
 
-rows = session.execute(stmt).all()
-facets.extract(rows)
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
-relation = MockItem.search(:description)
-                   .match_any("running shoes")
-                   .with_agg(agg: { filter: "*" })
-                   .order(:rating)
-                   .select(:description, :rating, :category)
-                   .limit(5)
-
-rows = relation.to_a
-facets = relation.aggregates
+MockItem.search(:description)
+        .match_any("running shoes")
+        .select(:description, :rating, :category)
+        .with_agg(agg: { filter: "*" })
+        .order(:rating)
+        .limit(5)
 ```
 
 ```cs EF Core

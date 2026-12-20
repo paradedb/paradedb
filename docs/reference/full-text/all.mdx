@@ -78,24 +78,23 @@ MockItem.objects.filter(
 from sqlalchemy import select
 from paradedb.sqlalchemy import search
 
-standard_topn_stmt = (
+# Top K executed by standard Postgres
+stmt = (
     select(MockItem.id, MockItem.description, MockItem.rating, MockItem.category)
     .where(MockItem.rating.is_not(None))
     .order_by(MockItem.rating)
     .limit(5)
 )
+session.execute(stmt).all()
 
-paradedb_topn_stmt = (
+# Top K executed by ParadeDB
+stmt = (
     select(MockItem.id, MockItem.description, MockItem.rating, MockItem.category)
     .where(MockItem.rating.is_not(None), search.all(MockItem.id))
     .order_by(MockItem.rating)
     .limit(5)
 )
-
-{
-    "standard_rows": session.execute(standard_topn_stmt).all(),
-    "paradedb_rows": session.execute(paradedb_topn_stmt).all(),
-}
+session.execute(stmt).all()
 ```
 
 ```ruby Rails

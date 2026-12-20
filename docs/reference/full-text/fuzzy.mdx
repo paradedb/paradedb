@@ -100,31 +100,28 @@ from sqlalchemy import select
 from paradedb.sqlalchemy import search
 
 # Fuzzy match disjunction
-fuzzy_or_stmt = (
+stmt = (
     select(MockItem.id, MockItem.description)
     .where(search.match_any(MockItem.description, search.fuzzy("runing shose", 2)))
     .limit(5)
 )
+session.execute(stmt).all()
 
 # Fuzzy match conjunction
-fuzzy_and_stmt = (
+stmt = (
     select(MockItem.id, MockItem.description)
     .where(search.match_all(MockItem.description, search.fuzzy("runing shose", 2)))
     .limit(5)
 )
+session.execute(stmt).all()
 
 # Fuzzy term
-fuzzy_term_stmt = (
+stmt = (
     select(MockItem.id, MockItem.description)
     .where(search.term(MockItem.description, search.fuzzy("shose", 2)))
     .limit(5)
 )
-
-{
-    "or_rows": session.execute(fuzzy_or_stmt).all(),
-    "and_rows": session.execute(fuzzy_and_stmt).all(),
-    "term_rows": session.execute(fuzzy_term_stmt).all(),
-}
+session.execute(stmt).all()
 ```
 
 ```ruby Rails

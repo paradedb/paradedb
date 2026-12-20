@@ -354,7 +354,7 @@ await db
 ```python Django
 from paradedb import MatchAny, ParadeDB
 
-list(
+(
     MockItemPath.objects.filter(
         description=ParadeDB(MatchAny("running shoes")),
     ).extra(
@@ -388,7 +388,6 @@ MockItemPath.search(:description)
             .order(:id)
             .limit(10)
             .select(:id, :description)
-            .to_a
 ```
 
 ```cs EF Core

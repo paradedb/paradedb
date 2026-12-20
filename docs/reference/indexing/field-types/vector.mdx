@@ -28,13 +28,13 @@ from django.db import connection
 
 with connection.cursor() as cursor:
     cursor.execute("SELECT '[1,2,3]'::pdb.vector")
+    cursor.fetchone()
 ```
 
 ```python SQLAlchemy
 from sqlalchemy import text
 
-with engine.connect() as conn:
-    conn.execute(text("SELECT '[1,2,3]'::pdb.vector"))
+session.scalar(text("SELECT '[1,2,3]'::pdb.vector"))
 ```
 
 ```ruby Rails

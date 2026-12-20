@@ -137,9 +137,8 @@ await db
 ```
 
 ```python Django
-from django.db.models import F, FloatField, Sum, Value, Window
-from django.db.models.expressions import ExpressionWrapper
-from django.db.models.functions import Cast, Rank
+from django.db.models import F, Sum, Window
+from django.db.models.functions import Rank
 from django_cte import CTE, with_cte
 
 from paradedb import All, MatchAny, ParadeDB, Score
@@ -167,10 +166,7 @@ vector = CTE(
 
 
 def rrf_weight(weight):
-    return ExpressionWrapper(
-        Value(weight) / (Value(60.0) + Cast(F('rank'), FloatField())),
-        output_field=FloatField(),
-    )
+    return weight / (60.0 + F('rank'))
 
 
 weighted = CTE(
@@ -254,21 +250,17 @@ session.execute(stmt).all()
 ```ruby Rails
 query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
 id = MockItem.arel_table[:id]
-score = Arel::Nodes::NamedFunction.new("pdb.score", [id])
+matches = MockItem.search(:description).match_any("running shoes")
+score = matches.builder.score(:id)
 distance = MockItem.cosine_distance(:embedding, query_embedding)
+rank = Arel::Nodes::NamedFunction.new("RANK", [])
 
-text = MockItem.search(:description)
-               .match_any("running shoes")
-               .select(id, Arel::Nodes::NamedFunction.new("RANK", [])
-                 .over(Arel::Nodes::Window.new.order(score.desc, id))
-                 .as("rank"))
-               .order(score.desc, id)
-               .limit(20)
+text = matches.select(id, rank.over(Arel::Nodes::Window.new.order(score.desc, id)).as("rank"))
+              .order(score.desc, id)
+              .limit(20)
 
 vector = MockItem.nearest(:embedding, query_embedding, metric: :cosine)
-                 .select(id, Arel::Nodes::NamedFunction.new("RANK", [])
-                   .over(Arel::Nodes::Window.new.order(distance, id))
-                   .as("rank"))
+                 .select(id, rank.over(Arel::Nodes::Window.new.order(distance, id)).as("rank"))
                  .order(:id)
                  .limit(20)
 

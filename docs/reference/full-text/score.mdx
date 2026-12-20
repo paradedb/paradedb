@@ -312,7 +312,7 @@ await db
 from django.db.models import F, Q
 from paradedb import MatchAny, ParadeDB, Score
 
-results = list(
+(
     Order.objects.filter(
         Q(customer_name=ParadeDB(MatchAny("Johnson")))
         | Q(product__description=ParadeDB(MatchAny("running shoes")))
@@ -345,24 +345,21 @@ stmt = (
     .limit(5)
 )
 
-results = session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 orders = Order.arel_table
 products = MockItem.arel_table
-score = Arel::Nodes::Addition.new(
-  Arel::Nodes::NamedFunction.new("pdb.score", [orders[:order_id]]),
-  Arel::Nodes::NamedFunction.new("pdb.score", [products[:id]])
-)
+joined = Order.joins(:mock_item)
+customers = joined.search(:customer_name).match_any("Johnson")
+items = joined.search(products[:description]).match_any("running shoes")
+score = customers.builder.score(orders[:order_id]) + customers.builder.score(products[:id])
 
-results = Order.joins(:mock_item)
-               .search(:customer_name).match_any("Johnson")
-               .or(Order.joins(:mock_item).search(products[:description]).match_any("running shoes"))
-               .select(orders[:order_id], orders[:customer_name],
-                       products[:description], score.as("score"))
-               .order(score.desc, orders[:order_id])
-               .limit(5).to_a
+customers.or(items)
+         .select(orders[:order_id], orders[:customer_name], products[:description], score.as("score"))
+         .order(score.desc, orders[:order_id])
+         .limit(5)
 ```
 
 ```cs EF Core

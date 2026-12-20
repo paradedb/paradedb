@@ -64,7 +64,7 @@ session.execute(stmt).all()
 ```
 
 ```ruby Rails
-result = MockItem.facets_agg(
+MockItem.facets_agg(
   electronics_count: ParadeDB::Aggregations.filtered(
     { filter: "*" },
     field: :category,

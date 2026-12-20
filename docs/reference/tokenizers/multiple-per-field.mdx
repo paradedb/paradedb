@@ -85,21 +85,18 @@ from sqlalchemy import select
 from paradedb.sqlalchemy import pdb, search
 
 # Query against `description_simple`
-stmt_alias = (
+stmt = (
     select(MockItem.description, MockItem.rating, MockItem.category)
     .where(search.match_any(pdb.alias(MockItem.description, "description_simple"), "Sleek running shoes"))
 )
+session.execute(stmt).all()
 
 # Query against `description`
 stmt = (
     select(MockItem.description, MockItem.rating, MockItem.category)
     .where(search.match_any(MockItem.description, "Sleek running shoes"))
 )
-
-{
-    "rows_alias": session.execute(stmt_alias).all(),
-    "rows": session.execute(stmt).all(),
-}
+session.execute(stmt).all()
 ```
 
 ```ruby Rails

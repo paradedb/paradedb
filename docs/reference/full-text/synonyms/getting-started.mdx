@@ -207,10 +207,9 @@ await db
 ```python Django
 from paradedb import Expand, MatchAny, ParadeDB
 
-results = MockItem.objects.filter(
+MockItem.objects.filter(
     description=ParadeDB(MatchAny(Expand('couch', ShopSynonym, 'rule')))
 ).values('description')
-list(results)
 ```
 
 ```python SQLAlchemy
@@ -231,7 +230,6 @@ session.execute(stmt).all()
 MockItem.search(:description)
         .match_any(ParadeDB.expand("couch", ShopSynonym, :rule))
         .select(:description)
-        .to_a
 ```
 
 ```cs EF Core

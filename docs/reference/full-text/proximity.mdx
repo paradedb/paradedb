@@ -528,7 +528,7 @@ stmt = select(MockItem.description, MockItem.rating, MockItem.category).where(
     )
 )
 
-results = session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails

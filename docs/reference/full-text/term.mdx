@@ -67,20 +67,17 @@ MockItem.objects.filter(
 from sqlalchemy import select
 from paradedb.sqlalchemy import search
 
-term_query_1 = (
+stmt = (
     select(MockItem.description, MockItem.rating, MockItem.category)
     .where(search.term(MockItem.description, "running"))
 )
+session.execute(stmt).all()
 
-term_query_2 = (
+stmt = (
     select(MockItem.description, MockItem.rating, MockItem.category)
     .where(search.term(MockItem.description, "RUNNING"))
 )
-
-{
-    "rows_query_1": session.execute(term_query_1).all(),
-    "rows_query_2": session.execute(term_query_2).all(),
-}
+session.execute(stmt).all()
 ```
 
 ```ruby Rails

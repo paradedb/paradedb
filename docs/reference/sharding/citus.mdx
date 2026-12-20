@@ -190,7 +190,7 @@ Sort  (cost=12067.32..12317.32 rows=100000 width=64)
 Key indicators:
 
 - `Nested Loop` shows efficient JOIN execution on each shard
-- `Custom Scan (ParadeDB Base Scan)` on the outer side of the JOIN uses BM25 for filtering
+- `Custom Scan (ParadeDB Base Scan)` on the outer side of the JOIN uses the ParadeDB index for filtering
 - `Index Scan` on authors table uses the primary key for lookups
 - JOINs execute **locally on each shard** for optimal performance
 

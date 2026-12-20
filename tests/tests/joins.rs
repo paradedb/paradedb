@@ -38,9 +38,9 @@ fn semijoin_worker_deduplication(mut conn: PgConnection) {
         SELECT i, i % 40, CASE WHEN i % 2 = 0 THEN 'Engineering' ELSE 'Sales' END
         FROM generate_series(1, 20000) i;
     CREATE INDEX semi_worker_p_company ON semi_worker_p (company_id);
-    CREATE INDEX semi_worker_p_idx ON semi_worker_p USING bm25 (id, company_id, description);
-    CREATE INDEX semi_worker_c_idx ON semi_worker_c USING bm25 (id, name);
-    CREATE INDEX semi_worker_d_idx ON semi_worker_d USING bm25 (id, company_id, name);
+    CREATE INDEX semi_worker_p_idx ON semi_worker_p USING paradedb (id, company_id, description);
+    CREATE INDEX semi_worker_c_idx ON semi_worker_c USING paradedb (id, name);
+    CREATE INDEX semi_worker_d_idx ON semi_worker_d USING paradedb (id, company_id, name);
     ANALYZE semi_worker_p;
     ANALYZE semi_worker_c;
     ANALYZE semi_worker_d;

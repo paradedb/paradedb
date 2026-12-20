@@ -198,16 +198,7 @@ with either the literal or literal normalized tokenizer. See [indexing expressio
 
 Text sorts also depend on the column's [collation](#collation).
 
-```sql
-CREATE INDEX search_idx ON mock_items
-USING paradedb (
-  id,
-  description,
-  (lower(description)::pdb.literal('alias=literal_description'))
-);
-```
-
-The tutorial index already includes both fields. If you followed the tutorial, skip the index definition and run the query below.
+The [tutorial index](/start/create-your-first-index) already indexes `lower(description)` with the literal tokenizer, so the following query is optimized for Top K sorting.
 
 <CodeGroup>
 ```sql SQL

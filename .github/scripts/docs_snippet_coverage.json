@@ -145,7 +145,7 @@
     {
       "reason": "Illustrates an execution-plan limitation, an unsupported query, or a SQL fragment; runnable behavior is covered by the adjacent ORM CodeGroup.",
       "fences": [
-        ["reference/filtering-and-sorting/top-k.mdx::fence-024", "f971fd8bb5b4609798c160c3a663055fd12ee5fe836ea3f75ce46a05cf28af05"],
+        ["reference/filtering-and-sorting/top-k.mdx::fence-023", "f971fd8bb5b4609798c160c3a663055fd12ee5fe836ea3f75ce46a05cf28af05"],
         ["reference/hybrid/rrf.mdx::fence-008", "f7d8850178e0c2e2398089653f723c2022356835554e9379cabb3541d1d386f8"],
         ["reference/indexing/32-plus-columns.mdx::fence-001", "3ff0eceda7cb4740a76765662103386f6b32ff5cbb5b6b5f7b987e8921576525"],
         ["reference/indexing/32-plus-columns.mdx::fence-004", "3b8be6bfbc1cbaecb130f779b294ef89388ff4ef2cb9d2247a64d71994c8770e"]
@@ -195,18 +195,18 @@
         "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-019"
       ]
     },
-    "reference/filtering-and-sorting/top-k.mdx::fence-023": {
+    "reference/filtering-and-sorting/top-k.mdx::fence-022": {
       "warning": "ORDER BY columns cannot be pushed down to the index"
     },
-    "reference/filtering-and-sorting/top-k.mdx::fence-025": {
+    "reference/filtering-and-sorting/top-k.mdx::fence-024": {
       "setup": [
-        "reference/filtering-and-sorting/top-k.mdx::fence-024"
+        "reference/filtering-and-sorting/top-k.mdx::fence-023"
       ]
     },
-    "reference/filtering-and-sorting/top-k.mdx::fence-028": {
+    "reference/filtering-and-sorting/top-k.mdx::fence-027": {
       "warning": "ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index"
     },
-    "reference/filtering-and-sorting/top-k.mdx::fence-030": {
+    "reference/filtering-and-sorting/top-k.mdx::fence-029": {
       "warning": "ORDER BY columns cannot be pushed down to the index"
     },
     "reference/indexing/field-types/vector.mdx::fence-020": {

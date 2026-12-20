@@ -99,7 +99,7 @@ USING paradedb (id, name);
 CREATE INDEX lj_people_bm25 ON lj_people
 USING paradedb (id, company_id, name, dept_id, email, seniority_slug);
 
--- No ParadeDB index on lj_excluded_contacts — must remain non-BM25 for Test 13.
+-- No ParadeDB index on lj_excluded_contacts — must stay unindexed for Test 13.
 
 ANALYZE;
 
@@ -133,7 +133,7 @@ ORDER BY c.name ASC
 LIMIT 26;
 
 -- ============================================================
--- Test 9: Semi-join + non-BM25 outer predicate + LIMIT
+-- Test 9: Semi-join + outer predicate with a subquery on lj_job_openings + LIMIT
 -- ============================================================
 -- JoinScan activates for the c JOIN p pair (both have ParadeDB indexes,
 -- join key company_id is fast, ORDER BY c.id is fast).  But the
@@ -185,7 +185,7 @@ LIMIT 26;
 -- ============================================================
 -- Test 12: LIMIT + OFFSET with outer predicates
 -- ============================================================
--- NOT EXISTS against non-BM25 table + LIMIT + OFFSET. JoinScan
+-- NOT EXISTS against a table without a ParadeDB index + LIMIT + OFFSET. JoinScan
 -- should bail out.
 
 SELECT count(*) FROM (
@@ -203,7 +203,7 @@ SELECT count(*) FROM (
 -- Test 13: Combined anti-join + OR SubPlan + seniority filter
 -- ============================================================
 -- Real-world pattern: multiple unsafe predicates in one query.
--- NOT EXISTS against non-BM25 lj_excluded_contacts, plus an OR-wrapped
+-- NOT EXISTS against unindexed lj_excluded_contacts, plus an OR-wrapped
 -- SubPlan (company_id IN (SELECT ...)). JoinScan should bail out.
 
 SELECT count(*) FROM (

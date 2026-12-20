@@ -396,7 +396,7 @@ enum IndexCreationResult {
         index_size: i64,
         segment_count: i64,
     },
-    /// Non-bm25 access methods have no segments.
+    /// Only ParadeDB indexes report segment counts.
     Other {
         duration_min_ms: f64,
         index_name: String,
@@ -428,7 +428,7 @@ impl IndexCreationResult {
         }
     }
 
-    /// Segment count, or `None` for access methods without segments (non-bm25).
+    /// Segment count, or `None` for access methods without segments.
     fn segment_count(&self) -> Option<i64> {
         match self {
             Self::Bm25 { segment_count, .. } => Some(*segment_count),

@@ -188,7 +188,7 @@ impl LayeredMergePolicy {
                 .mergeable_segments
                 .iter()
                 .filter(|(id, _)| !excluded.contains(*id))
-                .map(|(id, entry)| (*id, *entry))
+                .map(|(id, entry)| (*id, entry.clone()))
                 .collect();
             let (candidates, largest_layer_size) = simulation.simulate();
             if candidates.is_empty() {

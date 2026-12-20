@@ -16,7 +16,10 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
-use super::utils::{load_metas, save_new_metas, save_schema, save_settings};
+use super::utils::{
+    ResolvedVacuumReplacement, VacuumDeleteReplacement, load_metas, save_new_metas, save_schema,
+    save_settings, save_vacuum_deletes,
+};
 use crate::api::{HashMap, HashSet};
 use crate::index::reader::io_stats::Trace;
 use crate::index::segment_component::SegmentComponentReader;
@@ -30,9 +33,8 @@ use crate::postgres::heap::{
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::MAX_BUFFERS_TO_EXTEND_BY;
 use crate::postgres::storage::block::{
-    CTID_MAP_EXT, FileEntry, MVCCEntry, STATS_EXT, SegmentFileDetails, SegmentMetaEntry,
-    SegmentMetaEntryContent, SegmentMetaEntryImmutable, SegmentMetaEntryMutable,
-    bm25_max_free_space,
+    CTID_MAP_EXT, DeleteEntry, FileEntry, MVCCEntry, STATS_EXT, SegmentFileDetails,
+    SegmentMetaEntry, SegmentMetaEntryContent, SegmentMetaEntryMutable, bm25_max_free_space,
 };
 use crate::postgres::storage::buffer::{BufferManager, PinnedBuffer};
 use crate::postgres::storage::metadata::{CleanupAdmission, MetaPage};
@@ -378,7 +380,6 @@ impl MvccSatisfies {
 pub(crate) enum LoadedSegmentMetaEntry {
     Persisted {
         meta: SegmentMetaEntry,
-        entry: SegmentMetaEntryImmutable,
     },
     Memory {
         meta: SegmentMetaEntry,
@@ -411,7 +412,7 @@ pub(crate) struct MaterializedMutableSegment<D = Arc<dyn Directory>> {
 impl LoadedSegmentMetaEntry {
     fn pintest_blockno(&self) -> pg_sys::BlockNumber {
         match self {
-            Self::Persisted { entry, .. } => entry.pintest_blockno(),
+            Self::Persisted { meta, .. } => meta.pintest_blockno(),
             Self::Memory { entry, .. } => entry.pintest_blockno(),
         }
     }
@@ -735,7 +736,12 @@ impl MVCCDirectory {
         };
 
         match meta_entry {
-            LoadedSegmentMetaEntry::Persisted { entry, .. } => {
+            LoadedSegmentMetaEntry::Persisted { meta } => {
+                let SegmentMetaEntryContent::Immutable(entry) = &meta.content else {
+                    unreachable!(
+                        "LoadedSegmentMetaEntry::Persisted should have an immutable SegmentMetaEntry"
+                    );
+                };
                 let Some(file_entry) = entry.file_entry(uuid_string, path) else {
                     return Err(TantivyError::OpenDirectoryError(
                         OpenDirectoryError::DoesNotExist(path.to_path_buf()),
@@ -862,10 +868,55 @@ impl MVCCDirectory {
             .lock()
             .iter()
             .map(|(id, entry)| match entry {
-                LoadedSegmentMetaEntry::Persisted { meta, .. } => (*id, *meta),
-                LoadedSegmentMetaEntry::Memory { meta, .. } => (*id, *meta),
+                LoadedSegmentMetaEntry::Persisted { meta, .. } => (*id, meta.clone()),
+                LoadedSegmentMetaEntry::Memory { meta, .. } => (*id, meta.clone()),
             })
             .collect()
+    }
+
+    /// Atomically publish immutable segment retirements and copy-on-write `.del` replacements
+    /// produced by `ambulkdelete`.
+    pub fn commit_vacuum_deletes(
+        &self,
+        fully_deleted_ids: &[SegmentId],
+        replacements: &[VacuumDeleteReplacement],
+    ) -> tantivy::Result<()> {
+        if fully_deleted_ids.is_empty() && replacements.is_empty() {
+            return Ok(());
+        }
+
+        let resolved = {
+            let mut new_files = self.new_files.lock();
+            replacements
+                .iter()
+                .map(|rep| {
+                    let file = new_files.remove(&rep.delete_path).ok_or_else(|| {
+                        TantivyError::InternalError(format!(
+                            "missing newly written delete file `{}` for segment `{}`",
+                            rep.delete_path.display(),
+                            rep.retired_segment_id
+                        ))
+                    })?;
+                    Ok(ResolvedVacuumReplacement {
+                        retired_segment_id: rep.retired_segment_id,
+                        delete_entry: DeleteEntry {
+                            file_entry: FileEntry {
+                                starting_block: file.entry.starting_block,
+                                total_bytes: file.total_bytes.load(Ordering::Relaxed),
+                            },
+                            num_deleted_docs: rep.num_deleted_docs,
+                        },
+                        replacement_segment_id: rep.replacement_segment_id,
+                    })
+                })
+                .collect::<tantivy::Result<Vec<_>>>()?
+        };
+
+        unsafe {
+            save_vacuum_deletes(&self.indexrel, fully_deleted_ids, &resolved)
+                .map_err(|err| TantivyError::InternalError(err.to_string()))?;
+        }
+        Ok(())
     }
 
     /// Return the live document count in this directory's materialized view.
@@ -1010,17 +1061,26 @@ impl Directory for MVCCDirectory {
         Ok(true)
     }
 
-    /// Returns a segment writer that implements std::io::Write
+    /// Returns a segment writer that implements std::io::Write.
+    ///
+    /// Rejects duplicate opens of an already-staged path so component files remain write-once.
     fn open_write_inner(&self, path: &Path) -> result::Result<InnerWritePtr, OpenWriteError> {
+        if self.new_files.lock().contains_key(path) {
+            return Err(OpenWriteError::FileAlreadyExists(path.to_path_buf()));
+        }
         let writer = unsafe { SegmentComponentWriter::new(&self.indexrel, path) };
-        self.new_files.lock().insert(
-            path.to_path_buf(),
-            NewFile {
-                entry: writer.file_entry(),
-                total_bytes: writer.total_bytes(),
-                checkpoint: writer.checkpointed(),
-            },
-        );
+        match self.new_files.lock().entry(path.to_path_buf()) {
+            Entry::Occupied(_) => {
+                return Err(OpenWriteError::FileAlreadyExists(path.to_path_buf()));
+            }
+            Entry::Vacant(vacant) => {
+                vacant.insert(NewFile {
+                    entry: writer.file_entry(),
+                    total_bytes: writer.total_bytes(),
+                    checkpoint: writer.checkpointed(),
+                });
+            }
+        }
         Ok(Box::new(writer))
     }
 
@@ -1061,7 +1121,7 @@ impl Directory for MVCCDirectory {
         unimplemented!("OnCommitWithDelay ReloadPolicy not supported");
     }
 
-    /// Returns a list of all segment components to Tantivy,
+    /// Returns a list of all visible segment components to Tantivy,
     /// identified by `<uuid>.<ext>` PathBufs
     fn list_managed_files(&self) -> tantivy::Result<std::collections::HashSet<PathBuf>> {
         let _io = self
@@ -1073,6 +1133,7 @@ impl Directory for MVCCDirectory {
                 .segment_metas()
                 .list(None)
                 .iter()
+                .filter(|entry| entry.visible())
                 .flat_map(|entry| entry.get_component_paths())
                 .collect())
         }
@@ -1099,20 +1160,21 @@ impl Directory for MVCCDirectory {
         payload: &mut (dyn Any + '_),
     ) -> tantivy::Result<()> {
         let mut file_entries = HashMap::default();
-        let payload = if let Some(payload) = payload.downcast_mut::<HashMap<PathBuf, FileEntry>>() {
-            payload
-        } else {
-            for (path, file) in self.new_files.lock().iter() {
-                file_entries.insert(
-                    path.clone(),
-                    FileEntry {
-                        starting_block: file.entry.starting_block,
-                        total_bytes: file.total_bytes.load(Ordering::Relaxed),
-                    },
-                );
-            }
-            &mut file_entries
-        };
+        let (payload, from_new_files) =
+            if let Some(payload) = payload.downcast_mut::<HashMap<PathBuf, FileEntry>>() {
+                (payload, false)
+            } else {
+                for (path, file) in self.new_files.lock().iter() {
+                    file_entries.insert(
+                        path.clone(),
+                        FileEntry {
+                            starting_block: file.entry.starting_block,
+                            total_bytes: file.total_bytes.load(Ordering::Relaxed),
+                        },
+                    );
+                }
+                (&mut file_entries, true)
+            };
 
         // Save Schema and IndexSettings if this is the first time
         save_schema(&self.indexrel, &meta.schema)
@@ -1172,6 +1234,15 @@ impl Directory for MVCCDirectory {
             .map_err(|err| tantivy::TantivyError::InternalError(err.to_string()))?;
         }
 
+        if from_new_files {
+            // Drop paths consumed by `save_new_metas`, keeping any staged files for segments not
+            // yet published so subsequent commits on this directory never see stale files for
+            // already-committed segments.
+            self.new_files
+                .lock()
+                .retain(|path, _| payload.contains_key(path));
+        }
+
         Ok(())
     }
 
@@ -1219,18 +1290,16 @@ impl Directory for MVCCDirectory {
                     for (entry, tantivy_meta) in
                         loaded.entries.into_iter().zip(&loaded.meta.segments)
                     {
-                        match entry.content {
-                            SegmentMetaEntryContent::Immutable(content) => {
+                        match &entry.content {
+                            SegmentMetaEntryContent::Immutable(_) => {
                                 all_entries.insert(
                                     entry.segment_id(),
-                                    LoadedSegmentMetaEntry::Persisted {
-                                        meta: entry,
-                                        entry: content,
-                                    },
+                                    LoadedSegmentMetaEntry::Persisted { meta: entry },
                                 );
                                 segment_metas.push(tantivy_meta.clone());
                             }
                             SegmentMetaEntryContent::Mutable(content) => {
+                                let content = *content;
                                 let mut chunks = Vec::new();
                                 match &*self.mvcc_style {
                                     MvccSatisfies::ParallelWorker(view) => {
@@ -1268,7 +1337,7 @@ impl Directory for MVCCDirectory {
                                     all_entries.insert(
                                         chunk_meta.id(),
                                         LoadedSegmentMetaEntry::Memory {
-                                            meta: entry,
+                                            meta: entry.clone(),
                                             tantivy_meta: chunk_meta.clone(),
                                             range,
                                             entry: content,
@@ -1446,13 +1515,23 @@ impl Directory for MVCCDirectory {
     }
 }
 
+#[derive(Debug)]
+struct PinnedEntry {
+    _buffer: PinnedBuffer,
+    count: usize,
+}
+
+/// Reference-counted buffer pins keyed by `pintest_blockno`.
+///
+/// Reference counting prevents premature unpinning when multiple loaded entries share a
+/// `pintest_blockno` (e.g., copy-on-write fallbacks when no new component was written).
 #[derive(Default, Debug)]
 #[repr(transparent)]
-pub struct PinCushion(HashMap<pg_sys::BlockNumber, PinnedBuffer>);
+pub struct PinCushion(HashMap<pg_sys::BlockNumber, PinnedEntry>);
 
 /// Keeps one reader's pins on its segments alive after that reader is gone.
 ///
-/// A merge marks the segments it consumed as deleted and leaves their blocks in place;
+/// A merge or VACUUM marks the segments it retired as deleted and leaves their blocks in place;
 /// [`SegmentMetaEntry::recyclable`] then reports them recyclable as soon as nothing pins them, and
 /// a [`MvccSatisfies::ParallelWorker`] replay skips a recyclable segment. So a scan that replaces
 /// its reader keeps these pins and the original cleanup admission until the last replay ends.
@@ -1467,11 +1546,22 @@ pub struct SegmentPins {
 impl PinCushion {
     pub fn push(&mut self, bman: &BufferManager, entry: &SegmentMetaEntry) {
         let blockno = entry.pintest_blockno();
-        self.0.insert(blockno, bman.pinned_buffer(blockno));
+        self.0
+            .entry(blockno)
+            .and_modify(|pinned| pinned.count += 1)
+            .or_insert_with(|| PinnedEntry {
+                _buffer: bman.pinned_buffer(blockno),
+                count: 1,
+            });
     }
 
     pub fn remove(&mut self, blockno: pg_sys::BlockNumber) {
-        self.0.remove(&blockno);
+        if let Entry::Occupied(mut entry) = self.0.entry(blockno) {
+            entry.get_mut().count -= 1;
+            if entry.get().count == 0 {
+                entry.remove();
+            }
+        }
     }
 
     pub fn clear(&mut self) {

@@ -15,14 +15,15 @@ from extract_code_snippets import (
     COVERAGE_PATH,
     DOCS_ROOT,
     FENCE_PATTERN,
+    SETUP_PAGES,
     classify,
     fence_digest,
     inventory,
     resolve_coverage,
 )
 
-TEXT = (DOCS_ROOT / "start/configure-your-environment.mdx").read_text()
-TABS = dict(re.findall(r'<Tab title="([^"\n]+)">(.*?)</Tab>', TEXT, re.DOTALL))
+SETUP_TEXT = "\n".join((DOCS_ROOT / page).read_text() for page in SETUP_PAGES)
+TABS = dict(re.findall(r'<Tab title="([^"\n]+)">(.*?)</Tab>', SETUP_TEXT, re.DOTALL))
 ENV = os.environ.copy()
 CONSUMED_FENCES = set()
 LABELS = {
@@ -128,12 +129,9 @@ def verify(cwd, env):
     run(["psql", "-v", "ON_ERROR_STOP=1", "-c", query], cwd, env)
 
 
-INDEX = (DOCS_ROOT / "start/create-your-first-index.mdx").read_text()
-
-
 def setup_shared(cwd, env):
     """Create the demo table and index once per tutorial database."""
-    for info, body in FENCE_PATTERN.findall(TEXT + INDEX):
+    for info, body in FENCE_PATTERN.findall(SETUP_TEXT):
         if info == "sql":
             run(["psql", "-v", "ON_ERROR_STOP=1"], cwd, env, body)
             CONSUMED_FENCES.add(fence_digest(info, body))
@@ -267,10 +265,10 @@ def validate_setup_coverage(target):
     _, outside = inventory()
     tab_digests = {
         fence_digest(info, body)
-        for info, body in FENCE_PATTERN.findall(TABS.get(LABELS[target], "") + INDEX)
+        for info, body in FENCE_PATTERN.findall(TABS.get(LABELS[target], ""))
     } | {
         fence_digest(info, body)
-        for info, body in FENCE_PATTERN.findall(TEXT)
+        for info, body in FENCE_PATTERN.findall(SETUP_TEXT)
         if info == "sql"
     }
     missing = [

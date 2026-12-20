@@ -79,6 +79,8 @@ DOCS_ROOT = SCRIPT_DIR.parent.parent / "docs"
 OUTPUT_ROOT = SCRIPT_DIR / "verify"
 COVERAGE_PATH = SCRIPT_DIR / "docs_snippet_coverage.json"
 DOCS_JSON_PATH = DOCS_ROOT / "docs.json"
+ENVIRONMENT_PAGE = "start/configure-your-environment.mdx"
+SETUP_PAGES = (ENVIRONMENT_PAGE, "start/create-your-first-index.mdx")
 
 
 @cache
@@ -206,12 +208,7 @@ def resolve_coverage(outside, exceptions):
     for key, fence in outside.items():
         if key in coverage:
             continue
-        if key.startswith(
-            (
-                "start/configure-your-environment.mdx::",
-                "start/create-your-first-index.mdx::",
-            )
-        ):
+        if key.partition("::")[0] in SETUP_PAGES:
             mode = "setup"
         elif fence["info"].split()[0].lower() == "sql":
             mode = "sql"
@@ -357,7 +354,7 @@ def write_tutorial_fixtures():
     (fixtures / "synonyms.txt").write_text(
         "tv, television\n# comment\n\nfoo\\,bar, baz\n"
     )
-    config = (DOCS_ROOT / "start/configure-your-environment.mdx").read_text()
+    config = (DOCS_ROOT / ENVIRONMENT_PAGE).read_text()
     setup = dict(FENCE_PATTERN.findall(config))
     (fixtures / "models.py").write_text(setup["python models.py"])
     (fixtures / "mock_item.rb").write_text(setup["ruby app/models/mock_item.rb"])

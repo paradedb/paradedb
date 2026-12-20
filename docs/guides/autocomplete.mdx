@@ -212,17 +212,17 @@ The script updates the browser’s `datalist` on each input change. It cancels t
 
 Enter each input in the search box. Check the order of the titles in the `/suggestions` response and confirm that the dropdown offers the matching titles.
 
-| Input    | Expected suggestions in order |
-| -------- | ----------------------------- |
-| `r`      | No matches                    |
-| `ru`     | Running shoes, Running shorts |
-| `sh`     | Running shoes, Running shorts |
-| `shoe`   | Running shoes                 |
-| `shoel`  | No matches                    |
-| `train`  | Trail trainers                |
-| `unning` | No matches                    |
+| Input                                   | Expected suggestions in order |
+| --------------------------------------- | ----------------------------- |
+| `r`                                     | No matches                    |
+| `ru`                                    | Running shoes, Running shorts |
+| `sh`                                    | Running shoes, Running shorts |
+| `shoe`                                  | Running shoes                 |
+| `shoel`                                 | No matches                    |
+| `train`                                 | Trail trainers                |
+| `unning`{/* codespell:ignore unning */} | No matches                    |
 
-The prefix `r` is too short, and `unning` starts in the middle of a word. “Running shoes pro” never appears because it’s out of stock.
+The prefix `r` is too short, and `unning` starts in the middle of a word. “Running shoes pro” never appears because it’s out of stock.{/* codespell:ignore unning */}
 
 Clear the input and check that the suggestions disappear. Then type `sh`, select “Running shoes”, and submit the form. Check that the results page receives the full title in `q`.
 

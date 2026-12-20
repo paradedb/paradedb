@@ -39,7 +39,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -47,8 +46,7 @@ stmt = (
     .where(search.parse(MockItem.id, "description:(sleek shoes) AND rating:>3"))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -113,7 +111,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -121,8 +118,7 @@ stmt = (
     .where(search.parse(MockItem.id, "description:(sleek shoes) AND rating:>3", lenient=True))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -184,7 +180,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -192,8 +187,7 @@ stmt = (
     .where(search.parse(MockItem.id, "description:(sleek shoes)", conjunction_mode=True))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails

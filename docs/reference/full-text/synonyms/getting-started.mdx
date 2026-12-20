@@ -213,7 +213,6 @@ list(results)
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.expand("couch", ShopSynonym.rule)
@@ -223,8 +222,7 @@ stmt = (
     .where(search.match_any(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails

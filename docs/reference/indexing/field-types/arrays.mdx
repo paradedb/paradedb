@@ -23,7 +23,10 @@ USING paradedb (id, categories);
 ```ts Drizzle
 import { indexing } from "@paradedb/drizzle-paradedb";
 
-indexing.paradedbIndex("search_idx").on(arrayDemo.id, arrayDemo.categories);
+// Third argument to pgTable for array_demo:
+(table) => [
+  indexing.paradedbIndex("search_idx").on(table.id, table.categories),
+];
 ```
 
 ```python Django
@@ -102,12 +105,15 @@ USING paradedb (id, (categories::pdb.literal));
 ```ts Drizzle
 import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    arrayDemo.id,
-    indexing.paradedbField(arrayDemo.categories, tokenizer.literal()),
-  );
+// Third argument to pgTable for array_demo:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(table.categories, tokenizer.literal()),
+    ),
+];
 ```
 
 ```python Django

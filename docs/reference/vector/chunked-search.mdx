@@ -239,7 +239,6 @@ DocumentChunk.objects.values("document_id").annotate(
 
 ```python SQLAlchemy
 from sqlalchemy import Float, func, literal_column, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import vector
 
 distance = func.min(
@@ -252,8 +251,7 @@ stmt = (
     .limit(literal_column("2"))
 )
 
-with Session(engine) as session:
-    results = session.execute(stmt).all()
+results = session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -320,7 +318,6 @@ DocumentChunk.objects.filter(document_id__isnull=False).values("document_id").an
 
 ```python SQLAlchemy
 from sqlalchemy import Float, func, literal_column, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import vector
 
 distance = func.min(
@@ -334,8 +331,7 @@ stmt = (
     .limit(literal_column("2"))
 )
 
-with Session(engine) as session:
-    results = session.execute(stmt).all()
+results = session.execute(stmt).all()
 ```
 
 ```ruby Rails

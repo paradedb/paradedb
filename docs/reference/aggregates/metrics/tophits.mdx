@@ -48,7 +48,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, pdb, search
 
 stmt = (
@@ -66,8 +65,7 @@ stmt = (
     .group_by(MockItem.rating)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -163,7 +161,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, pdb, search
 
 stmt = (
@@ -182,8 +179,7 @@ stmt = (
     .group_by(MockItem.rating)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -263,7 +259,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, pdb, search
 
 stmt = (
@@ -281,8 +276,7 @@ stmt = (
     .group_by(MockItem.rating)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails

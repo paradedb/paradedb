@@ -45,15 +45,13 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = select(MockItem.description, MockItem.rating, MockItem.category).where(
     search.proximity(MockItem.description, search.prox_str("sleek").within(1, "shoes"))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -116,7 +114,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -124,8 +121,7 @@ stmt = (
     .where(search.proximity(MockItem.description, search.prox_str("sleek").within(1, "shoes", ordered=True)))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -190,7 +186,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -198,8 +193,7 @@ stmt = (
     .where(search.proximity(MockItem.description, search.prox_regex("sl.*").within(1, "shoes")))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -258,7 +252,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -266,8 +259,7 @@ stmt = (
     .where(search.proximity(MockItem.description, search.prox_regex("sl.*", 100).within(1, "shoes")))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -327,7 +319,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -335,8 +326,7 @@ stmt = (
     .where(search.proximity(MockItem.description, search.prox_array("sleek", "white").within(1, "shoes")))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -396,7 +386,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -404,8 +393,7 @@ stmt = (
     .where(search.proximity(MockItem.description, search.prox_array(search.prox_regex("sl.*"), "white").within(1, "shoes")))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -470,7 +458,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -478,8 +465,7 @@ stmt = (
     .where(search.proximity(MockItem.description, search.prox_str("sleek").within(1, "running").within(2, search.prox_array('sneakers', search.prox_regex('sho.*')))))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -550,7 +536,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = select(MockItem.description, MockItem.rating, MockItem.category).where(
@@ -559,8 +544,7 @@ stmt = select(MockItem.description, MockItem.rating, MockItem.category).where(
     )
 )
 
-with Session(engine) as session:
-    results = session.execute(stmt).all()
+results = session.execute(stmt).all()
 ```
 
 ```ruby Rails

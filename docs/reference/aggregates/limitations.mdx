@@ -51,7 +51,6 @@ MockItem.objects.filter(rating=5, id=ParadeDB(All())).count()
 
 ```python SQLAlchemy
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 # Not pushed down.
@@ -63,11 +62,10 @@ count_with_operator_stmt = select(func.count()).where(
     search.all(MockItem.id),
 )
 
-with Session(engine) as session:
-    {
-        "count_without_operator": session.execute(count_without_operator_stmt).scalar_one(),
-        "count_with_operator": session.execute(count_with_operator_stmt).scalar_one(),
-    }
+{
+    "count_without_operator": session.execute(count_without_operator_stmt).scalar_one(),
+    "count_with_operator": session.execute(count_with_operator_stmt).scalar_one(),
+}
 ```
 
 ```ruby Rails

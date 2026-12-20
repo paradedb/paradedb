@@ -16,7 +16,8 @@ USING paradedb (id, metadata);
 ```ts Drizzle
 import { indexing } from "@paradedb/drizzle-paradedb";
 
-indexing.paradedbIndex("search_idx").on(mockItems.id, mockItems.metadata);
+// Third argument to pgTable for mock_items:
+(table) => [indexing.paradedbIndex("search_idx").on(table.id, table.metadata)];
 ```
 
 ```python Django
@@ -89,12 +90,15 @@ USING paradedb (id, (metadata::pdb.ngram(2,3)));
 ```ts Drizzle
 import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(mockItems.metadata, tokenizer.ngram(2, 3)),
-  );
+// Third argument to pgTable for mock_items:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(table.metadata, tokenizer.ngram(2, 3)),
+    ),
+];
 ```
 
 ```python Django
@@ -166,15 +170,18 @@ USING paradedb (id, ((metadata->>'color')::pdb.ngram(2,3)));
 ```ts Drizzle
 import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      indexing.jsonText(mockItems.metadata, "color"),
-      tokenizer.ngram(2, 3),
+// Third argument to pgTable for mock_items:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(
+        indexing.jsonText(table.metadata, "color"),
+        tokenizer.ngram(2, 3),
+      ),
     ),
-  );
+];
 ```
 
 ```python Django

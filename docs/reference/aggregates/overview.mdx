@@ -82,7 +82,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -91,8 +90,7 @@ stmt = (
     .where(search.term(MockItem.category, "electronics"))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -156,7 +154,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -167,8 +164,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -245,7 +241,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, pdb, search
 
 stmt = (
@@ -257,8 +252,7 @@ stmt = (
     .where(search.term(MockItem.category, "electronics"))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -333,7 +327,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -341,8 +334,7 @@ stmt = (
     .where(search.match_any(MockItem.description, "running shoes"))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -396,7 +388,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -404,8 +395,7 @@ stmt = (
     .where(search.match_any(MockItem.description, "running shoes"))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -446,7 +436,9 @@ The estimate is made for the query as a whole, so a bucketed aggregation such as
 
 ## JSON Fields
 
-If `metadata` is a JSON field with key `color`, use `metadata.color` as the field name:
+To aggregate on a JSON key, enable columnar storage for the JSON field in your index.
+For example, index `metadata` as `(metadata::pdb.unicode_words('columnar=true'))`
+and use `metadata.color` to aggregate on the `color` key.
 
 <CodeGroup>
 ```sql SQL
@@ -476,7 +468,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, pdb, search
 
 stmt = (
@@ -485,8 +476,7 @@ stmt = (
     .where(search.all(MockItem.id))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails

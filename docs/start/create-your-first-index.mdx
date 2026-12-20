@@ -49,84 +49,93 @@ await db.execute(sql`
 
 ```python Django
 from django.db import connection
+from myapp.models import MockItem
+from paradedb.indexes import ParadeDBIndex
 
-with connection.cursor() as cursor:
-    cursor.execute("""
-        CREATE INDEX search_idx ON mock_items
-        USING paradedb (
-          id,
-          description,
-          embedding pdb.vector_cosine_ops,
-          category,
-          rating,
-          in_stock,
-          created_at,
-          last_updated_date,
-          latest_available_time,
-          metadata,
-          weight_range
-        )
-    """)
+with connection.schema_editor() as schema_editor:
+    schema_editor.add_index(
+        MockItem,
+        ParadeDBIndex(
+            fields={
+                "id": {},
+                "description": {},
+                "embedding": {"metric": "cosine"},
+                "category": {},
+                "rating": {},
+                "in_stock": {},
+                "created_at": {},
+                "last_updated_date": {},
+                "latest_available_time": {},
+                "metadata": {},
+                "weight_range": {},
+            },
+            name="search_idx",
+        ),
+    )
 ```
 
 ```python SQLAlchemy
-from sqlalchemy import text
+from sqlalchemy import Index
+from paradedb.sqlalchemy import indexing
+
+idx = Index(
+    "search_idx",
+    indexing.ParadeDBField(MockItem.id),
+    indexing.ParadeDBField(MockItem.description),
+    indexing.VectorField(MockItem.embedding, metric="cosine"),
+    indexing.ParadeDBField(MockItem.category),
+    indexing.ParadeDBField(MockItem.rating),
+    indexing.ParadeDBField(MockItem.in_stock),
+    indexing.ParadeDBField(MockItem.created_at),
+    indexing.ParadeDBField(MockItem.last_updated_date),
+    indexing.ParadeDBField(MockItem.latest_available_time),
+    indexing.ParadeDBField(MockItem.metadata_),
+    indexing.ParadeDBField(MockItem.weight_range),
+    postgresql_using="paradedb",
+)
 
 with engine.begin() as conn:
-    conn.execute(text("""
-        CREATE INDEX search_idx ON mock_items
-        USING paradedb (
-          id,
-          description,
-          embedding pdb.vector_cosine_ops,
-          category,
-          rating,
-          in_stock,
-          created_at,
-          last_updated_date,
-          latest_available_time,
-          metadata,
-          weight_range
-        )
-    """))
+    idx.create(conn)
 ```
 
 ```ruby Rails
-ActiveRecord::Base.connection.execute <<~SQL
-  CREATE INDEX search_idx ON mock_items
-  USING paradedb (
-    id,
-    description,
-    embedding pdb.vector_cosine_ops,
-    category,
-    rating,
-    in_stock,
-    created_at,
-    last_updated_date,
-    latest_available_time,
-    metadata,
-    weight_range
-  );
-SQL
+ActiveRecord::Base.connection.add_paradedb_index(
+  :mock_items,
+  fields: {
+    id: {},
+    description: {},
+    embedding: { metric: :cosine },
+    category: {},
+    rating: {},
+    in_stock: {},
+    created_at: {},
+    last_updated_date: {},
+    latest_available_time: {},
+    metadata: {},
+    weight_range: {}
+  },
+  name: :search_idx
+)
 ```
 
 ```cs EF Core
-await dbContext.Database.ExecuteSqlRawAsync("""
-    CREATE INDEX search_idx ON mock_items
-    USING paradedb (
-      id,
-      description,
-      embedding pdb.vector_cosine_ops,
-      category,
-      rating,
-      in_stock,
-      created_at,
-      last_updated_date,
-      latest_available_time,
-      metadata,
-      weight_range
-    );
-    """);
+// Add this to OnModelCreating in Program.cs.
+modelBuilder.Entity<MockItem>()
+    .HasParadeDbIndex("search_idx", e => e.Id)
+    .HasField(e => e.Description)
+    .HasField(e => e.Embedding, VectorMetric.Cosine)
+    .HasField(e => e.Category)
+    .HasField(e => e.Rating)
+    .HasField(e => e.InStock)
+    .HasField(e => e.CreatedAt)
+    .HasField(e => e.LastUpdatedDate)
+    .HasField(e => e.LatestAvailableTime)
+    .HasField(e => e.Metadata)
+    .HasField(e => e.WeightRange);
+
+// Then run these commands in your terminal.
+// dotnet ef migrations add CreateSearchIndex
+// dotnet ef database update
 ```
 
 </CodeGroup>

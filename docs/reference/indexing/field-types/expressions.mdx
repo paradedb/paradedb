@@ -17,15 +17,18 @@ USING paradedb (id, ((description || ' ' || category)::pdb.simple('alias=descrip
 import { sql } from "drizzle-orm";
 import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      sql`${mockItems.description} || ' ' || ${mockItems.category}`,
-      tokenizer.simple({ alias: "description_concat" }),
+// Third argument to pgTable for mock_items:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(
+        sql`${table.description} || ' ' || ${table.category}`,
+        tokenizer.simple({ alias: "description_concat" }),
+      ),
     ),
-  );
+];
 ```
 
 ```python Django
@@ -138,13 +141,16 @@ USING paradedb (id, description, ((rating + 1)::pdb.alias('rating')));
 import { sql } from "drizzle-orm";
 import { indexing, search } from "@paradedb/drizzle-paradedb";
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    mockItems.description,
-    search.alias(sql`${mockItems.rating} + 1`, "rating"),
-  );
+// Third argument to pgTable for mock_items:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      table.description,
+      search.alias(sql`${table.rating} + 1`, "rating"),
+    ),
+];
 ```
 
 ```python Django

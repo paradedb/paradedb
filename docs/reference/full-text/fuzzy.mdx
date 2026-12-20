@@ -99,7 +99,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 # Fuzzy match disjunction
@@ -123,12 +122,11 @@ fuzzy_term_stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    {
-        "or_rows": session.execute(fuzzy_or_stmt).all(),
-        "and_rows": session.execute(fuzzy_and_stmt).all(),
-        "term_rows": session.execute(fuzzy_term_stmt).all(),
-    }
+{
+    "or_rows": session.execute(fuzzy_or_stmt).all(),
+    "and_rows": session.execute(fuzzy_and_stmt).all(),
+    "term_rows": session.execute(fuzzy_term_stmt).all(),
+}
 ```
 
 ```ruby Rails
@@ -238,7 +236,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -247,8 +244,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -308,7 +304,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -317,8 +312,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -378,7 +372,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -387,8 +380,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails

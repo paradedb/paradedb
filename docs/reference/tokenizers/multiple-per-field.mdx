@@ -84,7 +84,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 # Query against `description_simple`
@@ -99,11 +98,10 @@ stmt = (
     .where(search.match_any(MockItem.description, "Sleek running shoes"))
 )
 
-with Session(engine) as session:
-    {
-        "rows_alias": session.execute(stmt_alias).all(),
-        "rows": session.execute(stmt).all(),
-    }
+{
+    "rows_alias": session.execute(stmt_alias).all(),
+    "rows": session.execute(stmt).all(),
+}
 ```
 
 ```ruby Rails

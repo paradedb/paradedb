@@ -22,9 +22,12 @@ USING paradedb (id, description, rating);
 ```ts Drizzle
 import { indexing } from "@paradedb/drizzle-paradedb";
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(mockItems.id, mockItems.description, mockItems.rating);
+// Third argument to pgTable for mock_items:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx")
+    .on(table.id, table.description, table.rating),
+];
 ```
 
 ```python Django
@@ -103,16 +106,19 @@ USING paradedb (id, (description::pdb.unicode_words('columnar=true')), rating);
 ```ts Drizzle
 import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      mockItems.description,
-      tokenizer.unicodeWords({ columnar: true }),
+// Third argument to pgTable for mock_items:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(
+        table.description,
+        tokenizer.unicodeWords({ columnar: true }),
+      ),
+      table.rating,
     ),
-    mockItems.rating,
-  );
+];
 ```
 
 ```python Django

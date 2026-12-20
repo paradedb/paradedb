@@ -80,7 +80,6 @@ MockItemGeo.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select, text
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -93,8 +92,7 @@ stmt = (
     .limit(10)
 )
 
-with Session(engine) as session:
-    session.execute(stmt, {"x": 50, "y": 20, "radius": 4}).all()
+session.execute(stmt, {"x": 50, "y": 20, "radius": 4}).all()
 ```
 
 ```ruby Rails
@@ -244,7 +242,6 @@ list(
 
 ```python SQLAlchemy
 from sqlalchemy import select, text
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -257,8 +254,7 @@ stmt = (
     .limit(10)
 )
 
-with Session(engine) as session:
-    session.execute(stmt, {"path": "Products.Footwear"}).all()
+session.execute(stmt, {"path": "Products.Footwear"}).all()
 ```
 
 ```ruby Rails

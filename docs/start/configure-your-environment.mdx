@@ -394,8 +394,13 @@ Finally, run `python` and execute the following:
 ```python
 from models import MockItem
 from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
 engine = create_engine('postgresql+psycopg://postgres:<PASSWORD>@localhost:5432/paradedb')
+session = Session(engine)
 ```
+
+The query examples reuse this session. Call `session.close()` before changing the index or leaving the shell.
 
 You're connected. Next, [create your first
 index](/start/create-your-first-index) in your shell.

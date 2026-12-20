@@ -51,7 +51,6 @@ MockItem.objects.aggregate(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = select(
@@ -63,8 +62,7 @@ stmt = select(
     .label("footwear_count"),
 ).select_from(MockItem)
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails

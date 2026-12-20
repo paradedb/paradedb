@@ -21,13 +21,16 @@ USING paradedb (id, (description::pdb.icu), category);
 ```ts Drizzle
 import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(mockItems.description, tokenizer.icu()),
-    mockItems.category,
-  );
+// Third argument to pgTable for mock_items:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(table.description, tokenizer.icu()),
+      table.category,
+    ),
+];
 ```
 
 ```python Django
@@ -103,16 +106,19 @@ USING paradedb (id, (description::pdb.simple('stemmer=english')), category);
 ```ts Drizzle
 import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      mockItems.description,
-      tokenizer.simple({ stemmer: "english" }),
+// Third argument to pgTable for mock_items:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(
+        table.description,
+        tokenizer.simple({ stemmer: "english" }),
+      ),
+      table.category,
     ),
-    mockItems.category,
-  );
+];
 ```
 
 ```python Django
@@ -207,19 +213,22 @@ USING paradedb (
 ```ts Drizzle
 import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      mockItems.description,
-      tokenizer.simple({ k1: 0.9, b: 0.3 }),
+// Third argument to pgTable for mock_items:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(
+        table.description,
+        tokenizer.simple({ k1: 0.9, b: 0.3 }),
+      ),
+      indexing.paradedbField(
+        table.category,
+        tokenizer.simple({ k1: 1.5, b: 0.75 }),
+      ),
     ),
-    indexing.paradedbField(
-      mockItems.category,
-      tokenizer.simple({ k1: 1.5, b: 0.75 }),
-    ),
-  );
+];
 ```
 
 ```python Django
@@ -309,16 +318,19 @@ USING paradedb (id, (description::pdb.unicode_words('pnorms=true')), category);
 ```ts Drizzle
 import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      mockItems.description,
-      tokenizer.unicodeWords({ pnorms: true }),
+// Third argument to pgTable for mock_items:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(
+        table.description,
+        tokenizer.unicodeWords({ pnorms: true }),
+      ),
+      table.category,
     ),
-    mockItems.category,
-  );
+];
 ```
 
 ```python Django

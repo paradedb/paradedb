@@ -68,18 +68,17 @@ from paradedb import All, ParadeDB
 # Top K executed by standard Postgres
 MockItem.objects.filter(
     rating__isnull=False
-).order_by('rating')[:5]
+).values('id', 'description', 'rating', 'category').order_by('rating')[:5]
 
 # Top K executed by ParadeDB
 MockItem.objects.filter(
     rating__isnull=False,
     id=ParadeDB(All())
-).order_by('rating')[:5]
+).values('id', 'description', 'rating', 'category').order_by('rating')[:5]
 ```
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 standard_topn_stmt = (
@@ -96,21 +95,24 @@ paradedb_topn_stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    {
-        "standard_rows": session.execute(standard_topn_stmt).all(),
-        "paradedb_rows": session.execute(paradedb_topn_stmt).all(),
-    }
+{
+    "standard_rows": session.execute(standard_topn_stmt).all(),
+    "paradedb_rows": session.execute(paradedb_topn_stmt).all(),
+}
 ```
 
 ```ruby Rails
 # Top K executed by standard Postgres
-MockItem.where.not(rating: nil).order(:rating).limit(5)
+MockItem.where.not(rating: nil)
+        .select(:id, :description, :rating, :category)
+        .order(:rating)
+        .limit(5)
 
 # Top K executed by ParadeDB
 MockItem.search(:id)
         .match_all
         .where.not(rating: nil)
+        .select(:id, :description, :rating, :category)
         .order(:rating)
         .limit(5)
 ```
@@ -120,6 +122,7 @@ MockItem.search(:id)
 await dbContext
     .MockItems.Where(item => item.Rating != null)
     .OrderBy(item => item.Rating)
+    .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .Take(5)
     .ToListAsync();
 
@@ -127,6 +130,7 @@ await dbContext
 await dbContext
     .MockItems.Where(item => item.Rating != null && EF.Functions.All(item.Id))
     .OrderBy(item => item.Rating)
+    .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .Take(5)
     .ToListAsync();
 ```

@@ -100,21 +100,19 @@ MockItem.objects.order_by(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import vector
 
-with Session(engine) as session:
-    query_embedding = session.scalar(
-        select(MockItem.embedding).where(MockItem.id == 3)
-    )
+query_embedding = session.scalar(
+    select(MockItem.embedding).where(MockItem.id == 3)
+)
 
-    stmt = (
-        select(MockItem.id, MockItem.description)
-        .order_by(vector.cosine_distance(MockItem.embedding, query_embedding))
-        .limit(5)
-    )
+stmt = (
+    select(MockItem.id, MockItem.description)
+    .order_by(vector.cosine_distance(MockItem.embedding, query_embedding))
+    .limit(5)
+)
 
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -198,22 +196,20 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search, vector
 
-with Session(engine) as session:
-    query_embedding = session.scalar(
-        select(MockItem.embedding).where(MockItem.id == 3)
-    )
+query_embedding = session.scalar(
+    select(MockItem.embedding).where(MockItem.id == 3)
+)
 
-    stmt = (
-        select(MockItem.id, MockItem.description)
-        .where(search.term(MockItem.category, "footwear"))
-        .order_by(vector.cosine_distance(MockItem.embedding, query_embedding))
-        .limit(5)
-    )
+stmt = (
+    select(MockItem.id, MockItem.description)
+    .where(search.term(MockItem.category, "footwear"))
+    .order_by(vector.cosine_distance(MockItem.embedding, query_embedding))
+    .limit(5)
+)
 
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails

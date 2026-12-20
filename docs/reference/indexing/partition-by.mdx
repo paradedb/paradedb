@@ -24,12 +24,15 @@ WITH (partition_by = 'rating', target_segment_count = 16);
 ```ts Drizzle
 import { indexing } from "@paradedb/drizzle-paradedb";
 
-indexing
-  .paradedbIndex("search_idx", {
-    partitionBy: ["rating"],
-    targetSegmentCount: 16,
-  })
-  .on(mockItems.id, mockItems.description, mockItems.rating);
+// Third argument to pgTable for mock_items:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx", {
+      partitionBy: ["rating"],
+      targetSegmentCount: 16,
+    })
+    .on(table.id, table.description, table.rating),
+];
 ```
 
 ```python Django

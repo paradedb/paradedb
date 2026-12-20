@@ -58,7 +58,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import desc, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -68,8 +67,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -144,7 +142,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import desc, or_, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -154,8 +151,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -271,7 +267,6 @@ results = list(
 
 ```python SQLAlchemy
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 score = (pdb.score(Order.order_id) + pdb.score(MockItem.id)).label("score")
@@ -289,8 +284,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    results = session.execute(stmt).all()
+results = session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -381,7 +375,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import desc, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -391,8 +384,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -465,7 +457,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import desc, func, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -479,8 +470,7 @@ stmt = (
     .limit(1)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails

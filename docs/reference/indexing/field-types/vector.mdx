@@ -60,7 +60,7 @@ USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
 ```ts Drizzle
 import { indexing } from "@paradedb/drizzle-paradedb";
 
-// In the pgTable definition:
+// Third argument to pgTable for mock_items:
 (table) => [
   indexing
     .paradedbIndex("search_idx")
@@ -142,15 +142,16 @@ embedding pdb.vector_ip_ops      -- inner product
 ```
 
 ```ts Drizzle
-indexing.vectorField(mockItems.embedding, "l2"); // L2 (default)
-indexing.vectorField(mockItems.embedding, "cosine"); // cosine
-indexing.vectorField(mockItems.embedding, "ip"); // inner product
+// Inside the pgTable callback:
+indexing.vectorField(table.embedding, "l2"); // L2 (default)
+indexing.vectorField(table.embedding, "cosine"); // cosine
+indexing.vectorField(table.embedding, "ip"); // inner product
 ```
 
 ```python Django
-"embedding": {"metric": "l2"}      # L2 (default)
-"embedding": {"metric": "cosine"}  # cosine
-"embedding": {"metric": "ip"}      # inner product
+{"embedding": {"metric": "l2"}}      # L2 (default)
+{"embedding": {"metric": "cosine"}}  # cosine
+{"embedding": {"metric": "ip"}}      # inner product
 ```
 
 ```python SQLAlchemy
@@ -278,16 +279,19 @@ WITH (target_leaf_size=200);
 ```ts Drizzle
 import { indexing } from "@paradedb/drizzle-paradedb";
 
-indexing
-  .paradedbIndex("search_idx", {
-    targetLeafSize: 200,
-  })
-  .on(
-    mockItems.id,
-    mockItems.description,
-    mockItems.category,
-    indexing.vectorField(mockItems.embedding, "cosine"),
-  );
+// Third argument to pgTable for mock_items:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx", {
+      targetLeafSize: 200,
+    })
+    .on(
+      table.id,
+      table.description,
+      table.category,
+      indexing.vectorField(table.embedding, "cosine"),
+    ),
+];
 ```
 
 ```python Django

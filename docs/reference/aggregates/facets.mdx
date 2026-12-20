@@ -61,7 +61,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, search
 
 base = (
@@ -76,9 +75,8 @@ base = (
 
 stmt = facets.with_rows(base, agg={"filter": "*"}, field=MockItem.id)
 
-with Session(engine) as session:
-    rows = session.execute(stmt).all()
-    facets.extract(rows)
+rows = session.execute(stmt).all()
+facets.extract(rows)
 
 ```
 
@@ -177,7 +175,6 @@ list(
 
 ```python SQLAlchemy
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, pdb, search
 
 stmt = (
@@ -191,8 +188,7 @@ stmt = (
     .order_by(MockItem.in_stock)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails

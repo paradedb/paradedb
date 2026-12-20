@@ -42,7 +42,6 @@ list(results)
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.expand("leather couch", ShopSynonym.rule)
@@ -52,8 +51,7 @@ stmt = (
     .where(search.match_all(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -118,7 +116,6 @@ list(results)
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.expand("leather couch", ShopSynonym.rule)
@@ -128,8 +125,7 @@ stmt = (
     .where(search.match_all(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -189,7 +185,6 @@ list(results)
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.expand("leather couch", ShopSynonym.rule)
@@ -199,8 +194,7 @@ stmt = (
     .where(search.match_any(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -260,7 +254,6 @@ list(results)
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.expand("sleek sneakers", ShopSynonym.rule)
@@ -270,8 +263,7 @@ stmt = (
     .where(search.phrase(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -328,7 +320,6 @@ list(results)
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.slop(search.expand("sleek sneakers", ShopSynonym.rule), 1)
@@ -338,8 +329,7 @@ stmt = (
     .where(search.phrase(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -399,7 +389,6 @@ list(results)
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.fuzzy(search.expand("sofa", ShopSynonym.rule), 1)
@@ -409,8 +398,7 @@ stmt = (
     .where(search.match_any(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -471,7 +459,6 @@ list(results)
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.expand("sofa OR couch", ShopSynonym.rule)
@@ -481,8 +468,7 @@ stmt = (
     .where(search.parse(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails

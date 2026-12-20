@@ -39,15 +39,18 @@ USING paradedb (id, (description::pdb.chinese_compatible('chinese_convert=t2s'))
 ```ts Drizzle
 import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      mockItems.description,
-      tokenizer.chineseCompatible({ chinese_convert: "t2s" }),
+// Third argument to pgTable for mock_items:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(
+        table.description,
+        tokenizer.chineseCompatible({ chinese_convert: "t2s" }),
+      ),
     ),
-  );
+];
 ```
 
 ```python Django

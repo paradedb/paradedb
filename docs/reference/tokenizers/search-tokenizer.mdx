@@ -28,12 +28,15 @@ WITH (search_tokenizer = 'unicode_words');
 ```ts Drizzle
 import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
 
-indexing
-  .paradedbIndex("search_idx", { searchTokenizer: tokenizer.unicodeWords() })
-  .on(
-    mockItems.id,
-    indexing.paradedbField(mockItems.description, tokenizer.edgeNgram(1, 10)),
-  );
+// Third argument to pgTable for mock_items:
+(table) => [
+  indexing
+    .paradedbIndex("search_idx", { searchTokenizer: tokenizer.unicodeWords() })
+    .on(
+      table.id,
+      indexing.paradedbField(table.description, tokenizer.edgeNgram(1, 10)),
+    ),
+];
 ```
 
 ```python Django

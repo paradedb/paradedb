@@ -461,13 +461,14 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Drizzle
-var segments = await db.execute(diagnostics.indexSegments("search_idx"));
-var evenSegments = segments
-  .map((row) => row.segment_idx)
-  .filter((segmentIdx) => segmentIdx % 2 === 0);
-var oddSegments = segments
-  .map((row) => row.segment_idx)
-  .filter((segmentIdx) => segmentIdx % 2 === 1);
+var segmentIds = (await db.execute(diagnostics.indexSegments("search_idx"))).map(
+  (row) => {
+    if (!("segment_idx" in row)) throw new Error("Missing segment index");
+    return Number(row.segment_idx);
+  },
+);
+var evenSegments = segmentIds.filter((segmentIdx) => segmentIdx % 2 === 0);
+var oddSegments = segmentIds.filter((segmentIdx) => segmentIdx % 2 === 1);
 
 // Worker 1: Verify even segments
 await db.execute(
@@ -605,14 +606,17 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Drizzle
-var segments = await db.execute(diagnostics.indexSegments("search_idx"));
+var segmentIds = (await db.execute(diagnostics.indexSegments("search_idx"))).map(
+  (row) => {
+    if (!("segment_idx" in row)) throw new Error("Missing segment index");
+    return Number(row.segment_idx);
+  },
+);
 
 await db.execute(
   diagnostics.verifyIndex("search_idx", {
     heapAllIndexed: true,
-    segmentIds: segments
-      .map((row) => row.segment_idx)
-      .filter((segmentIdx) => segmentIdx % 4 === 0),
+    segmentIds: segmentIds.filter((segmentIdx) => segmentIdx % 4 === 0),
   }),
 );
 ```

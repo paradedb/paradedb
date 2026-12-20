@@ -104,7 +104,7 @@ stmt = (
 
 ```ruby Rails
 # Query against `description_simple`
-MockItem.search(:description_simple)
+MockItem.search(Arel.sql("description::pdb.alias('description_simple')"))
         .match_any("Sleek running shoes")
         .select(:description, :rating, :category)
 

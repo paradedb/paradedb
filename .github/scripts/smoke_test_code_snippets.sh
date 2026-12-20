@@ -137,7 +137,7 @@ python3 "${SCRIPT_DIR}/extract_code_snippets.py"
 
 # Make the external-index fixtures available to every ORM harness.
 run_psql_file "${SQL_DIR}/reference__filtering-and-sorting__filtering__external-indexes__fence-001.sql"
-run_psql_file "${SQL_DIR}/reference__filtering-and-sorting__filtering__external-indexes__fence-012.sql"
+run_psql_file "${SQL_DIR}/reference__filtering-and-sorting__filtering__external-indexes__fence-017.sql"
 
 sql_pass_count=0
 sql_fail_count=0
@@ -192,14 +192,7 @@ if has_target django; then
       create_snippet_indexes
     fi
 
-    if {
-      cat "${SCRIPT_DIR}/django_snippet_harness.py"
-      cat <<PY
-
-# Source: $rel_snippet
-PY
-      cat "$snippet_file"
-    } | "$PYTHON_BIN" - >/dev/null; then
+    if PYTHONPATH="$VERIFY_DIR/fixtures" "$PYTHON_BIN" "$SCRIPT_DIR/django_snippet_harness.py" "$snippet_file" >/dev/null; then
       echo "${GREEN}[SUCCESS]${RESET} $rel_snippet" >&2
       django_pass_count=$((django_pass_count + 1))
     else
@@ -233,17 +226,8 @@ if has_target rails; then
       create_snippet_indexes
     fi
 
-    if {
-      cat "${SCRIPT_DIR}/rails_snippet_harness.rb"
-      cat <<RUBY
-
-# Source: $rel_snippet
-RUBY
-      cat "$snippet_file"
-    } | RUBYLIB="$SCRIPT_DIR${RUBYLIB:+:$RUBYLIB}" \
-      GEM_HOME="$RUBY_GEM_HOME" \
-      GEM_PATH="$RUBY_GEM_HOME" \
-      ruby - >/dev/null; then
+    if GEM_HOME="$RUBY_GEM_HOME" GEM_PATH="$RUBY_GEM_HOME" \
+      ruby "$SCRIPT_DIR/rails_snippet_harness.rb" "$snippet_file" >/dev/null; then
       echo "${GREEN}[SUCCESS]${RESET} $rel_snippet" >&2
       rails_pass_count=$((rails_pass_count + 1))
     else
@@ -276,18 +260,11 @@ if has_target sqlalchemy; then
       create_snippet_synonyms "$snippet_file"
     fi
 
-    if ! grep -Eq 'idx\.create|CREATE INDEX' "$snippet_file"; then
+    if ! grep -Eq '(idx|index)\.create|CREATE INDEX' "$snippet_file"; then
       create_snippet_indexes
     fi
 
-    if {
-      cat <<PY
-from sqlalchemy_snippet_harness import MockItem, MockItemGeo, MockItemPath, Order, ArrayDemo, ShopSynonym, Synonym, DocumentChunk, engine
-
-# Source: $rel_snippet
-PY
-      cat "$snippet_file"
-    } | PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BIN" - >/dev/null; then
+    if PYTHONPATH="$VERIFY_DIR/fixtures" "$PYTHON_BIN" "$SCRIPT_DIR/sqlalchemy_snippet_harness.py" "$snippet_file" >/dev/null; then
       echo "${GREEN}[SUCCESS]${RESET} $rel_snippet" >&2
       sqlalchemy_pass_count=$((sqlalchemy_pass_count + 1))
     else
@@ -304,12 +281,36 @@ if has_target drizzle; then
   echo "Installing @paradedb/drizzle-paradedb from npm..."
   # Keep the Drizzle version aligned with the integration's peer dependency.
   # Skip peer resolution for Drizzle's unused optional integrations (e.g. effect).
+  echo '{"type":"module"}' >"$JAVASCRIPT_ENV_DIR/package.json"
   npm --prefix "$JAVASCRIPT_ENV_DIR" install --legacy-peer-deps \
     "@paradedb/drizzle-paradedb@0.11.0" \
     "drizzle-orm@1.0.0-rc.6" \
     "drizzle-kit@1.0.0-rc.6" \
     "postgres" \
-    "tsx"
+    "tsx" "typescript" "@types/node"
+  cp "$VERIFY_DIR/fixtures/db.ts" "$JAVASCRIPT_ENV_DIR/db.ts"
+
+  # Compile complete modules together, then run each in its own process and database fixture.
+  for snippet_file in "$VERIFY_DIR"/drizzle/*.ts; do
+    {
+      if grep -Fq 'paradedbIndex(' "$snippet_file"; then
+        cat "$VERIFY_DIR/fixtures/schema.ts" "$snippet_file"
+        if grep -Fq 'export const arrayDemo' "$snippet_file"; then
+          echo 'const docsTable = arrayDemo, tableName = "array_demo";'
+        else
+          echo 'const docsTable = mockItems, tableName = "mock_items";'
+        fi
+        cat "$SCRIPT_DIR/drizzle_snippet_harness.ts"
+      else
+        # Node's interactive shell needs JavaScript syntax, even with tsx loading db.ts.
+        node --input-type=module --check <"$snippet_file"
+        cat "$VERIFY_DIR/fixtures/bindings.ts" "$snippet_file"
+      fi
+      echo "await client.end();"
+    } >"$JAVASCRIPT_ENV_DIR/${snippet_file##*/}"
+  done
+  (cd "$JAVASCRIPT_ENV_DIR" && ./node_modules/.bin/tsc --noEmit --strict --skipLibCheck \
+    --module nodenext --target esnext --allowImportingTsExtensions --types node ./*.ts)
 
   while IFS= read -r snippet_file; do
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
@@ -323,18 +324,7 @@ if has_target drizzle; then
       create_snippet_indexes
     fi
 
-    if {
-      cat "${SCRIPT_DIR}/drizzle_snippet_harness.ts"
-      cat <<TS
-// Source: $rel_snippet
-TS
-      cat "$snippet_file"
-      echo "await verifyDocsIndexes();"
-      cat <<'TS'
-
-await client.end();
-TS
-    } | (cd "$JAVASCRIPT_ENV_DIR" && npm exec -- tsx -) >/dev/null; then
+    if (cd "$JAVASCRIPT_ENV_DIR" && ./node_modules/.bin/tsx "${snippet_file##*/}"); then
       echo "${GREEN}[SUCCESS]${RESET} $rel_snippet" >&2
       drizzle_pass_count=$((drizzle_pass_count + 1))
     else
@@ -350,6 +340,7 @@ efcore_fail_count=0
 if has_target efcore; then
   echo "Installing ParadeDB.EntityFrameworkCore from NuGet..."
   dotnet new console --framework net11.0 --output "$CSHARP_ENV_DIR" >/dev/null
+  cp "$VERIFY_DIR"/fixtures/*.cs "$CSHARP_ENV_DIR/"
   dotnet add "$CSHARP_ENV_DIR" package ParadeDB.EntityFrameworkCore \
     --version 0.9.0 \
     >/dev/null

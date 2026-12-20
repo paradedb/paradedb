@@ -15,11 +15,11 @@ var connectionString =
     + $"Username={Environment.GetEnvironmentVariable("PARADEDB_USER") ?? "postgres"};"
     + $"Password={Environment.GetEnvironmentVariable("PARADEDB_PASSWORD") ?? "postgres"}";
 
-var options = new DbContextOptionsBuilder<SnippetDbContext>()
+var options = new DbContextOptionsBuilder<AppDbContext>()
     .UseNpgsql(connectionString, o => o.UseParadeDb())
     .Options;
 
-await using var dbContext = new SnippetDbContext(options);
+await using var dbContext = new AppDbContext(options);
 _ = dbContext.Model;
 
 var designModel = dbContext.GetService<IDesignTimeModel>().Model;
@@ -43,18 +43,15 @@ foreach (var operation in operations)
     if (count != 1) throw new InvalidOperationException($"Missing or invalid index {operation.Name}");
 }
 
+static void PrintResults<T>(T results) => Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(results));
+
 // __PARADEDB_SNIPPET__
 
-public sealed class SnippetDbContext(DbContextOptions<SnippetDbContext> options)
+public sealed partial class AppDbContext(DbContextOptions<AppDbContext> options)
     : DbContext(options)
 {
     public DbSet<MockItem> MockItems => Set<MockItem>();
     public DbSet<ArrayDemo> ArrayDemo => Set<ArrayDemo>();
-    public DbSet<MockItemGeo> MockItemsGeo => Set<MockItemGeo>();
-    public DbSet<MockItemPath> MockItemsPaths => Set<MockItemPath>();
-    public DbSet<Order> Orders => Set<Order>();
-    public DbSet<ShopSynonym> ShopSynonyms => Set<ShopSynonym>();
-    public DbSet<Synonym> Synonyms => Set<Synonym>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -81,54 +78,6 @@ public sealed class SnippetDbContext(DbContextOptions<SnippetDbContext> options)
             entity.Property(item => item.Categories).HasColumnName("categories");
         });
 
-        modelBuilder.Entity<Order>(entity =>
-        {
-            entity.ToTable("orders");
-            entity.HasKey(order => order.OrderId);
-            entity.Property(order => order.OrderId).HasColumnName("order_id");
-            entity.Property(order => order.ProductId).HasColumnName("product_id");
-            entity.Property(order => order.CustomerName).HasColumnName("customer_name");
-        });
-
-        modelBuilder.Entity<MockItemGeo>(entity =>
-        {
-            entity.ToTable("mock_items_geo");
-            entity.HasKey(item => item.Id);
-            entity.Property(item => item.Id).HasColumnName("id");
-            entity.Property(item => item.Description).HasColumnName("description");
-        });
-
-        modelBuilder.Entity<MockItemPath>(entity =>
-        {
-            entity.ToTable("mock_items_paths");
-            entity.HasKey(item => item.Id);
-            entity.Property(item => item.Id).HasColumnName("id");
-            entity.Property(item => item.Description).HasColumnName("description");
-        });
-
-        modelBuilder.Entity<ShopSynonym>(entity =>
-        {
-            entity.ToTable("shop_synonyms");
-            entity.HasNoKey();
-            entity.Property(synonym => synonym.Rule).HasColumnName("rule");
-        });
-
-        modelBuilder.Entity<Synonym>(entity =>
-        {
-            entity.ToTable("synonyms");
-            entity.HasNoKey();
-            entity.Property(synonym => synonym.SetName).HasColumnName("set_name");
-            entity.Property(synonym => synonym.Rule).HasColumnName("rule");
-        });
-
-        modelBuilder.Entity<DocumentChunk>(entity =>
-        {
-            entity.ToTable("document_chunks");
-            entity.Property(chunk => chunk.Id).HasColumnName("id");
-            entity.Property(chunk => chunk.DocumentId).HasColumnName("document_id");
-            entity.Property(chunk => chunk.Embedding).HasColumnName("embedding").HasColumnType("pdb.vector(3)");
-        });
-
         // __PARADEDB_MODEL_SNIPPET__
     }
 }
@@ -144,47 +93,4 @@ public sealed class MockItem
     public string Metadata { get; set; } = "{}";
     public NpgsqlRange<int> WeightRange { get; set; }
     public float[]? Embedding { get; set; }
-}
-
-public sealed class ArrayDemo
-{
-    public int Id { get; set; }
-    public string[] Categories { get; set; } = [];
-}
-
-public sealed class Order
-{
-    public int OrderId { get; set; }
-    public int ProductId { get; set; }
-    public string CustomerName { get; set; } = "";
-}
-
-public sealed class MockItemGeo
-{
-    public long Id { get; set; }
-    public string Description { get; set; } = "";
-}
-
-public sealed class MockItemPath
-{
-    public int Id { get; set; }
-    public string Description { get; set; } = "";
-}
-
-public sealed class ShopSynonym
-{
-    public string Rule { get; set; } = "";
-}
-
-public sealed class Synonym
-{
-    public string SetName { get; set; } = "";
-    public string Rule { get; set; } = "";
-}
-
-public sealed class DocumentChunk
-{
-    public long Id { get; set; }
-    public long? DocumentId { get; set; }
-    public float[] Embedding { get; set; } = [];
 }

@@ -2,4 +2,4 @@
 header: breaking
 ---
 
-`CALL pdb.create_paradedb_test_table()` and its `paradedb` alias now create `paradedb.paradedb_test_table` by default. Existing tables keep their names. To keep creating `paradedb.bm25_test_table`, pass `table_name => 'bm25_test_table'`.
+Changed the default table name created by `pdb.create_paradedb_test_table()` from `bm25_test_table` to `paradedb_test_table`.

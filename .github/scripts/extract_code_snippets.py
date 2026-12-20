@@ -232,15 +232,24 @@ def resolve_coverage(outside, exceptions):
     return coverage
 
 
-def base_setup(sql):
+def snippet_setup(name, sql, sources):
     """Start from clean tables, leaving index creation to DDL examples."""
     setup = f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
     if "CREATE INDEX" not in sql:
         setup += f"\\i {SCRIPT_DIR / 'create_code_snippet_indexes.sql'}\n"
+    setup += "".join(sources[key] for key in CODEGROUP_SETUP.get(name, []))
+    for prefix, table, index in (
+        (SYNONYMS, SYNONYM_SETUP, SYNONYM_INDEX),
+        (CHUNKING, CHUNK_SETUP, CHUNK_INDEX),
+    ):
+        if name.startswith(prefix) and name != table:
+            setup += sources[table]
+            if name != index:
+                setup += sources[index]
     return setup
 
 
-def write_standalone_snippets(outputs, outside, coverage):
+def write_standalone_snippets(outputs, outside, coverage, sources):
     """Emit SQL scenarios with their prerequisites and expected warnings."""
     count = 0
     for key, entry in coverage.items():
@@ -264,7 +273,8 @@ def write_standalone_snippets(outputs, outside, coverage):
                 + "\nROLLBACK;\n"
             )
         filename = key.replace("/", "__").replace(".mdx::", "__") + ".sql"
-        (outputs["sql"] / filename).write_text(base_setup(body) + body + "\n")
+        setup = snippet_setup(filename, body, sources)
+        (outputs["sql"] / filename).write_text(setup + body + "\n")
         if entry.get("warning"):
             (outputs["sql"] / filename).with_suffix(".warning").write_text(
                 entry["warning"] + "\n"
@@ -317,21 +327,6 @@ def main():
             print(f"Could not compare docs snippets: {error}", file=sys.stderr)
         return 0
     return extract()
-
-
-def write_group_setup(name, sql, sources):
-    """All six variants share the SQL example's starting tables and indexes."""
-    setup = [base_setup(sql)]
-    setup.extend(sources[key] for key in CODEGROUP_SETUP.get(name, []))
-    for prefix, table, index in (
-        (SYNONYMS, SYNONYM_SETUP, SYNONYM_INDEX),
-        (CHUNKING, CHUNK_SETUP, CHUNK_INDEX),
-    ):
-        if name.startswith(prefix) and name != table:
-            setup.append(sources[table])
-            if name != index:
-                setup.append(sources[index])
-    (OUTPUT_ROOT / "fixtures" / f"{name}.sql").write_text("\n".join(setup) + "\n")
 
 
 def efcore_program(example, program):
@@ -450,7 +445,9 @@ def extract():
             snippets = extract_snippets(group)
         except ValueError as error:
             raise ValueError(f"{name}: {error}") from error
-        write_group_setup(name, snippets["sql"], sources)
+        (OUTPUT_ROOT / "fixtures" / f"{name}.sql").write_text(
+            snippet_setup(name, snippets["sql"], sources)
+        )
         for target, body in snippets.items():
             if name.startswith(SYNONYMS):
                 body = body.replace(
@@ -462,7 +459,7 @@ def extract():
                 body = efcore_program(body, program)
             (outputs[target] / f"{name}.{TARGET_SUFFIXES[target]}").write_text(body)
             counts[target] += 1
-    counts["sql"] += write_standalone_snippets(outputs, outside, coverage)
+    counts["sql"] += write_standalone_snippets(outputs, outside, coverage, sources)
     for target in TARGET_SUFFIXES:
         if not counts[target]:
             raise ValueError(f"No snippets extracted for {target}")

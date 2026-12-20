@@ -142,8 +142,7 @@ The `description` column is indexed for full-text search, `embedding`
 is indexed for vector search, and fields like `rating`, `category`, and
 `created_at` are available for filters, Top K queries, and facets.
 
-For production schemas, define this index in your migration system instead of
-running ad hoc SQL. The full [Create an
+For an existing application, [create the index with an ORM migration](/guides/orm-migrations). The full [Create an
 Index](/reference/indexing/create-index) reference includes framework-native
 examples and tokenizer options.
 

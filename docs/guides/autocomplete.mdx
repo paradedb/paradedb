@@ -1,0 +1,236 @@
+---
+title: Build an Autocomplete Dropdown
+description: Suggest up to five available products as users type the start of a word.
+canonical: https://www.paradedb.com/docs/guides/autocomplete
+---
+
+This guide shows how to connect a search box to a ParadeDB query that matches the start of any word in a title. Typing `sh` suggests both “Running shoes” and “Running shorts” because the second word in each title starts with `sh`. Users can select a title or submit their own search.
+
+## Before You Start
+
+To reproduce the results below, use the [ORM migration](/guides/orm-migrations#2-create-the-search-index) and load the [sample products](/guides/orm-migrations#4-choose-records-to-test). If you use an existing index, check that it includes these fields.
+
+- `title` indexed with [`edge_ngram(2, 10)`](/reference/tokenizers/available-tokenizers/edge-ngrams) under the alias `title_prefix`
+- `in_stock` for filtering
+- `rating` and `id` for sorting
+
+To test the dropdown, you also need a page where you can add a search form and a results page that accepts the `q` query parameter.
+
+## 1. Get Suggestions from ParadeDB
+
+Pass one lowercase prefix to an [exact term lookup](/reference/full-text/term) on `title_prefix`. Return the original `title` for up to five products in stock. Sort by descending `rating`, then by ascending `id` to break ties.
+
+ParadeDB stores prefixes of 2 to 10 characters for each word. For “shoes”, it stores `sh`, `sho`, `shoe`, and `shoes`. The lookup checks the entire input against those terms, so `sh` matches and `running sh` does not.
+
+<Tabs>
+<Tab title="Drizzle">
+
+Save the example as `suggest.ts` alongside `db.ts`. Run `npx tsx suggest.ts` from the project directory.
+
+```ts
+import { and, desc, eq } from "drizzle-orm";
+import { search } from "@paradedb/drizzle-paradedb";
+import { db } from "./db";
+import { products } from "./db/schema";
+
+async function suggest(prefix: string) {
+  const rows = await db
+    .select({ title: products.title })
+    .from(products)
+    .where(
+      and(
+        eq(products.inStock, true),
+        search.term(search.alias(products.title, "title_prefix"), prefix),
+      ),
+    )
+    .orderBy(desc(products.rating), products.id)
+    .limit(5);
+  return rows.map((row) => row.title);
+}
+
+console.log(await suggest("ru"));
+```
+
+</Tab>
+<Tab title="Django">
+
+Run `python3 manage.py shell` from the project directory. Use `Func` to apply the `pdb.alias` cast and select `title_prefix`.
+
+```python
+from django.db.models import Func
+from paradedb import ParadeDB, Term
+from catalog.models import Product
+
+
+def suggest(prefix):
+    title_prefix = Func("title", template="(%(expressions)s::pdb.alias('title_prefix'))")
+    return list(
+        Product.objects.alias(title_prefix=title_prefix)
+        .filter(in_stock=True, title_prefix=ParadeDB(Term(prefix)))
+        .order_by("-rating", "id")
+        .values_list("title", flat=True)[:5]
+    )
+
+
+print(suggest("ru"))
+```
+
+</Tab>
+<Tab title="SQLAlchemy">
+
+Run the example from your project directory. Adjust the import paths for `engine` and `Product` to match your application.
+
+```python
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import pdb, search
+
+from db import engine
+from models import Product
+
+
+def suggest(prefix):
+    stmt = (
+        select(Product.title)
+        .where(
+            Product.in_stock.is_(True),
+            search.term(pdb.alias(Product.title, "title_prefix"), prefix),
+        )
+        .order_by(Product.rating.desc(), Product.id)
+        .limit(5)
+    )
+    with Session(engine) as session:
+        return session.scalars(stmt).all()
+
+
+print(suggest("ru"))
+```
+
+</Tab>
+<Tab title="Rails">
+
+In the application directory, run `bin/rails console` and enter the following code.
+
+```ruby
+def suggest(prefix)
+  Product.search(:title_prefix)
+    .term(prefix)
+    .where(in_stock: true)
+    .order(rating: :desc, id: :asc)
+    .limit(5)
+    .pluck(:title)
+end
+
+puts suggest("ru")
+```
+
+</Tab>
+<Tab title="EF Core">
+
+Add these `using` directives at the top of your file.
+
+```cs Imports
+using Microsoft.EntityFrameworkCore;
+using ParadeDB.EntityFrameworkCore;
+using ParadeDB.EntityFrameworkCore.Extensions;
+```
+
+Run the example in an async method with access to your configured `dbContext`.
+
+```cs
+Task<List<string>> Suggest(string prefix) =>
+    dbContext.Set<Product>()
+        .Where(p => p.InStock &&
+            EF.Functions.Term(EF.Functions.Alias(p.Title, "title_prefix"), prefix))
+        .OrderByDescending(p => p.Rating)
+        .ThenBy(p => p.Id)
+        .Select(p => p.Title)
+        .Take(5)
+        .ToListAsync();
+
+foreach (var title in await Suggest("ru")) Console.WriteLine(title);
+```
+
+</Tab>
+</Tabs>
+
+## 2. Add a Suggestions Endpoint
+
+1. Put the function from step 1 in your server-side application and add a GET route at `/suggestions`.
+2. Pass the `prefix` query parameter to the function. Return the titles as a JSON array of strings, or `[]` if nothing matches.
+3. Open `/suggestions?prefix=sh`. With the sample products, the response should be `["Running shoes", "Running shorts"]`.
+
+## 3. Connect the Search Box
+
+Add the following form and script to a page served by the same application. Set the form’s `action` to your search results URL.
+
+```html
+<form action="/search" role="search">
+  <label for="product-search">Search products</label>
+  <input
+    type="search"
+    id="product-search"
+    name="q"
+    list="suggestions"
+    autocomplete="off"
+  />
+  <datalist id="suggestions"></datalist>
+  <button type="submit">Search</button>
+</form>
+
+<script type="module">
+  const input = document.querySelector("#product-search");
+  const list = document.querySelector("#suggestions");
+  let pending;
+
+  input.addEventListener("input", async () => {
+    pending?.abort();
+    list.replaceChildren();
+    if (!input.value) return;
+
+    const request = new AbortController();
+    pending = request;
+    const params = new URLSearchParams({ prefix: input.value });
+    try {
+      const response = await fetch(`/suggestions?${params}`, {
+        signal: request.signal,
+      });
+      if (!response.ok) return;
+      const titles = await response.json();
+      if (request.signal.aborted) return;
+      list.replaceChildren(...titles.map((title) => new Option(title, title)));
+    } catch (error) {
+      if (error.name !== "AbortError") console.error(error);
+    }
+  });
+</script>
+```
+
+The script updates the browser’s `datalist` on each input change. It cancels the previous request so a slow response for `sh` cannot overwrite the suggestions for `shoe`. If a request fails, the user can still submit the form.
+
+## Check the Results
+
+Enter each input in the search box. Check the order of the titles in the `/suggestions` response and confirm that the dropdown offers the matching titles.
+
+| Input                                   | Expected suggestions in order |
+| --------------------------------------- | ----------------------------- |
+| `r`                                     | No matches                    |
+| `ru`                                    | Running shoes, Running shorts |
+| `sh`                                    | Running shoes, Running shorts |
+| `shoe`                                  | Running shoes                 |
+| `shoel`                                 | No matches                    |
+| `train`                                 | Trail trainers                |
+| `unning`{/* codespell:ignore unning */} | No matches                    |
+
+The prefix `r` is too short, and `unning` starts in the middle of a word. “Running shoes pro” never appears because it’s out of stock.{/* codespell:ignore unning */}
+
+Clear the input and check that the suggestions disappear. Then type `sh`, select “Running shoes”, and submit the form. Check that the results page receives the full title in `q`.
+
+## Troubleshooting
+
+- **The dropdown is empty.** Open `/suggestions?prefix=sh` directly. If the request fails, check the route and the server logs. If it returns `[]`, check the `title_prefix` alias and confirm that a product in stock has a word starting with `sh` in its title.
+- **A suggestion disappears after submission.** Compare the filters in both queries. For example, “Running shorts” appears in the dropdown but has a rating of 2. If the results page requires a rating of at least 3, apply that minimum to suggestions too.
+
+## Next Steps
+
+Use [full-text search](/guides/full-text-search) to rank results for the complete query when the user submits the form.

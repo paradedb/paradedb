@@ -44,13 +44,20 @@
   document.head.appendChild(script);
 })();
 
-// Keep the Start flow's framework choice consistent between regular Tabs and
+// Keep the framework choice consistent across Start and Guides, including
 // CodeGroups. Mintlify reads CodeGroup choices into Tabs, but Tabs do not write
 // back to CodeGroups.
 (function () {
   const storageKey = "paradedb-docs-framework-tab";
-  const startPaths = new Set([
-    "/start/connect-your-app",
+  const guidePaths = new Set([
+    "/guides/orm-migrations",
+    "/guides/full-text-search",
+    "/guides/autocomplete",
+    "/guides/faceted-search",
+  ]);
+  const frameworkPaths = new Set([
+    ...guidePaths,
+    "/start/configure-your-environment",
     "/start/create-your-first-index",
     "/start/run-queries",
   ]);
@@ -73,12 +80,10 @@
   let applyingStoredTab = false;
   let applyQueued = false;
 
-  function isStartFlowPage() {
-    const pathname = window.location.pathname
+  function pagePath() {
+    return window.location.pathname
       .replace(/\/$/, "")
       .replace(/^\/docs(?=\/)/, "");
-
-    return startPaths.has(pathname);
   }
 
   function normalizeLabel(value) {
@@ -201,7 +206,7 @@
   function rememberFrameworkTab(event) {
     if (
       applyingStoredTab ||
-      !isStartFlowPage() ||
+      !frameworkPaths.has(pagePath()) ||
       !(event.target instanceof Element)
     ) {
       return;
@@ -221,6 +226,51 @@
     }
   }
 
+  function guideTabs() {
+    const group = document.querySelector(".mdx-content [role='tablist']");
+    return group ? Array.from(group.querySelectorAll("[role='tab']")) : [];
+  }
+
+  function linkedTab(tabs) {
+    // Mintlify suffixes repeated tab IDs, for example #django-2.
+    const id = window.location.hash.slice(1).replace(/-\d+$/, "");
+    return tabs.find((tab) => tab.id === id);
+  }
+
+  function switchGuideFramework(event) {
+    const picker = event.currentTarget;
+    const tabs = guideTabs();
+    const tab = tabs.find((item) => item.id === picker.value);
+    if (!tab) return;
+
+    if (linkedTab(tabs)) {
+      history.replaceState(history.state, "", "#" + tab.id);
+    }
+    tab.click();
+  }
+
+  function syncGuidePicker(tabs) {
+    const active = tabs.find(isSelected);
+    if (!active) return;
+
+    const content = active.closest(".mdx-content");
+    let picker = content.querySelector(".guide-framework");
+    if (!picker) {
+      const label = document.createElement("label");
+      label.className = "guide-framework-choice";
+      label.textContent = "I am working with";
+      picker = document.createElement("select");
+      picker.className = "guide-framework";
+      for (const tab of tabs) {
+        picker.add(new Option(getElementFrameworkLabel(tab), tab.id));
+      }
+      picker.addEventListener("change", switchGuideFramework);
+      label.appendChild(picker);
+      content.prepend(label);
+    }
+    picker.value = active.id;
+  }
+
   function applyStoredFrameworkTab() {
     if (applyQueued) {
       return;
@@ -230,23 +280,36 @@
     window.requestAnimationFrame(() => {
       applyQueued = false;
 
-      if (!isStartFlowPage()) {
+      if (!frameworkPaths.has(pagePath())) {
         return;
       }
 
-      const label = getStoredFrameworkTab();
+      let label = getStoredFrameworkTab();
+      const guide = guidePaths.has(pagePath());
+      if (guide) {
+        const tabs = guideTabs();
+        syncGuidePicker(tabs);
+        const linked = linkedTab(tabs);
+        if (linked && label !== getElementFrameworkLabel(linked)) {
+          label = getElementFrameworkLabel(linked);
+          setStoredFrameworkTab(label);
+        }
+      }
       if (!frameworks.has(label)) {
         return;
       }
 
       const controls = findFrameworkControls(label);
-      if (!controls.length || controls.some(isSelected)) {
+      if (!guide && controls.some(isSelected)) return;
+      // Mintlify can select only the first group on a direct link.
+      const control = controls.find((element) => !isSelected(element));
+      if (!control) {
         return;
       }
 
       applyingStoredTab = true;
       try {
-        activateFrameworkControl(controls[0]);
+        activateFrameworkControl(control);
       } finally {
         applyingStoredTab = false;
       }
@@ -263,6 +326,7 @@
 
   const observer = new MutationObserver(applyStoredFrameworkTab);
   observer.observe(document.documentElement, {
+    attributeFilter: ["aria-selected"],
     childList: true,
     subtree: true,
   });

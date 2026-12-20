@@ -1,0 +1,335 @@
+---
+title: Build Faceted Navigation
+description: Return a page of results and category counts for all matching products in one query.
+canonical: https://www.paradedb.com/docs/guides/faceted-search
+---
+
+This guide shows how to build a category filter that includes matches on later pages. For example, the first page of results for `running` contains only footwear. The filter should still offer **Clothing (1)** because “Running shorts” appears on page 2.
+
+## Before You Start
+
+To reproduce the results below, use the [ORM migration](/guides/orm-migrations#2-create-the-search-index) and load the [sample products](/guides/orm-migrations#4-choose-records-to-test). If you use an existing index, check that it includes these fields.
+
+- `category` indexed with [`literal`](/reference/tokenizers/available-tokenizers/literal) to count and filter by whole category labels
+- `title` and `description` indexed with [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode)
+- `in_stock` for filtering
+- `rating` and `id` for sorting
+
+## 1. Fetch a Page and Its Category Counts
+
+Search for `running` in either `title` or `description`. Start on page 1 with no category selected. Include only products in stock and sort by descending `rating`, then by ascending `id` to keep the order consistent across pages.
+
+Use [`pdb.agg(...) OVER ()`](/reference/aggregates/facets) to count matches by category after applying the filters and before limiting the page to two products. The `size` setting in `terms` limits the number of categories to ten.
+
+Use `rating` for sorting only. The minimum rating of 3 from [ranked search](/guides/full-text-search) would exclude “Running shorts” (rated 2) and hide Clothing from the filter.
+
+<Tabs>
+<Tab title="Drizzle">
+
+Save this example as `facets.ts` alongside `db.ts` and run `npx tsx facets.ts`. Drizzle ignores an `undefined` condition in `and()`.
+
+```ts
+import { and, desc, eq, or } from "drizzle-orm";
+import { search } from "@paradedb/drizzle-paradedb";
+import { db } from "./db";
+import { products } from "./db/schema";
+
+type Facet = { buckets: { key: string; doc_count: number }[] };
+
+async function browse(query: string, category?: string, page = 1) {
+  const rows = await db
+    .select({
+      title: products.title,
+      categories: search.agg({ terms: { field: "category", size: 10 } }).over(),
+    })
+    .from(products)
+    .where(
+      and(
+        eq(products.inStock, true),
+        or(
+          search.matchAny(products.title, query),
+          search.matchAny(products.description, query),
+        ),
+        category === undefined ? undefined : eq(products.category, category),
+      ),
+    )
+    .orderBy(desc(products.rating), products.id)
+    .limit(2)
+    .offset((page - 1) * 2);
+
+  const facet = rows[0]?.categories as Facet | undefined;
+  const counts = Object.fromEntries(
+    (facet?.buckets ?? []).map((b) => [b.key, b.doc_count]),
+  );
+  return { counts, titles: rows.map((row) => row.title) };
+}
+
+const first = await browse("running");
+console.log(first);
+```
+
+</Tab>
+<Tab title="Django">
+
+Run `python3 manage.py shell` from the project directory. Use `Window(Agg(...))` to attach the counts to each product in the queryset.
+
+```python
+from django.db.models import Q, Window
+from paradedb import Agg, MatchAny, ParadeDB
+from catalog.models import Product
+
+
+def browse(query, category=None, page=1):
+    term = ParadeDB(MatchAny(query))
+    matches = Product.objects.filter(
+        Q(title=term) | Q(description=term), in_stock=True
+    )
+    if category is not None:
+        matches = matches.filter(category=category)
+
+    offset = (page - 1) * 2
+    rows = list(
+        matches.values("title")
+        .annotate(categories=Window(Agg('{"terms": {"field": "category", "size": 10}}')))
+        .order_by("-rating", "id")[offset : offset + 2]
+    )
+    buckets = rows[0]["categories"]["buckets"] if rows else []
+    return {
+        "counts": {b["key"]: b["doc_count"] for b in buckets},
+        "titles": [row["title"] for row in rows],
+    }
+
+
+first = browse("running")
+print(first)
+```
+
+</Tab>
+<Tab title="SQLAlchemy">
+
+Run the example from your project directory. Adjust the import paths for `engine` and `Product` to match your application. Pass the category aggregation to `pdb.agg(...).over()`.
+
+```python
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+from paradedb.sqlalchemy import facets, pdb, search
+
+from db import engine
+from models import Product
+
+
+def browse(query, category=None, page=1):
+    categories = pdb.agg(facets.terms(field="category", size=10)).over()
+    stmt = select(Product.title, categories.label("categories")).where(
+        Product.in_stock.is_(True),
+        or_(
+            search.match_any(Product.title, query),
+            search.match_any(Product.description, query),
+        ),
+    )
+    if category is not None:
+        stmt = stmt.where(Product.category == category)
+
+    stmt = stmt.order_by(Product.rating.desc(), Product.id).limit(2).offset((page - 1) * 2)
+    with Session(engine) as session:
+        rows = session.execute(stmt).all()
+        buckets = rows[0].categories["buckets"] if rows else []
+        return {
+            "counts": {b["key"]: b["doc_count"] for b in buckets},
+            "titles": [row.title for row in rows],
+        }
+
+
+first = browse("running")
+print(first)
+```
+
+</Tab>
+<Tab title="Rails">
+
+Run `bin/rails console` from the application directory. Select the window aggregate alongside the title and read it from the loaded rows to avoid a second query.
+
+```ruby
+def browse(query, category: nil, page: 1)
+  matches = Product.search(:title)
+    .match_any(query)
+    .or(Product.search(:description).match_any(query))
+    .where(in_stock: true)
+  matches = matches.where(category: category) unless category.nil?
+
+  spec = { terms: { field: "category", size: 10 } }
+  categories = matches.builder.agg(spec.to_json).over.as("categories")
+  rows = matches.select(:title, categories)
+    .order(rating: :desc, id: :asc)
+    .limit(2)
+    .offset((page - 1) * 2)
+    .to_a
+
+  buckets = rows.first&.categories&.fetch("buckets") || []
+  counts = buckets.to_h { |b| [b["key"], b["doc_count"]] }
+  { counts: counts, titles: rows.map(&:title) }
+end
+
+first = browse("running")
+p first
+```
+
+</Tab>
+<Tab title="EF Core">
+
+Add these `using` directives at the top of your file.
+
+```cs Imports
+using Microsoft.EntityFrameworkCore;
+using ParadeDB.EntityFrameworkCore;
+using ParadeDB.EntityFrameworkCore.Extensions;
+```
+
+Run the example in an async method with access to your configured `dbContext`. Project `EF.Functions.AggOver` before you call `ToListAsync()` so PostgreSQL computes the counts.
+
+```cs
+async Task<(Dictionary<string, long> Counts, List<string> Titles)> Browse(
+    string query, string? category = null, int page = 1)
+{
+    var matches = dbContext.Set<Product>()
+        .Where(p => p.InStock && (EF.Functions.MatchAny(p.Title, query) ||
+                                  EF.Functions.MatchAny(p.Description, query)));
+    if (category != null)
+        matches = matches.Where(p => p.Category == category);
+
+    var rows = await matches
+        .OrderByDescending(p => p.Rating)
+        .ThenBy(p => p.Id)
+        .Select(p => new
+        {
+            p.Title,
+            Categories = EF.Functions.AggOver(new
+            {
+                terms = new { field = "category", size = 10 }
+            })
+        })
+        .Skip((page - 1) * 2)
+        .Take(2)
+        .ToListAsync();
+
+    var counts = new Dictionary<string, long>();
+    if (rows.FirstOrDefault()?.Categories is { } categories)
+    {
+        var buckets = categories.GetProperty("buckets");
+        foreach (var bucket in buckets.EnumerateArray())
+            counts[bucket.GetProperty("key").GetString()!] =
+                bucket.GetProperty("doc_count").GetInt64();
+    }
+    return (counts, rows.Select(row => row.Title).ToList());
+}
+
+var first = await Browse("running");
+foreach (var count in first.Counts) Console.WriteLine(count);
+foreach (var title in first.Titles) Console.WriteLine(title);
+```
+
+</Tab>
+</Tabs>
+
+## 2. Build the Category Filter
+
+Display the titles in the order returned. Use the category names and counts from the first response to label the filter options. With the sample products, the filter should show both options below.
+
+| Category option | Products counted              |
+| --------------- | ----------------------------- |
+| Footwear (2)    | Running shoes, Trail trainers |
+| Clothing (1)    | Running shorts                |
+
+Each row carries the same category counts. The function reads the counts from the first row and pairs each category name (`key`) with its count (`doc_count`).
+
+Keep both options visible when the user selects a category. The next query returns counts only for the selected category, so replacing the options would prevent the user from switching categories.
+
+## 3. Apply, Switch, and Clear a Category
+
+Keep the search term and reset the page to 1 whenever the user selects, switches, or clears a category. If the search term or stock filter changes, clear the selection and rebuild the options from page 1 of the new search.
+
+Run these calls in the same session or append them to the example from step 1.
+
+<Tabs>
+<Tab title="Drizzle">
+
+```ts Navigation
+const second = await browse("running", undefined, 2);
+const clothing = await browse("running", "Clothing");
+const footwear = await browse("running", "Footwear");
+const cleared = await browse("running");
+console.log(second, clothing, footwear, cleared);
+```
+
+</Tab>
+<Tab title="Django">
+
+```python Navigation
+second = browse("running", page=2)
+clothing = browse("running", category="Clothing")
+footwear = browse("running", category="Footwear")
+cleared = browse("running")
+print(second, clothing, footwear, cleared)
+```
+
+</Tab>
+<Tab title="SQLAlchemy">
+
+```python Navigation
+second = browse("running", page=2)
+clothing = browse("running", category="Clothing")
+footwear = browse("running", category="Footwear")
+cleared = browse("running")
+print(second, clothing, footwear, cleared)
+```
+
+</Tab>
+<Tab title="Rails">
+
+```ruby Navigation
+second = browse("running", page: 2)
+clothing = browse("running", category: "Clothing")
+footwear = browse("running", category: "Footwear")
+cleared = browse("running")
+p second, clothing, footwear, cleared
+```
+
+</Tab>
+<Tab title="EF Core">
+
+These calls print the titles. Inspect each result’s `Counts` property in the debugger to compare the category counts.
+
+```cs Navigation
+var second = await Browse("running", page: 2);
+var clothing = await Browse("running", category: "Clothing");
+var footwear = await Browse("running", category: "Footwear");
+var cleared = await Browse("running");
+foreach (var result in new[] { second, clothing, footwear, cleared })
+    Console.WriteLine(string.Join(", ", result.Titles));
+```
+
+</Tab>
+</Tabs>
+
+## Check the Results
+
+Compare each response with the table. The last column shows the counts returned by that query. The filter should continue to display **Footwear (2)** and **Clothing (1)** throughout.
+
+| Action              | Products on the page          | Counts returned by the query |
+| ------------------- | ----------------------------- | ---------------------------- |
+| Open page 1         | Running shoes, Trail trainers | Footwear 2, Clothing 1       |
+| Open page 2         | Running shorts                | Footwear 2, Clothing 1       |
+| Select Clothing     | Running shorts                | Clothing 1                   |
+| Switch to Footwear  | Running shoes, Trail trainers | Footwear 2                   |
+| Clear the selection | Running shoes, Trail trainers | Footwear 2, Clothing 1       |
+
+“Running shoes pro” is out of stock, so it never appears in the results or counts.
+
+## Troubleshooting
+
+- **Clothing is missing on page 1.** Check that you count matches with the window aggregate before pagination. Remove any minimum rating filter carried over from ranked search.
+- **An empty page has no counts.** The query needs a row to carry the counts. If the first page of a new search is empty, clear the filter options. If a later page is empty, keep the options and let the user return to the previous page.
+
+## Next Steps
+
+Use [full-text search](/guides/full-text-search) to rank matches by relevance or [add autocomplete](/guides/autocomplete) to the search box.

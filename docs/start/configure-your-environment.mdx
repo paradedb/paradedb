@@ -5,20 +5,16 @@ description: Connect your preferred SQL client or ORM to ParadeDB
 canonical: https://www.paradedb.com/docs/start/configure-your-environment
 ---
 
-Connect your preferred SQL client or ORM to the ParadeDB database you
-started in the previous step. This page creates the `mock_items` demo table used
-by the rest of the tutorial.
-
 <Note>
-  The next page creates the ParadeDB index. Keep the database, project, shell,
-  or REPL you configure here open.
+  In this tutorial, you create the table and index manually in SQL so every ORM
+  uses the same sample data and index. Once they're in place, you can run the
+  queries with your ORM or continue using SQL.
 </Note>
 
-<Tabs>
-<Tab title="SQL">
+## Create the sample table
 
-ParadeDB comes with a helpful procedure that creates a table populated with mock data to help
-you get started. Run the following command to create this table.
+Run this in the SQL client you used to install ParadeDB. The procedure creates
+`public.mock_items` and fills it with sample data.
 
 ```sql
 CALL pdb.create_paradedb_test_table(
@@ -27,11 +23,12 @@ CALL pdb.create_paradedb_test_table(
 );
 ```
 
-Then, inspect the first 3 rows:
+Check the first three rows:
 
 ```sql
 SELECT description, rating, category
 FROM mock_items
+ORDER BY id
 LIMIT 3;
 ```
 
@@ -44,9 +41,14 @@ LIMIT 3;
 (3 rows)
 ```
 
-You're connected. Next, [create your first
-index](/start/create-your-first-index).
+## Connect your client
 
+Keep your SQL client open for the next step. If you're using an ORM, connect
+it to the same database in a separate terminal.
+
+<Tabs>
+<Tab title="SQL">
+You're ready to continue in your SQL client.
 </Tab>
 
 <Tab title="Drizzle">
@@ -58,7 +60,7 @@ npm pkg set type=module
 npm install drizzle-orm@1.0.0-rc.6 postgres @paradedb/drizzle-paradedb@0.11.0 tsx
 ```
 
-Create a `db.ts` file with your database connection and a schema for ParadeDB's built-in test table:
+Map the existing `mock_items` table in `db.ts`:
 
 ```ts db.ts
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -109,7 +111,7 @@ Start the Node.js REPL with TypeScript support for `db.ts`:
 node --import tsx
 ```
 
-Import your database connection, schema, and any helpers used by the setup and query snippets. The Node REPL does not support static `import` statements, so use dynamic imports here:
+Load the connection, table, and query helpers once in the REPL:
 
 ```ts
 const { client, db, mockItems } = await import("./db.ts");
@@ -121,17 +123,6 @@ const { diagnostics, search, tokenizer } =
   await import("@paradedb/drizzle-paradedb");
 ```
 
-Create and populate `mock_items`:
-
-```ts
-await db.execute(sql`
-  CALL pdb.create_paradedb_test_table(
-    schema_name => 'public',
-    table_name => 'mock_items'
-  )
-`);
-```
-
 To paste a formatted query snippet, enter editor mode:
 
 ```text
@@ -139,11 +130,6 @@ To paste a formatted query snippet, enter editor mode:
 ```
 
 Paste the entire query block and press `Ctrl+D` to run it. Repeat `.editor` for each block.
-For schema examples, replace the `export const mockItems` declaration in `db.ts`
-and apply the change with Drizzle Kit. The first index tutorial uses SQL directly in the REPL.
-
-You're connected. Next, [create your first
-index](/start/create-your-first-index) from the REPL.
 
 </Tab>
 
@@ -158,11 +144,10 @@ python3 -m django startproject myproject .
 python3 manage.py startapp myapp
 ```
 
-In `myproject/settings.py`, add `'django.contrib.postgres'` and `'myapp'` to `INSTALLED_APPS`. Then, configure `DATABASES["default"]` to point to Postgres:
+Append the following to `myproject/settings.py` and replace `<PASSWORD>` with your database password:
 
 ```python myproject/settings.py
-INSTALLED_APPS = [
-    ...,
+INSTALLED_APPS += [
     'django.contrib.postgres',
     'myapp',
 ]
@@ -179,9 +164,9 @@ DATABASES = {
 }
 ```
 
-We can now add a model for ParadeDB's built-in test table:
+Map the existing table in `myapp/models.py`. Set `managed = False` so Django leaves the table out of migrations.
 
-```python models.py
+```python myapp/models.py
 from django.db import models
 
 from django.contrib.postgres.fields import IntegerRangeField
@@ -190,6 +175,7 @@ from paradedb.vector import VectorField
 
 
 class MockItem(models.Model):
+    id = models.AutoField(primary_key=True)
     description = models.TextField(null=True, blank=True)
     rating = models.IntegerField(null=True, blank=True)
     category = models.CharField(max_length=255, null=True, blank=True)
@@ -205,62 +191,35 @@ class MockItem(models.Model):
 
     class Meta:
         db_table = "mock_items"
+        managed = False
 ```
 
-Run the migrations to create the table:
+Open the Django shell:
 
 ```bash
-python3 manage.py makemigrations
-python3 manage.py migrate
+python3 manage.py shell
 ```
 
-Now, open a Python shell with `python3 manage.py shell` and run the following command to populate `mock_items`.
+Import the model:
 
 ```python
-from django.db import connection
 from myapp.models import MockItem
-
-with connection.cursor() as cursor:
-    cursor.execute("""
-        CALL pdb.create_paradedb_test_table(
-          schema_name => 'public',
-          table_name  => 'mock_items_tmp'
-        );
-        INSERT INTO public.mock_items
-        SELECT * FROM public.mock_items_tmp;
-        DROP TABLE public.mock_items_tmp;
-    """)
 ```
-
-You're connected. Next, [create your first
-index](/start/create-your-first-index) in your Python shell.
 
 </Tab>
 
 <Tab title="SQLAlchemy">
-With Python 3.11 or later, install [SQLAlchemy](https://www.sqlalchemy.org/), [Alembic](https://alembic.sqlalchemy.org/en/latest/), [Psycopg](https://www.psycopg.org/), and [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/).
+With Python 3.11 or later, install [SQLAlchemy](https://www.sqlalchemy.org/), [Psycopg](https://www.psycopg.org/), and [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/).
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "sqlalchemy>=2.1" "psycopg[binary]" alembic sqlalchemy-paradedb==0.20.0
+pip install "sqlalchemy>=2.1" "psycopg[binary]" sqlalchemy-paradedb==0.20.0
 ```
 
-Initialize Alembic:
+Map the existing table in `models.py`:
 
-```bash
-alembic init migrations
-```
-
-Then update the Alembic configuration to point to your database:
-
-```ini alembic.ini
-sqlalchemy.url = postgresql+psycopg://postgres:<PASSWORD>@localhost:5432/paradedb
-```
-
-ParadeDB comes with a built-in test table that we'll run our queries against. Create a `models.py` file with a model for that table:
-
-```python
+```python models.py
 from __future__ import annotations
 
 from datetime import date, datetime, time
@@ -293,112 +252,6 @@ class MockItem(Base):
     embedding: Mapped[list[float] | None] = mapped_column(Vector(8), nullable=True)
 ```
 
-Copy this configuration into your `migrations/env.py`:
-
-```python migrations/env.py
-from logging.config import fileConfig
-
-from sqlalchemy import engine_from_config, text
-from sqlalchemy import pool
-
-from alembic import context
-from models import Base
-
-config = context.config
-
-if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
-
-target_metadata = Base.metadata
-
-# The ParadeDB Docker image bundles PostGIS for optional installation.
-# Enabling it with CREATE EXTENSION postgis creates a table called
-# `spatial_ref_sys`. This tells Alembic not to drop it even
-# though it isn't tracked in Alembic's metadata.
-IGNORED_TABLES = {"spatial_ref_sys"}
-
-
-def include_object(object, name, type_, reflected, compare_to):
-    if type_ == "table" and reflected and name in IGNORED_TABLES:
-        return False
-    if type_ == "index" and name == "search_idx":
-        return False
-    return True
-
-
-def run_migrations_offline() -> None:
-    url = config.get_main_option("sqlalchemy.url")
-    context.configure(
-        url=url,
-        target_metadata=target_metadata,
-        literal_binds=True,
-        dialect_opts={"paramstyle": "named"},
-    )
-
-    with context.begin_transaction():
-        context.run_migrations()
-
-
-def run_migrations_online() -> None:
-    connectable = engine_from_config(
-        config.get_section(config.config_ini_section, {}),
-        prefix="sqlalchemy.",
-        poolclass=pool.NullPool,
-    )
-
-    with connectable.connect() as connection:
-        # This prevents Alembic from modifying tables outside
-        # of the `public` schema.
-        connection.execute(text("SET search_path TO public"))
-        connection.commit()
-        context.configure(
-            connection=connection,
-            target_metadata=target_metadata,
-            include_object=include_object,
-        )
-
-        with context.begin_transaction():
-            context.run_migrations()
-
-
-if context.is_offline_mode():
-    run_migrations_offline()
-else:
-    run_migrations_online()
-```
-
-Next, add a migration to create the `mock_items` test table. Create a blank migration in `0001_create_mock_items_table.py` by running the following command:
-
-```bash
-alembic revision --rev-id 0001 -m "Create mock_items table"
-```
-
-Update the generated migration to create the table:
-
-```python
-def upgrade() -> None:
-    """Upgrade schema."""
-    op.execute(
-        """
-        CALL pdb.create_paradedb_test_table(
-          schema_name => 'public',
-          table_name => 'mock_items'
-        )
-        """
-    )
-
-
-def downgrade() -> None:
-    """Downgrade schema."""
-    op.execute("DROP TABLE IF EXISTS public.mock_items")
-```
-
-Then, run it with:
-
-```bash
-alembic upgrade head
-```
-
 Finally, run `python` and execute the following:
 
 ```python
@@ -411,9 +264,6 @@ session = Session(engine)
 ```
 
 The query examples reuse this session. Call `session.close()` before changing the index or leaving the shell.
-
-You're connected. Next, [create your first
-index](/start/create-your-first-index) in your shell.
 
 </Tab>
 
@@ -450,30 +300,7 @@ development:
   port: 5432
 ```
 
-ParadeDB comes with a built-in test table that we'll run our queries against. Generate a migration to create it:
-
-```bash
-rails generate migration CreateMockItemsTable
-```
-
-Update the generated migration to create `mock_items`:
-
-```ruby db/migrate/*_create_mock_items_table.rb
-def up
-  execute <<~SQL
-    CALL pdb.create_paradedb_test_table(
-      schema_name => 'public',
-      table_name => 'mock_items'
-    );
-  SQL
-end
-
-def down
-  drop_table :mock_items, if_exists: true
-end
-```
-
-Next, create a model for the `mock_items` table in `app/models/mock_item.rb`:
+Map the existing table in `app/models/mock_item.rb`:
 
 ```ruby app/models/mock_item.rb
 class MockItem < ApplicationRecord
@@ -484,14 +311,7 @@ class MockItem < ApplicationRecord
 end
 ```
 
-Run the migrations:
-
-```bash
-rails db:migrate
-```
-
-You're connected. Open the Rails console, then [create your first
-index](/start/create-your-first-index).
+Open the Rails console:
 
 ```bash
 rails console
@@ -504,9 +324,6 @@ To get started, create a .NET 11 project with [EF Core](https://learn.microsoft.
 
 ```bash
 dotnet new console --framework net11.0
-dotnet new tool-manifest
-dotnet tool install dotnet-ef --version 11.0.0
-dotnet add package Microsoft.EntityFrameworkCore.Design --version 11.0.0
 dotnet add package Npgsql.EntityFrameworkCore.PostgreSQL --version 11.0.0
 dotnet add package ParadeDB.EntityFrameworkCore --version 0.9.0
 ```
@@ -543,7 +360,7 @@ See the [ParadeDB.VectorData package page](https://www.nuget.org/packages/Parade
 
 </Note>
 
-Replace `Program.cs` with a DbContext, model, and query scratchpad for ParadeDB's built-in test table:
+Replace `Program.cs` with the following code. It maps the existing table and includes the first query.
 
 ```cs Program.cs
 using System.Text.Json;
@@ -582,7 +399,7 @@ public sealed partial class AppDbContext : DbContext
     {
         modelBuilder.Entity<MockItem>(entity =>
         {
-            entity.ToTable("mock_items");
+            entity.ToTable("mock_items", table => table.ExcludeFromMigrations());
             entity.HasKey(item => item.Id);
 
             entity.Property(item => item.Id).HasColumnName("id");
@@ -616,39 +433,7 @@ public sealed class MockItem
 }
 ```
 
-Create the EF Core migration:
-
-```bash
-dotnet ef migrations add CreateMockItems
-```
-
-Open the generated migration in `Migrations/*_CreateMockItems.cs` and add this seed step to the end of the `Up` method:
-
-```cs
-migrationBuilder.Sql("""
-    CALL pdb.create_paradedb_test_table(
-      schema_name => 'public',
-      table_name  => 'mock_items_tmp'
-    );
-
-    INSERT INTO public.mock_items
-    SELECT * FROM public.mock_items_tmp;
-
-    DROP TABLE public.mock_items_tmp;
-    """);
-```
-
-Then apply the migration:
-
-```bash
-dotnet ef database update
-```
-
-This creates `mock_items` and loads the mock data.
-
-You're connected. Next, [create your first
-index](/start/create-your-first-index). You can then run the query included in
-`Program.cs`:
+After creating the index on the next page, run the sample query:
 
 ```bash
 dotnet run
@@ -656,7 +441,8 @@ dotnet run
 
 To [run another query](/start/run-queries), replace everything between the
 query block comments in `Program.cs` with the entire example and run `dotnet run` again.
-For an alternative index definition, replace the index in `OnModelCreating` and apply a new migration.
 
 </Tab>
 </Tabs>
+
+Next, [create your first index](/start/create-your-first-index) in your SQL client.

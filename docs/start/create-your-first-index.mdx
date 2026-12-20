@@ -4,12 +4,11 @@ description: Create a ParadeDB index over your table
 canonical: https://www.paradedb.com/docs/start/create-your-first-index
 ---
 
-Create a ParadeDB index over the `mock_items` table from [Configure Your
-Environment](/start/configure-your-environment). The same index supports text
-search, vector search, filtering, sorting, and aggregations in the next page.
+In your SQL client, run this once on the `mock_items` table from
+[Configure Your Environment](/start/configure-your-environment).
+The same index supports text search, vector search, filtering, sorting, and aggregations.
 
-<CodeGroup>
-```sql SQL
+```sql
 CREATE INDEX search_idx ON mock_items
 USING paradedb (
   id,
@@ -26,121 +25,6 @@ USING paradedb (
 );
 ```
 
-```ts Drizzle
-await db.execute(sql`
-  CREATE INDEX search_idx ON mock_items
-  USING paradedb (
-    id,
-    description,
-    embedding pdb.vector_cosine_ops,
-    category,
-    rating,
-    in_stock,
-    created_at,
-    last_updated_date,
-    latest_available_time,
-    metadata,
-    weight_range
-  )
-`);
-```
-
-```python Django
-from django.db import connection
-from paradedb.indexes import ParadeDBIndex
-
-with connection.schema_editor() as schema_editor:
-    schema_editor.add_index(
-        MockItem,
-        ParadeDBIndex(
-            fields={
-                "id": {},
-                "description": {},
-                "embedding": {"metric": "cosine"},
-                "category": {},
-                "rating": {},
-                "in_stock": {},
-                "created_at": {},
-                "last_updated_date": {},
-                "latest_available_time": {},
-                "metadata": {},
-                "weight_range": {},
-            },
-            name="search_idx",
-        ),
-    )
-```
-
-```python SQLAlchemy
-from sqlalchemy import Index
-from paradedb.sqlalchemy import indexing
-
-idx = Index(
-    "search_idx",
-    indexing.ParadeDBField(MockItem.id),
-    indexing.ParadeDBField(MockItem.description),
-    indexing.VectorField(MockItem.embedding, metric="cosine"),
-    indexing.ParadeDBField(MockItem.category),
-    indexing.ParadeDBField(MockItem.rating),
-    indexing.ParadeDBField(MockItem.in_stock),
-    indexing.ParadeDBField(MockItem.created_at),
-    indexing.ParadeDBField(MockItem.last_updated_date),
-    indexing.ParadeDBField(MockItem.latest_available_time),
-    indexing.ParadeDBField(MockItem.metadata_),
-    indexing.ParadeDBField(MockItem.weight_range),
-    postgresql_using="paradedb",
-)
-
-with engine.begin() as conn:
-    idx.create(conn)
-```
-
-```ruby Rails
-ActiveRecord::Base.connection.add_paradedb_index(
-  :mock_items,
-  fields: {
-    id: {},
-    description: {},
-    embedding: { metric: :cosine },
-    category: {},
-    rating: {},
-    in_stock: {},
-    created_at: {},
-    last_updated_date: {},
-    latest_available_time: {},
-    metadata: {},
-    weight_range: {}
-  },
-  name: :search_idx
-)
-```
-
-```cs EF Core
-// Add this to OnModelCreating in Program.cs.
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Embedding, VectorMetric.Cosine)
-    .HasField(e => e.Category)
-    .HasField(e => e.Rating)
-    .HasField(e => e.InStock)
-    .HasField(e => e.CreatedAt)
-    .HasField(e => e.LastUpdatedDate)
-    .HasField(e => e.LatestAvailableTime)
-    .HasField(e => e.Metadata)
-    .HasField(e => e.WeightRange);
-
-// Then run these commands in your terminal.
-// dotnet ef migrations add CreateSearchIndex
-// dotnet ef database update
-```
-
-</CodeGroup>
-
-<Note>
-  If `search_idx` already exists, drop it first with `DROP INDEX search_idx;`.
-</Note>
-
 Every indexed column is a field you can search, filter, sort, group, or
 aggregate. The `key_field` index option is deprecated and ignored.
 
@@ -148,9 +32,7 @@ The `description` column is indexed for full-text search, `embedding`
 is indexed for vector search, and fields like `rating`, `category`, and
 `created_at` are available for filters, Top K queries, and facets.
 
-For production schemas, define this index in your migration system instead of
-running ad hoc SQL. The full [Create an
-Index](/reference/indexing/create-index) reference includes framework-native
-examples and tokenizer options.
+For examples of how to define a ParadeDB index in your ORM, see
+[Create an Index](/reference/indexing/create-index).
 
-Next, [run your first queries](/start/run-queries).
+You can now switch to your ORM or stay in your SQL client to [run your first queries](/start/run-queries).

@@ -272,6 +272,8 @@ session = Session(engine)
 
 The query examples reuse this session. Call `session.close()` before changing the index or leaving the shell.
 
+In production, use `with Session(engine) as session:` to close the session automatically when the block ends.
+
 </Tab>
 
 <Tab title="Rails">

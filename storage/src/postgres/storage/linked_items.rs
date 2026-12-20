@@ -247,6 +247,27 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
         })
     }
 
+    /// Like [`Self::garbage_collect`], but also returns every entry kept in the list so callers
+    /// can perform mark-and-sweep over resources shared between removed and retained entries.
+    pub unsafe fn garbage_collect_partitioned(
+        &mut self,
+        when_recyclable: pg_sys::FullTransactionId,
+    ) -> GarbageCollectionPartition<T>
+    where
+        T: MVCCEntry,
+    {
+        let mut retained = Vec::new();
+        let removed = self.retain(when_recyclable, |bman, entry| {
+            if entry.recyclable(bman) {
+                RetainItem::Remove(entry)
+            } else {
+                retained.push(entry);
+                RetainItem::Retain
+            }
+        });
+        GarbageCollectionPartition { removed, retained }
+    }
+
     /// Return the freeable blocks of this list, including the header block.
     pub fn freeable_blocks(self) -> impl Iterator<Item = pg_sys::BlockNumber> {
         unsafe {
@@ -717,6 +738,13 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
 pub enum RetainItem<T> {
     Remove(T),
     Retain,
+}
+
+/// Partition of a [`LinkedItemList`] produced by [`LinkedItemList::garbage_collect_partitioned`].
+#[derive(Debug, Default)]
+pub struct GarbageCollectionPartition<T> {
+    pub removed: Vec<T>,
+    pub retained: Vec<T>,
 }
 
 pub struct AtomicGuard<'s, T: From<PgItem> + Into<PgItem> + Debug + Clone> {

@@ -321,7 +321,7 @@ fn index_info(
             if !show_invisible && unsafe { !entry.visible() } {
                 continue;
             }
-            match entry.content {
+            match &entry.content {
                 SegmentMetaEntryContent::Immutable(content) => {
                     results.push((
                         index.name().to_owned(),

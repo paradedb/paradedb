@@ -27,8 +27,9 @@ use std::sync::atomic::AtomicBool;
 
 use crate::api::HashSet;
 use crate::postgres::PgSearchRelation;
+use crate::postgres::storage::LinkedItemList;
 use crate::postgres::storage::buffer::{Buffer, BufferManager, BufferMut, Item};
-use crate::postgres::storage::{LinkedBytesList, LinkedItemList};
+use crate::postgres::storage::linked_items::GarbageCollectionPartition;
 
 use pgrx::*;
 use serde::{Deserialize, Serialize};
@@ -228,8 +229,9 @@ struct SegmentMetaEntryHeader {
     /// type of SegmentMetaEntry this is. See the method doc.
     tag: SegmentMetaEntryTag,
 
-    /// If set to [`pg_sys::FrozenTransactionId`] then this entry has been deleted via a Tantivy merge
-    /// and a) is no longer visible to any transaction and b) is subject to being garbage collected
+    /// If set to [`pg_sys::FrozenTransactionId`] then this entry has been retired (by a Tantivy
+    /// merge or by VACUUM) and a) is no longer visible to any transaction and b) is subject to
+    /// being garbage collected once unpinned.
     xmax: pg_sys::TransactionId,
 }
 
@@ -323,10 +325,123 @@ impl SegmentMetaEntryMutable {
     }
 }
 
+/// Identifies a persisted component slot on [`SegmentMetaEntryImmutable`] (excluding the
+/// unpersisted `Store` / `TempStore` no-op slots).
+///
+/// Serialized inside [`ComponentOrigins`] with `bincode::config::legacy()`, so existing variant
+/// order MUST NOT change and new variants may only be appended at the end.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+pub enum SegmentComponentKind {
+    Postings,
+    Positions,
+    FastFields,
+    FieldNorms,
+    Terms,
+    Delete,
+    Vec,
+    Centroids,
+    Stats,
+    CtidMap,
+    PostingNorms,
+    PostingBitmaps,
+}
+
+impl SegmentComponentKind {
+    pub fn into_segment_component(self) -> SegmentComponent {
+        match self {
+            Self::Postings => SegmentComponent::Postings,
+            Self::Positions => SegmentComponent::Positions,
+            Self::FastFields => SegmentComponent::FastFields,
+            Self::FieldNorms => SegmentComponent::FieldNorms,
+            Self::Terms => SegmentComponent::Terms,
+            Self::Delete => SegmentComponent::Delete,
+            Self::Vec => SegmentComponent::Custom(VECTOR_VEC_EXT.to_string()),
+            Self::Centroids => SegmentComponent::Custom(VECTOR_CENTROIDS_EXT.to_string()),
+            Self::Stats => SegmentComponent::Custom(STATS_EXT.to_string()),
+            Self::CtidMap => SegmentComponent::Custom(CTID_MAP_EXT.to_string()),
+            Self::PostingNorms => SegmentComponent::PostingNorms,
+            Self::PostingBitmaps => SegmentComponent::PostingBitmaps,
+        }
+    }
+}
+
+/// Globally unique, immutable identifier for a single persisted segment component file.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+pub struct ComponentFileId {
+    pub origin_segment_id: SegmentId,
+    pub kind: SegmentComponentKind,
+}
+
+/// Tracks which `SegmentId` originally wrote each component of a copy-on-write immutable segment.
+///
+/// Any present component not listed in `overrides` was written by `default_origin`. `overrides`
+/// stays sorted by [`SegmentComponentKind`] with no duplicates and no entries whose origin equals
+/// `default_origin`, so equality and serialization are canonical.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ComponentOrigins {
+    pub default_origin: SegmentId,
+    pub overrides: Vec<(SegmentComponentKind, SegmentId)>,
+}
+
+impl ComponentOrigins {
+    /// Build a canonical `ComponentOrigins` for `segment_id` from the origin of each present
+    /// component. Returns `None` when every present component originates from `segment_id`.
+    pub fn canonical(
+        segment_id: SegmentId,
+        present: impl IntoIterator<Item = (SegmentComponentKind, SegmentId)>,
+    ) -> Option<Self> {
+        let mut entries: Vec<(SegmentComponentKind, SegmentId)> = present.into_iter().collect();
+        entries.sort_unstable_by_key(|(kind, _)| *kind);
+        debug_assert!(
+            entries.windows(2).all(|w| w[0].0 != w[1].0),
+            "duplicate component kind in ComponentOrigins"
+        );
+        if entries.iter().all(|(_, origin)| *origin == segment_id) {
+            return None;
+        }
+
+        // Pick the most frequent origin as `default_origin` so `overrides` stays minimal.
+        // Break ties deterministically so canonical form does not depend on input order.
+        let mut counts: Vec<(SegmentId, usize)> = Vec::new();
+        for &(_, origin) in &entries {
+            if let Some((_, count)) = counts.iter_mut().find(|(id, _)| *id == origin) {
+                *count += 1;
+            } else {
+                counts.push((origin, 1));
+            }
+        }
+        let default_origin = counts
+            .into_iter()
+            .max_by(|(id_a, count_a), (id_b, count_b)| {
+                count_a
+                    .cmp(count_b)
+                    .then_with(|| id_b.uuid_bytes().cmp(id_a.uuid_bytes()))
+            })
+            .map(|(id, _)| id)
+            .unwrap_or(segment_id);
+
+        let overrides = entries
+            .into_iter()
+            .filter(|(_, origin)| *origin != default_origin)
+            .collect();
+        Some(Self {
+            default_origin,
+            overrides,
+        })
+    }
+
+    pub fn origin_of(&self, kind: SegmentComponentKind) -> SegmentId {
+        self.overrides
+            .binary_search_by_key(&kind, |(k, _)| *k)
+            .map(|idx| self.overrides[idx].1)
+            .unwrap_or(self.default_origin)
+    }
+}
+
 /// Every trailing `Option` is written even as `None`. The decode in `From<PgItem>` tells the
 /// on-disk generations apart by the bytes left after the known prefix, so a field skipped on
 /// write would make a new entry read as an older one.
-#[derive(Copy, Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SegmentMetaEntryImmutable {
     pub postings: Option<FileEntry>,
     pub positions: Option<FileEntry>,
@@ -342,6 +457,7 @@ pub struct SegmentMetaEntryImmutable {
     pub ctid_map: Option<FileEntry>,
     pub posting_norms: Option<FileEntry>,
     pub posting_bitmaps: Option<FileEntry>,
+    pub component_origins: Option<ComponentOrigins>,
 }
 
 /// The pre-vector on-disk layout of [`SegmentMetaEntryImmutable`]. Indexes built before vector
@@ -377,10 +493,27 @@ impl SegmentMetaEntryImmutable {
         }
     }
 
-    pub fn pintest_blockno(&self) -> pg_sys::BlockNumber {
-        match self.file_entries().next() {
-            None => panic!("SegmentMetaEntry has no files"),
-            Some((file_entry, _)) => file_entry.starting_block,
+    /// Which block to pin to keep this segment alive against `garbage_collect_index`.
+    ///
+    /// Prefer a component newly written by `segment_id` so readers of a copy-on-write successor
+    /// do not pin an ancestor's shared block and delay GC of retired ancestors. Fall back to the
+    /// first present component if all components were inherited (e.g. a CoW mutation that only
+    /// dropped a component). Mark-and-sweep GC in `garbage_collect_index` protects every shared
+    /// component as long as any entry referencing it stays pinned in `segment_metas`.
+    pub fn pintest_blockno(&self, segment_id: SegmentId) -> pg_sys::BlockNumber {
+        self.component_entries()
+            .find(|(_, kind)| self.component_origin(segment_id, *kind) == segment_id)
+            .or_else(|| self.component_entries().next())
+            .map(|(file_entry, _)| file_entry.starting_block)
+            .expect("SegmentMetaEntry has no files")
+    }
+
+    /// Return the `SegmentId` that originally wrote `kind`. When `component_origins` is `None`,
+    /// every present component originated from `segment_id`.
+    pub fn component_origin(&self, segment_id: SegmentId, kind: SegmentComponentKind) -> SegmentId {
+        match &self.component_origins {
+            None => segment_id,
+            Some(origins) => origins.origin_of(kind),
         }
     }
 
@@ -394,66 +527,87 @@ impl SegmentMetaEntryImmutable {
         None
     }
 
-    pub fn file_entries(&self) -> impl Iterator<Item = (&FileEntry, SegmentComponent)> {
+    pub fn component_entries(&self) -> impl Iterator<Item = (&FileEntry, SegmentComponentKind)> {
         self.postings
             .iter()
-            .map(|fe| (fe, SegmentComponent::Postings))
+            .map(|fe| (fe, SegmentComponentKind::Postings))
             .chain(
                 self.positions
                     .iter()
-                    .map(|fe| (fe, SegmentComponent::Positions)),
+                    .map(|fe| (fe, SegmentComponentKind::Positions)),
             )
             .chain(
                 self.fast_fields
                     .iter()
-                    .map(|fe| (fe, SegmentComponent::FastFields)),
+                    .map(|fe| (fe, SegmentComponentKind::FastFields)),
             )
             .chain(
                 self.field_norms
                     .iter()
-                    .map(|fe| (fe, SegmentComponent::FieldNorms)),
+                    .map(|fe| (fe, SegmentComponentKind::FieldNorms)),
             )
-            .chain(self.terms.iter().map(|fe| (fe, SegmentComponent::Terms)))
+            .chain(
+                self.terms
+                    .iter()
+                    .map(|fe| (fe, SegmentComponentKind::Terms)),
+            )
             .chain(
                 self.delete
                     .as_ref()
-                    .map(|d| (&d.file_entry, SegmentComponent::Delete)),
+                    .map(|d| (&d.file_entry, SegmentComponentKind::Delete)),
             )
+            .chain(self.vec.iter().map(|fe| (fe, SegmentComponentKind::Vec)))
             .chain(
-                self.vec
+                self.centroids
                     .iter()
-                    .map(|fe| (fe, SegmentComponent::Custom(VECTOR_VEC_EXT.to_string()))),
+                    .map(|fe| (fe, SegmentComponentKind::Centroids)),
             )
-            .chain(self.centroids.iter().map(|fe| {
-                (
-                    fe,
-                    SegmentComponent::Custom(VECTOR_CENTROIDS_EXT.to_string()),
-                )
-            }))
             .chain(
                 self.stats
                     .iter()
-                    .map(|fe| (fe, SegmentComponent::Custom(STATS_EXT.to_string()))),
+                    .map(|fe| (fe, SegmentComponentKind::Stats)),
             )
             .chain(
                 self.ctid_map
                     .iter()
-                    .map(|fe| (fe, SegmentComponent::Custom(CTID_MAP_EXT.to_string()))),
+                    .map(|fe| (fe, SegmentComponentKind::CtidMap)),
             )
             .chain(
                 self.posting_norms
                     .iter()
-                    .map(|fe| (fe, SegmentComponent::PostingNorms)),
+                    .map(|fe| (fe, SegmentComponentKind::PostingNorms)),
             )
             .chain(
                 self.posting_bitmaps
                     .iter()
-                    .map(|fe| (fe, SegmentComponent::PostingBitmaps)),
+                    .map(|fe| (fe, SegmentComponentKind::PostingBitmaps)),
             )
+    }
+
+    pub fn component_entry(&self, kind: SegmentComponentKind) -> Option<&FileEntry> {
+        match kind {
+            SegmentComponentKind::Postings => self.postings.as_ref(),
+            SegmentComponentKind::Positions => self.positions.as_ref(),
+            SegmentComponentKind::FastFields => self.fast_fields.as_ref(),
+            SegmentComponentKind::FieldNorms => self.field_norms.as_ref(),
+            SegmentComponentKind::Terms => self.terms.as_ref(),
+            SegmentComponentKind::Delete => self.delete.as_ref().map(|d| &d.file_entry),
+            SegmentComponentKind::Vec => self.vec.as_ref(),
+            SegmentComponentKind::Centroids => self.centroids.as_ref(),
+            SegmentComponentKind::Stats => self.stats.as_ref(),
+            SegmentComponentKind::CtidMap => self.ctid_map.as_ref(),
+            SegmentComponentKind::PostingNorms => self.posting_norms.as_ref(),
+            SegmentComponentKind::PostingBitmaps => self.posting_bitmaps.as_ref(),
+        }
+    }
+
+    pub fn file_entries(&self) -> impl Iterator<Item = (&FileEntry, SegmentComponent)> {
+        self.component_entries()
+            .map(|(fe, kind)| (fe, kind.into_segment_component()))
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[allow(clippy::large_enum_variant)]
 pub enum SegmentMetaEntryContent {
     Immutable(SegmentMetaEntryImmutable),
@@ -464,7 +618,7 @@ pub enum SegmentMetaEntryContent {
 ///
 /// NOTE: Implements Serialize for output-only use in the admin APIs: for internal storage, is
 /// serialized/deserialized via `Into/From<PgItem>`.
-#[derive(Copy, Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SegmentMetaEntry {
     header: SegmentMetaEntryHeader,
     pub content: SegmentMetaEntryContent,
@@ -659,11 +813,12 @@ impl SegmentMetaEntry {
         self.xmax() == pg_sys::FrozenTransactionId
     }
 
-    /// In `save_new_metas`, if a new `DeleteEntry` is created and there was already a `DeleteEntry`,
-    /// we create a "fake" `SegmentMetaEntry` that stores the old `DeleteEntry` so it can be garbage collected
-    /// later.
+    /// Prior to immutable copy-on-write VACUUM segments, replacing an existing `DeleteEntry`
+    /// created a synthetic `SegmentMetaEntry` with an all-zero `SegmentId` so the old `.del` file
+    /// could be garbage collected later.
     ///
-    /// This function returns true if the `SegmentMetaEntry` is a "fake" `DeleteEntry`
+    /// Kept for backwards-compatible GC of pre-upgrade entries already on disk; no new orphaned
+    /// delete entries are created.
     pub fn is_orphaned_delete(&self) -> bool {
         self.segment_id() == SegmentId::from_bytes([0; 16])
     }
@@ -694,7 +849,7 @@ impl SegmentMetaEntry {
     }
 
     pub fn num_deleted_docs(&self) -> usize {
-        match self.content {
+        match &self.content {
             SegmentMetaEntryContent::Immutable(content) => content
                 .delete
                 .map(|entry| entry.num_deleted_docs as usize)
@@ -705,7 +860,7 @@ impl SegmentMetaEntry {
 
     /// The segment's statistics component, when it was written with one.
     pub fn stats(&self) -> Option<FileEntry> {
-        match self.content {
+        match &self.content {
             SegmentMetaEntryContent::Immutable(content) => content.stats,
             SegmentMetaEntryContent::Mutable(_) => None,
         }
@@ -714,18 +869,18 @@ impl SegmentMetaEntry {
     pub unsafe fn is_mergeable(&self, indexrel: &PgSearchRelation) -> bool {
         // mergeable if we haven't deleted it, and if it isn't a mutable segment which is still
         // receiving writes.
-        let immutable_or_mergable = |content| match content {
+        let immutable_or_mergable = match &self.content {
             SegmentMetaEntryContent::Mutable(content) => {
                 content.frozen || indexrel.mutable_segment_rows().is_none()
             }
             SegmentMetaEntryContent::Immutable(_) => true,
         };
 
-        !self.is_deleted() && immutable_or_mergable(self.content)
+        !self.is_deleted() && immutable_or_mergable
     }
 
     pub fn as_tantivy(&self) -> tantivy::index::InnerSegmentMeta {
-        let (max_doc, deletes) = match self.content {
+        let (max_doc, deletes) = match &self.content {
             SegmentMetaEntryContent::Immutable(content) => {
                 let deletes = content
                     .delete
@@ -750,33 +905,59 @@ impl SegmentMetaEntry {
         }
     }
 
-    /// If this entry already has DeleteEntry, return an "orphaned deletes" clone. Finally,
-    /// replace the deletes with the given DeleteEntry.
-    pub fn replace_deletes(&mut self, delete: DeleteEntry) -> Option<Self> {
-        let max_doc = self.max_doc();
-        match &mut self.content {
-            SegmentMetaEntryContent::Immutable(content) => {
-                let result = if content.delete.is_some() {
-                    // Create an "orphaned deletes" clone of the segment.
-                    Some(SegmentMetaEntry::new_immutable(
-                        SegmentId::from_bytes([0; 16]), // all zeros
-                        max_doc,
-                        pg_sys::FrozenTransactionId, // immediately recyclable
-                        *content,
-                    ))
+    /// Return the globally unique, immutable identifier for `kind` in this immutable segment.
+    pub fn component_file_id(&self, kind: SegmentComponentKind) -> Option<ComponentFileId> {
+        let SegmentMetaEntryContent::Immutable(content) = &self.content else {
+            return None;
+        };
+        content.component_entry(kind).map(|_| ComponentFileId {
+            origin_segment_id: content.component_origin(self.segment_id(), kind),
+            kind,
+        })
+    }
+
+    /// Build a new immutable segment by copy-on-write from `self` under a fresh `new_segment_id`.
+    ///
+    /// `mutate` replaces, adds, or removes component entries on the cloned content. Any component
+    /// whose `FileEntry` is unchanged inherits its origin from `self`; any newly added or replaced
+    /// component gets `new_segment_id` as its origin.
+    pub fn copy_on_write_immutable(
+        &self,
+        new_segment_id: SegmentId,
+        mutate: impl FnOnce(&mut SegmentMetaEntryImmutable),
+    ) -> Self {
+        assert_ne!(
+            new_segment_id,
+            self.segment_id(),
+            "copy-on-write immutable segment must mint a new SegmentId"
+        );
+        let SegmentMetaEntryContent::Immutable(old_content) = &self.content else {
+            panic!("copy_on_write_immutable called on a mutable segment");
+        };
+        let old_segment_id = self.segment_id();
+        let mut new_content = old_content.clone();
+        mutate(&mut new_content);
+
+        let present_origins = new_content
+            .component_entries()
+            .map(|(new_entry, kind)| {
+                let origin = if old_content.component_entry(kind) == Some(new_entry) {
+                    old_content.component_origin(old_segment_id, kind)
                 } else {
-                    None
+                    new_segment_id
                 };
-                content.delete = Some(delete);
-                result
-            }
-            SegmentMetaEntryContent::Mutable(_) => {
-                // FIXME: See `delete.rs`: this codepath is not reachable, but we should adjust the
-                // interface of `save_new_metas` to do the delete replacement more directly
-                // to improve type safety.
-                unreachable!("replace_deletes for a mutable segment");
-            }
-        }
+                (kind, origin)
+            })
+            .collect::<Vec<_>>();
+        new_content.component_origins =
+            ComponentOrigins::canonical(new_segment_id, present_origins);
+
+        SegmentMetaEntry::new_immutable(
+            new_segment_id,
+            self.header.max_doc,
+            pg_sys::InvalidTransactionId,
+            new_content,
+        )
     }
 
     pub fn byte_size(&self) -> u64 {
@@ -878,30 +1059,96 @@ impl SegmentMetaEntry {
             };
         iter
     }
+}
 
-    pub fn freeable_blocks<'a>(
-        &'a self,
-        indexrel: &'a PgSearchRelation,
-    ) -> impl Iterator<Item = pg_sys::BlockNumber> + 'a {
-        let iter: Box<dyn Iterator<Item = pg_sys::BlockNumber>> = match self.content {
-            SegmentMetaEntryContent::Immutable(ref content) if self.is_orphaned_delete() => {
-                // This is a "fake" `DeleteEntry`: free the blocks for the old `DeleteEntry` only
-                let block = content.delete.as_ref().unwrap().file_entry.starting_block;
-                Box::new(LinkedBytesList::open(indexrel, block).freeable_blocks())
+/// Component header blocks from retired entries that are no longer referenced by any live or
+/// pinned `SegmentMetaEntry` in `segment_metas`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct UnreferencedSegmentComponents {
+    /// Header blocks of immutable component `LinkedBytesList`s safe to return to the FSM.
+    pub immutable_component_blocks: Vec<pg_sys::BlockNumber>,
+    /// Header blocks of mutable `LinkedItemList<MutableSegmentEntry>`s safe to return to the FSM.
+    pub mutable_header_blocks: Vec<pg_sys::BlockNumber>,
+}
+
+/// Mark-and-sweep component reclamation over retired (`partition.removed`) vs live/pinned
+/// (`partition.retained`) entries.
+///
+/// Immutable copy-on-write segments can share component `LinkedBytesList`s across arbitrary chains
+/// of generations. Computing `candidate_free \ still_referenced` (deduplicated by component header
+/// `starting_block`) guarantees every shared component is freed once and only once, when the last
+/// live or pinned entry referencing it leaves `segment_metas`.
+pub fn unreferenced_segment_components(
+    partition: &GarbageCollectionPartition<SegmentMetaEntry>,
+) -> UnreferencedSegmentComponents {
+    let mut still_referenced_immutable = HashSet::default();
+    let mut still_referenced_mutable = HashSet::default();
+
+    for entry in &partition.retained {
+        match &entry.content {
+            SegmentMetaEntryContent::Immutable(content) if entry.is_orphaned_delete() => {
+                if let Some(delete) = &content.delete
+                    && block_number_is_valid(delete.file_entry.starting_block)
+                {
+                    still_referenced_immutable.insert(delete.file_entry.starting_block);
+                }
             }
-            SegmentMetaEntryContent::Immutable(ref content) => {
-                // Free all files.
-                Box::new(content.file_entries().flat_map(move |(file_entry, _)| {
-                    LinkedBytesList::open(indexrel, file_entry.starting_block).freeable_blocks()
-                }))
+            SegmentMetaEntryContent::Immutable(content) => {
+                for (file_entry, _) in content.file_entries() {
+                    if block_number_is_valid(file_entry.starting_block) {
+                        still_referenced_immutable.insert(file_entry.starting_block);
+                    }
+                }
             }
-            SegmentMetaEntryContent::Mutable(ref content) => {
-                // Free the content list.
-                Box::new(content.open(indexrel).freeable_blocks())
+            SegmentMetaEntryContent::Mutable(content) => {
+                if block_number_is_valid(content.header_block) {
+                    still_referenced_mutable.insert(content.header_block);
+                }
             }
-        };
-        iter
+        }
     }
+
+    let mut seen_immutable = HashSet::default();
+    let mut seen_mutable = HashSet::default();
+    let mut unreferenced = UnreferencedSegmentComponents::default();
+
+    for entry in &partition.removed {
+        match &entry.content {
+            SegmentMetaEntryContent::Immutable(content) if entry.is_orphaned_delete() => {
+                if let Some(delete) = &content.delete {
+                    let block = delete.file_entry.starting_block;
+                    if block_number_is_valid(block)
+                        && !still_referenced_immutable.contains(&block)
+                        && seen_immutable.insert(block)
+                    {
+                        unreferenced.immutable_component_blocks.push(block);
+                    }
+                }
+            }
+            SegmentMetaEntryContent::Immutable(content) => {
+                for (file_entry, _) in content.file_entries() {
+                    let block = file_entry.starting_block;
+                    if block_number_is_valid(block)
+                        && !still_referenced_immutable.contains(&block)
+                        && seen_immutable.insert(block)
+                    {
+                        unreferenced.immutable_component_blocks.push(block);
+                    }
+                }
+            }
+            SegmentMetaEntryContent::Mutable(content) => {
+                let block = content.header_block;
+                if block_number_is_valid(block)
+                    && !still_referenced_mutable.contains(&block)
+                    && seen_mutable.insert(block)
+                {
+                    unreferenced.mutable_header_blocks.push(block);
+                }
+            }
+        }
+    }
+
+    unreferenced
 }
 
 // ---------------------------------------------------------
@@ -956,8 +1203,9 @@ impl From<PgItem> for SegmentMetaEntry {
                         .expect("expected to deserialize valid SegmentMetaEntryContent");
 
                 // Segments written before vector support lack the trailing vector file entries,
-                // and older segments can lack stats, CTID map, or posting norm entries. bincode has no
-                // field framing, so decode each trailing group only when bytes remain.
+                // and older segments can lack stats, CTID map, posting norm, posting bitmap, or
+                // component origin entries. bincode has no field framing, so decode each trailing
+                // group only when bytes remain.
                 let mut offset = v1_len;
                 let (vec, centroids): (Option<FileEntry>, Option<FileEntry>) = if content_bytes
                     .len()
@@ -1017,6 +1265,17 @@ impl From<PgItem> for SegmentMetaEntry {
                 } else {
                     None
                 };
+                let component_origins: Option<ComponentOrigins> = if content_bytes.len() > offset {
+                    let (entry, len) = bincode::serde::decode_from_slice(
+                        &content_bytes[offset..],
+                        bincode::config::legacy(),
+                    )
+                    .expect("invalid SegmentMetaEntry component origins");
+                    offset += len;
+                    entry
+                } else {
+                    None
+                };
                 debug_assert_eq!(offset, content_bytes.len());
 
                 SegmentMetaEntryContent::Immutable(SegmentMetaEntryImmutable {
@@ -1034,6 +1293,7 @@ impl From<PgItem> for SegmentMetaEntry {
                     ctid_map,
                     posting_norms,
                     posting_bitmaps,
+                    component_origins,
                 })
             }
             SegmentMetaEntryTag::Mutable => {
@@ -1089,7 +1349,9 @@ pub trait MVCCEntry {
 impl MVCCEntry for SegmentMetaEntry {
     fn pintest_blockno(&self) -> pg_sys::BlockNumber {
         match self.content {
-            SegmentMetaEntryContent::Immutable(ref content) => content.pintest_blockno(),
+            SegmentMetaEntryContent::Immutable(ref content) => {
+                content.pintest_blockno(self.segment_id())
+            }
             SegmentMetaEntryContent::Mutable(ref content) => content.pintest_blockno(),
         }
     }
@@ -1238,13 +1500,13 @@ mod tests {
             })
         };
         let full = entry_with(file(8), file(10), file(9), file(11), file(12), file(13));
-        assert_eq!(decoded(encoded(full)), full);
+        assert_eq!(decoded(encoded(full.clone())), full);
         assert_eq!(full.byte_size(), 6400);
         let norm_path = SegmentMetaEntryImmutable::path(
             &full.segment_id().uuid_string(),
             SegmentComponent::PostingNorms,
         );
-        let SegmentMetaEntryContent::Immutable(content) = full.content else {
+        let SegmentMetaEntryContent::Immutable(ref content) = full.content else {
             panic!("expected immutable segment");
         };
         assert_eq!(
@@ -1262,29 +1524,64 @@ mod tests {
             file(13)
         );
         assert!(full.get_component_paths().any(|path| path == bitmap_path));
+
+        // Copy-on-write entries with populated `component_origins` round-trip identically.
+        let cow_id = SegmentId::generate_random();
+        let cow = full.copy_on_write_immutable(cow_id, |c| {
+            c.delete = Some(DeleteEntry {
+                file_entry: FileEntry {
+                    starting_block: 50,
+                    total_bytes: 64,
+                },
+                num_deleted_docs: 3,
+            });
+        });
+        assert_eq!(decoded(encoded(cow.clone())), cow);
+        assert_eq!(
+            cow.component_file_id(SegmentComponentKind::Postings),
+            Some(ComponentFileId {
+                origin_segment_id: full.segment_id(),
+                kind: SegmentComponentKind::Postings,
+            })
+        );
+        assert_eq!(
+            cow.component_file_id(SegmentComponentKind::Delete),
+            Some(ComponentFileId {
+                origin_segment_id: cow_id,
+                kind: SegmentComponentKind::Delete,
+            })
+        );
+
+        // The posting-bitmap generation stopped before `component_origins`.
+        let bitmap_era = entry_with(file(8), file(10), file(9), file(11), file(12), file(13));
+        let bytes = encoded(bitmap_era.clone());
+        assert_eq!(decoded(&bytes[..bytes.len() - 1]), bitmap_era);
+
         let norm_era = entry_with(file(8), file(10), file(9), file(11), file(12), None);
-        let bytes = encoded(norm_era);
-        assert_eq!(decoded(&bytes[..bytes.len() - 1]), norm_era);
+        let bytes = encoded(norm_era.clone());
+        assert_eq!(decoded(&bytes[..bytes.len() - 2]), norm_era);
 
         let ctid_map_era = entry_with(file(8), file(10), file(9), file(11), None, None);
-        let bytes = encoded(ctid_map_era);
-        assert_eq!(decoded(&bytes[..bytes.len() - 2]), ctid_map_era);
+        let bytes = encoded(ctid_map_era.clone());
+        assert_eq!(decoded(&bytes[..bytes.len() - 3]), ctid_map_era);
 
         let stats_era = entry_with(file(8), file(10), file(9), None, None, None);
-        let bytes = encoded(stats_era);
-        assert_eq!(decoded(&bytes[..bytes.len() - 3]), stats_era);
+        let bytes = encoded(stats_era.clone());
+        assert_eq!(decoded(&bytes[..bytes.len() - 4]), stats_era);
 
-        // The vector generation stopped before the stats, CTID map, posting norm, and bitmap markers.
+        // The vector generation stopped before the stats, CTID map, posting norm, bitmap, and
+        // component_origins markers.
         let vector_era = entry_with(file(8), file(10), None, None, None, None);
-        let bytes = encoded(vector_era);
+        let bytes = encoded(vector_era.clone());
         assert_eq!(decoded(bytes), vector_era);
-        assert_eq!(decoded(&bytes[..bytes.len() - 4]), vector_era);
+        assert_eq!(decoded(&bytes[..bytes.len() - 5]), vector_era);
 
         // The first generation stopped before the vector markers too: one `None` byte each for
-        // `vec`, `centroids`, `stats`, `ctid_map`, `posting_norms`, and `posting_bitmaps`.
+        // `vec`, `centroids`, `stats`, `ctid_map`, `posting_norms`, `posting_bitmaps`, and
+        // `component_origins`.
         let first = entry_with(None, None, None, None, None, None);
-        let bytes = encoded(first);
-        assert_eq!(decoded(&bytes[..bytes.len() - 6]), first);
+        let bytes = encoded(first.clone());
+        assert_eq!(decoded(&bytes[..bytes.len() - 7]), first);
     }
 }
 
@@ -1341,5 +1638,580 @@ mod vector_alignment_tests {
             num_deleted_docs: 5,
         };
         assert!(entry.rewind_mutable(forward).is_err());
+    }
+}
+
+#[cfg(test)]
+mod cow_gc_proptests {
+    use std::collections::{BTreeMap, HashMap};
+
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const PERSISTED_KINDS: [SegmentComponentKind; 12] = [
+        SegmentComponentKind::Postings,
+        SegmentComponentKind::Positions,
+        SegmentComponentKind::FastFields,
+        SegmentComponentKind::FieldNorms,
+        SegmentComponentKind::Terms,
+        SegmentComponentKind::Delete,
+        SegmentComponentKind::Vec,
+        SegmentComponentKind::Centroids,
+        SegmentComponentKind::Stats,
+        SegmentComponentKind::CtidMap,
+        SegmentComponentKind::PostingNorms,
+        SegmentComponentKind::PostingBitmaps,
+    ];
+
+    fn set_component(
+        content: &mut SegmentMetaEntryImmutable,
+        kind: SegmentComponentKind,
+        file_entry: Option<FileEntry>,
+    ) {
+        match kind {
+            SegmentComponentKind::Postings => content.postings = file_entry,
+            SegmentComponentKind::Positions => content.positions = file_entry,
+            SegmentComponentKind::FastFields => content.fast_fields = file_entry,
+            SegmentComponentKind::FieldNorms => content.field_norms = file_entry,
+            SegmentComponentKind::Terms => content.terms = file_entry,
+            SegmentComponentKind::Delete => {
+                content.delete = file_entry.map(|fe| DeleteEntry {
+                    file_entry: fe,
+                    num_deleted_docs: 1,
+                });
+            }
+            SegmentComponentKind::Vec => content.vec = file_entry,
+            SegmentComponentKind::Centroids => content.centroids = file_entry,
+            SegmentComponentKind::Stats => content.stats = file_entry,
+            SegmentComponentKind::CtidMap => content.ctid_map = file_entry,
+            SegmentComponentKind::PostingNorms => content.posting_norms = file_entry,
+            SegmentComponentKind::PostingBitmaps => content.posting_bitmaps = file_entry,
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    enum Op {
+        CreateImmutable {
+            component_mask: u16,
+        },
+        CreateMutable,
+        CopyOnWrite {
+            target_idx: usize,
+            replace_mask: u16,
+            add_mask: u16,
+            drop_mask: u16,
+            retire_parent: bool,
+        },
+        LegacyOrphanDelete {
+            target_idx: usize,
+        },
+        Retire {
+            target_idx: usize,
+        },
+        PinReader {
+            target_idx: usize,
+        },
+        UnpinReader {
+            reader_idx: usize,
+        },
+        GarbageCollect,
+    }
+
+    fn op_strategy() -> impl Strategy<Value = Op> {
+        prop_oneof![
+            3 => (1u16..(1u16 << 12)).prop_map(|component_mask| Op::CreateImmutable { component_mask }),
+            1 => Just(Op::CreateMutable),
+            5 => (
+                any::<usize>(),
+                0u16..(1u16 << 12),
+                0u16..(1u16 << 12),
+                0u16..(1u16 << 12),
+                any::<bool>(),
+            )
+                .prop_map(
+                    |(target_idx, replace_mask, add_mask, drop_mask, retire_parent)| {
+                        Op::CopyOnWrite {
+                            target_idx,
+                            replace_mask,
+                            add_mask,
+                            drop_mask,
+                            retire_parent,
+                        }
+                    },
+                ),
+            1 => any::<usize>().prop_map(|target_idx| Op::LegacyOrphanDelete { target_idx }),
+            3 => any::<usize>().prop_map(|target_idx| Op::Retire { target_idx }),
+            3 => any::<usize>().prop_map(|target_idx| Op::PinReader { target_idx }),
+            3 => any::<usize>().prop_map(|reader_idx| Op::UnpinReader { reader_idx }),
+            4 => Just(Op::GarbageCollect),
+        ]
+    }
+
+    struct ActiveReader {
+        pintest_blockno: pg_sys::BlockNumber,
+        entry: SegmentMetaEntry,
+        expected_files: Vec<(pg_sys::BlockNumber, ComponentFileId)>,
+    }
+
+    struct Model {
+        next_block: pg_sys::BlockNumber,
+        free_blocks: Vec<pg_sys::BlockNumber>,
+        next_segment_seq: u128,
+        entries: Vec<SegmentMetaEntry>,
+        pinned_blocks: HashMap<pg_sys::BlockNumber, usize>,
+        readers: Vec<ActiveReader>,
+        allocated_immutable: HashMap<pg_sys::BlockNumber, ComponentFileId>,
+        allocated_mutable: HashSet<pg_sys::BlockNumber>,
+    }
+
+    impl Model {
+        fn new() -> Self {
+            Self {
+                next_block: 10,
+                free_blocks: Vec::new(),
+                next_segment_seq: 1,
+                entries: Vec::new(),
+                pinned_blocks: HashMap::new(),
+                readers: Vec::new(),
+                allocated_immutable: HashMap::new(),
+                allocated_mutable: HashSet::default(),
+            }
+        }
+
+        fn alloc_block(&mut self) -> pg_sys::BlockNumber {
+            if let Some(reused) = self.free_blocks.pop() {
+                reused
+            } else {
+                let block = self.next_block;
+                self.next_block += 1;
+                block
+            }
+        }
+
+        fn mint_segment_id(&mut self) -> SegmentId {
+            let seq = self.next_segment_seq;
+            self.next_segment_seq += 1;
+            SegmentId::from_bytes(seq.to_be_bytes())
+        }
+
+        fn alloc_file(&mut self, id: SegmentId, kind: SegmentComponentKind) -> FileEntry {
+            let block = self.alloc_block();
+            let file_id = ComponentFileId {
+                origin_segment_id: id,
+                kind,
+            };
+            let prev = self.allocated_immutable.insert(block, file_id);
+            assert!(prev.is_none(), "block {block} allocated twice");
+            FileEntry {
+                starting_block: block,
+                total_bytes: 64 + (kind as usize),
+            }
+        }
+
+        fn assert_component_origins_canonical(entry: &SegmentMetaEntry) {
+            let SegmentMetaEntryContent::Immutable(content) = &entry.content else {
+                return;
+            };
+            let seg_id = entry.segment_id();
+            let present: Vec<(SegmentComponentKind, SegmentId)> = content
+                .component_entries()
+                .map(|(_, kind)| (kind, content.component_origin(seg_id, kind)))
+                .collect();
+
+            // `canonical` must be idempotent and order-independent.
+            let mut reversed = present.clone();
+            reversed.reverse();
+            assert_eq!(
+                content.component_origins,
+                ComponentOrigins::canonical(seg_id, present.iter().copied())
+            );
+            assert_eq!(
+                content.component_origins,
+                ComponentOrigins::canonical(seg_id, reversed)
+            );
+
+            if let Some(origins) = &content.component_origins {
+                assert!(origins.overrides.windows(2).all(|w| w[0].0 < w[1].0));
+                assert!(
+                    origins
+                        .overrides
+                        .iter()
+                        .all(|(_, origin)| *origin != origins.default_origin)
+                );
+                let mut counts: BTreeMap<[u8; 16], usize> = BTreeMap::new();
+                for &(_, origin) in &present {
+                    *counts.entry(*origin.uuid_bytes()).or_default() += 1;
+                }
+                let default_count = counts[origins.default_origin.uuid_bytes()];
+                assert!(counts.values().all(|&c| default_count >= c));
+            } else {
+                assert!(present.iter().all(|(_, origin)| *origin == seg_id));
+            }
+        }
+
+        fn assert_pintest_invariants(entry: &SegmentMetaEntry) {
+            let SegmentMetaEntryContent::Immutable(content) = &entry.content else {
+                return;
+            };
+            let seg_id = entry.segment_id();
+            let pintest = entry.pintest_blockno();
+            assert!(block_number_is_valid(pintest));
+            let pintest_kind = content
+                .component_entries()
+                .find(|(fe, _)| fe.starting_block == pintest)
+                .map(|(_, kind)| kind)
+                .expect("pintest_blockno must belong to a present component");
+            let has_own_component = content
+                .component_entries()
+                .any(|(_, kind)| content.component_origin(seg_id, kind) == seg_id);
+            if has_own_component {
+                assert_eq!(content.component_origin(seg_id, pintest_kind), seg_id);
+            }
+        }
+
+        fn apply(&mut self, op: Op) {
+            match op {
+                Op::CreateImmutable { component_mask } => {
+                    let id = self.mint_segment_id();
+                    let mut content = SegmentMetaEntryImmutable::default();
+                    for (bit, &kind) in PERSISTED_KINDS.iter().enumerate() {
+                        if (component_mask & (1 << bit)) != 0 {
+                            let fe = self.alloc_file(id, kind);
+                            set_component(&mut content, kind, Some(fe));
+                        }
+                    }
+                    let entry = SegmentMetaEntry::new_immutable(
+                        id,
+                        100,
+                        pg_sys::InvalidTransactionId,
+                        content,
+                    );
+                    Self::assert_component_origins_canonical(&entry);
+                    Self::assert_pintest_invariants(&entry);
+                    for kind in PERSISTED_KINDS {
+                        let expected = match &entry.content {
+                            SegmentMetaEntryContent::Immutable(c) => {
+                                c.component_entry(kind).map(|_| ComponentFileId {
+                                    origin_segment_id: id,
+                                    kind,
+                                })
+                            }
+                            _ => None,
+                        };
+                        assert_eq!(entry.component_file_id(kind), expected);
+                    }
+                    self.entries.push(entry);
+                }
+                Op::CreateMutable => {
+                    let id = self.mint_segment_id();
+                    let header_block = self.alloc_block();
+                    assert!(self.allocated_mutable.insert(header_block));
+                    let entry = SegmentMetaEntry::new_mutable(
+                        id,
+                        10,
+                        pg_sys::InvalidTransactionId,
+                        SegmentMetaEntryMutable {
+                            header_block,
+                            num_deleted_docs: 0,
+                            frozen: false,
+                        },
+                    );
+                    self.entries.push(entry);
+                }
+                Op::CopyOnWrite {
+                    target_idx,
+                    replace_mask,
+                    add_mask,
+                    drop_mask,
+                    retire_parent,
+                } => {
+                    let candidates: Vec<usize> = self
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| !e.is_deleted() && !e.is_mutable())
+                        .map(|(i, _)| i)
+                        .collect();
+                    if candidates.is_empty() {
+                        return;
+                    }
+                    let parent_idx = candidates[target_idx % candidates.len()];
+                    let parent = self.entries[parent_idx].clone();
+                    let new_id = self.mint_segment_id();
+
+                    let child = parent.copy_on_write_immutable(new_id, |content| {
+                        let mut newly_written = 0u16;
+                        // First apply replacements and additions.
+                        for (bit, &kind) in PERSISTED_KINDS.iter().enumerate() {
+                            let is_present = content.component_entry(kind).is_some();
+                            let should_replace = is_present && (replace_mask & (1 << bit)) != 0;
+                            let should_add = !is_present && (add_mask & (1 << bit)) != 0;
+                            if should_replace || should_add {
+                                let fe = self.alloc_file(new_id, kind);
+                                set_component(content, kind, Some(fe));
+                                newly_written |= 1 << bit;
+                            }
+                        }
+                        // Apply drops to inherited components while keeping at least one component.
+                        let mut present_count = content.component_entries().count();
+                        for (bit, &kind) in PERSISTED_KINDS.iter().enumerate() {
+                            if present_count <= 1 {
+                                break;
+                            }
+                            if (newly_written & (1 << bit)) == 0
+                                && content.component_entry(kind).is_some()
+                                && (drop_mask & (1 << bit)) != 0
+                            {
+                                set_component(content, kind, None);
+                                present_count -= 1;
+                            }
+                        }
+                    });
+
+                    // Verify every component's origin and backing block matches ground truth.
+                    let SegmentMetaEntryContent::Immutable(child_content) = &child.content else {
+                        unreachable!();
+                    };
+                    let SegmentMetaEntryContent::Immutable(parent_content) = &parent.content else {
+                        unreachable!();
+                    };
+                    for &kind in &PERSISTED_KINDS {
+                        match child_content.component_entry(kind) {
+                            Some(child_fe) => {
+                                let expected =
+                                    if parent_content.component_entry(kind) == Some(child_fe) {
+                                        parent.component_file_id(kind).unwrap()
+                                    } else {
+                                        ComponentFileId {
+                                            origin_segment_id: new_id,
+                                            kind,
+                                        }
+                                    };
+                                assert_eq!(child.component_file_id(kind), Some(expected));
+                                assert_eq!(
+                                    self.allocated_immutable.get(&child_fe.starting_block),
+                                    Some(&expected)
+                                );
+                            }
+                            None => {
+                                assert_eq!(child.component_file_id(kind), None);
+                            }
+                        }
+                    }
+
+                    Self::assert_component_origins_canonical(&child);
+                    Self::assert_pintest_invariants(&child);
+
+                    if retire_parent {
+                        self.entries[parent_idx].set_xmax(pg_sys::FrozenTransactionId);
+                    }
+                    self.entries.push(child);
+                }
+                Op::LegacyOrphanDelete { target_idx } => {
+                    let candidates: Vec<usize> = self
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| !e.is_deleted() && !e.is_mutable())
+                        .map(|(i, _)| i)
+                        .collect();
+                    if candidates.is_empty() {
+                        return;
+                    }
+                    let idx = candidates[target_idx % candidates.len()];
+                    let SegmentMetaEntryContent::Immutable(base) = &self.entries[idx].content
+                    else {
+                        return;
+                    };
+                    let mut orphan_content = base.clone();
+                    orphan_content.component_origins = None;
+                    let orphan_id = SegmentId::from_bytes([0; 16]);
+                    let old_del = self.alloc_file(orphan_id, SegmentComponentKind::Delete);
+                    orphan_content.delete = Some(DeleteEntry {
+                        file_entry: old_del,
+                        num_deleted_docs: 1,
+                    });
+                    let orphan = SegmentMetaEntry::new_immutable(
+                        orphan_id,
+                        self.entries[idx].max_doc(),
+                        pg_sys::FrozenTransactionId,
+                        orphan_content,
+                    );
+                    assert!(orphan.is_orphaned_delete());
+                    self.entries.push(orphan);
+                }
+                Op::Retire { target_idx } => {
+                    let live: Vec<usize> = self
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| !e.is_deleted())
+                        .map(|(i, _)| i)
+                        .collect();
+                    if live.is_empty() {
+                        return;
+                    }
+                    let idx = live[target_idx % live.len()];
+                    self.entries[idx].set_xmax(pg_sys::FrozenTransactionId);
+                }
+                Op::PinReader { target_idx } => {
+                    let live: Vec<usize> = self
+                        .entries
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, e)| !e.is_deleted())
+                        .map(|(i, _)| i)
+                        .collect();
+                    if live.is_empty() {
+                        return;
+                    }
+                    let entry = self.entries[live[target_idx % live.len()]].clone();
+                    let pintest = entry.pintest_blockno();
+                    *self.pinned_blocks.entry(pintest).or_default() += 1;
+                    let expected_files = match &entry.content {
+                        SegmentMetaEntryContent::Immutable(content) => content
+                            .component_entries()
+                            .map(|(fe, kind)| {
+                                (fe.starting_block, entry.component_file_id(kind).unwrap())
+                            })
+                            .collect(),
+                        SegmentMetaEntryContent::Mutable(_) => Vec::new(),
+                    };
+                    self.readers.push(ActiveReader {
+                        pintest_blockno: pintest,
+                        entry,
+                        expected_files,
+                    });
+                }
+                Op::UnpinReader { reader_idx } => {
+                    if self.readers.is_empty() {
+                        return;
+                    }
+                    let reader = self.readers.swap_remove(reader_idx % self.readers.len());
+                    let count = self.pinned_blocks.get_mut(&reader.pintest_blockno).unwrap();
+                    *count -= 1;
+                    if *count == 0 {
+                        self.pinned_blocks.remove(&reader.pintest_blockno);
+                    }
+                }
+                Op::GarbageCollect => self.gc(),
+            }
+        }
+
+        fn gc(&mut self) {
+            let mut removed = Vec::new();
+            let mut retained = Vec::new();
+            for entry in self.entries.drain(..) {
+                let pinned = self.pinned_blocks.contains_key(&entry.pintest_blockno());
+                if entry.is_deleted() && !pinned {
+                    removed.push(entry);
+                } else {
+                    retained.push(entry);
+                }
+            }
+            let partition = GarbageCollectionPartition { removed, retained };
+            let unreferenced = unreferenced_segment_components(&partition);
+
+            // Every freed block must be currently allocated (catches double-free and bogus blocks).
+            for block in unreferenced.immutable_component_blocks {
+                assert!(
+                    self.allocated_immutable.remove(&block).is_some(),
+                    "double-free or unknown immutable block {block}"
+                );
+                self.free_blocks.push(block);
+            }
+            for block in unreferenced.mutable_header_blocks {
+                assert!(
+                    self.allocated_mutable.remove(&block),
+                    "double-free or unknown mutable block {block}"
+                );
+                self.free_blocks.push(block);
+            }
+
+            self.entries = partition.retained;
+
+            // Every retained entry's components must still be allocated (catches use-after-free),
+            // and no unreferenced block may remain allocated after GC (catches incremental leaks).
+            let mut referenced_immutable = HashSet::default();
+            let mut referenced_mutable = HashSet::default();
+            for entry in &self.entries {
+                match &entry.content {
+                    SegmentMetaEntryContent::Immutable(content) if entry.is_orphaned_delete() => {
+                        if let Some(del) = &content.delete {
+                            let block = del.file_entry.starting_block;
+                            assert!(self.allocated_immutable.contains_key(&block));
+                            referenced_immutable.insert(block);
+                        }
+                    }
+                    SegmentMetaEntryContent::Immutable(content) => {
+                        for (fe, kind) in content.component_entries() {
+                            assert_eq!(
+                                self.allocated_immutable.get(&fe.starting_block),
+                                entry.component_file_id(kind).as_ref(),
+                                "use-after-free or clobbered component block {}",
+                                fe.starting_block
+                            );
+                            referenced_immutable.insert(fe.starting_block);
+                        }
+                    }
+                    SegmentMetaEntryContent::Mutable(content) => {
+                        assert!(self.allocated_mutable.contains(&content.header_block));
+                        referenced_mutable.insert(content.header_block);
+                    }
+                }
+            }
+            assert_eq!(
+                referenced_immutable.len(),
+                self.allocated_immutable.len(),
+                "unreferenced immutable block leaked after GC"
+            );
+            assert_eq!(
+                referenced_mutable, self.allocated_mutable,
+                "unreferenced mutable block leaked after GC"
+            );
+
+            // Every active pinned reader's snapshot must still be intact and unmodified.
+            for reader in &self.readers {
+                match &reader.entry.content {
+                    SegmentMetaEntryContent::Immutable(_) => {
+                        for &(block, expected_id) in &reader.expected_files {
+                            assert_eq!(
+                                self.allocated_immutable.get(&block),
+                                Some(&expected_id),
+                                "pinned reader lost component block {block}"
+                            );
+                        }
+                    }
+                    SegmentMetaEntryContent::Mutable(content) => {
+                        assert!(self.allocated_mutable.contains(&content.header_block));
+                    }
+                }
+            }
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn cow_component_origins_and_mark_and_sweep_gc_invariants(
+            ops in prop::collection::vec(op_strategy(), 1..80)
+        ) {
+            let mut model = Model::new();
+            for op in ops {
+                model.apply(op);
+            }
+
+            // Drain all readers, retire everything, and run final GC: zero leaks must remain.
+            model.readers.clear();
+            model.pinned_blocks.clear();
+            for entry in &mut model.entries {
+                entry.set_xmax(pg_sys::FrozenTransactionId);
+            }
+            model.gc();
+
+            prop_assert!(model.entries.is_empty());
+            prop_assert!(model.allocated_immutable.is_empty());
+            prop_assert!(model.allocated_mutable.is_empty());
+        }
     }
 }

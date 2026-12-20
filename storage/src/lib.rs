@@ -106,7 +106,7 @@ pub mod api {
             let file = entries
                 .iter()
                 .filter(|entry| !entry.is_deleted())
-                .find_map(|entry| match entry.content {
+                .find_map(|entry| match &entry.content {
                     SegmentMetaEntryContent::Immutable(content) => content.vec,
                     _ => None,
                 })

@@ -26,11 +26,15 @@ use crate::postgres::delete::VacuumSignal;
 use crate::postgres::locks::AdvisoryLock;
 use crate::postgres::merge_progress::MergeProgress;
 use crate::postgres::ps_status::{MERGING, set_ps_display_suffix};
-use crate::postgres::storage::block::{MVCCEntry, SegmentMetaEntry};
+use crate::postgres::storage::block::{
+    MVCCEntry, MutableSegmentEntry, SegmentMetaEntry, unreferenced_segment_components,
+};
 use crate::postgres::storage::buffer::BufferManager;
 use crate::postgres::storage::fsm::FreeSpaceManager;
+use crate::postgres::storage::linked_items::GarbageCollectionPartition;
 use crate::postgres::storage::merge::MergeLock;
 use crate::postgres::storage::metadata::{MergePins, MetaPage};
+use crate::postgres::storage::{LinkedBytesList, LinkedItemList};
 use crate::postgres::{IsLogicalWorker, PgSearchRelation};
 use common::dst;
 
@@ -741,27 +745,40 @@ pub unsafe fn garbage_collect_index(
     }
 
     let mut segment_metas = segment_metas_linked_list.atomically();
-    let entries = segment_metas.garbage_collect(next_xid);
+    let partition = segment_metas.garbage_collect_partitioned(next_xid);
 
     // Replication is not enabled: immediately free the entries. It doesn't matter when we
     // commit the segment metas list in this case.
     segment_metas.commit();
-    free_entries(indexrel, entries, current_xid);
+    free_entries(indexrel, &partition, current_xid);
 }
 
-/// Chase down all the files in a segment and return them to the FSM.
-pub fn free_entries(
+/// Chase down all unreferenced component files in removed segments and return their blocks to the
+/// FSM. Components still referenced by any live or pinned entry in `partition.retained` are kept.
+fn free_entries(
     indexrel: &PgSearchRelation,
-    freeable_entries: Vec<SegmentMetaEntry>,
+    partition: &GarbageCollectionPartition<SegmentMetaEntry>,
     current_xid: pg_sys::FullTransactionId,
 ) {
+    if partition.removed.is_empty() {
+        return;
+    }
+    let unreferenced = unreferenced_segment_components(partition);
     let mut bman = BufferManager::new(indexrel);
+    let immutable_blocks = unreferenced
+        .immutable_component_blocks
+        .into_iter()
+        .flat_map(|block| LinkedBytesList::open(indexrel, block).freeable_blocks());
+    let mutable_blocks = unreferenced
+        .mutable_header_blocks
+        .into_iter()
+        .flat_map(|block| {
+            LinkedItemList::<MutableSegmentEntry>::open(indexrel, block).freeable_blocks()
+        });
     bman.fsm().extend_with_when_recyclable(
         &mut bman,
         current_xid,
-        freeable_entries
-            .iter()
-            .flat_map(move |entry| entry.freeable_blocks(indexrel)),
+        immutable_blocks.chain(mutable_blocks),
     );
 }
 
@@ -1218,7 +1235,7 @@ mod tests {
             metas.get_linked_list_data().start_blockno
         });
 
-        let entry = metas.list(None)[0];
+        let entry = metas.list(None).into_iter().next().unwrap();
         let pin = metas.bman().pinned_buffer(entry.pintest_blockno());
         metas
             .update_item(

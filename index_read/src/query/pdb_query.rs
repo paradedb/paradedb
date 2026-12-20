@@ -3175,13 +3175,13 @@ pub(super) fn parse_tantivy_query(
 ) -> anyhow::Result<Box<dyn Query>> {
     if lenient {
         let (mut ast, _) = query_grammar::parse_query_lenient(query_string);
-        rewrite_field_literals(&mut ast, parser, schema, index_created_by_version, lenient)?;
+        rewrite_query_ast(&mut ast, parser, schema, index_created_by_version, lenient)?;
         let (parsed_query, _) = parser.build_query_from_user_input_ast_lenient(ast);
         Ok(parsed_query)
     } else {
         let mut ast = query_grammar::parse_query(query_string)
             .map_err(|_| QueryError::GrammarParseError(query_string.to_string()))?;
-        rewrite_field_literals(&mut ast, parser, schema, index_created_by_version, lenient)?;
+        rewrite_query_ast(&mut ast, parser, schema, index_created_by_version, lenient)?;
         let parsed_query =
             parser
                 .build_query_from_user_input_ast(ast)
@@ -3197,9 +3197,28 @@ pub(super) fn parse_tantivy_query(
     }
 }
 
-/// Walks the parsed user query AST and rewrites logical Postgres values to their physical Tantivy
-/// representation. Invalid field-qualified NUMERIC phrases fail unless parsing is lenient.
-fn rewrite_field_literals(
+/// Tantivy parses `a AND NOT b` as `+a +(-b)`. The negative-only subquery matches
+/// nothing, so lift the exclusion into the conjunction as `+a -b`. A boost can wrap
+/// the negation, as in `a AND NOT b^2`.
+fn normalize_required_clause(mut ast: &mut UserInputAst) -> Occur {
+    let mut occur = Occur::Must;
+    loop {
+        match ast {
+            UserInputAst::Boost(inner, _) => ast = inner,
+            UserInputAst::Clause(children)
+                if matches!(children.as_slice(), [(Some(Occur::MustNot), _)]) =>
+            {
+                occur = Occur::compose(occur, Occur::MustNot);
+                *ast = children.pop().unwrap().1;
+            }
+            _ => return occur,
+        }
+    }
+}
+
+/// Normalize exclusions and convert Postgres literals to Tantivy's physical values.
+/// Invalid field-qualified NUMERIC phrases fail unless parsing is lenient.
+fn rewrite_query_ast(
     ast: &mut UserInputAst,
     parser: &QueryParser,
     schema: &SearchIndexSchema,
@@ -3208,12 +3227,15 @@ fn rewrite_field_literals(
 ) -> anyhow::Result<()> {
     match ast {
         UserInputAst::Clause(children) => {
-            for (_, child) in children {
-                rewrite_field_literals(child, parser, schema, index_created_by_version, lenient)?;
+            for (occur, child) in children {
+                if *occur == Some(Occur::Must) {
+                    *occur = Some(normalize_required_clause(child));
+                }
+                rewrite_query_ast(child, parser, schema, index_created_by_version, lenient)?;
             }
         }
         UserInputAst::Boost(inner, _) => {
-            rewrite_field_literals(inner, parser, schema, index_created_by_version, lenient)?;
+            rewrite_query_ast(inner, parser, schema, index_created_by_version, lenient)?;
         }
         UserInputAst::Leaf(leaf) => {
             if let UserInputLeaf::Literal(literal) = leaf.as_ref()

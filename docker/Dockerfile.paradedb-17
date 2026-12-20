@@ -7,11 +7,11 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends ca-certificates curl; \
     arch="$(dpkg --print-architecture)"; \
     case "$arch" in \
-        amd64) checksum="f47c8751e027bc3a779157be91c2df08a3429cd98d1988ea02e2e1313aeabad7" ;; \
-        arm64) checksum="e52da1ee9b4d290febb3e81c73e4bbb0d34a0be17ad69d86203dc81356beeab7" ;; \
+        amd64) checksum="7527157135493be64a591552e528cfcbc173f2125720ee5d98ffb87a4fc1c181" ;; \
+        arm64) checksum="18329bf1d2a73c1afc753fe1b14173bec65f8f2569426f82fc1b12ddea0f95ee" ;; \
         *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL -o /tmp/pg_search.deb "https://github.com/paradedb/paradedb/releases/download/v0.28.2/postgresql-17-pg-search_0.28.2-1PARADEDB-trixie_${arch}.deb"; \
+    curl -fsSL -o /tmp/pg_search.deb "https://github.com/paradedb/paradedb/releases/download/v0.28.3/postgresql-17-pg-search_0.28.3-1PARADEDB-trixie_${arch}.deb"; \
     echo "${checksum} */tmp/pg_search.deb" | sha256sum --strict --check -; \
     apt-get install -y --no-install-recommends /tmp/pg_search.deb; \
     apt-get purge -y --auto-remove curl; \

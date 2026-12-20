@@ -42,6 +42,12 @@ LABELS = {
     "efcore": "EF Core",
 }
 
+EXPECTED_PREVIEW = [
+    ["Ergonomic metal keyboard", 4, "Electronics"],
+    ["Plastic Keyboard", 4, "Electronics"],
+    ["Sleek running shoes", 5, "Footwear"],
+]
+
 EXPECTED_DESCRIPTIONS = [
     "White jogging shoes",
     "Generic shoes",
@@ -122,13 +128,9 @@ def python_env(cwd, env):
     return env
 
 
-def verify(cwd, env):
-    """Assert that the documented setup produced demo data and a valid index."""
+def verify_index(cwd, env):
+    """Check that the tutorial created a usable index."""
     query = """DO $$ BEGIN
-    IF (SELECT count(*) FROM mock_items) = 0 THEN RAISE EXCEPTION 'Demo table is empty'; END IF;
-    IF NOT EXISTS (SELECT 1 FROM mock_items
-      WHERE description = 'Sleek running shoes' AND rating = 5 AND category = 'Footwear')
-      THEN RAISE EXCEPTION 'Expected demo row missing'; END IF;
     IF NOT EXISTS (SELECT 1 FROM pg_index
       WHERE indexrelid = to_regclass('search_idx') AND indisvalid AND indisready)
       THEN RAISE EXCEPTION 'First index missing or invalid'; END IF;
@@ -137,41 +139,45 @@ def verify(cwd, env):
 
 
 def commands(target, language):
-    """Run the client shell blocks in tutorial order, including table and index creation."""
+    """Each shell ends with the sample rows query followed by the index definition."""
     blocks = [body for info, body in TABS[LABELS[target]] if info == language]
     CONSUMED_FENCES.update(fence_digest(language, body) for body in blocks)
-    return "\n".join(blocks)
+    *setup, preview, index = blocks
+    return "\n".join(setup), preview, index
 
 
 def setup_sql(cwd, env):
     """Create the table and index in SQL and check the first query."""
-    run(["psql", "-v", "ON_ERROR_STOP=1"], cwd, env, commands("sql", "sql"))
-    result = subprocess.run(
-        ["psql", "-v", "ON_ERROR_STOP=1", "-At"],
+    setup, preview, index = commands("sql", "sql")
+    query = example("start/run-queries.mdx", "sql")
+    output = subprocess.check_output(
+        ["psql", "-v", "ON_ERROR_STOP=1", "-qAt"],
         cwd=cwd,
         env=env,
-        input=example("start/run-queries.mdx", "sql"),
+        input=setup + preview + index + query,
         text=True,
-        capture_output=True,
-        check=True,
-    )
-    assert [
-        line.split("|")[0] for line in result.stdout.splitlines()
-    ] == EXPECTED_DESCRIPTIONS
+    ).splitlines()
+    count = len(EXPECTED_PREVIEW)
+    assert output[:count] == ["|".join(map(str, row)) for row in EXPECTED_PREVIEW]
+    assert [line.split("|")[0] for line in output[count:]] == EXPECTED_DESCRIPTIONS
 
 
 def setup_drizzle(cwd, env):
     """Execute the Drizzle tutorial and assert the expected first query rows."""
     shell(block("drizzle", "bash", 0), cwd, env)
     (cwd / "db.ts").write_text(connection_text(block("drizzle", "ts db.ts"), env))
-    source = (
-        block("drizzle", "ts REPL")
-        + commands("drizzle", "ts")
-        + "\nconst rows = "
-        + example("start/run-queries.mdx", "drizzle")
-    )
-    source += f"""
+    setup, preview, index = commands("drizzle", "ts")
+    source = f"""
 import assert from "node:assert/strict";
+{block("drizzle", "ts REPL")}
+{setup}
+const preview = {preview}
+assert.deepEqual(
+  preview.map(row => [row.description, row.rating, row.category]),
+  {json.dumps(EXPECTED_PREVIEW)}
+);
+{index}
+const rows = {example("start/run-queries.mdx", "drizzle")}
 assert.deepEqual(rows.map(row => row.description), {json.dumps(EXPECTED_DESCRIPTIONS)});
 await client.end();
 """
@@ -179,10 +185,16 @@ await client.end();
     shell(block("drizzle", "bash", 1).strip() + " query.mjs", cwd, env)
 
 
-def python_query(target):
+def python_queries(target):
     """Capture the final expression as an interactive Python shell would."""
+    setup, preview, index = commands(target, "python")
     query = example("start/run-queries.mdx", target)
     return f"""
+{setup}
+preview = {preview}
+assert [list(row) for row in preview] == {EXPECTED_PREVIEW!r}
+{index}
+
 import ast, sys
 rows = []
 sys.displayhook = lambda result: rows.extend(result)
@@ -201,7 +213,7 @@ def setup_django(cwd, env):
     with (cwd / "myproject/settings.py").open("a") as file:
         file.write("\n" + settings)
     (cwd / "myapp/models.py").write_text(block("django", "python myapp/models.py"))
-    source = commands("django", "python") + python_query("django")
+    source = python_queries("django")
     run([*block("django", "bash", 1).split(), "-c", source], cwd, env)
 
 
@@ -210,8 +222,8 @@ def setup_sqlalchemy(cwd, env):
     shell(block("sqlalchemy", "bash"), cwd, env)
     env = python_env(cwd, env)
     (cwd / "models.py").write_text(block("sqlalchemy", "python models.py"))
-    source = connection_text(commands("sqlalchemy", "python"), env)
-    run(["python3", "-"], cwd, env, source + python_query("sqlalchemy"))
+    source = connection_text(python_queries("sqlalchemy"), env)
+    run(["python3", "-"], cwd, env, source)
 
 
 def setup_rails(cwd, env):
@@ -242,13 +254,15 @@ def setup_rails(cwd, env):
     (app / "app/models/mock_item.rb").write_text(
         block("rails", "ruby app/models/mock_item.rb")
     )
-    source = (
-        commands("rails", "ruby")
-        + "\nrows = "
-        + example("start/run-queries.mdx", "rails")
-    )
-    expected = json.dumps(EXPECTED_DESCRIPTIONS)
-    source += f"\nraise 'Unexpected rows' unless rows.map(&:description) == {expected}"
+    setup, preview, index = commands("rails", "ruby")
+    source = f"""
+{setup}
+preview = {preview}
+raise 'Unexpected sample rows' unless preview == {json.dumps(EXPECTED_PREVIEW)}
+{index}
+rows = {example("start/run-queries.mdx", "rails")}
+raise 'Unexpected rows' unless rows.map(&:description) == {json.dumps(EXPECTED_DESCRIPTIONS)}
+"""
     run(["bin/rails", "runner", "-"], app, env, source)
 
 
@@ -259,19 +273,24 @@ def setup_efcore(cwd, env):
     program = cwd / "Program.cs"
     source = connection_text(block("efcore", "cs Program.cs"), env)
     command = block("efcore", "bash", command="dotnet run")
-    program.write_text(source)
-    shell(command, cwd, env)
+
+    def run_query(code):
+        program.write_text(code)
+        return json.loads(
+            subprocess.check_output(command.split(), cwd=cwd, env=env, text=True)
+        )
+
+    rows = run_query(source)
+    assert [
+        [row["Description"], row["Rating"], row["Category"]] for row in rows
+    ] == EXPECTED_PREVIEW
     index = block(
         "efcore", "cs", command="await dbContext.Database.ExecuteSqlRawAsync("
     )
     program.write_text(efcore_program(index, source))
     shell(command, cwd, env)
     query = example("start/run-queries.mdx", "efcore")
-    program.write_text(efcore_program(query, source))
-    result = subprocess.run(
-        command.split(), cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, check=True
-    )
-    rows = json.loads(result.stdout)
+    rows = run_query(efcore_program(query, source))
     assert [row["Description"] for row in rows] == EXPECTED_DESCRIPTIONS
 
 
@@ -355,7 +374,7 @@ def main():
                 )
                 globals()["setup_" + target](cwd, env)
                 validate_setup_coverage(target)
-                verify(cwd, env)
+                verify_index(cwd, env)
                 print(
                     f"PASS: {LABELS[target]} setup, first index and first query",
                     flush=True,

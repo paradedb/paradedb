@@ -12,7 +12,7 @@ there's no need to run migrations or open a separate SQL client.
 
 <Tabs>
 <Tab title="SQL">
-Connect to ParadeDB using your preferred SQL client. If you're using Docker
+To get started, connect to ParadeDB using your preferred SQL client. If you're using Docker
 and aren't already connected, run this in your terminal:
 
 ```bash
@@ -34,19 +34,10 @@ ORDER BY id
 LIMIT 3;
 ```
 
-```ini Expected Response
-       description        | rating |  category
---------------------------+--------+-------------
- Ergonomic metal keyboard |      4 | Electronics
- Plastic Keyboard         |      4 | Electronics
- Sleek running shoes      |      5 | Footwear
-(3 rows)
-```
-
 </Tab>
 
 <Tab title="Drizzle">
-To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.team/), [postgres.js](https://github.com/porsager/postgres), and [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) installed.
+To get started, use Node.js 22.12 or later to create a TypeScript project with [Drizzle](https://orm.drizzle.team/), [postgres.js](https://github.com/porsager/postgres), and [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) installed.
 
 ```bash
 npm init -y
@@ -127,10 +118,24 @@ await db.execute(
 );
 ```
 
+Check the first three rows:
+
+```ts
+await db
+  .select({
+    description: mockItems.description,
+    rating: mockItems.rating,
+    category: mockItems.category,
+  })
+  .from(mockItems)
+  .orderBy(mockItems.id)
+  .limit(3);
+```
+
 </Tab>
 
 <Tab title="Django">
-Use Python 3.11 or later and a [Django](https://www.djangoproject.com/) project with [Psycopg](https://www.psycopg.org/) and [django-paradedb](https://pypi.org/project/django-paradedb/) installed. Run the following to create one:
+To get started, use Python 3.11 or later to create a [Django](https://www.djangoproject.com/) project with [Psycopg](https://www.psycopg.org/) and [django-paradedb](https://pypi.org/project/django-paradedb/) installed:
 
 ```bash
 python3 -m venv .venv
@@ -208,10 +213,16 @@ with connection.cursor() as cursor:
     cursor.execute("CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');")
 ```
 
+Check the first three rows:
+
+```python
+MockItem.objects.order_by("id").values_list("description", "rating", "category")[:3]
+```
+
 </Tab>
 
 <Tab title="SQLAlchemy">
-With Python 3.11 or later, install [SQLAlchemy](https://www.sqlalchemy.org/), [Psycopg](https://www.psycopg.org/), and [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/).
+To get started, use Python 3.11 or later to install [SQLAlchemy](https://www.sqlalchemy.org/), [Psycopg](https://www.psycopg.org/), and [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/).
 
 ```bash
 python3 -m venv .venv
@@ -250,11 +261,11 @@ class MockItem(Base):
     embedding: Mapped[list[float] | None] = mapped_column(Vector(8), nullable=True)
 ```
 
-Finally, run `python` and execute the following:
+Run `python` and execute the following:
 
 ```python
 from models import MockItem
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 engine = create_engine('postgresql+psycopg://postgres:<PASSWORD>@localhost:5432/paradedb')
@@ -272,10 +283,20 @@ with engine.begin() as conn:
     conn.exec_driver_sql("CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');")
 ```
 
+Check the first three rows:
+
+```python
+session.execute(
+    select(MockItem.description, MockItem.rating, MockItem.category)
+    .order_by(MockItem.id)
+    .limit(3)
+).all()
+```
+
 </Tab>
 
 <Tab title="Rails">
-With Ruby 3.4 or later, create a [Rails](https://rubyonrails.org/) app that uses Postgres.
+To get started, use Ruby 3.4 or later to create a [Rails](https://rubyonrails.org/) app that uses Postgres.
 
 ```bash
 rails new paradedb -d postgresql
@@ -330,10 +351,16 @@ Create and populate the sample table:
 ActiveRecord::Base.connection.execute("CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');")
 ```
 
+Check the first three rows:
+
+```ruby
+MockItem.order(:id).limit(3).pluck(:description, :rating, :category)
+```
+
 </Tab>
 
 <Tab title="EF Core">
-To get started, create a .NET 11 project with [EF Core](https://learn.microsoft.com/en-us/ef/core/), [Npgsql.EntityFrameworkCore.PostgreSQL](https://www.nuget.org/packages/npgsql.entityframeworkcore.postgresql), and [ParadeDB.EntityFrameworkCore](https://www.nuget.org/packages/ParadeDB.EntityFrameworkCore) installed.
+To get started, use the .NET 11 SDK or later to create a .NET 11 console app with [EF Core](https://learn.microsoft.com/en-us/ef/core/), [Npgsql.EntityFrameworkCore.PostgreSQL](https://www.nuget.org/packages/npgsql.entityframeworkcore.postgresql), and [ParadeDB.EntityFrameworkCore](https://www.nuget.org/packages/ParadeDB.EntityFrameworkCore) installed.
 
 ```bash
 dotnet new console --framework net11.0
@@ -388,6 +415,12 @@ await using var dbContext = new AppDbContext();
 await dbContext.Database.ExecuteSqlRawAsync(
     "CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');"
 );
+
+PrintResults(await dbContext.MockItems
+    .OrderBy(item => item.Id)
+    .Select(item => new { item.Description, item.Rating, item.Category })
+    .Take(3)
+    .ToListAsync());
 // End of query block
 
 partial class Program
@@ -435,7 +468,7 @@ public sealed class MockItem
 }
 ```
 
-Run the app once to create the sample table:
+Run the app once to create the sample table and check the first three rows:
 
 ```bash
 dotnet run
@@ -445,5 +478,13 @@ For each subsequent example, replace the code between the query block comments i
 
 </Tab>
 </Tabs>
+
+You should see these three rows:
+
+| Description              | Rating | Category    |
+| ------------------------ | -----: | ----------- |
+| Ergonomic metal keyboard |      4 | Electronics |
+| Plastic Keyboard         |      4 | Electronics |
+| Sleek running shoes      |      5 | Footwear    |
 
 Next, [create your first index](/start/create-your-first-index) using the same connection.

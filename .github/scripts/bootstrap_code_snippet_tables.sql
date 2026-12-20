@@ -1,9 +1,10 @@
 CREATE EXTENSION IF NOT EXISTS pg_search;
 SELECT format('ALTER DATABASE %I SET search_path = public, pdb', current_database()) \gexec
+DROP TABLE IF EXISTS mock_items_geo, mock_items_paths CASCADE;
 DROP TABLE IF EXISTS orders CASCADE;
 DROP TABLE IF EXISTS mock_items CASCADE;
 DROP TABLE IF EXISTS array_demo CASCADE;
-DROP TABLE IF EXISTS shop_synonyms, synonyms CASCADE;
+DROP TABLE IF EXISTS shop_synonyms, synonyms, document_chunks CASCADE;
 
 CALL pdb.create_paradedb_test_table(
   schema_name => 'public',

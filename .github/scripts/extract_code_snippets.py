@@ -232,6 +232,14 @@ def resolve_coverage(outside, exceptions):
     return coverage
 
 
+def base_setup(sql):
+    """Start from clean tables, leaving index creation to DDL examples."""
+    setup = f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
+    if "CREATE INDEX" not in sql:
+        setup += f"\\i {SCRIPT_DIR / 'create_code_snippet_indexes.sql'}\n"
+    return setup
+
+
 def write_standalone_snippets(outputs, outside, coverage):
     """Emit SQL scenarios with their prerequisites and expected warnings."""
     count = 0
@@ -255,12 +263,8 @@ def write_standalone_snippets(outputs, outside, coverage):
                 + body
                 + "\nROLLBACK;\n"
             )
-        # Standalone SQL runs with isolated fixtures, not whatever the previous example left behind.
-        prefix = f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
-        if "CREATE INDEX" not in body:
-            prefix += f"\\i {SCRIPT_DIR / 'create_code_snippet_indexes.sql'}\n"
         filename = key.replace("/", "__").replace(".mdx::", "__") + ".sql"
-        (outputs["sql"] / filename).write_text(prefix + body + "\n")
+        (outputs["sql"] / filename).write_text(base_setup(body) + body + "\n")
         if entry.get("warning"):
             (outputs["sql"] / filename).with_suffix(".warning").write_text(
                 entry["warning"] + "\n"
@@ -315,46 +319,29 @@ def main():
     return extract()
 
 
-def prepare_synonym_snippet(name, target, body, sources):
-    """Isolate synonym examples and map their reader-supplied file to a fixture."""
-    if target == "sql":
-        setup = ""
-        if name != SYNONYM_SETUP:
-            setup += sources[SYNONYM_SETUP]
-        if name not in (SYNONYM_SETUP, SYNONYM_INDEX):
-            setup += sources[SYNONYM_INDEX]
-        body = (
-            f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
-            f"\\i {SCRIPT_DIR / 'create_code_snippet_indexes.sql'}\n" + setup + body
-        )
-    body = body.replace(
-        "synonyms.txt", (OUTPUT_ROOT / "fixtures/synonyms.txt").as_posix()
-    )
-    return body
+def write_group_setup(name, sql, sources):
+    """All six variants share the SQL example's starting tables and indexes."""
+    setup = [base_setup(sql)]
+    setup.extend(sources[key] for key in CODEGROUP_SETUP.get(name, []))
+    for prefix, table, index in (
+        (SYNONYMS, SYNONYM_SETUP, SYNONYM_INDEX),
+        (CHUNKING, CHUNK_SETUP, CHUNK_INDEX),
+    ):
+        if name.startswith(prefix) and name != table:
+            setup.append(sources[table])
+            if name != index:
+                setup.append(sources[index])
+    (OUTPUT_ROOT / "fixtures" / f"{name}.sql").write_text("\n".join(setup) + "\n")
 
 
-def write_synonym_fixtures(sources):
-    """Derive rule-table fixtures from the quickstart's executable SQL tabs."""
-    fixtures = OUTPUT_ROOT / "fixtures"
-    drop_synonyms = "DROP TABLE IF EXISTS shop_synonyms, synonyms CASCADE;\n"
-    (fixtures / "synonyms-drop.sql").write_text(drop_synonyms)
-    (fixtures / "synonyms-table.sql").write_text(drop_synonyms + sources[SYNONYM_SETUP])
-    (fixtures / "synonyms.sql").write_text(
-        drop_synonyms + sources[SYNONYM_SETUP] + sources[SYNONYM_INDEX]
-    )
-    (fixtures / "synonyms.txt").write_text(
-        "tv, television\n# comment\n\nfoo\\,bar, baz\n"
-    )
-
-
-def write_chunk_fixtures(sources):
-    """Derive chunk fixtures from the setup and index tabs."""
-    fixtures = OUTPUT_ROOT / "fixtures"
-    drop = "DROP TABLE IF EXISTS document_chunks;\n"
-    table = drop + sources[CHUNK_SETUP]
-    (fixtures / "chunks-drop.sql").write_text(drop)
-    (fixtures / "chunks-table.sql").write_text(table)
-    (fixtures / "chunks.sql").write_text(table + sources[CHUNK_INDEX])
+def efcore_program(example, program):
+    """Replace the tutorial query, or use the migration driver for index examples."""
+    if "modelBuilder." in example:
+        driver = (SCRIPT_DIR / "efcore_snippet_harness.cs").read_text()
+        return driver.replace("// __PARADEDB_MODEL_SNIPPET__", example)
+    before, query = program.split("// Start of query block")
+    _, after = query.split("// End of query block")
+    return before + example + after
 
 
 def write_tutorial_fixtures(sources):
@@ -362,6 +349,9 @@ def write_tutorial_fixtures(sources):
     fixtures = OUTPUT_ROOT / "fixtures"
     shutil.rmtree(fixtures, ignore_errors=True)
     fixtures.mkdir()
+    (fixtures / "synonyms.txt").write_text(
+        "tv, television\n# comment\n\nfoo\\,bar, baz\n"
+    )
     (fixtures / "ShopSynonym.cs").write_text(sources[SYNONYM_MODEL])
     config = (DOCS_ROOT / "start/configure-your-environment.mdx").read_text()
     setup = dict(FENCE_PATTERN.findall(config))
@@ -380,6 +370,10 @@ def write_tutorial_fixtures(sources):
         raise ValueError("Missing mockItems declaration in db.ts")
     (fixtures / "schema.ts").write_text(schema)
     (fixtures / "bindings.ts").write_text(setup["ts"])
+    return setup["cs Program.cs"].replace(
+        '"Host=localhost;Port=5432;Database=paradedb;Username=postgres;Password=<PASSWORD>"',
+        'Environment.GetEnvironmentVariable("DOCS_CONNECTION_STRING")!',
+    )
 
 
 def model_definitions(groups):
@@ -436,13 +430,13 @@ def extract():
     sources.update(
         (name, extract_snippets(group)["sql"])
         for name, group in groups.items()
-        if name.startswith(SYNONYMS) or name in (CHUNK_SETUP, CHUNK_INDEX)
+        if name in (SYNONYM_SETUP, SYNONYM_INDEX, CHUNK_SETUP, CHUNK_INDEX)
     )
     outputs = {target: OUTPUT_ROOT / target for target in TARGET_SUFFIXES}
     for path in outputs.values():
         shutil.rmtree(path, ignore_errors=True)
         path.mkdir(parents=True, exist_ok=True)
-    write_tutorial_fixtures(sources)
+    program = write_tutorial_fixtures(sources)
     models = model_definitions(groups)
     counts = Counter()
     for name, group in groups.items():
@@ -456,22 +450,19 @@ def extract():
             snippets = extract_snippets(group)
         except ValueError as error:
             raise ValueError(f"{name}: {error}") from error
+        write_group_setup(name, snippets["sql"], sources)
         for target, body in snippets.items():
             if name.startswith(SYNONYMS):
-                body = prepare_synonym_snippet(name, target, body, sources)
-            if target == "sql" and name in CODEGROUP_SETUP:
-                body = (
-                    f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
-                    + "".join(sources[key] for key in CODEGROUP_SETUP[name])
-                    + body
+                body = body.replace(
+                    "synonyms.txt", str(OUTPUT_ROOT / "fixtures/synonyms.txt")
                 )
             if name not in (SYNONYM_SETUP, CHUNK_SETUP):
                 body = with_models(target, body, models)
+            if target == "efcore":
+                body = efcore_program(body, program)
             (outputs[target] / f"{name}.{TARGET_SUFFIXES[target]}").write_text(body)
             counts[target] += 1
     counts["sql"] += write_standalone_snippets(outputs, outside, coverage)
-    write_synonym_fixtures(sources)
-    write_chunk_fixtures(sources)
     for target in TARGET_SUFFIXES:
         if not counts[target]:
             raise ValueError(f"No snippets extracted for {target}")

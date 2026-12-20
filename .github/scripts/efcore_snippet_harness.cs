@@ -8,15 +8,8 @@ using NpgsqlTypes;
 using ParadeDB.EntityFrameworkCore;
 using ParadeDB.EntityFrameworkCore.Extensions;
 
-var connectionString =
-    $"Host={Environment.GetEnvironmentVariable("PARADEDB_HOST") ?? "localhost"};"
-    + $"Port={Environment.GetEnvironmentVariable("PARADEDB_PORT") ?? "5432"};"
-    + $"Database={Environment.GetEnvironmentVariable("PARADEDB_DATABASE") ?? "postgres"};"
-    + $"Username={Environment.GetEnvironmentVariable("PARADEDB_USER") ?? "postgres"};"
-    + $"Password={Environment.GetEnvironmentVariable("PARADEDB_PASSWORD") ?? "postgres"}";
-
 var options = new DbContextOptionsBuilder<AppDbContext>()
-    .UseNpgsql(connectionString, o => o.UseParadeDb())
+    .UseNpgsql(Environment.GetEnvironmentVariable("DOCS_CONNECTION_STRING")!, o => o.UseParadeDb())
     .Options;
 
 await using var dbContext = new AppDbContext(options);
@@ -28,7 +21,7 @@ var operations = dbContext.GetService<IMigrationsModelDiffer>()
     .OfType<CreateIndexOperation>()
     .Where(operation => operation.FindAnnotation("ParadeDB:IndexFields") != null)
     .ToList();
-if (Environment.GetEnvironmentVariable("DOCS_EXPECT_INDEX") == "true" && operations.Count == 0)
+if (operations.Count == 0)
     throw new InvalidOperationException("No ParadeDB index DDL generated for the documented model");
 await dbContext.Database.OpenConnectionAsync();
 foreach (var docsMigrationCommand in dbContext.GetService<IMigrationsSqlGenerator>().Generate(operations.Cast<MigrationOperation>().ToList(), designModel))
@@ -42,10 +35,6 @@ foreach (var operation in operations)
     var count = await dbContext.Database.SqlQuery<int>($"SELECT count(*)::int AS \"Value\" FROM pg_index WHERE indexrelid = to_regclass({operation.Name}) AND indisvalid AND indisready").SingleAsync();
     if (count != 1) throw new InvalidOperationException($"Missing or invalid index {operation.Name}");
 }
-
-static void PrintResults<T>(T results) => Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(results));
-
-// __PARADEDB_SNIPPET__
 
 public sealed partial class AppDbContext(DbContextOptions<AppDbContext> options)
     : DbContext(options)

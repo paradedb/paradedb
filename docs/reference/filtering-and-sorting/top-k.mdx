@@ -200,10 +200,14 @@ Text sorts also depend on the column's [collation](#collation).
 
 ```sql
 CREATE INDEX search_idx ON mock_items
-USING paradedb (id, (lower(description)::pdb.literal));
+USING paradedb (
+  id,
+  description,
+  (lower(description)::pdb.literal('alias=literal_description'))
+);
 ```
 
-This allows sorting by lowercase to be optimized.
+The tutorial index already includes both fields. If you followed the tutorial, skip the index definition and run the query below.
 
 <CodeGroup>
 ```sql SQL
@@ -251,12 +255,9 @@ session.execute(stmt).all()
 ```
 
 ```ruby Rails
-description = MockItem.arel_table[:description]
-lower_description = Arel::Nodes::NamedFunction.new("LOWER", [description])
-
 MockItem.search(:description)
         .match_any("sleek running shoes")
-        .order(Arel::Nodes::Ascending.new(lower_description))
+        .order(MockItem.arel_table[:description].lower.asc)
         .select(:description, :rating, :category)
         .limit(5)
 ```

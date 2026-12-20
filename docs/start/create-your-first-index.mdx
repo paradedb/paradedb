@@ -20,8 +20,10 @@ USING paradedb (
   created_at,
   last_updated_date,
   latest_available_time,
-  metadata,
-  weight_range
+  (metadata::pdb.unicode_words('columnar=true')),
+  weight_range,
+  (description::pdb.simple('alias=description_simple')),
+  (lower(description)::pdb.literal('alias=literal_description'))
 );
 ```
 
@@ -31,6 +33,10 @@ aggregate. The `key_field` index option is deprecated and ignored.
 The `description` column is indexed for full-text search, `embedding`
 is indexed for vector search, and fields like `rating`, `category`, and
 `created_at` are available for filters, Top K queries, and facets.
+
+Columnar storage lets you aggregate on JSON keys in `metadata`. The last two
+fields let you search `description` with a second tokenizer and sort by
+`lower(description)` without changing how the original column is searched.
 
 For examples of how to define a ParadeDB index in your ORM, see
 [Create an Index](/reference/indexing/create-index).

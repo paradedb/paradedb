@@ -56,7 +56,11 @@ EXTERNAL_INDEXES = (
 SYNONYMS = "reference__full-text__synonyms__"
 CHUNKING = "reference__vector__chunked-search__"
 # The shared SQL setup on each quickstart page applies to its later examples.
-SHARED_TABLES = {SYNONYMS: "shop_synonyms", CHUNKING: "document_chunks"}
+SHARED_TABLES = {
+    SYNONYMS: "shop_synonyms",
+    CHUNKING: "document_chunks",
+    "reference__indexing__field-types__arrays__": "array_demo",
+}
 CODEGROUP_SETUP = {
     "reference__filtering-and-sorting__filtering__external-indexes__group-002": [
         EXTERNAL_INDEXES + "001"
@@ -80,7 +84,8 @@ OUTPUT_ROOT = SCRIPT_DIR / "verify"
 COVERAGE_PATH = SCRIPT_DIR / "docs_snippet_coverage.json"
 DOCS_JSON_PATH = DOCS_ROOT / "docs.json"
 ENVIRONMENT_PAGE = "start/configure-your-environment.mdx"
-SETUP_PAGES = (ENVIRONMENT_PAGE, "start/create-your-first-index.mdx")
+INDEX_PAGE = "start/create-your-first-index.mdx"
+SETUP_PAGES = (ENVIRONMENT_PAGE, INDEX_PAGE)
 
 
 @cache
@@ -226,8 +231,22 @@ def resolve_coverage(outside, exceptions):
 
 
 def sql_sources(outside):
-    """Find each tutorial's shared setup by table, independent of fence order."""
+    """Read the tutorial setup and page-specific fixtures from the documentation."""
     sources = {key: fence["body"] for key, fence in outside.items()}
+    for page in SETUP_PAGES:
+        sources[page] = "".join(
+            fence["body"]
+            for key, fence in outside.items()
+            if key.partition("::")[0] == page and fence["info"] == "sql"
+        )
+        if not sources[page]:
+            raise ValueError(f"Missing SQL setup in {page}")
+    (sources["orders"],) = (
+        body
+        for key, body in sources.items()
+        if key.startswith("reference/joins/overview.mdx::")
+        and body.lstrip().startswith("CALL pdb.create_paradedb_test_table")
+    )
     for prefix, table in SHARED_TABLES.items():
         matches = [
             fence["body"]
@@ -247,8 +266,14 @@ def sql_sources(outside):
 def snippet_setup(name, sql, sources):
     """Start from clean tables, leaving index creation to DDL examples."""
     setup = f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
-    if "CREATE INDEX" not in sql:
-        setup += f"\\i {SCRIPT_DIR / 'create_code_snippet_indexes.sql'}\n"
+    setup += sources[ENVIRONMENT_PAGE]
+    if not re.search(r"CREATE INDEX\b[^;]*\bON\s+mock_items\b", sql, re.IGNORECASE):
+        setup += sources[INDEX_PAGE]
+    if (
+        re.search(r"\borders\b", sql, re.IGNORECASE)
+        and sql.strip() != sources["orders"].strip()
+    ):
+        setup += sources["orders"]
     setup += "".join(sources[key] for key in CODEGROUP_SETUP.get(name, []))
     for prefix, table in SHARED_TABLES.items():
         if name.startswith(prefix) and sql.strip() != sources[table].strip():

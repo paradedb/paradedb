@@ -122,11 +122,11 @@ Load the connection, table, and query helpers once in the REPL:
 
 ```ts
 const { client, db, mockItems } = await import("./db.ts");
-const { and, asc, count, desc, eq, gt, inArray, isNotNull, lt, or, sql } =
+const { and, asc, count, desc, eq, gt, inArray, isNotNull, lt, min, or, sql } =
   await import("drizzle-orm");
-const { integer, pgTable, serial, text, unionAll } =
+const { bigint, integer, pgTable, serial, text, unionAll } =
   await import("drizzle-orm/pg-core");
-const { diagnostics, search, tokenizer } =
+const { diagnostics, indexing, search, tokenizer } =
   await import("@paradedb/drizzle-paradedb");
 ```
 

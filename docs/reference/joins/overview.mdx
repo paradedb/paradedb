@@ -50,13 +50,13 @@ CALL pdb.create_paradedb_test_table(
   table_type => 'Orders'
 );
 
+CREATE INDEX orders_idx ON orders
+USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+
 ALTER TABLE orders
 ADD CONSTRAINT foreign_key_product_id
 FOREIGN KEY (product_id)
 REFERENCES mock_items(id);
-
-CREATE INDEX orders_idx ON orders
-USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
 ```
 
 ```sql

@@ -33,12 +33,7 @@ await db
     agg: search.agg({ filter: "*" }).over(),
   })
   .from(mockItems)
-  .where(
-    and(
-      search.all(mockItems.id),
-      search.term(mockItems.category, "electronics"),
-    ),
-  )
+  .where(search.term(mockItems.category, "electronics"))
   .orderBy(desc(mockItems.rating))
   .limit(3);
 ```
@@ -62,10 +57,7 @@ from paradedb.sqlalchemy import facets, search
 
 base = (
     select(MockItem.id, MockItem.description, MockItem.rating)
-    .where(
-        search.all(MockItem.id),
-        search.term(MockItem.category, "electronics"),
-    )
+    .where(search.term(MockItem.category, "electronics"))
     .order_by(MockItem.rating.desc())
     .limit(3)
 )

@@ -12,7 +12,19 @@ canonical: https://www.paradedb.com/docs/reference/indexing/create-index
 Before queries can be optimized by ParadeDB, the table(s) must be indexed. ParadeDB uses a
 custom index type called the [ParadeDB
 index](/concepts/architecture#custom-index).
-The following code block creates a ParadeDB index over several columns in the `mock_items` table.
+The examples below define a smaller index than the one in the tutorial.
+If you're following the tutorial, keep `search_idx` for the other examples.
+To try this definition instead, first drop the existing index in your SQL client:
+
+```sql
+DROP INDEX search_idx;
+```
+
+The Drizzle and EF Core examples are schema definitions. Apply them through
+your project's migration workflow.
+
+- **Drizzle** — Replace the `export const mockItems` declaration in `db.ts` with the example below.
+- **EF Core** — Add the example to `OnModelCreating` in your `DbContext`. The tutorial maps an existing table with `ExcludeFromMigrations()`, so use a migration-managed table or run the SQL directly.
 
 <CodeGroup>
 ```sql SQL
@@ -91,45 +103,6 @@ modelBuilder.Entity<MockItem>()
 ```
 
 </CodeGroup>
-
-<Note>
-You'll need to drop the existing `search_idx` before you can create a new one:
-
-<CodeGroup>
-
-```sql SQL
-DROP INDEX search_idx;
-```
-
-```ts Drizzle
-await db.execute(sql`DROP INDEX search_idx`);
-```
-
-```python Django
-from django.db import connection
-
-with connection.cursor() as cursor:
-    cursor.execute("DROP INDEX search_idx")
-```
-
-```python SQLAlchemy
-from sqlalchemy import text
-
-with engine.begin() as conn:
-    conn.execute(text("DROP INDEX search_idx"))
-```
-
-```ruby Rails
-ActiveRecord::Base.connection.remove_paradedb_index(:mock_items, name: :search_idx)
-```
-
-```cs EF Core
-await dbContext.Database.ExecuteSqlRawAsync("DROP INDEX search_idx");
-```
-
-</CodeGroup>
-
-</Note>
 
 Notice that the ParadeDB index is designed to bring text, vector embeddings,
 and other fields together. Any columns used for [text search](/reference/full-text/overview),

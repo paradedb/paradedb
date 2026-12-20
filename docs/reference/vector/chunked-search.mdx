@@ -37,9 +37,6 @@ If you're using an ORM, run the mapping for `document_chunks` once. For EF Core,
 <CodeGroup>
 
 ```ts Drizzle
-var { bigint } = await import("drizzle-orm/pg-core");
-var { indexing } = await import("@paradedb/drizzle-paradedb");
-
 var documentChunks = pgTable("document_chunks", {
   id: bigint("id", { mode: "bigint" }).primaryKey(),
   documentId: bigint("document_id", { mode: "bigint" }),
@@ -120,7 +117,6 @@ LIMIT 2;
 ```
 
 ```ts Drizzle
-var { min } = await import("drizzle-orm");
 var distance = min(search.cosineDistance(documentChunks.embedding, [1, 0, 0]));
 
 await db
@@ -198,7 +194,6 @@ LIMIT 2;
 ```
 
 ```ts Drizzle
-var { min } = await import("drizzle-orm");
 var distance = min(search.cosineDistance(documentChunks.embedding, [1, 0, 0]));
 
 await db

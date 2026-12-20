@@ -27,8 +27,6 @@ WHERE description ### 'running shoes';
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -66,10 +64,10 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Phrase(item.Description, "running shoes"))
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -130,8 +128,6 @@ WHERE description ### 'shoes running'::pdb.slop(2);
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -169,10 +165,10 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Phrase(item.Description, Pdb.Slop("shoes running", 2)))
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -189,8 +185,6 @@ WHERE description ### 'running shoes'::pdb.whitespace;
 ```
 
 ```ts Drizzle
-import { search, tokenizer } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -233,7 +227,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Phrase(
             item.Description,
@@ -241,7 +235,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -261,8 +255,6 @@ WHERE description ### ARRAY['running', 'shoes'];
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -298,12 +290,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Phrase(item.Description, new[] { "running", "shoes" })
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -318,8 +310,6 @@ WHERE description ### ARRAY['shoes', 'running']::pdb.slop(2);
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -357,12 +347,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Phrase(item.Description, Pdb.Slop(new[] { "shoes", "running" }, 2))
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

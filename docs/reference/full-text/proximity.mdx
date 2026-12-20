@@ -18,8 +18,6 @@ WHERE description @@@ ('sleek' ## 1 ## 'shoes');
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -61,12 +59,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Proximity(item.Description, Pdb.Proximity("sleek").Within(1, "shoes"))
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -87,8 +85,6 @@ WHERE description @@@ ('sleek' ##> 1 ##> 'shoes');
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -131,7 +127,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Proximity(
             item.Description,
@@ -139,7 +135,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -159,8 +155,6 @@ WHERE description @@@ (pdb.prox_regex('sl.*') ## 1 ## 'shoes');
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -203,12 +197,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Proximity(item.Description, Pdb.ProximityRegex("sl.*").Within(1, "shoes"))
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -225,8 +219,6 @@ WHERE description @@@ (pdb.prox_regex('sl.*', 100) ## 1 ## 'shoes');
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -269,12 +261,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Proximity(item.Description, Pdb.ProximityRegex("sl.*", 100).Within(1, "shoes"))
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -292,8 +284,6 @@ WHERE description @@@ (pdb.prox_array('sleek', 'white') ## 1 ## 'shoes');
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -336,7 +326,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Proximity(
             item.Description,
@@ -344,7 +334,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -359,8 +349,6 @@ WHERE description @@@ (pdb.prox_array(pdb.prox_regex('sl.*'), 'white') ## 1 ## '
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -403,7 +391,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Proximity(
             item.Description,
@@ -411,7 +399,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -428,8 +416,6 @@ WHERE description @@@ ('sleek' ## 1 ## 'running' ## 2 ## pdb.prox_array('sneaker
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -475,7 +461,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Proximity(
             item.Description,
@@ -485,7 +471,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -509,8 +495,6 @@ WHERE description @@@ pdb.prox_not('shoes', 'running', pre_distance => 0);
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -554,12 +538,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext.MockItems
+PrintResults(await dbContext.MockItems
     .Where(item => EF.Functions.Proximity(
         item.Description,
         Pdb.ProximityNot(Pdb.Proximity("shoes"), Pdb.Proximity("running"), 0, null)))
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

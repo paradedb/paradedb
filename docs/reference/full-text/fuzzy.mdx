@@ -45,8 +45,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 // Fuzzy match disjunction
 await db
   .select({
@@ -151,29 +149,29 @@ MockItem.search(:description)
 
 ```cs EF Core
 // Fuzzy match disjunction
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, Pdb.Fuzzy("runing shose", 2))
     )
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 
 // Fuzzy match conjunction
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAll(item.Description, Pdb.Fuzzy("runing shose", 2))
     )
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 
 // Fuzzy term
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Term(item.Description, Pdb.Fuzzy("shose", 2)))
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -214,8 +212,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -255,11 +251,11 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Term(item.Description, Pdb.Fuzzy("rann", 1, true)))
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -280,8 +276,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -323,13 +317,13 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAll(item.Description, Pdb.Fuzzy("slee rann", 1, true))
     )
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -348,8 +342,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -391,13 +383,13 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Term(item.Description, Pdb.Fuzzy("shose", 1, false, true))
     )
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

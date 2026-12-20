@@ -63,7 +63,8 @@ Create a `db.ts` file with your database connection and a schema for ParadeDB's 
 ```ts db.ts
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { indexing } from "@paradedb/drizzle-paradedb";
+import { isNotNull, sql } from "drizzle-orm";
+import { indexing, search, tokenizer } from "@paradedb/drizzle-paradedb";
 import {
   boolean,
   customType,
@@ -83,7 +84,7 @@ export const client = postgres(
 );
 export const db = drizzle({ client });
 
-export const mockItems = pgTable("mock_items", {
+const mockItemColumns = {
   id: serial("id").primaryKey(),
   description: text("description"),
   rating: integer("rating"),
@@ -97,10 +98,12 @@ export const mockItems = pgTable("mock_items", {
     dataType: () => "int4range",
   })("weight_range"),
   embedding: indexing.vector("embedding", { dimensions: 8 }),
-});
+};
+
+export const mockItems = pgTable("mock_items", mockItemColumns);
 ```
 
-Open a TypeScript REPL:
+Start the Node.js REPL with TypeScript support for `db.ts`:
 
 ```bash
 node --import tsx
@@ -110,8 +113,12 @@ Import your database connection, schema, and any helpers used by the setup and q
 
 ```ts
 const { client, db, mockItems } = await import("./db.ts");
-const { and, desc, gt, sql } = await import("drizzle-orm");
-const { search } = await import("@paradedb/drizzle-paradedb");
+const { and, asc, count, desc, eq, gt, inArray, isNotNull, lt, or, sql } =
+  await import("drizzle-orm");
+const { integer, pgTable, serial, text, unionAll } =
+  await import("drizzle-orm/pg-core");
+const { diagnostics, search, tokenizer } =
+  await import("@paradedb/drizzle-paradedb");
 ```
 
 Create and populate `mock_items`:
@@ -131,7 +138,9 @@ To paste a formatted query snippet, enter editor mode:
 .editor
 ```
 
-Paste the query body without its `import` lines. The helpers from those imports are already available from the dynamic imports above. Press `Ctrl+D` to run the pasted query.
+Paste the entire query block and press `Ctrl+D` to run it. Repeat `.editor` for each block.
+For schema examples, replace the `export const mockItems` declaration in `db.ts`
+and apply the change with Drizzle Kit. The first index tutorial uses SQL directly in the REPL.
 
 You're connected. Next, [create your first
 index](/start/create-your-first-index) from the REPL.
@@ -144,7 +153,7 @@ Use Python 3.11 or later and a [Django](https://www.djangoproject.com/) project 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "django>=4.2" "psycopg[binary]" django-paradedb==0.21.0
+pip install "django>=4.2" django-cte "psycopg[binary]" django-paradedb==0.21.0
 python3 -m django startproject myproject .
 python3 manage.py startapp myapp
 ```
@@ -209,6 +218,7 @@ Now, open a Python shell with `python3 manage.py shell` and run the following co
 
 ```python
 from django.db import connection
+from myapp.models import MockItem
 
 with connection.cursor() as cursor:
     cursor.execute("""
@@ -544,7 +554,10 @@ using ParadeDB.EntityFrameworkCore.Extensions;
 
 await using var dbContext = new AppDbContext();
 
-// Replace this with the query you want to run.
+static void PrintResults<T>(T results) =>
+    Console.WriteLine(JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
+
+// Start of query block
 var results = await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "running shoes") && item.Rating > 2
@@ -556,33 +569,9 @@ var results = await dbContext
 
 PrintResults(results);
 
-static void PrintResults<T>(IReadOnlyList<T> rows)
-{
-  var properties = typeof(T).GetProperties();
+// End of query block
 
-  foreach (var property in properties)
-  {
-      Console.Write($"{property.Name,-24}");
-  }
-
-  Console.WriteLine();
-  Console.WriteLine(new string('-', properties.Length * 24));
-
-  foreach (var row in rows)
-  {
-      foreach (var property in properties)
-      {
-          var value = property.GetValue(row)?.ToString() ?? "";
-          value = value.Length > 21 ? value[..21] + "..." : value;
-
-          Console.Write($"{value,-24}");
-      }
-
-      Console.WriteLine();
-  }
-}
-
-public sealed class AppDbContext : DbContext
+public sealed partial class AppDbContext : DbContext
 {
     public DbSet<MockItem> MockItems => Set<MockItem>();
 
@@ -665,8 +654,9 @@ index](/start/create-your-first-index). You can then run the query included in
 dotnet run
 ```
 
-After the index is created, try [running some
-queries](/start/run-queries) by adding them to `Program.cs`.
+To [run another query](/start/run-queries), replace everything between the
+query block comments in `Program.cs` with the entire example and run `dotnet run` again.
+For an alternative index definition, replace the index in `OnModelCreating` and apply a new migration.
 
 </Tab>
 </Tabs>

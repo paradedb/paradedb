@@ -34,6 +34,71 @@ CREATE INDEX geo_search_idx ON mock_items_geo
 USING paradedb (id, description, category);
 ```
 
+<Accordion title="ORM setup for mock_items_geo">
+Run the mapping for your ORM once. For EF Core, save the code in `MockItemGeo.cs` next to `Program.cs`.
+
+<CodeGroup>
+```ts Drizzle
+var mockItemsGeo = pgTable("mock_items_geo", {
+  id: integer("id"),
+  description: text("description"),
+  location: text("location"),
+});
+```
+
+```python Django
+from django.db import models
+
+class MockItemGeo(models.Model):
+    description = models.TextField()
+
+    class Meta:
+        app_label = "myapp"
+        db_table = "mock_items_geo"
+        managed = False
+```
+
+```python SQLAlchemy
+from models import Base
+from sqlalchemy import Column, Integer, Text
+
+class MockItemGeo(Base):
+    __tablename__ = "mock_items_geo"
+    id = Column(Integer, primary_key=True)
+    description = Column(Text)
+```
+
+```ruby Rails
+class MockItemGeo < ApplicationRecord
+  include ParadeDB::Model
+  self.table_name = "mock_items_geo"
+  self.primary_key = "id"
+end
+```
+
+```cs EF Core
+using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+
+public sealed partial class AppDbContext
+{
+    public DbSet<MockItemGeo> MockItemsGeo => Set<MockItemGeo>();
+}
+
+[Table("mock_items_geo")]
+public sealed class MockItemGeo
+{
+    [Key, Column("id")]
+    public long Id { get; set; }
+    [Column("description")]
+    public string Description { get; set; } = "";
+}
+```
+
+</CodeGroup>
+</Accordion>
+
 Next, run a query that combines a ParadeDB text search with a geometric filter:
 
 <CodeGroup>
@@ -48,9 +113,6 @@ LIMIT 10;
 ```
 
 ```ts Drizzle
-import { and, sql } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItemsGeo.id,
@@ -109,8 +171,8 @@ var x = 50;
 var y = 20;
 var radius = 4;
 
-await dbContext
-    .MockItemsGeo.FromSqlInterpolated($"""
+PrintResults(await dbContext
+    .MockItemsGeo.FromSql($"""
         SELECT *
         FROM mock_items_geo
         WHERE description ||| {"running shoes"}
@@ -119,7 +181,7 @@ await dbContext
     .OrderBy(item => item.Id)
     .Take(10)
     .Select(item => new { item.Id, item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -192,6 +254,71 @@ CREATE INDEX paths_path_idx ON mock_items_paths
 USING gist (path);
 ```
 
+<Accordion title="ORM setup for mock_items_paths">
+Run the mapping for your ORM once. For EF Core, save the code in `MockItemPath.cs` next to `Program.cs`.
+
+<CodeGroup>
+```ts Drizzle
+var mockItemsPaths = pgTable("mock_items_paths", {
+  id: integer("id"),
+  description: text("description"),
+  path: text("path"),
+});
+```
+
+```python Django
+from django.db import models
+
+class MockItemPath(models.Model):
+    description = models.TextField()
+
+    class Meta:
+        app_label = "myapp"
+        db_table = "mock_items_paths"
+        managed = False
+```
+
+```python SQLAlchemy
+from models import Base
+from sqlalchemy import Column, Integer, Text
+
+class MockItemPath(Base):
+    __tablename__ = "mock_items_paths"
+    id = Column(Integer, primary_key=True)
+    description = Column(Text)
+```
+
+```ruby Rails
+class MockItemPath < ApplicationRecord
+  include ParadeDB::Model
+  self.table_name = "mock_items_paths"
+  self.primary_key = "id"
+end
+```
+
+```cs EF Core
+using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+
+public sealed partial class AppDbContext
+{
+    public DbSet<MockItemPath> MockItemsPaths => Set<MockItemPath>();
+}
+
+[Table("mock_items_paths")]
+public sealed class MockItemPath
+{
+    [Key, Column("id")]
+    public int Id { get; set; }
+    [Column("description")]
+    public string Description { get; set; } = "";
+}
+```
+
+</CodeGroup>
+</Accordion>
+
 Combine text search with a descendant filter using `AND`:
 
 <CodeGroup>
@@ -206,10 +333,7 @@ LIMIT 10;
 ```
 
 ```ts Drizzle
-import { and, sql } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
-const path = "Products.Footwear";
+var path = "Products.Footwear";
 
 await db
   .select({
@@ -270,8 +394,8 @@ MockItemPath.search(:description)
 ```cs EF Core
 var path = "Products.Footwear";
 
-await dbContext
-    .MockItemsPaths.FromSqlInterpolated($"""
+PrintResults(await dbContext
+    .MockItemsPaths.FromSql($"""
         SELECT id, description
         FROM mock_items_paths
         WHERE description ||| {"running shoes"}
@@ -280,7 +404,7 @@ await dbContext
     .OrderBy(item => item.Id)
     .Take(10)
     .Select(item => new { item.Id, item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

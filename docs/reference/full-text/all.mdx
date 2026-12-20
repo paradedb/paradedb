@@ -32,9 +32,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { and, isNotNull } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 // Top K executed by standard Postgres
 await db
   .select({
@@ -119,20 +116,20 @@ MockItem.search(:id)
 
 ```cs EF Core
 // Top K executed by standard Postgres
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => item.Rating != null)
     .OrderBy(item => item.Rating)
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 
 // Top K executed by ParadeDB
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => item.Rating != null && EF.Functions.All(item.Id))
     .OrderBy(item => item.Rating)
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

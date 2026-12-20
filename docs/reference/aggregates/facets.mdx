@@ -25,9 +25,6 @@ LIMIT 3;
 ```
 
 ```ts Drizzle
-import { and, desc } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -93,7 +90,7 @@ aggregates = relation.aggregates
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Term(item.Category, "electronics"))
     .OrderByDescending(item => item.Rating)
     .Select(item => new
@@ -104,7 +101,7 @@ await dbContext
         Agg = EF.Functions.AggOver(new { filter = "*" })
     })
     .Take(3)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -143,13 +140,10 @@ ORDER BY in_stock;
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     inStock: mockItems.inStock,
-    groupRows: sql<number>`count(*)::int`,
+    groupRows: sql`count(*)::int`,
     total: search.combineAgg({ value_count: { field: "id" } }),
   })
   .from(mockItems)
@@ -203,7 +197,7 @@ scope.select(:in_stock, Arel.sql("COUNT(*) AS group_rows"), total)
 ```
 
 ```cs EF Core
-await dbContext.MockItems
+PrintResults(await dbContext.MockItems
     .Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
     .GroupBy(item => item.InStock)
     .Select(group => new
@@ -213,7 +207,7 @@ await dbContext.MockItems
         Total = EF.Functions.CombineAggOver(new { value_count = new { field = "id" } })
     })
     .OrderBy(row => row.InStock)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

@@ -18,8 +18,6 @@ WHERE id @@@ pdb.all();
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     agg: search.agg({ histogram: { field: "rating", interval: "1" } }),
@@ -56,10 +54,10 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.All(item.Id))
     .Select(item => EF.Functions.Agg(new { histogram = new { field = "rating", interval = "1" } }))
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

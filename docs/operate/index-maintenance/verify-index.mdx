@@ -22,8 +22,6 @@ SELECT * FROM pdb.verify_index('search_idx');
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(diagnostics.verifyIndex("search_idx"));
 ```
 
@@ -44,7 +42,7 @@ ParadeDB.paradedb_verify_index("search_idx")
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex("search_idx").ToListAsync();
+PrintResults(await dbContext.Database.VerifyIndex("search_idx").ToListAsync());
 ```
 
 </CodeGroup>
@@ -78,8 +76,6 @@ SELECT * FROM pdb.verify_index('search_idx', heapallindexed := true);
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(
   diagnostics.verifyIndex("search_idx", {
     heapAllIndexed: true,
@@ -111,10 +107,10 @@ ParadeDB.paradedb_verify_index(
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions { HeapAllIndexed = true }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -150,8 +146,6 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(
   diagnostics.verifyIndex("search_idx", {
     heapAllIndexed: true,
@@ -190,14 +184,14 @@ ParadeDB.paradedb_verify_index(
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions
     {
         HeapAllIndexed = true,
         SampleRate = 0.1,
     }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -217,8 +211,6 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(
   diagnostics.verifyIndex("search_idx", {
     heapAllIndexed: true,
@@ -257,14 +249,14 @@ ParadeDB.paradedb_verify_index(
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions
     {
         HeapAllIndexed = true,
         ReportProgress = true,
     }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -285,8 +277,6 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(
   diagnostics.verifyIndex("search_idx", {
     heapAllIndexed: true,
@@ -329,7 +319,7 @@ ParadeDB.paradedb_verify_index(
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions
     {
@@ -337,7 +327,7 @@ await dbContext.Database.VerifyIndex(
         ReportProgress = true,
         Verbose = true,
     }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -352,8 +342,6 @@ SELECT * FROM pdb.verify_index('search_idx', on_error_stop := true);
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(
   diagnostics.verifyIndex("search_idx", {
     onErrorStop: true,
@@ -385,10 +373,10 @@ ParadeDB.paradedb_verify_index(
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions { OnErrorStop = true }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -416,8 +404,6 @@ SELECT * FROM pdb.index_segments('search_idx');
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(diagnostics.indexSegments("search_idx"));
 ```
 
@@ -438,7 +424,7 @@ ParadeDB.paradedb_index_segments("search_idx")
 ```
 
 ```cs EF Core
-await dbContext.Database.IndexSegments("search_idx").ToListAsync();
+PrintResults(await dbContext.Database.IndexSegments("search_idx").ToListAsync());
 ```
 
 </CodeGroup>
@@ -475,13 +461,11 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
-const segments = await db.execute(diagnostics.indexSegments("search_idx"));
-const evenSegments = segments
+var segments = await db.execute(diagnostics.indexSegments("search_idx"));
+var evenSegments = segments
   .map((row) => row.segment_idx)
   .filter((segmentIdx) => segmentIdx % 2 === 0);
-const oddSegments = segments
+var oddSegments = segments
   .map((row) => row.segment_idx)
   .filter((segmentIdx) => segmentIdx % 2 === 1);
 
@@ -569,25 +553,25 @@ var oddSegments = segments
     .Where(segmentIdx => segmentIdx % 2 == 1)
     .ToArray();
 
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions
     {
         HeapAllIndexed = true,
         SegmentIds = evenSegments,
     }
-).ToListAsync();
+).ToListAsync());
 
 if (oddSegments.Length > 0)
 {
-    await dbContext.Database.VerifyIndex(
+    PrintResults(await dbContext.Database.VerifyIndex(
         "search_idx",
         new VerifyIndexOptions
         {
             HeapAllIndexed = true,
             SegmentIds = oddSegments,
         }
-    ).ToListAsync();
+    ).ToListAsync());
 }
 ```
 
@@ -621,9 +605,7 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
-const segments = await db.execute(diagnostics.indexSegments("search_idx"));
+var segments = await db.execute(diagnostics.indexSegments("search_idx"));
 
 await db.execute(
   diagnostics.verifyIndex("search_idx", {
@@ -676,7 +658,7 @@ ParadeDB.paradedb_verify_index(
 ```cs EF Core
 var segments = await dbContext.Database.IndexSegments("search_idx").ToListAsync();
 
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions
     {
@@ -686,7 +668,7 @@ await dbContext.Database.VerifyIndex(
             .Where(segmentIdx => segmentIdx % 4 == 0)
             .ToArray(),
     }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -703,8 +685,6 @@ SELECT * FROM pdb.verify_all_indexes();
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(diagnostics.verifyAllIndexes());
 ```
 
@@ -725,7 +705,7 @@ ParadeDB.paradedb_verify_all_indexes()
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyAllIndexes().ToListAsync();
+PrintResults(await dbContext.Database.VerifyAllIndexes().ToListAsync());
 ```
 
 </CodeGroup>
@@ -753,8 +733,6 @@ SELECT * FROM pdb.verify_all_indexes(
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 // Verify indexes in the 'public' schema only
 await db.execute(
   diagnostics.verifyAllIndexes({
@@ -837,24 +815,24 @@ ParadeDB.paradedb_verify_all_indexes(
 
 ```cs EF Core
 // Verify indexes in the 'public' schema only
-await dbContext.Database.VerifyAllIndexes(
+PrintResults(await dbContext.Database.VerifyAllIndexes(
     new VerifyAllIndexesOptions { SchemaPattern = "public" }
-).ToListAsync();
+).ToListAsync());
 
 // Verify indexes matching a name pattern
-await dbContext.Database.VerifyAllIndexes(
+PrintResults(await dbContext.Database.VerifyAllIndexes(
     new VerifyAllIndexesOptions { IndexPattern = "search_%" }
-).ToListAsync();
+).ToListAsync());
 
 // Combine filters
-await dbContext.Database.VerifyAllIndexes(
+PrintResults(await dbContext.Database.VerifyAllIndexes(
     new VerifyAllIndexesOptions
     {
         SchemaPattern = "public",
         IndexPattern = "search_%",
         HeapAllIndexed = true,
     }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -871,8 +849,6 @@ SELECT * FROM pdb.indexes();
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(diagnostics.indexes());
 ```
 
@@ -893,7 +869,7 @@ ParadeDB.paradedb_indexes()
 ```
 
 ```cs EF Core
-await dbContext.Database
+PrintResults(await dbContext.Database
     .Indexes()
     .Select(index => new
     {
@@ -903,7 +879,7 @@ await dbContext.Database
         index.NumSegments,
         index.TotalDocs,
     })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

@@ -23,9 +23,6 @@ AND id @@@ pdb.all();
 ```
 
 ```ts Drizzle
-import { and, count, eq } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 // Not pushed down — no ParadeDB operator
 await db
   .select({ count: count() })
@@ -78,14 +75,14 @@ MockItem.search(:id).match_all.where(rating: 5).count
 
 ```cs EF Core
 // Not pushed down - no ParadeDB operator
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => item.Rating == 5)
-    .CountAsync();
+    .CountAsync());
 
 // Pushed down - ParadeDB operator triggers aggregate pushdown
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => item.Rating == 5 && EF.Functions.All(item.Id))
-    .CountAsync();
+    .CountAsync());
 ```
 
 </CodeGroup>

@@ -14,19 +14,63 @@ INSERT INTO array_demo (categories) VALUES
     ('{"books","fiction","mystery"}');
 ```
 
+<Accordion title="ORM setup for array_demo">
+For Drizzle, add the table definition below to `db.ts`. For EF Core, save the model in `ArrayDemo.cs`.
+
+<CodeGroup>
+
+```python Django
+from django.contrib.postgres.fields import ArrayField
+from django.db import models
+
+class ArrayDemo(models.Model):
+    id = models.AutoField(primary_key=True)
+    categories = ArrayField(models.TextField())
+
+    class Meta:
+        app_label = "myapp"
+        db_table = "array_demo"
+        managed = False
+```
+
+```python SQLAlchemy
+from models import Base
+from sqlalchemy import Table
+
+class ArrayDemo(Base):
+    __table__ = Table("array_demo", Base.metadata, autoload_with=engine)
+```
+
+```cs EF Core
+using System.ComponentModel.DataAnnotations.Schema;
+
+[Table("array_demo")]
+public sealed class ArrayDemo
+{
+    [Column("id")]
+    public int Id { get; set; }
+    [Column("categories")]
+    public string[]? Categories { get; set; }
+}
+```
+
+</CodeGroup>
+</Accordion>
+
 <CodeGroup>
 ```sql SQL
-CREATE INDEX search_idx ON array_demo
+CREATE INDEX array_search_idx ON array_demo
 USING paradedb (id, categories);
 ```
 
 ```ts Drizzle
-import { indexing } from "@paradedb/drizzle-paradedb";
-
-// Third argument to pgTable for array_demo:
-(table) => [
-  indexing.paradedbIndex("search_idx").on(table.id, table.categories),
-];
+export const arrayDemo = pgTable(
+  "array_demo",
+  { id: serial("id").primaryKey(), categories: text("categories").array() },
+  (table) => [
+    indexing.paradedbIndex("array_search_idx").on(table.id, table.categories),
+  ],
+);
 ```
 
 ```python Django
@@ -41,7 +85,7 @@ with connection.schema_editor() as schema_editor:
                 "id": {},
                 "categories": {},
             },
-            name="search_idx",
+            name="array_search_idx",
         ),
     )
 ```
@@ -51,7 +95,7 @@ from sqlalchemy import Index
 from paradedb.sqlalchemy import indexing
 
 idx = Index(
-    "search_idx",
+    "array_search_idx",
     indexing.ParadeDBField(ArrayDemo.id),
     indexing.ParadeDBField(ArrayDemo.categories),
     postgresql_using="paradedb",
@@ -68,13 +112,13 @@ ActiveRecord::Base.connection.add_paradedb_index(
     id: {},
     categories: {}
   },
-  name: :search_idx
+  name: :array_search_idx
 )
 ```
 
 ```cs EF Core
 modelBuilder.Entity<ArrayDemo>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
+    .HasParadeDbIndex("array_search_idx", e => e.Id)
     .HasField(e => e.Categories);
 ```
 
@@ -94,26 +138,29 @@ SELECT * FROM array_demo WHERE categories === 'food';
 (1 row)
 ```
 
+Drop `array_search_idx` before trying the next definition.
+
 Text arrays can be [tokenized](/reference/tokenizers/overview) and [filtered](/reference/token-filters/overview) in the same way as text fields:
 
 <CodeGroup>
 ```sql SQL
-CREATE INDEX search_idx ON array_demo
+CREATE INDEX array_search_idx ON array_demo
 USING paradedb (id, (categories::pdb.literal));
 ```
 
 ```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
-
-// Third argument to pgTable for array_demo:
-(table) => [
-  indexing
-    .paradedbIndex("search_idx")
-    .on(
-      table.id,
-      indexing.paradedbField(table.categories, tokenizer.literal()),
-    ),
-];
+export const arrayDemo = pgTable(
+  "array_demo",
+  { id: serial("id").primaryKey(), categories: text("categories").array() },
+  (table) => [
+    indexing
+      .paradedbIndex("array_search_idx")
+      .on(
+        table.id,
+        indexing.paradedbField(table.categories, tokenizer.literal()),
+      ),
+  ],
+);
 ```
 
 ```python Django
@@ -129,7 +176,7 @@ with connection.schema_editor() as schema_editor:
                 "id": {},
                 "categories": {"tokenizer": Tokenizer.literal()},
             },
-            name="search_idx",
+            name="array_search_idx",
         ),
     )
 ```
@@ -139,7 +186,7 @@ from sqlalchemy import Index
 from paradedb.sqlalchemy import indexing, tokenizer
 
 idx = Index(
-    "search_idx",
+    "array_search_idx",
     indexing.ParadeDBField(ArrayDemo.id),
     indexing.ParadeDBField(ArrayDemo.categories, tokenizer=tokenizer.literal()),
     postgresql_using="paradedb",
@@ -156,13 +203,13 @@ ActiveRecord::Base.connection.add_paradedb_index(
     id: {},
     categories: { tokenizer: ParadeDB::Tokenizer.literal() }
   },
-  name: :search_idx
+  name: :array_search_idx
 )
 ```
 
 ```cs EF Core
 modelBuilder.Entity<ArrayDemo>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
+    .HasParadeDbIndex("array_search_idx", e => e.Id)
     .HasField(e => e.Categories, Tokenizer.Literal());
 ```
 

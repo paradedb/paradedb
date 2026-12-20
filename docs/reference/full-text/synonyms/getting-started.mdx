@@ -17,9 +17,6 @@ INSERT INTO shop_synonyms (rule) VALUES
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-import { pgTable, serial, text } from "drizzle-orm/pg-core";
-
 await db.execute(sql`
   CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
 `);
@@ -30,7 +27,7 @@ await db.execute(sql`
       ('sneakers => running shoes');
 `);
 
-const shopSynonyms = pgTable("shop_synonyms", {
+var shopSynonyms = pgTable("shop_synonyms", {
   id: serial("id").primaryKey(),
   rule: text("rule").notNull(),
 });
@@ -98,9 +95,6 @@ end
 ```
 
 ```cs EF Core
-using System.ComponentModel.DataAnnotations.Schema;
-using Microsoft.EntityFrameworkCore;
-
 await dbContext.Database.ExecuteSqlRawAsync("""
     CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
     """);
@@ -110,8 +104,22 @@ await dbContext.Database.ExecuteSqlRawAsync("""
         ('couch, sofa, divan'),
         ('sneakers => running shoes');
     """);
+```
 
-// Add to AppDbContext: public DbSet<ShopSynonym> ShopSynonyms => Set<ShopSynonym>();
+</CodeGroup>
+
+<Accordion title="EF Core model">
+Save this as `ShopSynonym.cs` next to `Program.cs` before running the synonym queries.
+
+```cs
+using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+
+public sealed partial class AppDbContext
+{
+    public DbSet<ShopSynonym> ShopSynonyms => Set<ShopSynonym>();
+}
+
 [Table("shop_synonyms")]
 public sealed class ShopSynonym
 {
@@ -123,7 +131,7 @@ public sealed class ShopSynonym
 }
 ```
 
-</CodeGroup>
+</Accordion>
 
 Next, create an index over the synonym rules.
 
@@ -134,8 +142,6 @@ USING paradedb (rule);
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-
 await db.execute(sql`
   CREATE INDEX shop_synonyms_idx ON shop_synonyms
   USING paradedb (rule);
@@ -170,8 +176,6 @@ SQL
 ```
 
 ```cs EF Core
-using Microsoft.EntityFrameworkCore;
-
 await dbContext.Database.ExecuteSqlRawAsync("""
     CREATE INDEX shop_synonyms_idx ON shop_synonyms
     USING paradedb (rule);
@@ -189,8 +193,6 @@ WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -233,7 +235,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(
             item.Description,
@@ -241,7 +243,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -281,11 +283,10 @@ insert each line as one rule. Both approaches preserve backslashes and allow bla
 ```
 
 ```ts Drizzle
-import { createReadStream } from "node:fs";
-import { createInterface } from "node:readline";
-import { sql } from "drizzle-orm";
+var { createReadStream } = await import("node:fs");
+var { createInterface } = await import("node:readline");
 
-const lines = createInterface({
+var lines = createInterface({
   input: createReadStream("synonyms.txt"),
   crlfDelay: Infinity,
 });
@@ -323,8 +324,6 @@ ShopSynonym.insert_all(rules.map { |rule| { rule: rule } })
 ```
 
 ```cs EF Core
-using Microsoft.EntityFrameworkCore;
-
 foreach (var rule in File.ReadLines("synonyms.txt"))
 {
     await dbContext.Database.ExecuteSqlInterpolatedAsync(
@@ -351,8 +350,6 @@ USING paradedb ((rule::pdb.simple('stemmer=english')));
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-
 await db.execute(sql`
   CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
   USING paradedb ((rule::pdb.simple('stemmer=english')));
@@ -387,8 +384,6 @@ SQL
 ```
 
 ```cs EF Core
-using Microsoft.EntityFrameworkCore;
-
 await dbContext.Database.ExecuteSqlRawAsync("""
     CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
     USING paradedb ((rule::pdb.simple('stemmer=english')));

@@ -17,8 +17,6 @@ WHERE description @@@ pdb.regex_phrase(ARRAY['ru.*', 'shoes']);
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -56,12 +54,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.RegexPhrase(item.Description, new[] { "ru.*", "shoes" })
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

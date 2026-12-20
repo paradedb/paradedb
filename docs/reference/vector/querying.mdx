@@ -31,9 +31,7 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
-const queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 
 await db
   .select({ id: mockItems.id, description: mockItems.description })
@@ -78,12 +76,12 @@ MockItem.nearest(:embedding, query_embedding, metric: :cosine)
 ```cs EF Core
 var queryEmbedding = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -119,9 +117,7 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
-const queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 
 await db
   .select({ id: mockItems.id, description: mockItems.description })
@@ -173,12 +169,12 @@ MockItem.search(:category)
 ```cs EF Core
 var queryEmbedding = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Term(item.Category, "footwear"))
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -216,9 +212,7 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
-const queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 
 await db
   .select({ id: mockItems.id, description: mockItems.description })
@@ -267,13 +261,13 @@ MockItem.nearest(:embedding, query_embedding, metric: :cosine)
 ```cs EF Core
 var queryEmbedding = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .ThenBy(item => item.Id)
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

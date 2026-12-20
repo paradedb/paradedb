@@ -40,8 +40,6 @@ WHERE description ||| 'Sleek running shoes';
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 // Query against `description_simple`
 await db
   .select({
@@ -118,7 +116,7 @@ MockItem.search(:description)
 
 ```cs EF Core
 // Query against `description_simple`
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(
             EF.Functions.Alias(item.Description, "description_simple"),
@@ -126,15 +124,15 @@ await dbContext
         )
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 
 // Query against `description`
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "Sleek running shoes")
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

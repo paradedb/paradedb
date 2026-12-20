@@ -20,8 +20,6 @@ SELECT '[1,2,3]'::pdb.vector;
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-
 await db.execute(sql`SELECT '[1,2,3]'::pdb.vector`);
 ```
 
@@ -44,7 +42,9 @@ ActiveRecord::Base.connection.execute("SELECT '[1,2,3]'::pdb.vector")
 ```
 
 ```cs EF Core
-await dbContext.Database.ExecuteSqlRawAsync("SELECT '[1,2,3]'::pdb.vector");
+PrintResults(await dbContext.Database
+    .SqlQueryRaw<string>("SELECT '[1,2,3]'::pdb.vector::text")
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -58,10 +58,7 @@ USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
 ```
 
 ```ts Drizzle
-import { indexing } from "@paradedb/drizzle-paradedb";
-
-// Third argument to pgTable for mock_items:
-(table) => [
+export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
   indexing
     .paradedbIndex("search_idx")
     .on(
@@ -70,7 +67,7 @@ import { indexing } from "@paradedb/drizzle-paradedb";
       table.category,
       indexing.vectorField(table.embedding, "cosine"),
     ),
-];
+]);
 ```
 
 ```python Django
@@ -277,10 +274,7 @@ WITH (target_leaf_size=200);
 ```
 
 ```ts Drizzle
-import { indexing } from "@paradedb/drizzle-paradedb";
-
-// Third argument to pgTable for mock_items:
-(table) => [
+export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
   indexing
     .paradedbIndex("search_idx", {
       targetLeafSize: 200,
@@ -291,7 +285,7 @@ import { indexing } from "@paradedb/drizzle-paradedb";
       table.category,
       indexing.vectorField(table.embedding, "cosine"),
     ),
-];
+]);
 ```
 
 ```python Django

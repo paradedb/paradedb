@@ -14,11 +14,7 @@ USING paradedb (id, ((description || ' ' || category)::pdb.simple('alias=descrip
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
-
-// Third argument to pgTable for mock_items:
-(table) => [
+export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
   indexing
     .paradedbIndex("search_idx")
     .on(
@@ -28,7 +24,7 @@ import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
         tokenizer.simple({ alias: "description_concat" }),
       ),
     ),
-];
+]);
 ```
 
 ```python Django
@@ -138,11 +134,7 @@ USING paradedb (id, description, ((rating + 1)::pdb.alias('rating')));
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-import { indexing, search } from "@paradedb/drizzle-paradedb";
-
-// Third argument to pgTable for mock_items:
-(table) => [
+export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
   indexing
     .paradedbIndex("search_idx")
     .on(
@@ -150,7 +142,7 @@ import { indexing, search } from "@paradedb/drizzle-paradedb";
       table.description,
       search.alias(sql`${table.rating} + 1`, "rating"),
     ),
-];
+]);
 ```
 
 ```python Django

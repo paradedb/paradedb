@@ -21,8 +21,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -66,12 +64,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "running shoes"))
     .OrderBy(item => item.Rating)
     .Select(item => new { item.Description, item.Rating, item.Category })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -131,8 +129,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -176,13 +172,13 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "running shoes"))
     .OrderBy(item => item.Rating)
     .ThenBy(item => item.Id)
     .Select(item => new { item.Description, item.Rating, item.Category })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -219,9 +215,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -269,14 +262,14 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "sleek running shoes")
     )
-    .OrderBy(item => item.Description.ToLower())
+    .OrderBy(item => item.Description!.ToLower())
     .Select(item => new { item.Description, item.Rating, item.Category })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

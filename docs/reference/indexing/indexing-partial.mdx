@@ -18,16 +18,12 @@ WHERE description IS NOT NULL;
 ```
 
 ```ts Drizzle
-import { isNotNull } from "drizzle-orm";
-import { indexing } from "@paradedb/drizzle-paradedb";
-
-// Third argument to pgTable for mock_items:
-(table) => [
+export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
   indexing
     .paradedbIndex("search_idx")
     .on(table.id, table.description, table.category)
     .where(isNotNull(table.description)),
-];
+]);
 ```
 
 ```python Django

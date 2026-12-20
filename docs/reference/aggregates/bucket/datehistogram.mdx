@@ -14,8 +14,6 @@ WHERE id @@@ pdb.all();
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     agg: search.agg({
@@ -54,12 +52,12 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.All(item.Id))
     .Select(item =>
         EF.Functions.Agg(new { date_histogram = new { field = "created_at", fixed_interval = "30d" } })
     )
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

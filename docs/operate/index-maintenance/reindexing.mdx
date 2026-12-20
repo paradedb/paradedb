@@ -23,8 +23,6 @@ ON mock_items USING paradedb (id, description, category);
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-
 // Run this statement outside a transaction.
 await db.execute(sql`
   CREATE INDEX CONCURRENTLY search_idx_v2

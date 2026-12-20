@@ -62,8 +62,6 @@ WHERE category === 'electronics';
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     agg: search.agg({ filter: "*" }),
@@ -100,10 +98,10 @@ MockItem.search(:category)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Term(item.Category, "electronics"))
     .Select(item => EF.Functions.Agg(new { filter = "*" }))
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -128,8 +126,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     rating: mockItems.rating,
@@ -179,7 +175,7 @@ MockItem.search(:category)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Term(item.Category, "electronics"))
     .GroupBy(item => item.Rating)
     .Select(group => new
@@ -189,7 +185,7 @@ await dbContext
     })
     .OrderBy(result => result.Rating)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -217,8 +213,6 @@ WHERE category === 'electronics';
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     avgRating: search.agg({ avg: { field: "rating" } }),
@@ -265,14 +259,14 @@ MockItem.search(:category)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Term(item.Category, "electronics"))
     .Select(item => new
     {
         AvgRating = EF.Functions.Agg(new { avg = new { field = "rating" } }),
         Count = EF.Functions.Agg(new { filter = "*" })
     })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -305,8 +299,6 @@ WHERE description ||| 'running shoes';
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     agg: search.agg({ filter: "*" }, false),
@@ -344,10 +336,10 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "running shoes"))
     .Select(item => EF.Functions.Agg(new { filter = "*" }, false))
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -366,8 +358,6 @@ WHERE description ||| 'running shoes';
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     agg: search.agg({ filter: "*" }, "threshold"),
@@ -405,10 +395,10 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "running shoes"))
     .Select(item => EF.Functions.Agg(new { filter = "*" }, "threshold"))
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -448,8 +438,6 @@ WHERE id @@@ pdb.all();
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     agg: search.agg({ terms: { field: "metadata.color" } }),
@@ -486,10 +474,10 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.All(item.Id))
     .Select(item => EF.Functions.Agg(new { terms = new { field = "metadata.color" } }))
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

@@ -21,9 +21,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { and, gt } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -74,14 +71,14 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "running shoes") && item.Rating > 2
     )
     .OrderBy(item => item.Rating)
     .Select(item => new { item.Description, item.Rating, item.Category })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -109,9 +106,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { and, gt } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -162,14 +156,14 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAll(item.Description, "running shoes") && item.Rating > 2
     )
     .OrderBy(item => item.Rating)
     .Select(item => new { item.Description, item.Rating, item.Category })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -195,9 +189,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { and, desc, gt } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -250,14 +241,14 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "running shoes") && item.Rating > 2
     )
     .Select(item => new { item.Description, Score = EF.Functions.Score(item.Id) })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -292,10 +283,7 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { and, gt } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
-const queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 
 await db
   .select({
@@ -357,14 +345,14 @@ MockItem.search(:description)
 ```cs EF Core
 var queryEmbedding = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "running shoes") && item.Rating > 2
     )
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .Select(item => new { item.Description, item.Embedding })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -395,8 +383,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -440,12 +426,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "running shoes"))
     .OrderBy(item => item.Rating)
     .Select(item => new { item.Description, item.Rating, item.Category })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -479,9 +465,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { and, desc, gt } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -541,7 +524,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "running shoes") && item.Rating > 2
     )
@@ -553,7 +536,7 @@ await dbContext
     })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -586,8 +569,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -643,7 +624,7 @@ facets = relation.aggregates
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "running shoes"))
     .OrderBy(item => item.Rating)
     .Select(item => new
@@ -654,7 +635,7 @@ await dbContext
         Agg = EF.Functions.AggOver(new { filter = "*" })
     })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

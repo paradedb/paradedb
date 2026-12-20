@@ -66,15 +66,11 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { desc, eq, sql } from "drizzle-orm";
-import { unionAll } from "drizzle-orm/pg-core";
-import { search } from "@paradedb/drizzle-paradedb";
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+var score = search.score(mockItems.id);
+var distance = search.cosineDistance(mockItems.embedding, queryEmbedding);
 
-const queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
-const score = search.score(mockItems.id);
-const distance = search.cosineDistance(mockItems.embedding, queryEmbedding);
-
-const text = db.$with("text").as(
+var textResults = db.$with("text").as(
   db
     .select({
       id: mockItems.id,
@@ -88,7 +84,7 @@ const text = db.$with("text").as(
     .limit(20),
 );
 
-const vector = db.$with("vector").as(
+var vector = db.$with("vector").as(
   db
     .select({
       id: mockItems.id,
@@ -100,14 +96,14 @@ const vector = db.$with("vector").as(
     .limit(20),
 );
 
-const weighted = db.$with("weighted").as(
+var weighted = db.$with("weighted").as(
   unionAll(
     db
       .select({
-        id: text.id,
-        weight: sql`1.0 / (60 + ${text.rank})`.as("weight"),
+        id: textResults.id,
+        weight: sql`1.0 / (60 + ${textResults.rank})`.as("weight"),
       })
-      .from(text),
+      .from(textResults),
     db
       .select({
         id: vector.id,
@@ -117,7 +113,7 @@ const weighted = db.$with("weighted").as(
   ),
 );
 
-const fused = db.$with("fused").as(
+var fused = db.$with("fused").as(
   db
     .select({
       id: weighted.id,
@@ -128,7 +124,7 @@ const fused = db.$with("fused").as(
 );
 
 await db
-  .with(text, vector, weighted, fused)
+  .with(textResults, vector, weighted, fused)
   .select({
     id: mockItems.id,
     description: mockItems.description,
@@ -318,11 +314,13 @@ var results = text
         vector.Select((item, index) => (item.Id, item.Description, Weight: 0.7 / (60 + index + 1)))
     )
     .GroupBy(row => row.Id)
-    .Select(group => (group.Key, group.First().Description, Score: group.Sum(row => row.Weight)))
+    .Select(group => new { Id = group.Key, group.First().Description, Score = group.Sum(row => row.Weight) })
     .OrderByDescending(row => row.Score)
-    .ThenBy(row => row.Key)
+    .ThenBy(row => row.Id)
     .Take(5)
     .ToList();
+
+PrintResults(results);
 ```
 
 </CodeGroup>

@@ -32,9 +32,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { desc } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -80,12 +77,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
     .Select(item => new { item.Id, Score = EF.Functions.Score(item.Id) })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -110,9 +107,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { desc, lt, or } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -165,14 +159,14 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "keyboard") || item.Rating < 2
     )
     .Select(item => new { item.Id, Score = EF.Functions.Score(item.Id) })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -202,6 +196,76 @@ CREATE INDEX orders_idx ON orders
 USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
 ```
 
+<Accordion title="ORM setup for orders">
+Run the mapping for your ORM once. For EF Core, save the code in `Order.cs` next to `Program.cs`.
+
+<CodeGroup>
+```ts Drizzle
+var orders = pgTable("orders", {
+  orderId: integer("order_id").primaryKey(),
+  productId: integer("product_id"),
+  customerName: text("customer_name"),
+});
+```
+
+```python Django
+from django.db import models
+
+class Order(models.Model):
+    order_id = models.IntegerField(primary_key=True)
+    product = models.ForeignKey(MockItem, on_delete=models.DO_NOTHING)
+    customer_name = models.TextField()
+
+    class Meta:
+        app_label = "myapp"
+        db_table = "orders"
+        managed = False
+```
+
+```python SQLAlchemy
+from models import Base
+from sqlalchemy import Column, Integer, Text
+
+class Order(Base):
+    __tablename__ = "orders"
+    order_id = Column(Integer, primary_key=True)
+    product_id = Column(Integer)
+    customer_name = Column(Text)
+```
+
+```ruby Rails
+class Order < ApplicationRecord
+  include ParadeDB::Model
+  self.primary_key = "order_id"
+  belongs_to :mock_item, foreign_key: :product_id
+end
+```
+
+```cs EF Core
+using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+
+public sealed partial class AppDbContext
+{
+    public DbSet<Order> Orders => Set<Order>();
+}
+
+[Table("orders")]
+public sealed class Order
+{
+    [Key, Column("order_id")]
+    public int OrderId { get; set; }
+    [Column("product_id")]
+    public int ProductId { get; set; }
+    [Column("customer_name")]
+    public string CustomerName { get; set; } = "";
+}
+```
+
+</CodeGroup>
+</Accordion>
+
 Next, let's compute a combined BM25 score over a join across both tables:
 
 <CodeGroup>
@@ -220,15 +284,12 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { desc, eq, or, sql } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
-const score =
-  sql<number>`${search.score(orders.orderId)} + ${search.score(mockItems.id)}`.as(
+var score =
+  sql`${search.score(orders.orderId)} + ${search.score(mockItems.id)}`.as(
     "score",
   );
 
-const results = await db
+await db
   .select({
     orderId: orders.orderId,
     customerName: orders.customerName,
@@ -320,6 +381,8 @@ var results = await (
         Score = score,
     }
 ).Take(5).ToListAsync();
+
+PrintResults(results);
 ```
 
 </CodeGroup>
@@ -349,9 +412,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { asc, desc } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -397,13 +457,13 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
     .Select(item => new { item.Id, Score = EF.Functions.Score(item.Id) })
     .OrderByDescending(item => item.Score)
     .ThenBy(item => item.Id)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -425,9 +485,6 @@ LIMIT 1;
 ```
 
 ```ts Drizzle
-import { asc, desc, sql } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -483,7 +540,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .Database.SqlQuery<string>(
         $"""
         SELECT pdb.explain_score(id)::text AS "Value"
@@ -493,7 +550,7 @@ await dbContext
         LIMIT 1
         """
     )
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

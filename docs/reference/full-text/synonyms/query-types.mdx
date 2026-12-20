@@ -4,6 +4,8 @@ description: Use synonyms with match, phrase, fuzzy, and query parser queries
 canonical: https://www.paradedb.com/docs/reference/full-text/synonyms/query-types
 ---
 
+Start with the table, model, and index from the [Synonyms Quickstart](/reference/full-text/synonyms/getting-started).
+
 To add synonyms to a query, use `pdb.expand(<query>, <rule>)`, where
 
 - `<query>` is the query string
@@ -18,8 +20,6 @@ WHERE description &&& (SELECT pdb.expand('leather couch', rule) FROM shop_synony
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -62,7 +62,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAll(
             item.Description,
@@ -70,7 +70,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -92,8 +92,6 @@ WHERE description &&& (SELECT pdb.expand('leather couch', rule) FROM shop_synony
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -136,7 +134,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAll(
             item.Description,
@@ -144,7 +142,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -161,8 +159,6 @@ WHERE description ||| (SELECT pdb.expand('leather couch', rule) FROM shop_synony
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -205,7 +201,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(
             item.Description,
@@ -213,7 +209,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -230,8 +226,6 @@ WHERE description ### (SELECT pdb.expand('sleek sneakers', rule) FROM shop_synon
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -274,7 +268,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Phrase(
             item.Description,
@@ -282,7 +276,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -296,8 +290,6 @@ WHERE description ### (SELECT pdb.expand('sleek sneakers', rule) FROM shop_synon
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -340,7 +332,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Phrase(
             item.Description,
@@ -348,7 +340,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -365,8 +357,6 @@ WHERE description ||| (SELECT pdb.expand('sofa', rule) FROM shop_synonyms)::pdb.
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -409,7 +399,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(
             item.Description,
@@ -417,7 +407,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -435,8 +425,6 @@ WHERE description @@@ (SELECT pdb.expand('sofa OR couch', rule) FROM shop_synony
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -479,7 +467,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Parse(
             item.Description,
@@ -487,7 +475,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

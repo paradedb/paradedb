@@ -19,10 +19,7 @@ USING paradedb (id, (description::pdb.icu), category);
 ```
 
 ```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
-
-// Third argument to pgTable for mock_items:
-(table) => [
+export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
   indexing
     .paradedbIndex("search_idx")
     .on(
@@ -30,7 +27,7 @@ import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
       indexing.paradedbField(table.description, tokenizer.icu()),
       table.category,
     ),
-];
+]);
 ```
 
 ```python Django
@@ -104,10 +101,7 @@ USING paradedb (id, (description::pdb.simple('stemmer=english')), category);
 ```
 
 ```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
-
-// Third argument to pgTable for mock_items:
-(table) => [
+export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
   indexing
     .paradedbIndex("search_idx")
     .on(
@@ -118,7 +112,7 @@ import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
       ),
       table.category,
     ),
-];
+]);
 ```
 
 ```python Django
@@ -211,10 +205,7 @@ USING paradedb (
 ```
 
 ```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
-
-// Third argument to pgTable for mock_items:
-(table) => [
+export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
   indexing
     .paradedbIndex("search_idx")
     .on(
@@ -228,7 +219,7 @@ import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
         tokenizer.simple({ k1: 1.5, b: 0.75 }),
       ),
     ),
-];
+]);
 ```
 
 ```python Django
@@ -316,10 +307,7 @@ USING paradedb (id, (description::pdb.unicode_words('pnorms=true')), category);
 ```
 
 ```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
-
-// Third argument to pgTable for mock_items:
-(table) => [
+export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
   indexing
     .paradedbIndex("search_idx")
     .on(
@@ -330,7 +318,7 @@ import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
       ),
       table.category,
     ),
-];
+]);
 ```
 
 ```python Django

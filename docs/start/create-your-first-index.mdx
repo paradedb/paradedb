@@ -27,8 +27,6 @@ USING paradedb (
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-
 await db.execute(sql`
   CREATE INDEX search_idx ON mock_items
   USING paradedb (
@@ -49,7 +47,6 @@ await db.execute(sql`
 
 ```python Django
 from django.db import connection
-from myapp.models import MockItem
 from paradedb.indexes import ParadeDBIndex
 
 with connection.schema_editor() as schema_editor:

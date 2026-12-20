@@ -4,6 +4,8 @@ description: Verify synonym index usage and inspect expansions
 canonical: https://www.paradedb.com/docs/reference/full-text/synonyms/configuration-and-debugging
 ---
 
+Start with the table, model, and index from the [Synonyms Quickstart](/reference/full-text/synonyms/getting-started).
+
 ## Which Index a Query Uses
 
 Run `EXPLAIN` to verify that the query uses the correct synonym index. Look for `Synonyms: <index>` in the output.
@@ -16,8 +18,6 @@ WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-
 await db.execute(sql`
   EXPLAIN (COSTS OFF)
   SELECT id FROM mock_items
@@ -57,8 +57,6 @@ SQL
 ```
 
 ```cs EF Core
-using Microsoft.EntityFrameworkCore;
-
 var plan = await dbContext.Database
     .SqlQueryRaw<string>("""
         EXPLAIN (COSTS OFF)
@@ -66,6 +64,8 @@ var plan = await dbContext.Database
         WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
         """)
     .ToListAsync();
+
+PrintResults(plan);
 ```
 
 </CodeGroup>
@@ -94,11 +94,7 @@ SELECT * FROM pdb.synonym_expansion('shop_synonyms_idx', 'red sofa');
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
-const results = await db.execute(
-  diagnostics.synonymExpansion("shop_synonyms_idx", "red sofa"),
-);
+await db.execute(diagnostics.synonymExpansion("shop_synonyms_idx", "red sofa"));
 ```
 
 ```python Django
@@ -118,12 +114,11 @@ results = ParadeDB.paradedb_synonym_expansion("shop_synonyms_idx", "red sofa")
 ```
 
 ```cs EF Core
-using Microsoft.EntityFrameworkCore;
-using ParadeDB.EntityFrameworkCore;
-
 var results = await dbContext
     .Database.SynonymExpansion("shop_synonyms_idx", "red sofa")
     .ToListAsync();
+
+PrintResults(results);
 ```
 
 </CodeGroup>

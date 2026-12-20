@@ -17,8 +17,6 @@ WHERE mock_items @@@ pdb.parse('description:(sleek shoes) AND rating:>3');
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -56,12 +54,12 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Parse(item.Id, "description:(sleek shoes) AND rating:>3")
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -85,8 +83,6 @@ WHERE mock_items @@@ pdb.parse('description:(sleek shoes) AND rating:>3', lenien
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -128,7 +124,7 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Parse(
             item.Id,
@@ -137,7 +133,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -154,8 +150,6 @@ WHERE mock_items @@@ pdb.parse('description:(sleek shoes)', conjunction_mode => 
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -197,7 +191,7 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Parse(
             item.Id,
@@ -207,7 +201,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

@@ -25,8 +25,6 @@ ORDER BY id;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -67,11 +65,11 @@ MockItem.more_like_this(3)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MoreLikeThisId(item.Id, 3))
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -107,8 +105,6 @@ ORDER BY id;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -151,11 +147,11 @@ MockItem.more_like_this(3, fields: [:description])
 ```cs EF Core
 var moreLikeThisOptions = new MoreLikeThisOptions { Fields = new[] { "description" } };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MoreLikeThisId(item.Id, 3, moreLikeThisOptions))
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -198,8 +194,6 @@ ORDER BY id;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -250,7 +244,7 @@ MockItem.more_like_this({ description: "Sleek running shoes", category: "footwea
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MoreLikeThisDocument(
             item.Id,
@@ -259,7 +253,7 @@ await dbContext
     )
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -282,8 +276,6 @@ ORDER BY id;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -326,11 +318,11 @@ MockItem.more_like_this(3, min_term_freq: 2)
 ```cs EF Core
 var moreLikeThisOptions = new MoreLikeThisOptions { MinTermFrequency = 2 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MoreLikeThisId(item.Id, 3, moreLikeThisOptions))
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -350,8 +342,6 @@ ORDER BY id;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -394,11 +384,11 @@ MockItem.more_like_this(3, min_doc_freq: 3)
 ```cs EF Core
 var moreLikeThisOptions = new MoreLikeThisOptions { MinDocFrequency = 3 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MoreLikeThisId(item.Id, 3, moreLikeThisOptions))
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -420,8 +410,6 @@ ORDER BY id;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -464,11 +452,11 @@ MockItem.more_like_this(3, max_query_terms: 10)
 ```cs EF Core
 var moreLikeThisOptions = new MoreLikeThisOptions { MaxQueryTerms = 10 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MoreLikeThisId(item.Id, 3, moreLikeThisOptions))
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -487,8 +475,6 @@ ORDER BY id;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -531,11 +517,11 @@ MockItem.more_like_this(3, min_word_length: 5)
 ```cs EF Core
 var moreLikeThisOptions = new MoreLikeThisOptions { MinWordLength = 5 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MoreLikeThisId(item.Id, 3, moreLikeThisOptions))
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -553,8 +539,6 @@ ORDER BY id;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -597,11 +581,11 @@ MockItem.more_like_this(3, stopwords: %w[the a])
 ```cs EF Core
 var moreLikeThisOptions = new MoreLikeThisOptions { Stopwords = new[] { "the", "a" } };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MoreLikeThisId(item.Id, 3, moreLikeThisOptions))
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

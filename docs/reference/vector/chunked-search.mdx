@@ -30,8 +30,6 @@ INSERT INTO document_chunks (id, document_id, embedding) VALUES
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-
 await db.transaction(async (tx) => {
   await tx.execute(sql`
     CREATE TABLE document_chunks (
@@ -70,6 +68,19 @@ with transaction.atomic(), connection.cursor() as cursor:
           (4, 103, '[0, 1, 0]'),
           (5, NULL, '[0.95, 0.1, 0]')
     """)
+
+from paradedb.vector import VectorField
+from django.db import models
+
+class DocumentChunk(models.Model):
+    id = models.BigIntegerField(primary_key=True)
+    document_id = models.BigIntegerField(null=True)
+    embedding = VectorField(dimensions=3)
+
+    class Meta:
+        app_label = "myapp"
+        db_table = "document_chunks"
+        managed = False
 ```
 
 ```python SQLAlchemy
@@ -91,6 +102,16 @@ with engine.begin() as conn:
           (4, 103, '[0, 1, 0]'),
           (5, NULL, '[0.95, 0.1, 0]')
     """))
+
+from models import Base
+from sqlalchemy import BigInteger, Column
+from paradedb.sqlalchemy.vector import Vector
+
+class DocumentChunk(Base):
+    __tablename__ = "document_chunks"
+    id = Column(BigInteger, primary_key=True)
+    document_id = Column(BigInteger)
+    embedding = Column(Vector(3))
 ```
 
 ```ruby Rails
@@ -111,6 +132,9 @@ connection.transaction do
       (4, 103, '[0, 1, 0]'),
       (5, NULL, '[0.95, 0.1, 0]')
   SQL
+end
+
+class DocumentChunk < ApplicationRecord
 end
 ```
 
@@ -146,8 +170,6 @@ USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-
 await db.execute(sql`
   CREATE INDEX document_chunks_search_idx ON document_chunks
   USING paradedb (id, document_id, embedding pdb.vector_cosine_ops)
@@ -193,10 +215,10 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<DocumentChunk>()
-    .HasParadeDbIndex("document_chunks_search_idx", chunk => chunk.Id)
-    .HasField(chunk => chunk.DocumentId)
-    .HasField(chunk => chunk.Embedding, VectorMetric.Cosine);
+await dbContext.Database.ExecuteSqlRawAsync("""
+    CREATE INDEX document_chunks_search_idx ON document_chunks
+    USING paradedb (id, document_id, embedding pdb.vector_cosine_ops)
+    """);
 ```
 
 </CodeGroup>
@@ -216,9 +238,7 @@ LIMIT 2;
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-
-const queryEmbedding = JSON.stringify([1, 0, 0]);
+var queryEmbedding = JSON.stringify([1, 0, 0]);
 await db.execute(sql`
   SELECT document_id, MIN(embedding <=> ${queryEmbedding}::pdb.vector) AS distance
   FROM document_chunks
@@ -275,6 +295,8 @@ var results = await dbContext.Database.SqlQuery<ChunkResult>($"""
     LIMIT 2
     """).ToListAsync();
 
+PrintResults(results);
+
 public sealed record ChunkResult(long? DocumentId, double Distance);
 ```
 
@@ -294,9 +316,7 @@ LIMIT 2;
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-
-const queryEmbedding = JSON.stringify([1, 0, 0]);
+var queryEmbedding = JSON.stringify([1, 0, 0]);
 await db.execute(sql`
   SELECT document_id, MIN(embedding <=> ${queryEmbedding}::pdb.vector) AS distance
   FROM document_chunks
@@ -356,6 +376,8 @@ var results = await dbContext.Database.SqlQuery<ChunkResult>($"""
     ORDER BY "Distance", "DocumentId"
     LIMIT 2
     """).ToListAsync();
+
+PrintResults(results);
 
 public sealed record ChunkResult(long? DocumentId, double Distance);
 ```

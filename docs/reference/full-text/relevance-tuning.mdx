@@ -23,9 +23,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { desc, or } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -91,7 +88,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, Pdb.Boost("shoes", 2))
         || EF.Functions.MatchAny(item.Category, "footwear")
@@ -105,7 +102,7 @@ await dbContext
     })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -124,9 +121,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { desc } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -170,16 +164,14 @@ session.execute(stmt).all()
 ```
 
 ```ruby Rails
-MockItem.search(:description)
-        .regex(ParadeDB.boost("key.*", 2))
-        .with_score
-        .select(:id, :description, :category)
+MockItem.where("description @@@ pdb.regex(?)::pdb.boost(2)", "key.*")
+        .select(:id, :description, :category, "pdb.score(id) AS search_score")
         .order(search_score: :desc)
         .limit(5)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         Pdb.Boost(EF.Functions.Regex(item.Description, "key.*"), 2)
     )
@@ -192,7 +184,7 @@ await dbContext
     })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -209,9 +201,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { desc } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -269,7 +258,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, Pdb.Boost(Pdb.Fuzzy("shose", 2), 2))
     )
@@ -282,7 +271,7 @@ await dbContext
     })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -304,9 +293,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { desc } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -359,7 +345,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, Pdb.Const("shoes", 1)))
     .Select(item => new
     {
@@ -370,7 +356,7 @@ await dbContext
     })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

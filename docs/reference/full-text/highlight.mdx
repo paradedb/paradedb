@@ -29,8 +29,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -73,11 +71,11 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
     .Select(item => new { item.Id, Snippet = EF.Functions.Snippet(item.Description) })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -104,8 +102,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -160,7 +156,7 @@ MockItem.search(:description)
 ```cs EF Core
 var snippetOptions = new SnippetOptions { StartTag = "<i>", EndTag = "</i>" };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
     .Select(item => new
     {
@@ -168,7 +164,7 @@ await dbContext
         Snippet = EF.Functions.Snippet(item.Description, snippetOptions)
     })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -186,8 +182,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -232,7 +226,7 @@ MockItem.search(:description)
 ```cs EF Core
 var snippetsOptions = new SnippetsOptions { MaxNumChars = 15 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "artistic vase"))
     .Select(item => new
     {
@@ -240,7 +234,7 @@ await dbContext
         Snippets = EF.Functions.Snippets(item.Description, snippetsOptions)
     })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -290,8 +284,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -339,7 +331,7 @@ MockItem.search(:description)
 ```cs EF Core
 var snippetsOptions = new SnippetsOptions { MaxNumChars = 15, Limit = 1 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "running"))
     .Select(item => new
     {
@@ -347,7 +339,7 @@ await dbContext
         Snippets = EF.Functions.Snippets(item.Description, snippetsOptions)
     })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -363,8 +355,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -416,7 +406,7 @@ MockItem.search(:description)
 ```cs EF Core
 var snippetsOptions = new SnippetsOptions { MaxNumChars = 15, Limit = 1, Offset = 1 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "running"))
     .Select(item => new
     {
@@ -424,7 +414,7 @@ await dbContext
         Snippets = EF.Functions.Snippets(item.Description, snippetsOptions)
     })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -444,8 +434,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -496,7 +484,7 @@ MockItem.search(:description)
 ```cs EF Core
 var snippetsOptions = new SnippetsOptions { MaxNumChars = 15, SortBy = "position" };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "artistic vase"))
     .Select(item => new
     {
@@ -504,7 +492,7 @@ await dbContext
         Snippets = EF.Functions.Snippets(item.Description, snippetsOptions)
     })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -524,8 +512,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -578,7 +564,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+var rows = await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
     .Select(item => new
     {
@@ -588,6 +574,13 @@ await dbContext
     })
     .Take(5)
     .ToListAsync();
+
+PrintResults(rows.Select(row => new
+{
+    row.Id,
+    row.Snippet,
+    SnippetPositions = row.SnippetPositions?.Cast<int>().Chunk(2)
+}));
 ```
 
 </CodeGroup>

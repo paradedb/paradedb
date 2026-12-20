@@ -19,8 +19,6 @@ FROM mock_items;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     electronicsCount: search
@@ -81,7 +79,7 @@ result = MockItem.facets_agg(
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Select(item => new
     {
         ElectronicsCount = EF.Functions.AggFilter(
@@ -93,7 +91,7 @@ await dbContext
             EF.Functions.Term(item.Category, "footwear")
         )
     })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

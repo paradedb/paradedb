@@ -21,8 +21,6 @@ LIMIT 10;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     rating: mockItems.rating,
@@ -69,7 +67,7 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.All(item.Id))
     .GroupBy(item => item.Rating)
     .Select(group => new
@@ -78,7 +76,7 @@ await dbContext
         Agg = EF.Functions.Agg(new { filter = "*" })
     })
     .Take(10)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -106,8 +104,6 @@ LIMIT 10;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     rating: mockItems.rating,
@@ -157,7 +153,7 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.All(item.Id))
     .GroupBy(item => item.Rating)
     .Select(group => new
@@ -167,7 +163,7 @@ await dbContext
     })
     .OrderBy(result => result.Rating)
     .Take(10)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

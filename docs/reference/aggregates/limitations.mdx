@@ -52,17 +52,14 @@ from paradedb.sqlalchemy import search
 
 # Not pushed down.
 count_without_operator_stmt = select(func.count()).where(MockItem.rating == 5)
+session.execute(count_without_operator_stmt).scalar_one()
 
 # Pushed down.
 count_with_operator_stmt = select(func.count()).where(
     MockItem.rating == 5,
     search.all(MockItem.id),
 )
-
-{
-    "count_without_operator": session.execute(count_without_operator_stmt).scalar_one(),
-    "count_with_operator": session.execute(count_with_operator_stmt).scalar_one(),
-}
+session.execute(count_with_operator_stmt).scalar_one()
 ```
 
 ```ruby Rails

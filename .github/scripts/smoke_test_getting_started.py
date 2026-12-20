@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the documented shared SQL setup and each client's first query in fresh databases."""
+"""Run each client's documented setup and first query in fresh databases."""
 
 import json
 import os
@@ -17,13 +17,20 @@ from extract_code_snippets import (
     FENCE_PATTERN,
     SETUP_PAGES,
     classify,
+    efcore_program,
     fence_digest,
     inventory,
     resolve_coverage,
 )
 
-SETUP_TEXT = "\n".join((DOCS_ROOT / page).read_text() for page in SETUP_PAGES)
-TABS = dict(re.findall(r'<Tab title="([^"\n]+)">(.*?)</Tab>', SETUP_TEXT, re.DOTALL))
+TABS = {}
+for setup_page in SETUP_PAGES:
+    for title, content in re.findall(
+        r'<Tab title="([^"\n]+)">(.*?)</Tab>',
+        (DOCS_ROOT / setup_page).read_text(),
+        re.DOTALL,
+    ):
+        TABS.setdefault(title, []).extend(FENCE_PATTERN.findall(content))
 ENV = os.environ.copy()
 CONSUMED_FENCES = set()
 LABELS = {
@@ -49,7 +56,7 @@ def run(command, cwd, env, source=None):
 
 def block(target, info=None, index=0, *, command=None):
     """Read a fence from a getting-started language tab."""
-    fences = FENCE_PATTERN.findall(TABS[LABELS[target]])
+    fences = TABS[LABELS[target]]
     if info is not None:
         fences = [(label, body) for label, body in fences if label == info]
     if command is not None:
@@ -129,16 +136,16 @@ def verify(cwd, env):
     run(["psql", "-v", "ON_ERROR_STOP=1", "-c", query], cwd, env)
 
 
-def setup_shared(cwd, env):
-    """Create the demo table and index once per tutorial database."""
-    for info, body in FENCE_PATTERN.findall(SETUP_TEXT):
-        if info == "sql":
-            run(["psql", "-v", "ON_ERROR_STOP=1"], cwd, env, body)
-            CONSUMED_FENCES.add(fence_digest(info, body))
+def commands(target, language):
+    """Run the client shell blocks in tutorial order, including table and index creation."""
+    blocks = [body for info, body in TABS[LABELS[target]] if info == language]
+    CONSUMED_FENCES.update(fence_digest(language, body) for body in blocks)
+    return "\n".join(blocks)
 
 
 def setup_sql(cwd, env):
-    """Check the first SQL query."""
+    """Create the table and index in SQL and check the first query."""
+    run(["psql", "-v", "ON_ERROR_STOP=1"], cwd, env, commands("sql", "sql"))
     result = subprocess.run(
         ["psql", "-v", "ON_ERROR_STOP=1", "-At"],
         cwd=cwd,
@@ -158,7 +165,8 @@ def setup_drizzle(cwd, env):
     shell(block("drizzle", "bash", 0), cwd, env)
     (cwd / "db.ts").write_text(connection_text(block("drizzle", "ts db.ts"), env))
     source = (
-        block("drizzle", "ts")
+        block("drizzle", "ts REPL")
+        + commands("drizzle", "ts")
         + "\nconst rows = "
         + example("start/run-queries.mdx", "drizzle")
     )
@@ -193,7 +201,7 @@ def setup_django(cwd, env):
     with (cwd / "myproject/settings.py").open("a") as file:
         file.write("\n" + settings)
     (cwd / "myapp/models.py").write_text(block("django", "python myapp/models.py"))
-    source = block("django", "python") + python_query("django")
+    source = commands("django", "python") + python_query("django")
     run([*block("django", "bash", 1).split(), "-c", source], cwd, env)
 
 
@@ -202,7 +210,7 @@ def setup_sqlalchemy(cwd, env):
     shell(block("sqlalchemy", "bash"), cwd, env)
     env = python_env(cwd, env)
     (cwd / "models.py").write_text(block("sqlalchemy", "python models.py"))
-    source = connection_text(block("sqlalchemy", "python"), env)
+    source = connection_text(commands("sqlalchemy", "python"), env)
     run(["python3", "-"], cwd, env, source + python_query("sqlalchemy"))
 
 
@@ -234,7 +242,11 @@ def setup_rails(cwd, env):
     (app / "app/models/mock_item.rb").write_text(
         block("rails", "ruby app/models/mock_item.rb")
     )
-    source = "rows = " + example("start/run-queries.mdx", "rails")
+    source = (
+        commands("rails", "ruby")
+        + "\nrows = "
+        + example("start/run-queries.mdx", "rails")
+    )
     expected = json.dumps(EXPECTED_DESCRIPTIONS)
     source += f"\nraise 'Unexpected rows' unless rows.map(&:description) == {expected}"
     run(["bin/rails", "runner", "-"], app, env, source)
@@ -246,31 +258,36 @@ def setup_efcore(cwd, env):
     shell(block("efcore", "bash", 1), cwd, env)
     program = cwd / "Program.cs"
     source = connection_text(block("efcore", "cs Program.cs"), env)
-    assert "PrintResults(results);" in source
-    source = source.replace(
-        "PrintResults(results);",
-        (
-            "if (!results.Select(row => row.Description).SequenceEqual(new[] {"
-            f" {json.dumps(EXPECTED_DESCRIPTIONS)[1:-1]} "
-            '})) throw new InvalidOperationException("Unexpected tutorial '
-            'rows");\nPrintResults(results);'
-        ),
-    )
+    command = block("efcore", "bash", command="dotnet run")
     program.write_text(source)
-    shell(block("efcore", "bash", command="dotnet run"), cwd, env)
+    shell(command, cwd, env)
+    index = block(
+        "efcore", "cs", command="await dbContext.Database.ExecuteSqlRawAsync("
+    )
+    program.write_text(efcore_program(index, source))
+    shell(command, cwd, env)
+    query = example("start/run-queries.mdx", "efcore")
+    program.write_text(efcore_program(query, source))
+    result = subprocess.run(
+        command.split(), cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, check=True
+    )
+    rows = json.loads(result.stdout)
+    assert [row["Description"] for row in rows] == EXPECTED_DESCRIPTIONS
 
 
 def validate_setup_coverage(target):
-    """Reject setup inventory entries that the scenario did not actually consume."""
+    """Reject unexecuted setup blocks and SQL that differs across clients."""
     _, outside = inventory()
-    tab_digests = {
-        fence_digest(info, body)
-        for info, body in FENCE_PATTERN.findall(TABS.get(LABELS[target], ""))
-    } | {
-        fence_digest(info, body)
-        for info, body in FENCE_PATTERN.findall(SETUP_TEXT)
-        if info == "sql"
-    }
+    fences = TABS[LABELS[target]]
+    client = " ".join(" ".join(body.split()) for _, body in fences)
+    for info, body in TABS["SQL"]:
+        if (
+            info == "sql"
+            and body.startswith(("CALL ", "CREATE INDEX "))
+            and " ".join(body.split()) not in client
+        ):
+            raise ValueError(f"{target} setup differs from the SQL tutorial: {body}")
+    tab_digests = {fence_digest(info, body) for info, body in fences}
     missing = [
         key
         for key, entry in resolve_coverage(
@@ -336,7 +353,6 @@ def main():
                     f"Testing documented {LABELS[target]} setup in {database}",
                     flush=True,
                 )
-                setup_shared(cwd, env)
                 globals()["setup_" + target](cwd, env)
                 validate_setup_coverage(target)
                 verify(cwd, env)

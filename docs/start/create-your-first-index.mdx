@@ -4,9 +4,12 @@ description: Create a ParadeDB index over your table
 canonical: https://www.paradedb.com/docs/start/create-your-first-index
 ---
 
-In your SQL client, run this once on the `mock_items` table from
+Using the client you configured, run this once on the `mock_items` table from
 [Configure Your Environment](/start/configure-your-environment).
 The same index supports text search, vector search, filtering, sorting, and aggregations.
+
+<Tabs>
+<Tab title="SQL">
 
 ```sql
 CREATE INDEX search_idx ON mock_items
@@ -27,6 +30,141 @@ USING paradedb (
 );
 ```
 
+</Tab>
+
+<Tab title="Drizzle">
+
+```ts
+await db.execute(sql`
+  CREATE INDEX search_idx ON mock_items
+  USING paradedb (
+    id,
+    description,
+    embedding pdb.vector_cosine_ops,
+    category,
+    rating,
+    in_stock,
+    created_at,
+    last_updated_date,
+    latest_available_time,
+    (metadata::pdb.unicode_words('columnar=true')),
+    weight_range,
+    (description::pdb.simple('alias=description_simple')),
+    (lower(description)::pdb.literal('alias=literal_description'))
+  );
+`);
+```
+
+</Tab>
+
+<Tab title="Django">
+
+```python
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("""
+        CREATE INDEX search_idx ON mock_items
+        USING paradedb (
+          id,
+          description,
+          embedding pdb.vector_cosine_ops,
+          category,
+          rating,
+          in_stock,
+          created_at,
+          last_updated_date,
+          latest_available_time,
+          (metadata::pdb.unicode_words('columnar=true')),
+          weight_range,
+          (description::pdb.simple('alias=description_simple')),
+          (lower(description)::pdb.literal('alias=literal_description'))
+        );
+    """)
+```
+
+</Tab>
+
+<Tab title="SQLAlchemy">
+
+```python
+with engine.begin() as conn:
+    conn.exec_driver_sql("""
+        CREATE INDEX search_idx ON mock_items
+        USING paradedb (
+          id,
+          description,
+          embedding pdb.vector_cosine_ops,
+          category,
+          rating,
+          in_stock,
+          created_at,
+          last_updated_date,
+          latest_available_time,
+          (metadata::pdb.unicode_words('columnar=true')),
+          weight_range,
+          (description::pdb.simple('alias=description_simple')),
+          (lower(description)::pdb.literal('alias=literal_description'))
+        );
+    """)
+```
+
+</Tab>
+
+<Tab title="Rails">
+
+```ruby
+ActiveRecord::Base.connection.execute(<<~SQL)
+  CREATE INDEX search_idx ON mock_items
+  USING paradedb (
+    id,
+    description,
+    embedding pdb.vector_cosine_ops,
+    category,
+    rating,
+    in_stock,
+    created_at,
+    last_updated_date,
+    latest_available_time,
+    (metadata::pdb.unicode_words('columnar=true')),
+    weight_range,
+    (description::pdb.simple('alias=description_simple')),
+    (lower(description)::pdb.literal('alias=literal_description'))
+  );
+SQL
+```
+
+</Tab>
+
+<Tab title="EF Core">
+Replace the query block in `Program.cs` with the following code and run `dotnet run`.
+
+```cs
+await dbContext.Database.ExecuteSqlRawAsync(
+    """
+    CREATE INDEX search_idx ON mock_items
+    USING paradedb (
+      id,
+      description,
+      embedding pdb.vector_cosine_ops,
+      category,
+      rating,
+      in_stock,
+      created_at,
+      last_updated_date,
+      latest_available_time,
+      (metadata::pdb.unicode_words('columnar=true')),
+      weight_range,
+      (description::pdb.simple('alias=description_simple')),
+      (lower(description)::pdb.literal('alias=literal_description'))
+    );
+    """
+);
+```
+
+</Tab>
+</Tabs>
+
 Every indexed column is a field you can search, filter, sort, group, or
 aggregate. The `key_field` index option is deprecated and ignored.
 
@@ -41,4 +179,4 @@ fields let you search `description` with a second tokenizer and sort by
 For examples of how to define a ParadeDB index in your ORM, see
 [Create an Index](/reference/indexing/create-index).
 
-You can now switch to your ORM or stay in your SQL client to [run your first queries](/start/run-queries).
+You can now [run your first queries](/start/run-queries).

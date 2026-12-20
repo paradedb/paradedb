@@ -395,7 +395,7 @@ def write_tutorial_fixtures():
     if not separator:
         raise ValueError("Missing mockItems declaration in db.ts")
     (fixtures / "schema.ts").write_text(schema)
-    (fixtures / "bindings.ts").write_text(setup["ts"])
+    (fixtures / "bindings.ts").write_text(setup["ts REPL"])
     return setup["cs Program.cs"].replace(
         '"Host=localhost;Port=5432;Database=paradedb;Username=postgres;Password=<PASSWORD>"',
         'Environment.GetEnvironmentVariable("DOCS_CONNECTION_STRING")!',

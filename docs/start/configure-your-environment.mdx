@@ -5,14 +5,13 @@ description: Connect your preferred SQL client or ORM to ParadeDB
 canonical: https://www.paradedb.com/docs/start/configure-your-environment
 ---
 
-<Note>
-  In this tutorial, you create the table and index manually in SQL so every ORM
-  uses the same sample data and index. Once they're in place, you can run the
-  queries with your ORM or continue using SQL.
-</Note>
+Connect with your preferred client and create the sample table once. Each
+tab runs the same SQL procedure to populate `public.mock_items`. If you're
+using an ORM, you can complete the tutorial without opening a SQL client
+or running migrations.
 
-## Create the sample table
-
+<Tabs>
+<Tab title="SQL">
 Connect to ParadeDB using your preferred SQL client. If you're using Docker
 and aren't already connected, run this in your terminal:
 
@@ -20,14 +19,10 @@ and aren't already connected, run this in your terminal:
 docker exec -it paradedb psql -U postgres -d paradedb
 ```
 
-In your SQL client, run the following procedure to create `public.mock_items`
-and fill it with sample data:
+Create and populate the sample table:
 
 ```sql
-CALL pdb.create_paradedb_test_table(
-  schema_name => 'public',
-  table_name => 'mock_items'
-);
+CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
 ```
 
 Check the first three rows:
@@ -48,14 +43,6 @@ LIMIT 3;
 (3 rows)
 ```
 
-## Connect your client
-
-Keep your SQL client open for the next step. If you're using an ORM, connect
-it to the same database in a separate terminal.
-
-<Tabs>
-<Tab title="SQL">
-You're ready to continue in your SQL client.
 </Tab>
 
 <Tab title="Drizzle">
@@ -67,7 +54,7 @@ npm pkg set type=module
 npm install drizzle-orm@1.0.0-rc.6 postgres @paradedb/drizzle-paradedb@0.11.0 tsx
 ```
 
-Map the existing `mock_items` table in `db.ts`:
+Map the sample `mock_items` table in `db.ts`:
 
 ```ts db.ts
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -120,7 +107,7 @@ node --import tsx
 
 Load the connection, table, and query helpers once in the REPL:
 
-```ts
+```ts REPL
 const { client, db, mockItems } = await import("./db.ts");
 const { and, asc, count, desc, eq, gt, inArray, isNotNull, lt, min, or, sql } =
   await import("drizzle-orm");
@@ -137,6 +124,14 @@ To paste a formatted query snippet, enter editor mode:
 ```
 
 Paste the entire query block and press `Ctrl+D` to run it. Repeat `.editor` for each block.
+
+Create and populate the sample table:
+
+```ts
+await db.execute(
+  sql`CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');`,
+);
+```
 
 </Tab>
 
@@ -171,7 +166,7 @@ DATABASES = {
 }
 ```
 
-Map the existing table in `myapp/models.py`. Set `managed = False` so Django leaves the table out of migrations.
+Map the sample table in `myapp/models.py`. Set `managed = False` so Django leaves the table out of migrations.
 
 ```python myapp/models.py
 from django.db import models
@@ -213,6 +208,15 @@ Import the model:
 from myapp.models import MockItem
 ```
 
+Create and populate the sample table:
+
+```python
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');")
+```
+
 </Tab>
 
 <Tab title="SQLAlchemy">
@@ -224,7 +228,7 @@ source .venv/bin/activate
 pip install "sqlalchemy>=2.1" "psycopg[binary]" sqlalchemy-paradedb==0.20.0
 ```
 
-Map the existing table in `models.py`:
+Map the sample table in `models.py`:
 
 ```python models.py
 from __future__ import annotations
@@ -274,6 +278,13 @@ The query examples reuse this session. Call `session.close()` before changing th
 
 In production, use `with Session(engine) as session:` to close the session automatically when the block ends.
 
+Create and populate the sample table:
+
+```python
+with engine.begin() as conn:
+    conn.exec_driver_sql("CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');")
+```
+
 </Tab>
 
 <Tab title="Rails">
@@ -309,7 +320,7 @@ development:
   port: 5432
 ```
 
-Map the existing table in `app/models/mock_item.rb`:
+Map the sample table in `app/models/mock_item.rb`:
 
 ```ruby app/models/mock_item.rb
 class MockItem < ApplicationRecord
@@ -324,6 +335,12 @@ Open the Rails console:
 
 ```bash
 rails console
+```
+
+Create and populate the sample table:
+
+```ruby
+ActiveRecord::Base.connection.execute("CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');")
 ```
 
 </Tab>
@@ -369,7 +386,7 @@ See the [ParadeDB.VectorData package page](https://www.nuget.org/packages/Parade
 
 </Note>
 
-Replace `Program.cs` with the following code. It maps the existing table and includes the first query.
+Replace `Program.cs` with the following code. It maps the sample table and runs the procedure that creates and populates it.
 
 ```cs Program.cs
 using System.Text.Json;
@@ -380,22 +397,17 @@ using ParadeDB.EntityFrameworkCore.Extensions;
 
 await using var dbContext = new AppDbContext();
 
-static void PrintResults<T>(T results) =>
-    Console.WriteLine(JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
-
 // Start of query block
-var results = await dbContext
-    .MockItems.Where(item =>
-        EF.Functions.MatchAny(item.Description, "running shoes") && item.Rating > 2
-    )
-    .OrderBy(item => item.Rating)
-    .Select(item => new { item.Description, item.Rating, item.Category })
-    .Take(5)
-    .ToListAsync();
-
-PrintResults(results);
-
+await dbContext.Database.ExecuteSqlRawAsync(
+    "CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');"
+);
 // End of query block
+
+partial class Program
+{
+    static void PrintResults<T>(T results) =>
+        Console.WriteLine(JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
+}
 
 public sealed partial class AppDbContext : DbContext
 {
@@ -442,16 +454,15 @@ public sealed class MockItem
 }
 ```
 
-After creating the index on the next page, run the sample query:
+Run the app once to create the sample table:
 
 ```bash
 dotnet run
 ```
 
-To [run another query](/start/run-queries), replace everything between the
-query block comments in `Program.cs` with the entire example and run `dotnet run` again.
+For each subsequent example, replace the code between the query block comments in `Program.cs` and run `dotnet run` again.
 
 </Tab>
 </Tabs>
 
-Next, [create your first index](/start/create-your-first-index) in your SQL client.
+Next, [create your first index](/start/create-your-first-index) using the same connection.

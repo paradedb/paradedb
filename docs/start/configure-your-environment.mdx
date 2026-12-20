@@ -29,7 +29,7 @@ Create and populate the sample table:
 CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');
 ```
 
-Check the first three rows:
+Finally, check the first three rows:
 
 ```sql
 SELECT description, rating, category
@@ -122,7 +122,7 @@ await db.execute(
 );
 ```
 
-Check the first three rows:
+Finally, check the first three rows:
 
 ```ts
 await db
@@ -212,7 +212,7 @@ with connection.cursor() as cursor:
     cursor.execute("CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');")
 ```
 
-Check the first three rows:
+Finally, check the first three rows:
 
 ```python
 MockItem.objects.order_by("id").values_list("description", "rating", "category")[:3]
@@ -276,7 +276,7 @@ with engine.begin() as conn:
     conn.exec_driver_sql("CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');")
 ```
 
-Check the first three rows:
+Finally, check the first three rows:
 
 ```python
 session.execute(
@@ -348,7 +348,7 @@ Create and populate the sample table:
 ActiveRecord::Base.connection.execute("CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');")
 ```
 
-Check the first three rows:
+Finally, check the first three rows:
 
 ```ruby
 MockItem.order(:id).limit(3).pluck(:description, :rating, :category)
@@ -432,7 +432,7 @@ public sealed class MockItem
 }
 ```
 
-Run the app once to create the sample table and check the first three rows:
+Finally, run the app once to create the sample table and check the first three rows:
 
 ```bash
 dotnet run

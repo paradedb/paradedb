@@ -35,7 +35,7 @@ USING paradedb (id, description, category);
 ```
 
 <Accordion title="ORM setup for mock_items_geo">
-Run the mapping for your ORM once. For EF Core, save the code in `MockItemGeo.cs` next to `Program.cs`.
+Run the mapping for your ORM once.
 
 <CodeGroup>
 ```ts Drizzle
@@ -77,6 +77,7 @@ end
 ```
 
 ```cs EF Core
+// Save this file as MockItemGeo.cs next to Program.cs.
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using Microsoft.EntityFrameworkCore;
@@ -255,7 +256,7 @@ USING gist (path);
 ```
 
 <Accordion title="ORM setup for mock_items_paths">
-Run the mapping for your ORM once. For EF Core, save the code in `MockItemPath.cs` next to `Program.cs`.
+Run the mapping for your ORM once.
 
 <CodeGroup>
 ```ts Drizzle
@@ -297,6 +298,7 @@ end
 ```
 
 ```cs EF Core
+// Save this file as MockItemPath.cs next to Program.cs.
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using Microsoft.EntityFrameworkCore;

@@ -86,7 +86,6 @@ DOCS_JSON_PATH = DOCS_ROOT / "docs.json"
 ENVIRONMENT_PAGE = "start/configure-your-environment.mdx"
 INDEX_PAGE = "start/create-your-first-index.mdx"
 SETUP_PAGES = (ENVIRONMENT_PAGE, INDEX_PAGE)
-VECTOR_QUICKSTART = "reference/vector/quickstart.mdx"
 
 
 @cache
@@ -214,10 +213,7 @@ def resolve_coverage(outside, exceptions):
     for key, fence in outside.items():
         if key in coverage:
             continue
-        page = key.partition("::")[0]
-        if page in SETUP_PAGES or (
-            page == VECTOR_QUICKSTART and fence["info"] == "bash"
-        ):
+        if key.partition("::")[0] in SETUP_PAGES:
             mode = "setup"
         elif fence["info"].split()[0].lower() == "sql":
             mode = "sql"

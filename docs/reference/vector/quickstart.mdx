@@ -122,6 +122,8 @@ MockItem.nearest(:embedding, query_embedding, metric: :cosine)
 ```
 
 ```cs EF Core
+// If you use Microsoft's IVectorSearchable<TRecord> interface,
+// install the optional ParadeDB.VectorData NuGet package.
 var queryEmbedding = await dbContext
     .MockItems.Where(item => item.Id == 3)
     .Select(item => item.Embedding!)
@@ -244,21 +246,6 @@ PrintResults(await dbContext
  13 | Sturdy hiking boots
 (5 rows)
 ```
-
-<Accordion title="Using Microsoft.Extensions.VectorData with EF Core">
-ParadeDB's EF Core integration supports vector search in LINQ through
-`EF.Functions.CosineDistance`. If your app uses Microsoft's
-`IVectorSearchable<TRecord>` interface, install the optional `ParadeDB.VectorData`
-adapter to search your ParadeDB indexes through that interface using an existing
-EF Core query.
-
-```bash
-dotnet add package ParadeDB.VectorData --version 0.9.0
-```
-
-See the [ParadeDB.VectorData package page](https://www.nuget.org/packages/ParadeDB.VectorData) for a setup example.
-
-</Accordion>
 
 ## 3. Verify
 

@@ -12,7 +12,10 @@ ParadeDB has native support for datasets with multiple embeddings per document. 
 
 We recommend a normalized schema where each chunk is stored as its own row and shares a `document_id` with the other chunks from the same document.
 
-Run this SQL once to create, populate, and index the table. Both `document_id` and `embedding` must be in the ParadeDB index.
+Run the setup for your client once to create, populate, and index the table. Both `document_id` and `embedding` must be in the ParadeDB index.
+
+<Tabs>
+<Tab title="SQL">
 
 ```sql
 CREATE TABLE document_chunks (
@@ -32,11 +35,37 @@ CREATE INDEX document_chunks_search_idx ON document_chunks
 USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
 ```
 
-If you're using an ORM, run the mapping for `document_chunks` once. For EF Core, save the code in `DocumentChunk.cs` next to `Program.cs`.
+</Tab>
 
-<CodeGroup>
+<Tab title="Drizzle">
 
-```ts Drizzle
+```ts
+await db.execute(sql`
+  CREATE TABLE document_chunks (
+    id bigint PRIMARY KEY,
+    document_id bigint,
+    embedding pdb.vector(3) NOT NULL
+  );
+`);
+
+await db.execute(sql`
+  INSERT INTO document_chunks (id, document_id, embedding) VALUES
+    (1, 101, '[1, 0, 0]'),
+    (2, 101, '[0.98, 0.1, 0]'),
+    (3, 102, '[0.8, 0.6, 0]'),
+    (4, 103, '[0, 1, 0]'),
+    (5, NULL, '[0.95, 0.1, 0]');
+`);
+
+await db.execute(sql`
+  CREATE INDEX document_chunks_search_idx ON document_chunks
+  USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
+`);
+```
+
+Map the table in the same REPL:
+
+```ts
 var documentChunks = pgTable("document_chunks", {
   id: bigint("id", { mode: "bigint" }).primaryKey(),
   documentId: bigint("document_id", { mode: "bigint" }),
@@ -44,7 +73,36 @@ var documentChunks = pgTable("document_chunks", {
 });
 ```
 
-```python Django
+</Tab>
+
+<Tab title="Django">
+
+```python
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("""
+        CREATE TABLE document_chunks (
+          id bigint PRIMARY KEY,
+          document_id bigint,
+          embedding pdb.vector(3) NOT NULL
+        );
+
+        INSERT INTO document_chunks (id, document_id, embedding) VALUES
+          (1, 101, '[1, 0, 0]'),
+          (2, 101, '[0.98, 0.1, 0]'),
+          (3, 102, '[0.8, 0.6, 0]'),
+          (4, 103, '[0, 1, 0]'),
+          (5, NULL, '[0.95, 0.1, 0]');
+
+        CREATE INDEX document_chunks_search_idx ON document_chunks
+        USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
 from paradedb.vector import VectorField
 from django.db import models
 
@@ -59,7 +117,34 @@ class DocumentChunk(models.Model):
         managed = False
 ```
 
-```python SQLAlchemy
+</Tab>
+
+<Tab title="SQLAlchemy">
+
+```python
+with engine.begin() as conn:
+    conn.exec_driver_sql("""
+        CREATE TABLE document_chunks (
+          id bigint PRIMARY KEY,
+          document_id bigint,
+          embedding pdb.vector(3) NOT NULL
+        );
+
+        INSERT INTO document_chunks (id, document_id, embedding) VALUES
+          (1, 101, '[1, 0, 0]'),
+          (2, 101, '[0.98, 0.1, 0]'),
+          (3, 102, '[0.8, 0.6, 0]'),
+          (4, 103, '[0, 1, 0]'),
+          (5, NULL, '[0.95, 0.1, 0]');
+
+        CREATE INDEX document_chunks_search_idx ON document_chunks
+        USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
 from models import Base
 from sqlalchemy import BigInteger, Column
 from paradedb.sqlalchemy.vector import Vector
@@ -71,13 +156,69 @@ class DocumentChunk(Base):
     embedding = Column(Vector(3))
 ```
 
-```ruby Rails
+</Tab>
+
+<Tab title="Rails">
+
+```ruby
+ActiveRecord::Base.connection.execute(<<~SQL)
+  CREATE TABLE document_chunks (
+    id bigint PRIMARY KEY,
+    document_id bigint,
+    embedding pdb.vector(3) NOT NULL
+  );
+
+  INSERT INTO document_chunks (id, document_id, embedding) VALUES
+    (1, 101, '[1, 0, 0]'),
+    (2, 101, '[0.98, 0.1, 0]'),
+    (3, 102, '[0.8, 0.6, 0]'),
+    (4, 103, '[0, 1, 0]'),
+    (5, NULL, '[0.95, 0.1, 0]');
+
+  CREATE INDEX document_chunks_search_idx ON document_chunks
+  USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
+SQL
+```
+
+Map the table in the same console:
+
+```ruby
 class DocumentChunk < ApplicationRecord
   include ParadeDB::Model
 end
 ```
 
-```cs EF Core
+</Tab>
+
+<Tab title="EF Core">
+
+Replace the query block in `Program.cs` with the following code and run `dotnet run`:
+
+```cs
+await dbContext.Database.ExecuteSqlRawAsync(
+    """
+    CREATE TABLE document_chunks (
+      id bigint PRIMARY KEY,
+      document_id bigint,
+      embedding pdb.vector(3) NOT NULL
+    );
+
+    INSERT INTO document_chunks (id, document_id, embedding) VALUES
+      (1, 101, '[1, 0, 0]'),
+      (2, 101, '[0.98, 0.1, 0]'),
+      (3, 102, '[0.8, 0.6, 0]'),
+      (4, 103, '[0, 1, 0]'),
+      (5, NULL, '[0.95, 0.1, 0]');
+
+    CREATE INDEX document_chunks_search_idx ON document_chunks
+    USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
+    """
+);
+```
+
+Save the mapping in `DocumentChunk.cs` next to `Program.cs`:
+
+```cs DocumentChunk.cs
 using System.ComponentModel.DataAnnotations.Schema;
 using Microsoft.EntityFrameworkCore;
 
@@ -100,7 +241,8 @@ public sealed class DocumentChunk
 }
 ```
 
-</CodeGroup>
+</Tab>
+</Tabs>
 
 ## Search for the Nearest Documents
 

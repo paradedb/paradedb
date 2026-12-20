@@ -178,7 +178,10 @@ A row-level security policy restricts which rows a user may see and adds nothing
 
 ## Joined Scores
 
-First, let's create a second table called `orders` that can be joined with `mock_items`:
+If you already created `orders` in the joins tutorial, skip the table setup and use the mapping for your client. Otherwise, create `orders` and join it to `mock_items` using `product_id`:
+
+<Tabs>
+<Tab title="SQL">
 
 ```sql
 CALL pdb.create_paradedb_test_table(
@@ -196,11 +199,35 @@ FOREIGN KEY (product_id)
 REFERENCES mock_items(id);
 ```
 
-<Accordion title="ORM setup for orders">
-Run the mapping for your ORM once. For EF Core, save the code in `Order.cs` next to `Program.cs`.
+</Tab>
 
-<CodeGroup>
-```ts Drizzle
+<Tab title="Drizzle">
+
+```ts
+await db.execute(sql`
+  CALL pdb.create_paradedb_test_table(
+    schema_name => 'public',
+    table_name => 'orders',
+    table_type => 'Orders'
+  );
+`);
+
+await db.execute(sql`
+  CREATE INDEX orders_idx ON orders
+  USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+`);
+
+await db.execute(sql`
+  ALTER TABLE orders
+  ADD CONSTRAINT foreign_key_product_id
+  FOREIGN KEY (product_id)
+  REFERENCES mock_items(id);
+`);
+```
+
+Map the table in the same REPL:
+
+```ts
 var orders = pgTable("orders", {
   orderId: integer("order_id").primaryKey(),
   productId: integer("product_id"),
@@ -208,7 +235,34 @@ var orders = pgTable("orders", {
 });
 ```
 
-```python Django
+</Tab>
+
+<Tab title="Django">
+
+```python
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("""
+        CALL pdb.create_paradedb_test_table(
+          schema_name => 'public',
+          table_name => 'orders',
+          table_type => 'Orders'
+        );
+
+        CREATE INDEX orders_idx ON orders
+        USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+
+        ALTER TABLE orders
+        ADD CONSTRAINT foreign_key_product_id
+        FOREIGN KEY (product_id)
+        REFERENCES mock_items(id);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
 from django.db import models
 
 class Order(models.Model):
@@ -222,7 +276,32 @@ class Order(models.Model):
         managed = False
 ```
 
-```python SQLAlchemy
+</Tab>
+
+<Tab title="SQLAlchemy">
+
+```python
+with engine.begin() as conn:
+    conn.exec_driver_sql("""
+        CALL pdb.create_paradedb_test_table(
+          schema_name => 'public',
+          table_name => 'orders',
+          table_type => 'Orders'
+        );
+
+        CREATE INDEX orders_idx ON orders
+        USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+
+        ALTER TABLE orders
+        ADD CONSTRAINT foreign_key_product_id
+        FOREIGN KEY (product_id)
+        REFERENCES mock_items(id);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
 from models import Base
 from sqlalchemy import Column, Integer, Text
 
@@ -233,7 +312,31 @@ class Order(Base):
     customer_name = Column(Text)
 ```
 
-```ruby Rails
+</Tab>
+
+<Tab title="Rails">
+
+```ruby
+ActiveRecord::Base.connection.execute(<<~SQL)
+  CALL pdb.create_paradedb_test_table(
+    schema_name => 'public',
+    table_name => 'orders',
+    table_type => 'Orders'
+  );
+
+  CREATE INDEX orders_idx ON orders
+  USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+
+  ALTER TABLE orders
+  ADD CONSTRAINT foreign_key_product_id
+  FOREIGN KEY (product_id)
+  REFERENCES mock_items(id);
+SQL
+```
+
+Map the table in the same console:
+
+```ruby
 class Order < ApplicationRecord
   include ParadeDB::Model
   self.primary_key = "order_id"
@@ -241,7 +344,35 @@ class Order < ApplicationRecord
 end
 ```
 
-```cs EF Core
+</Tab>
+
+<Tab title="EF Core">
+
+Replace the query block in `Program.cs` with the following code and run `dotnet run`:
+
+```cs
+await dbContext.Database.ExecuteSqlRawAsync(
+    """
+    CALL pdb.create_paradedb_test_table(
+      schema_name => 'public',
+      table_name => 'orders',
+      table_type => 'Orders'
+    );
+
+    CREATE INDEX orders_idx ON orders
+    USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+
+    ALTER TABLE orders
+    ADD CONSTRAINT foreign_key_product_id
+    FOREIGN KEY (product_id)
+    REFERENCES mock_items(id);
+    """
+);
+```
+
+Save the mapping in `Order.cs` next to `Program.cs`:
+
+```cs Order.cs
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using Microsoft.EntityFrameworkCore;
@@ -263,8 +394,8 @@ public sealed class Order
 }
 ```
 
-</CodeGroup>
-</Accordion>
+</Tab>
+</Tabs>
 
 Next, let's compute a combined BM25 score over a join across both tables:
 

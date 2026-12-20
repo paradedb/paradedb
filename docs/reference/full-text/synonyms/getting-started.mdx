@@ -6,29 +6,73 @@ canonical: https://www.paradedb.com/docs/reference/full-text/synonyms/getting-st
 
 <Note>Synonyms are available in ParadeDB versions `0.27.0` and above.</Note>
 
-Run this SQL once to create, populate, and index the synonym table. Each rule uses the `pdb.synonym_rule` type and follows Solr syntax.
+Run the setup for your client once to create, populate, and index the synonym table. Each rule uses the `pdb.synonym_rule` type and follows Solr syntax.
+
+<Tabs>
+<Tab title="SQL">
 
 ```sql
 CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
 INSERT INTO shop_synonyms (rule) VALUES
-    ('couch, sofa, divan'), -- all three are synonyms
-    ('sneakers => running shoes'); -- replace sneakers with "running shoes"
+    ('couch, sofa, divan'),
+    ('sneakers => running shoes');
 
 CREATE INDEX shop_synonyms_idx ON shop_synonyms
 USING paradedb (rule);
 ```
 
-If you're using an ORM, run the mapping for `shop_synonyms` once. For EF Core, save the code in `ShopSynonym.cs` next to `Program.cs`.
+</Tab>
 
-<CodeGroup>
-```ts Drizzle
+<Tab title="Drizzle">
+
+```ts
+await db.execute(sql`
+  CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
+`);
+
+await db.execute(sql`
+  INSERT INTO shop_synonyms (rule) VALUES
+      ('couch, sofa, divan'),
+      ('sneakers => running shoes');
+`);
+
+await db.execute(sql`
+  CREATE INDEX shop_synonyms_idx ON shop_synonyms
+  USING paradedb (rule);
+`);
+```
+
+Map the table in the same REPL:
+
+```ts
 var shopSynonyms = pgTable("shop_synonyms", {
   id: serial("id").primaryKey(),
   rule: text("rule").notNull(),
 });
 ```
 
-```python Django
+</Tab>
+
+<Tab title="Django">
+
+```python
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("""
+        CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
+        INSERT INTO shop_synonyms (rule) VALUES
+            ('couch, sofa, divan'),
+            ('sneakers => running shoes');
+
+        CREATE INDEX shop_synonyms_idx ON shop_synonyms
+        USING paradedb (rule);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
 from django.db import models
 
 class ShopSynonym(models.Model):
@@ -41,7 +85,26 @@ class ShopSynonym(models.Model):
         managed = False
 ```
 
-```python SQLAlchemy
+</Tab>
+
+<Tab title="SQLAlchemy">
+
+```python
+with engine.begin() as conn:
+    conn.exec_driver_sql("""
+        CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
+        INSERT INTO shop_synonyms (rule) VALUES
+            ('couch, sofa, divan'),
+            ('sneakers => running shoes');
+
+        CREATE INDEX shop_synonyms_idx ON shop_synonyms
+        USING paradedb (rule);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
 from sqlalchemy import Integer, Text
 from sqlalchemy.orm import Mapped, mapped_column
 from models import Base
@@ -53,12 +116,52 @@ class ShopSynonym(Base):
     rule: Mapped[str] = mapped_column(Text, nullable=False)
 ```
 
-```ruby Rails
+</Tab>
+
+<Tab title="Rails">
+
+```ruby
+ActiveRecord::Base.connection.execute(<<~SQL)
+  CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
+  INSERT INTO shop_synonyms (rule) VALUES
+      ('couch, sofa, divan'),
+      ('sneakers => running shoes');
+
+  CREATE INDEX shop_synonyms_idx ON shop_synonyms
+  USING paradedb (rule);
+SQL
+```
+
+Map the table in the same console:
+
+```ruby
 class ShopSynonym < ApplicationRecord
 end
 ```
 
-```cs EF Core
+</Tab>
+
+<Tab title="EF Core">
+
+Replace the query block in `Program.cs` with the following code and run `dotnet run`:
+
+```cs
+await dbContext.Database.ExecuteSqlRawAsync(
+    """
+    CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
+    INSERT INTO shop_synonyms (rule) VALUES
+        ('couch, sofa, divan'),
+        ('sneakers => running shoes');
+
+    CREATE INDEX shop_synonyms_idx ON shop_synonyms
+    USING paradedb (rule);
+    """
+);
+```
+
+Save the mapping in `ShopSynonym.cs` next to `Program.cs`:
+
+```cs ShopSynonym.cs
 using System.ComponentModel.DataAnnotations.Schema;
 using Microsoft.EntityFrameworkCore;
 
@@ -78,7 +181,8 @@ public sealed class ShopSynonym
 }
 ```
 
-</CodeGroup>
+</Tab>
+</Tabs>
 
 Finally, run a query searching for all defined synonyms of `couch`:
 

@@ -6,20 +6,58 @@ canonical: https://www.paradedb.com/docs/reference/indexing/field-types/arrays
 
 The ParadeDB index accepts arrays of type `text[]` or `varchar[]`.
 
+Create and populate the sample table once:
+
+<Tabs>
+<Tab title="SQL">
+
 ```sql
 CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);
 INSERT INTO array_demo (categories) VALUES
-    ('{"food","groceries and produce"}'),
-    ('{"electronics","computers"}'),
-    ('{"books","fiction","mystery"}');
+    (ARRAY['food', 'groceries and produce']),
+    (ARRAY['electronics', 'computers']),
+    (ARRAY['books', 'fiction', 'mystery']);
 ```
 
-<Accordion title="ORM setup for array_demo">
-For Drizzle, add the table definition below to `db.ts`. For EF Core, save the model in `ArrayDemo.cs`.
+</Tab>
 
-<CodeGroup>
+<Tab title="Drizzle">
 
-```python Django
+```ts
+await db.execute(sql`
+  CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);
+`);
+
+await db.execute(sql`
+  INSERT INTO array_demo (categories) VALUES
+      (ARRAY['food', 'groceries and produce']),
+      (ARRAY['electronics', 'computers']),
+      (ARRAY['books', 'fiction', 'mystery']);
+`);
+```
+
+Add the table definition from the next example to `db.ts`.
+
+</Tab>
+
+<Tab title="Django">
+
+```python
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("""
+        CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);
+        INSERT INTO array_demo (categories) VALUES
+            (ARRAY['food', 'groceries and produce']),
+            (ARRAY['electronics', 'computers']),
+            (ARRAY['books', 'fiction', 'mystery']);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
 
@@ -33,7 +71,24 @@ class ArrayDemo(models.Model):
         managed = False
 ```
 
-```python SQLAlchemy
+</Tab>
+
+<Tab title="SQLAlchemy">
+
+```python
+with engine.begin() as conn:
+    conn.exec_driver_sql("""
+        CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);
+        INSERT INTO array_demo (categories) VALUES
+            (ARRAY['food', 'groceries and produce']),
+            (ARRAY['electronics', 'computers']),
+            (ARRAY['books', 'fiction', 'mystery']);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
 from models import Base
 from sqlalchemy import Table
 
@@ -41,7 +96,41 @@ class ArrayDemo(Base):
     __table__ = Table("array_demo", Base.metadata, autoload_with=engine)
 ```
 
-```cs EF Core
+</Tab>
+
+<Tab title="Rails">
+
+```ruby
+ActiveRecord::Base.connection.execute(<<~SQL)
+  CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);
+  INSERT INTO array_demo (categories) VALUES
+      (ARRAY['food', 'groceries and produce']),
+      (ARRAY['electronics', 'computers']),
+      (ARRAY['books', 'fiction', 'mystery']);
+SQL
+```
+
+</Tab>
+
+<Tab title="EF Core">
+
+Replace the query block in `Program.cs` with the following code and run `dotnet run`:
+
+```cs
+await dbContext.Database.ExecuteSqlRawAsync(
+    """
+    CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);
+    INSERT INTO array_demo (categories) VALUES
+        (ARRAY['food', 'groceries and produce']),
+        (ARRAY['electronics', 'computers']),
+        (ARRAY['books', 'fiction', 'mystery']);
+    """
+);
+```
+
+Save the mapping in `ArrayDemo.cs` next to `Program.cs`:
+
+```cs ArrayDemo.cs
 using System.ComponentModel.DataAnnotations.Schema;
 
 [Table("array_demo")]
@@ -54,8 +143,8 @@ public sealed class ArrayDemo
 }
 ```
 
-</CodeGroup>
-</Accordion>
+</Tab>
+</Tabs>
 
 <CodeGroup>
 ```sql SQL

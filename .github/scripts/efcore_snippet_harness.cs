@@ -53,7 +53,6 @@ public sealed partial class AppDbContext(DbContextOptions<AppDbContext> options)
             entity.Property(item => item.Rating).HasColumnName("rating");
             entity.Property(item => item.Category).HasColumnName("category");
             entity.Property(item => item.InStock).HasColumnName("in_stock");
-            entity.Property(item => item.CreatedAt).HasColumnName("created_at");
             entity.Property(item => item.Metadata).HasColumnName("metadata").HasColumnType("jsonb");
             entity.Property(item => item.WeightRange).HasColumnName("weight_range");
             entity.Property(item => item.Embedding).HasColumnName("embedding").HasColumnType("pdb.vector(8)");
@@ -78,7 +77,6 @@ public sealed class MockItem
     public int? Rating { get; set; }
     public string Category { get; set; } = "";
     public bool InStock { get; set; }
-    public DateTime CreatedAt { get; set; }
     public string Metadata { get; set; } = "{}";
     public NpgsqlRange<int> WeightRange { get; set; }
     public float[]? Embedding { get; set; }

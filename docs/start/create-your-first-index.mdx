@@ -6,7 +6,7 @@ canonical: https://www.paradedb.com/docs/start/create-your-first-index
 
 Using the client you configured, run this once on the `mock_items` table from
 [Configure Your Environment](/start/configure-your-environment).
-The same index supports text search, vector search, filtering, sorting, and aggregations.
+The same index supports text search, vector search, filtering, sorting, aggregations, and joins.
 
 <Tabs>
 <Tab title="SQL">
@@ -154,7 +154,7 @@ await dbContext.Database.ExecuteSqlRawAsync(
 </Tabs>
 
 Every indexed column is a field you can search, filter, sort, group, or
-aggregate. The `key_field` index option is deprecated and ignored.
+aggregate.
 
 The `description` column is indexed for full-text search, `embedding`
 is indexed for vector search, and fields like `rating`, `category`, and

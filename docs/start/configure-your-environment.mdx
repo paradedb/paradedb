@@ -13,7 +13,7 @@ there's no need to run migrations or open a separate SQL client.
 <Tabs>
 <Tab title="SQL">
 To get started, connect to ParadeDB using your preferred SQL client. If you're using Docker
-and aren't already connected, run this in your terminal:
+and aren't already connected, you can connect with:
 
 ```bash
 docker exec -it paradedb psql -U postgres -d paradedb
@@ -37,7 +37,7 @@ LIMIT 3;
 </Tab>
 
 <Tab title="Drizzle">
-To get started, use Node.js 22.12 or later to create a TypeScript project with [Drizzle](https://orm.drizzle.team/), [postgres.js](https://github.com/porsager/postgres), and [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) installed.
+To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.team/), [postgres.js](https://github.com/porsager/postgres), and [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) installed. The ParadeDB integration for Drizzle requires Node.js 22.12+.
 
 ```bash
 npm init -y
@@ -135,7 +135,7 @@ await db
 </Tab>
 
 <Tab title="Django">
-To get started, use Python 3.11 or later to create a [Django](https://www.djangoproject.com/) project with [Psycopg](https://www.psycopg.org/) and [django-paradedb](https://pypi.org/project/django-paradedb/) installed:
+To get started, create a [Django](https://www.djangoproject.com/) project with [Psycopg](https://www.psycopg.org/) and [django-paradedb](https://pypi.org/project/django-paradedb/) installed. The ParadeDB integration for Django requires Python 3.11+.
 
 ```bash
 python3 -m venv .venv
@@ -222,7 +222,7 @@ MockItem.objects.order_by("id").values_list("description", "rating", "category")
 </Tab>
 
 <Tab title="SQLAlchemy">
-To get started, use Python 3.11 or later to install [SQLAlchemy](https://www.sqlalchemy.org/), [Psycopg](https://www.psycopg.org/), and [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/).
+To get started, install [SQLAlchemy](https://www.sqlalchemy.org/), [Psycopg](https://www.psycopg.org/), and [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/). The ParadeDB integration for SQLAlchemy requires Python 3.11+.
 
 ```bash
 python3 -m venv .venv
@@ -296,7 +296,7 @@ session.execute(
 </Tab>
 
 <Tab title="Rails">
-To get started, use Ruby 3.4 or later to create a [Rails](https://rubyonrails.org/) app that uses Postgres.
+To get started, create a [Rails](https://rubyonrails.org/) app that uses Postgres. The ParadeDB integration for Rails requires Ruby 3.4+.
 
 ```bash
 rails new paradedb -d postgresql
@@ -360,7 +360,7 @@ MockItem.order(:id).limit(3).pluck(:description, :rating, :category)
 </Tab>
 
 <Tab title="EF Core">
-To get started, use the .NET 11 SDK or later to create a .NET 11 console app with [EF Core](https://learn.microsoft.com/en-us/ef/core/), [Npgsql.EntityFrameworkCore.PostgreSQL](https://www.nuget.org/packages/npgsql.entityframeworkcore.postgresql), and [ParadeDB.EntityFrameworkCore](https://www.nuget.org/packages/ParadeDB.EntityFrameworkCore) installed.
+To get started, create a console app with [EF Core](https://learn.microsoft.com/en-us/ef/core/), [Npgsql.EntityFrameworkCore.PostgreSQL](https://www.nuget.org/packages/npgsql.entityframeworkcore.postgresql), and [ParadeDB.EntityFrameworkCore](https://www.nuget.org/packages/ParadeDB.EntityFrameworkCore) installed. This tutorial targets .NET 11 and requires the .NET 11 SDK or later.
 
 ```bash
 dotnet new console --framework net11.0

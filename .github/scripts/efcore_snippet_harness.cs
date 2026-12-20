@@ -47,7 +47,6 @@ public sealed partial class AppDbContext(DbContextOptions<AppDbContext> options)
         modelBuilder.Entity<MockItem>(entity =>
         {
             entity.ToTable("mock_items");
-            entity.HasKey(item => item.Id);
             entity.Property(item => item.Id).HasColumnName("id");
             entity.Property(item => item.Description).HasColumnName("description");
             entity.Property(item => item.Rating).HasColumnName("rating");

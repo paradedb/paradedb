@@ -172,8 +172,8 @@
       "fences": [
         ["start/configure-your-environment.mdx::fence-001", "7e59ecbfe7fe278d1650202991162456a9d85874269a86681fb642408dc7d801"],
         ["start/configure-your-environment.mdx::fence-006", "f298ed44f67b43039c9f6a403f0caf46156824dc593c1a64c41eedef67ca49b3"],
-        ["start/configure-your-environment.mdx::fence-028", "34432fbe99ec1f8216d501a12691976a6524dcf76e5729df4fc452997640c989"],
-        ["start/configure-your-environment.mdx::fence-032", "b0a512c838bec9edc67969cdb6a5ec60f1c9c58115766b945e675ae18c85c2a9"]
+        ["start/configure-your-environment.mdx::fence-027", "34432fbe99ec1f8216d501a12691976a6524dcf76e5729df4fc452997640c989"],
+        ["start/configure-your-environment.mdx::fence-033", "b0a512c838bec9edc67969cdb6a5ec60f1c9c58115766b945e675ae18c85c2a9"]
       ]
     },
     {

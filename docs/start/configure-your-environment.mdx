@@ -10,6 +10,10 @@ populate the `mock_items` table with sample data. This table is used throughout
 the tutorial and the rest of the documentation. If you're using an ORM,
 there's no need to run migrations or open a separate SQL client.
 
+The examples use the connection settings from the [Docker installation](/start/install).
+Replace `<PASSWORD>` with your database password. If you used a different host,
+port, database name, or username, update those settings too.
+
 <Tabs>
 <Tab title="SQL">
 To get started, connect to ParadeDB using your preferred SQL client. If you're using Docker
@@ -45,7 +49,7 @@ npm pkg set type=module
 npm install postgres tsx drizzle-orm@1.0.0-rc.6 @paradedb/drizzle-paradedb@0.11.0
 ```
 
-Map the sample `mock_items` table in `db.ts`:
+Map the sample table in `db.ts`:
 
 ```ts db.ts
 import { drizzle } from "drizzle-orm/postgres-js";
@@ -90,6 +94,14 @@ Start the Node.js REPL with TypeScript support for `db.ts`:
 node --import tsx
 ```
 
+Before pasting a multiline code block, enter editor mode in the REPL:
+
+```text
+.editor
+```
+
+Paste the entire block and press `Ctrl+D` to run it. Repeat `.editor` for each multiline block.
+
 Load the connection, table, and query helpers once in the REPL:
 
 ```ts REPL
@@ -101,14 +113,6 @@ const { bigint, integer, pgTable, serial, text, unionAll } =
 const { diagnostics, indexing, search, tokenizer } =
   await import("@paradedb/drizzle-paradedb");
 ```
-
-To paste a formatted query snippet, enter editor mode:
-
-```text
-.editor
-```
-
-Paste the entire query block and press `Ctrl+D` to run it. Repeat `.editor` for each block.
 
 Create and populate the sample table:
 
@@ -145,7 +149,7 @@ python3 -m django startproject myproject .
 python3 manage.py startapp myapp
 ```
 
-Append the following to `myproject/settings.py` and replace `<PASSWORD>` with your database password:
+Append the following to `myproject/settings.py`:
 
 ```python myproject/settings.py
 INSTALLED_APPS += [
@@ -168,22 +172,22 @@ DATABASES = {
 Map the sample table in `myapp/models.py`. Set `managed = False` so Django leaves the table out of migrations.
 
 ```python myapp/models.py
+from django.contrib.postgres.fields import IntegerRangeField
 from django.db import models
 
-from django.contrib.postgres.fields import IntegerRangeField
 from paradedb.queryset import ParadeDBManager
 from paradedb.vector import VectorField
 
 
 class MockItem(models.Model):
     id = models.AutoField(primary_key=True)
-    description = models.TextField(null=True, blank=True)
-    rating = models.IntegerField(null=True, blank=True)
-    category = models.CharField(max_length=255, null=True, blank=True)
-    in_stock = models.BooleanField(null=True, blank=True)
-    metadata = models.JSONField(null=True, blank=True)
-    weight_range = IntegerRangeField(null=True, blank=True)
-    embedding = VectorField(dimensions=8, null=True, blank=True)
+    description = models.TextField(null=True)
+    rating = models.IntegerField(null=True)
+    category = models.CharField(max_length=255, null=True)
+    in_stock = models.BooleanField(null=True)
+    metadata = models.JSONField(null=True)
+    weight_range = IntegerRangeField(null=True)
+    embedding = VectorField(dimensions=8, null=True)
 
     objects = ParadeDBManager()
 
@@ -198,16 +202,11 @@ Open the Django shell:
 python3 manage.py shell
 ```
 
-Import the model:
-
-```python
-from myapp.models import MockItem
-```
-
 Create and populate the sample table:
 
 ```python
 from django.db import connection
+from myapp.models import MockItem
 
 with connection.cursor() as cursor:
     cursor.execute("CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');")
@@ -233,8 +232,6 @@ pip install "sqlalchemy>=2.1" "psycopg[binary]" sqlalchemy-paradedb==0.20.0
 Map the sample table in `models.py`:
 
 ```python models.py
-from __future__ import annotations
-
 from typing import Any
 
 from sqlalchemy import Boolean, Integer, String, Text
@@ -252,13 +249,13 @@ class MockItem(Base):
     __tablename__ = "mock_items"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    description: Mapped[str | None] = mapped_column(Text, nullable=True)
-    rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    category: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    in_stock: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    metadata_: Mapped[dict[str, Any] | None] = mapped_column("metadata", JSONB, nullable=True)
-    weight_range: Mapped[Range[int] | None] = mapped_column(INT4RANGE, nullable=True)
-    embedding: Mapped[list[float] | None] = mapped_column(Vector(8), nullable=True)
+    description: Mapped[str | None] = mapped_column(Text)
+    rating: Mapped[int | None] = mapped_column(Integer)
+    category: Mapped[str | None] = mapped_column(String(255))
+    in_stock: Mapped[bool | None] = mapped_column(Boolean)
+    metadata_: Mapped[dict[str, Any] | None] = mapped_column("metadata", JSONB)
+    weight_range: Mapped[Range[int] | None] = mapped_column(INT4RANGE)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(8))
 ```
 
 Run `python` and execute the following:
@@ -271,10 +268,6 @@ from sqlalchemy.orm import Session
 engine = create_engine('postgresql+psycopg://postgres:<PASSWORD>@localhost:5432/paradedb')
 session = Session(engine)
 ```
-
-The query examples reuse this session. Call `session.close()` before changing the index or leaving the shell.
-
-In production, use `with Session(engine) as session:` to close the session automatically when the block ends.
 
 Create and populate the sample table:
 
@@ -293,12 +286,19 @@ session.execute(
 ).all()
 ```
 
+<Note>
+  The examples reuse `session`. Call `session.close()` before changing an
+  existing index or leaving the shell. In production, use `with Session(engine)
+  as session:` to close the session automatically.
+</Note>
+
 </Tab>
 
 <Tab title="Rails">
 To get started, create a [Rails](https://rubyonrails.org/) app that uses Postgres. The ParadeDB integration for Rails requires Ruby 3.4+.
 
 ```bash
+gem install rails --version "~> 8.1" --no-document
 rails new paradedb -d postgresql
 cd paradedb
 ```
@@ -333,9 +333,6 @@ Map the sample table in `app/models/mock_item.rb`:
 ```ruby app/models/mock_item.rb
 class MockItem < ApplicationRecord
   include ParadeDB::Model
-
-  self.table_name = "mock_items"
-  self.primary_key = "id"
 end
 ```
 
@@ -368,39 +365,7 @@ dotnet add package Npgsql.EntityFrameworkCore.PostgreSQL --version 11.0.0
 dotnet add package ParadeDB.EntityFrameworkCore --version 0.9.0
 ```
 
-<Note>
-  This console app uses `OnConfiguring` to keep the example self-contained. In
-  ASP.NET Core or another app with dependency injection, register ParadeDB
-  through `UseNpgsql` in `Program.cs`:
-
-```cs
-builder.Services.AddDbContextPool<AppDbContext>(opt =>
-{
-    opt.UseNpgsql(
-        builder.Configuration.GetConnectionString("AppDatabase"),
-        o => o.UseParadeDb()
-    );
-});
-```
-
-</Note>
-
-<Note>
-ParadeDB's EF Core integration supports vector search in LINQ through
-`EF.Functions.CosineDistance`. If your app uses Microsoft's
-`IVectorSearchable<TRecord>` interface, install the optional `ParadeDB.VectorData`
-adapter to search your ParadeDB indexes through that interface using an existing
-EF Core query.
-
-```bash
-dotnet add package ParadeDB.VectorData --version 0.9.0
-```
-
-See the [ParadeDB.VectorData package page](https://www.nuget.org/packages/ParadeDB.VectorData) for a setup example.
-
-</Note>
-
-Replace `Program.cs` with the following code. It maps the sample table and runs the procedure that creates and populates it.
+Map the sample table in `Program.cs`. Replace the contents of the file with the following code:
 
 ```cs Program.cs
 using System.Text.Json;
@@ -441,7 +406,6 @@ public sealed partial class AppDbContext : DbContext
         modelBuilder.Entity<MockItem>(entity =>
         {
             entity.ToTable("mock_items", table => table.ExcludeFromMigrations());
-            entity.HasKey(item => item.Id);
 
             entity.Property(item => item.Id).HasColumnName("id");
             entity.Property(item => item.Description).HasColumnName("description");
@@ -475,6 +439,23 @@ dotnet run
 ```
 
 For each subsequent example, replace the code between the query block comments in `Program.cs` and run `dotnet run` again.
+
+<Accordion title="Using ASP.NET Core">
+  This console app uses `OnConfiguring` to keep the example self-contained. In
+  ASP.NET Core or another app with dependency injection, register ParadeDB
+  through `UseNpgsql` in `Program.cs`:
+
+```cs
+builder.Services.AddDbContextPool<AppDbContext>(opt =>
+{
+    opt.UseNpgsql(
+        builder.Configuration.GetConnectionString("AppDatabase"),
+        o => o.UseParadeDb()
+    );
+});
+```
+
+</Accordion>
 
 </Tab>
 </Tabs>

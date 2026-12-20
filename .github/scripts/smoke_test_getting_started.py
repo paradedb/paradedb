@@ -16,6 +16,7 @@ from extract_code_snippets import (
     DOCS_ROOT,
     FENCE_PATTERN,
     SETUP_PAGES,
+    VECTOR_QUICKSTART,
     classify,
     efcore_program,
     fence_digest,
@@ -31,6 +32,11 @@ for setup_page in SETUP_PAGES:
         re.DOTALL,
     ):
         TABS.setdefault(title, []).extend(FENCE_PATTERN.findall(content))
+TABS["EF Core"].extend(
+    (info, body)
+    for info, body in FENCE_PATTERN.findall((DOCS_ROOT / VECTOR_QUICKSTART).read_text())
+    if info == "bash"
+)
 ENV = os.environ.copy()
 CONSUMED_FENCES = set()
 LABELS = {
@@ -235,7 +241,6 @@ def setup_rails(cwd, env):
     # A fresh GEM_HOME needs its own bundle executable, even when Ruby ships
     # Bundler as a default gem without a launcher on the runner PATH.
     run(["gem", "install", "bundler", "--no-document"], cwd, env)
-    run(["gem", "install", "rails", "--version", "~> 8.1", "--no-document"], cwd, env)
     shell(block("rails", "bash", 0), cwd, env)
     app = cwd / "paradedb"
     with (app / "Gemfile").open("a") as file:
@@ -269,7 +274,6 @@ raise 'Unexpected rows' unless rows.map(&:description) == {json.dumps(EXPECTED_D
 def setup_efcore(cwd, env):
     """Run the documented console app."""
     shell(block("efcore", "bash", 0), cwd, env)
-    shell(block("efcore", "bash", 1), cwd, env)
     program = cwd / "Program.cs"
     source = connection_text(block("efcore", "cs Program.cs"), env)
     command = block("efcore", "bash", command="dotnet run")
@@ -292,6 +296,13 @@ def setup_efcore(cwd, env):
     query = example("start/run-queries.mdx", "efcore")
     rows = run_query(efcore_program(query, source))
     assert [row["Description"] for row in rows] == EXPECTED_DESCRIPTIONS
+
+    # The vector adapter is optional. Test its installation after the core tutorial.
+    shell(
+        block("efcore", "bash", command="dotnet add package ParadeDB.VectorData"),
+        cwd,
+        env,
+    )
 
 
 def validate_setup_coverage(target):

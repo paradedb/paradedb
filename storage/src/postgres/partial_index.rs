@@ -21,20 +21,24 @@ use pgrx::pg_sys;
 use std::ffi::{CStr, CString};
 
 /// Why a query that does not imply the WHERE clause of the partial `index` cannot use it, and
-/// what to do. The remedy never says to add the clause to the query, which would drop rows.
+/// what to do. Adding the clause to the query is a fix only when the query needs no other rows.
 pub fn partial_index_decline(index: &PgSearchRelation) -> String {
     let index_name = root_index_name(index);
-    let reason = match index_predicate(index) {
+    let recreate = format!("recreate index \"{index_name}\" without its WHERE clause");
+    match index_predicate(index) {
         Some(predicate) => format!(
-            "partial index \"{index_name}\" has only the rows where {predicate}, \
-             and this query may need other rows"
+            "index \"{index_name}\" is a partial index with WHERE {predicate}. The WHERE clause \
+             of this query does not imply {predicate}, so the index may be missing rows that the \
+             query needs. If the query needs only the rows where {predicate}, add {predicate} to \
+             its WHERE clause. Otherwise, {recreate}"
         ),
-        None => format!("partial index \"{index_name}\" may not have every row this query needs"),
-    };
-    format!(
-        "{reason}. If the query needs those rows, recreate index \"{index_name}\" without its \
-         WHERE clause"
-    )
+        None => format!(
+            "index \"{index_name}\" is a partial index. The WHERE clause of this query does not \
+             imply the WHERE clause of the index, so the index may be missing rows that the query \
+             needs. If the query needs only the rows in the index, add the WHERE clause of the \
+             index to the query. Otherwise, {recreate}"
+        ),
+    }
 }
 
 /// The WHERE clause of `index` as SQL.

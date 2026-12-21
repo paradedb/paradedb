@@ -31,7 +31,7 @@ SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb)
 FROM ssd_left l JOIN ssd_right r ON r.left_id = l.id
 WHERE l.category ||| 'a';
 
--- The index from the remedy covers every row and gives the same count.
+-- Without its WHERE clause, the index has every row and gives the same count.
 DROP INDEX ssd_left_idx;
 CREATE INDEX ssd_left_idx ON ssd_left USING paradedb (id, category);
 EXPLAIN (COSTS OFF)

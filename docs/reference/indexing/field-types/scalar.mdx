@@ -4,8 +4,6 @@ description: Index scalar fields for filtering, sorting, aggregates, and joins
 canonical: https://www.paradedb.com/docs/reference/indexing/field-types/scalar
 ---
 
-import AlternativeIndex from "/snippets/alternative-index.mdx";
-
 Scalar fields hold individual values such as numbers, booleans, dates, and UUIDs.
 Include the columns used for filtering, sorting, grouping, aggregates, and join
 keys in the same ParadeDB index as your search fields.
@@ -14,8 +12,6 @@ These fields are indexed using ParadeDB's columnar format by default.
 This enables fast [filtering pushdown](/reference/filtering-and-sorting/filtering/indexed#filter-pushdown), [Top K ordering](/reference/filtering-and-sorting/top-k), and
 [aggregates](/reference/aggregates/overview) over these columns. For example, in the following index definition, `rating` and `id` are columnar indexed
 because they are integers, whereas `description` is not because it is text.
-
-<AlternativeIndex />
 
 <CodeGroup>
 ```sql SQL

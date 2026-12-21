@@ -4,8 +4,6 @@ description: Use a different tokenizer at search time than at index time
 canonical: https://www.paradedb.com/docs/reference/tokenizers/search-tokenizer
 ---
 
-import AlternativeIndex from "/snippets/alternative-index.mdx";
-
 By default, ParadeDB uses the same tokenizer at both index time and search time. This makes sense for most cases — you want queries
 tokenized the same way the data was indexed.
 
@@ -19,8 +17,6 @@ If you used `edge_ngram` at search time too, typing `"sho"` would produce `s`, `
 ## Usage
 
 Set `search_tokenizer` as a `WITH` option on the index to define a default search-time tokenizer for all text and JSON fields:
-
-<AlternativeIndex />
 
 <CodeGroup>
 ```sql SQL

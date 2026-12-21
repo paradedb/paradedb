@@ -4,12 +4,8 @@ description: Add JSON and JSONB types to the index
 canonical: https://www.paradedb.com/docs/reference/indexing/field-types/json
 ---
 
-import AlternativeIndex from "/snippets/alternative-index.mdx";
-
 When indexing JSON, ParadeDB automatically indexes all sub-fields of the JSON object. The type of each sub-field is also inferred automatically.
 For example, consider the following statement where `metadata` is `JSONB`:
-
-<AlternativeIndex />
 
 <CodeGroup>
 ```sql SQL

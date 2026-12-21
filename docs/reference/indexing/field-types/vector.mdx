@@ -4,8 +4,6 @@ description: The ParadeDB index is designed for efficient filtered vector search
 canonical: https://www.paradedb.com/docs/reference/indexing/field-types/vector
 ---
 
-import AlternativeIndex from "/snippets/alternative-index.mdx";
-
 <Note>
   We recommend **`0.28.0`** or later for substantial improvements to vector
   search. Vector search works best on mostly static datasets while we develop
@@ -52,8 +50,6 @@ PrintResults(await dbContext.Database
 </CodeGroup>
 
 To index vectors, simply add them to the ParadeDB index alongside other fields.
-
-<AlternativeIndex />
 
 <CodeGroup>
 ```sql SQL

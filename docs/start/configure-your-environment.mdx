@@ -41,6 +41,8 @@ LIMIT 3;
 </Tab>
 
 <Tab title="Prisma">
+The Prisma examples in these docs use Prisma 8 (`@prisma/orm-postgres`). If you're using Prisma Client v6 or v7, run the SQL examples with `prisma.$queryRaw` for queries and `prisma.$executeRaw` for statements like `CREATE INDEX`.
+
 To get started, create a TypeScript project with [Prisma](https://www.prisma.io/) and [@paradedb/prisma-paradedb](https://www.npmjs.com/package/@paradedb/prisma-paradedb) installed. The ParadeDB integration for Prisma requires Node.js 22.18+ (22.x), 24.11+ (24.x), or 26 or later.
 
 ```bash

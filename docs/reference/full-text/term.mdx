@@ -208,3 +208,58 @@ PrintResults(await dbContext
 ```
 
 </CodeGroup>
+
+For numeric fields, use `pdb.term_set` to match any of the supplied values. This query finds items with a rating of 2 or 4.
+
+<CodeGroup>
+```sql SQL
+SELECT description, rating, category
+FROM mock_items
+WHERE rating @@@ pdb.term_set(ARRAY[2, 4]);
+```
+
+```ts Drizzle
+await db
+  .select({
+    description: mockItems.description,
+    rating: mockItems.rating,
+    category: mockItems.category,
+  })
+  .from(mockItems)
+  .where(search.termSet(mockItems.rating, [2, 4]));
+```
+
+```python Django
+from paradedb import ParadeDB, TermSet
+
+MockItem.objects.filter(
+    rating=ParadeDB(TermSet(2, 4))
+).values('description', 'rating', 'category')
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from paradedb.sqlalchemy import search
+
+stmt = (
+    select(MockItem.description, MockItem.rating, MockItem.category)
+    .where(search.term_set(MockItem.rating, [2, 4]))
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:rating)
+        .term_set(2, 4)
+        .select(:description, :rating, :category)
+```
+
+```cs EF Core
+PrintResults(await dbContext
+    .MockItems.Where(item => EF.Functions.TermSet(item.Rating!.Value, new[] { 2, 4 }))
+    .Select(item => new { item.Description, item.Rating, item.Category })
+    .ToListAsync());
+```
+
+</CodeGroup>

@@ -70,8 +70,8 @@ await db
 from paradedb import MatchAny, ParadeDB
 
 # Query against `description_simple`
-MockItem.objects.extra(
-    where=["(description::pdb.alias('description_simple')) ||| 'Sleek running shoes'"]
+MockItem.objects.filter(
+    description=ParadeDB(MatchAny('Sleek running shoes'), field_alias='description_simple')
 ).values('description', 'rating', 'category')
 
 # Query against `description`
@@ -101,7 +101,7 @@ session.execute(stmt).all()
 
 ```ruby Rails
 # Query against `description_simple`
-MockItem.search(Arel.sql("description::pdb.alias('description_simple')"))
+MockItem.search(:description, field_alias: "description_simple")
         .match_any("Sleek running shoes")
         .select(:description, :rating, :category)
 

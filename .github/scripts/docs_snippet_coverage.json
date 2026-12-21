@@ -76,7 +76,6 @@
         ["operate/deploy/upgrading.mdx::fence-007", "a7f5cc563601766af94c5f3f14930722b5bc6bb6493d7695ea76fb24653e358f"],
         ["operate/deploy/upgrading.mdx::fence-008", "3ad1fd7f4e2de8b5b7626ffeec756eaaa5729f8a8bf225ab13fcec22b46c9ca6"],
         ["operate/index-maintenance/reindexing.mdx::fence-007", "7420838231a5cc6da646e7f6904b1044b4c9ce8839c7d25a198dd1bb175f2320"],
-        ["operate/index-maintenance/verify-index.mdx::fence-076", "1ec13e3060c9f99647f9034365a00573ebf1cacee84af4b9262398c20fee2158"],
         ["operate/performance-tuning/create-index.mdx::fence-001", "a8d08276bffcad846790d2e812439cdd6bdad44c25c0557ff3848f372a0ca62b"],
         ["operate/performance-tuning/create-index.mdx::fence-002", "a810174067c6c3b5392f5fb314e50806e75256ecebe2a5feafb0ebb7ade1010e"],
         ["operate/performance-tuning/create-index.mdx::fence-003", "a2c1d06a8d1a0805b17963ed6e0597ac3eee0274a16fb4794503473eae96309c"],

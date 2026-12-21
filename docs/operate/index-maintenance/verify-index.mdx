@@ -817,9 +817,36 @@ PrintResults(await dbContext.Database.Indexes().ToListAsync());
 
 To see when the index was built:
 
+<CodeGroup>
 ```sql SQL
 SELECT pdb.index_created_at('search_idx');
 ```
+
+```ts Drizzle
+await db.execute(diagnostics.indexCreatedAt("search_idx"));
+```
+
+```python Django
+from paradedb import paradedb_index_created_at
+
+paradedb_index_created_at("search_idx")
+```
+
+```python SQLAlchemy
+from paradedb.sqlalchemy import diagnostics
+
+diagnostics.paradedb_index_created_at(engine, "search_idx")
+```
+
+```ruby Rails
+ParadeDB.paradedb_index_created_at("search_idx")
+```
+
+```cs EF Core
+PrintResults(await dbContext.Database.IndexCreatedAt("search_idx").SingleAsync());
+```
+
+</CodeGroup>
 
 ```ini
        index_created_at

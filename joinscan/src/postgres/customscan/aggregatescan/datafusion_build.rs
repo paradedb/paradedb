@@ -2324,6 +2324,9 @@ unsafe fn all_vars_are_fast_fields_for_agg(
     node: *mut pg_sys::Node,
     sources: &[SourceContext],
 ) -> bool {
+    if node.contains_system_or_whole_row_var() {
+        return false;
+    }
     let vars = node.collect_var_refs(false);
 
     for var_ref in vars {

@@ -2858,26 +2858,22 @@ pub(crate) unsafe fn resolve_target_entry_expr(
         });
     }
 
-    if has_score_deps
-        && !PredicateTranslator::can_translate_with_windows(
-            Some(root),
-            &plan.sources(),
-            expr,
-            Some(plan),
-            &window_deps,
-        )
-    {
-        return pg_project_or_decline(
-            expr,
-            plan_for_pg_project_fallback,
-            "target list score expression cannot be evaluated in DataFusion".to_string(),
-        )
-        .inspect_err(|_| {
-            pgrx::debug1!(
-                "JoinScan declined: target list score expression cannot be evaluated in DataFusion (tables: {})",
-                tables_str
-            );
-        });
+    if !PredicateTranslator::can_translate_with_windows(
+        Some(root),
+        &plan.sources(),
+        expr,
+        Some(plan),
+        &window_deps,
+    ) {
+        let why = if has_score_deps {
+            "target list score expression cannot be evaluated in DataFusion"
+        } else {
+            "target list expression cannot be evaluated in DataFusion"
+        };
+        return pg_project_or_decline(expr, plan_for_pg_project_fallback, why.to_string())
+            .inspect_err(|_| {
+                pgrx::debug1!("JoinScan declined: {} (tables: {})", why, tables_str);
+            });
     }
 
     // Keep non-parallel-safe projections (such as PARALLEL RESTRICTED functions) on the leader via

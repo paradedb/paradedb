@@ -292,6 +292,9 @@ impl<'a> PredicateTranslator<'a> {
                     }
                     return Some(col("placeholder"));
                 }
+                if varattno <= 0 {
+                    return None;
+                }
                 if let Some(_source) = self.sources.iter().find(|s| s.contains_rti(varno)) {
                     return Some(col("placeholder"));
                 }

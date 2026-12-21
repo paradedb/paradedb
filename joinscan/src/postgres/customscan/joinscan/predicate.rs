@@ -263,6 +263,9 @@ pub unsafe fn all_vars_are_fast_fields_recursive(
     sources: &[&JoinSource],
     plan: Option<&crate::postgres::customscan::joinscan::build::RelNode>,
 ) -> bool {
+    if node.contains_system_or_whole_row_var() {
+        return false;
+    }
     let vars = node.collect_var_refs(false);
 
     for var_ref in vars {

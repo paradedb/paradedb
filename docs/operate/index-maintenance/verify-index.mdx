@@ -962,6 +962,16 @@ To see when the index was built:
 SELECT pdb.index_created_at('search_idx');
 ```
 
+```ts Prisma
+import { db, indexName } from "./db.ts";
+
+await db.query(
+  db.raw.sql`SELECT pdb.index_created_at(${indexName()}::regclass)::text AS index_created_at`
+    .returnsRow({ index_created_at: "pg/text@1" })
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db.execute(diagnostics.indexCreatedAt("search_idx"));
 ```

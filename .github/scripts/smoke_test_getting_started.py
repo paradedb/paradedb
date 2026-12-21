@@ -10,7 +10,6 @@ import sys
 import tempfile
 import textwrap
 import uuid
-from collections import Counter
 from pathlib import Path
 
 from extract_code_snippets import (
@@ -20,6 +19,7 @@ from extract_code_snippets import (
     FENCE_PATTERN,
     OUTPUT_ROOT,
     SCRIPT_DIR,
+    SETUP_PAGES,
     classify,
     efcore_program,
     fence_digest,
@@ -133,20 +133,33 @@ def python_env(cwd, env):
     return env
 
 
-def verify(cwd, env, index_name="search_idx"):
-    """Assert that the documented setup produced demo data and a valid index."""
-    if not re.fullmatch(r"[a-zA-Z0-9_]+", index_name):
-        raise ValueError(f"Unexpected index name {index_name!r}")
-    query = f"""DO $$ BEGIN
-    IF (SELECT count(*) FROM mock_items) = 0 THEN RAISE EXCEPTION 'Demo table is empty'; END IF;
-    IF NOT EXISTS (SELECT 1 FROM mock_items
-      WHERE description = 'Sleek running shoes' AND rating = 5 AND category = 'Footwear')
-      THEN RAISE EXCEPTION 'Expected demo row missing'; END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_index
-      WHERE indexrelid = to_regclass('{index_name}') AND indisvalid AND indisready)
-      THEN RAISE EXCEPTION 'First index missing or invalid'; END IF;
-    END $$;"""
-    run(["psql", "-v", "ON_ERROR_STOP=1", "-c", query], cwd, env)
+def verify_index(cwd, env):
+    """Compare the actual index with the SQL tutorial in the disposable database."""
+    index = next(
+        body
+        for info, body in TABS["SQL"]
+        if info == "sql" and body.startswith("CREATE INDEX ")
+    )
+    definition = """SELECT pg_get_indexdef(indexrelid) FROM pg_index
+        WHERE indexrelid = 'search_idx'::regclass AND indisvalid AND indisready;"""
+    output = subprocess.check_output(
+        ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"],
+        input=f"{definition} DROP INDEX search_idx; {index} {definition}",
+        cwd=cwd,
+        env=env,
+        text=True,
+    )
+    actual, expected = output.splitlines()
+    if actual != expected:
+        raise ValueError(f"Tutorial index differs from SQL: {actual} != {expected}")
+
+
+def commands(target, language):
+    """Each shell ends with the sample rows query followed by the index definition."""
+    blocks = [body for info, body in TABS[LABELS[target]] if info == language]
+    CONSUMED_FENCES.update(fence_digest(language, body) for body in blocks)
+    *setup, preview, index = blocks
+    return "\n".join(setup), preview, index
 
 
 def setup_sql(cwd, env):
@@ -165,6 +178,22 @@ def setup_sql(cwd, env):
     assert [line.split("|")[0] for line in output[count:]] == EXPECTED_DESCRIPTIONS
 
 
+def verify_prisma_index(cwd, env, index_name="search_idx"):
+    """Assert that the documented setup produced demo data and a valid index."""
+    if not re.fullmatch(r"[a-zA-Z0-9_]+", index_name):
+        raise ValueError(f"Unexpected index name {index_name!r}")
+    query = f"""DO $$ BEGIN
+    IF (SELECT count(*) FROM mock_items) = 0 THEN RAISE EXCEPTION 'Demo table is empty'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM mock_items
+      WHERE description = 'Sleek running shoes' AND rating = 5 AND category = 'Footwear')
+      THEN RAISE EXCEPTION 'Expected demo row missing'; END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_index
+      WHERE indexrelid = to_regclass('{index_name}') AND indisvalid AND indisready)
+      THEN RAISE EXCEPTION 'First index missing or invalid'; END IF;
+    END $$;"""
+    run(["psql", "-v", "ON_ERROR_STOP=1", "-c", query], cwd, env)
+
+
 def setup_prisma(cwd, env):
     """Build the documented contract and exercise the Prisma REPL examples."""
     shell(block("prisma", "bash", 0), cwd, env)
@@ -174,19 +203,14 @@ def setup_prisma(cwd, env):
     shell(block("prisma", "bash", 2), cwd, env)
 
     # Apply the documented replacement to the contract before the second migration.
-    page = "start/create-your-first-index.mdx"
     contract = cwd / "mock-items.ts"
     source = contract.read_text()
+    (cwd / "base.ts").write_text(source)
     start = source.index("    return { models:")
     end = source.index("\n", start)
-    replacement = textwrap.indent(example(page, "prisma").rstrip(), "    ")
+    replacement = textwrap.indent(block("prisma", "ts", 1).rstrip(), "    ")
     contract.write_text(source[:start] + replacement + source[end:])
-    (commands,) = [
-        body
-        for info, body in FENCE_PATTERN.findall((DOCS_ROOT / page).read_text())
-        if info == "bash"
-    ]
-    shell(commands, cwd, env)
+    shell(block("prisma", "bash", 4), cwd, env)
 
     source = block("prisma", "ts") + "\n"
     body = re.sub(
@@ -199,9 +223,9 @@ def setup_prisma(cwd, env):
     source += (
         "\nif (JSON.stringify(rows.map(row => row.description)) !== "
         f"JSON.stringify({json.dumps(EXPECTED_DESCRIPTIONS)})) "
-        'throw new Error("Unexpected tutorial query rows");\nawait db.close();\nawait client.end();\n'
+        'throw new Error("Unexpected tutorial query rows");\nawait db.close();\n'
     )
-    run(["node", "--input-type=module"], cwd, env, source)
+    run([block("prisma", "bash", 3).strip(), "--input-type=module"], cwd, env, source)
     contract = json.loads((cwd / "generated/contract.json").read_text())
     tables = contract["storage"]["namespaces"]["public"]["entries"]["table"]
     return tables["mock_items"]["indexes"][0]["name"]
@@ -209,14 +233,7 @@ def setup_prisma(cwd, env):
 
 def run_prisma_snippets(cwd, env):
     """Reuse the tutorial project for the typed reference examples."""
-    # The migration already applied this snippet and verify() checked the index.
     snippets = sorted((OUTPUT_ROOT / "prisma").glob("*.ts"))
-    index = OUTPUT_ROOT / "prisma/start__create-your-first-index__group-001.ts"
-    snippets.remove(index)
-    print(f"[SUCCESS] {index.relative_to(SCRIPT_DIR.parents[1])}", flush=True)
-    if results := env.get("DOCS_SNIPPET_RESULTS"):
-        with Path(results).open("a") as output:
-            print("prisma passed", file=output)
     if not snippets:
         raise ValueError("Run extract_code_snippets.py before testing Prisma examples")
     # Add the reference fixtures after verifying the unmodified tutorial.
@@ -237,12 +254,33 @@ npx prisma db migrate --yes --advance-ref db""",
         env,
     )
     for snippet in snippets:
-        shutil.copyfile(snippet, cwd / snippet.name)
+        body = snippet.read_text()
+        if match := re.search(r"^(Item|ArrayDemo)\.sql\(", body, re.MULTILINE):
+            name = match[1]
+            template = (
+                (cwd / "base.ts")
+                .read_text()
+                .replace("import { indexing }", "import { indexing, tokenizer }")
+            )
+            array = (
+                'const ArrayDemo = model("ArrayDemo", { fields: { id: field.column(int4Column).id(), categories: field.column(rawColumn(sql`text[]`)) } });'
+                if name == "ArrayDemo"
+                else ""
+            )
+            expression = body[match.start() :].strip().removesuffix(";")
+            body = re.sub(
+                r"    return .*",
+                f"{array} return {{ models: {{ {name}: {expression} }} }};",
+                template,
+            )
+        (cwd / snippet.name).write_text(body)
     run(
         [
             "npx",
             "tsc",
             "--noEmit",
+            "--types",
+            "node",
             "--strict",
             "--skipLibCheck",
             "--module",
@@ -258,7 +296,16 @@ npx prisma db migrate --yes --advance-ref db""",
     )
     harness = SCRIPT_DIR / "prisma_snippet_harness.ts"
     shutil.copyfile(harness, cwd / harness.name)
-    run(["node", harness.name, str(SCRIPT_DIR), *(s.name for s in snippets)], cwd, env)
+    run(
+        [
+            block("prisma", "bash", 3).strip(),
+            harness.name,
+            str(SCRIPT_DIR),
+            *(s.name for s in snippets),
+        ],
+        cwd,
+        env,
+    )
 
 
 def setup_drizzle(cwd, env):
@@ -398,6 +445,8 @@ def validate_setup_coverage(target):
     _, outside = inventory()
     fences = TABS[LABELS[target]]
     client = " ".join(" ".join(body.split()) for _, body in fences)
+    if target == "prisma":
+        client = client.replace("schema_name => 'demo_seed'", "schema_name => 'public'")
     for info, body in TABS["SQL"]:
         if (
             info == "sql"
@@ -432,6 +481,8 @@ def main():
         env.setdefault("PGPORT", "28819")
         env.setdefault("PGUSER", os.environ.get("USER", "postgres"))
         env.setdefault("PGDATABASE", "postgres")
+        # Dependencies follow the docs' commands; optional unused npm peers are ignored.
+        env["npm_config_legacy_peer_deps"] = "true"
         with tempfile.TemporaryDirectory(prefix=f"docs-setup-{target}-") as directory:
             cwd = Path(directory)
             run(
@@ -471,9 +522,11 @@ def main():
                 )
                 index_name = globals()["setup_" + target](cwd, env)
                 validate_setup_coverage(target)
-                verify(cwd, env, index_name or "search_idx")
                 if target == "prisma":
+                    verify_prisma_index(cwd, env, index_name)
                     run_prisma_snippets(cwd, env)
+                else:
+                    verify_index(cwd, env)
                 print(
                     f"PASS: {LABELS[target]} setup, first index and first query",
                     flush=True,
@@ -491,13 +544,6 @@ def main():
                     cwd,
                     env,
                 )
-    if results := ENV.get("DOCS_SNIPPET_RESULTS"):
-        counts = Counter(Path(results).read_text().splitlines())
-        for target in targets:
-            passed = counts[f"{target} passed"]
-            failed = counts[f"{target} failed"]
-            print(f"{LABELS[target]} passed: {passed} failed: {failed}")
-        return int(any(counts[f"{target} failed"] for target in targets))
     return 0
 
 

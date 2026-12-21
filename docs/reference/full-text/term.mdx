@@ -251,6 +251,24 @@ FROM mock_items
 WHERE rating @@@ pdb.term_set(ARRAY[2, 4]);
 ```
 
+```ts Prisma
+import { db } from "./db.ts";
+
+await db.query(
+  db.raw.sql`
+    SELECT description, rating, category
+    FROM mock_items
+    WHERE rating @@@ pdb.term_set(ARRAY[2, 4])
+  `
+    .returnsRow({
+      description: "pg/text@1",
+      rating: "pg/int4@1",
+      category: "pg/text@1",
+    })
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({

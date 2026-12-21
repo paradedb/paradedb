@@ -696,7 +696,7 @@ await db.query(
     }))
     .where((f) => search.matchAny(f.description, "running shoes"))
     .orderBy("rating")
-    .limit(5)
+    .limit(2)
     .build(),
 );
 ```

@@ -39,6 +39,37 @@ USING paradedb (id, description, category);
 
 </Tab>
 
+<Tab title="Prisma">
+
+```ts
+import { db } from "./db.ts";
+
+await db.execute(
+  db.raw.sql`DROP TABLE IF EXISTS mock_items_geo;`.affectedCount().build(),
+);
+await db.execute(
+  db.raw.sql`CREATE TABLE mock_items_geo AS
+SELECT
+  row_number() OVER (ORDER BY mock_items.id, sample_id) AS id,
+  mock_items.description || ' ' || sample_id AS description,
+  mock_items.rating,
+  mock_items.category,
+  point(mod(sample_id, 100), sample_id / 100) AS location
+FROM mock_items
+CROSS JOIN generate_series(1, 2500) AS sample_id;`
+    .affectedCount()
+    .build(),
+);
+await db.execute(
+  db.raw.sql`CREATE INDEX geo_search_idx ON mock_items_geo
+USING paradedb (id, description, category);`
+    .affectedCount()
+    .build(),
+);
+```
+
+</Tab>
+
 <Tab title="Drizzle">
 
 ```ts
@@ -327,9 +358,13 @@ var x = 50;
 var y = 20;
 var radius = 4;
 
-await dbContext.MockItemsGeo
-    .FromSql($"SELECT * FROM mock_items_geo WHERE location <@ circle(point({x}, {y}), {radius})")
-    .Where(item => EF.Functions.MatchAny(item.Description, "running shoes"))
+PrintResults(await dbContext
+    .MockItemsGeo.FromSql($"""
+        SELECT *
+        FROM mock_items_geo
+        WHERE description ||| {"running shoes"}
+          AND location <@ circle(point({x}, {y}), {radius})
+        """)
     .OrderBy(item => item.Id)
     .Take(10)
     .Select(item => new { item.Id, item.Description })
@@ -407,6 +442,44 @@ USING paradedb (id, description);
 
 CREATE INDEX paths_path_idx ON mock_items_paths
 USING gist (path);
+```
+
+</Tab>
+
+<Tab title="Prisma">
+
+```ts
+import { db } from "./db.ts";
+
+await db.execute(
+  db.raw.sql`CREATE EXTENSION IF NOT EXISTS ltree;`.affectedCount().build(),
+);
+await db.execute(
+  db.raw.sql`DROP TABLE IF EXISTS mock_items_paths;`.affectedCount().build(),
+);
+await db.execute(
+  db.raw.sql`CREATE TABLE mock_items_paths AS
+SELECT id, description,
+  CASE WHEN category = 'Footwear'
+    THEN 'Products.Footwear'::ltree
+    ELSE 'Products.Other'::ltree
+  END AS path
+FROM mock_items;`
+    .affectedCount()
+    .build(),
+);
+await db.execute(
+  db.raw.sql`CREATE INDEX paths_search_idx ON mock_items_paths
+USING paradedb (id, description);`
+    .affectedCount()
+    .build(),
+);
+await db.execute(
+  db.raw.sql`CREATE INDEX paths_path_idx ON mock_items_paths
+USING gist (path);`
+    .affectedCount()
+    .build(),
+);
 ```
 
 </Tab>
@@ -719,12 +792,15 @@ MockItemPath.search(:description)
 ```
 
 ```cs EF Core
-// Map the path column to an LTree property.
-var path = new LTree("Products.Footwear");
+var path = "Products.Footwear";
 
-await dbContext.MockItemsPaths
-    .Where(item => EF.Functions.MatchAny(item.Description, "running shoes")
-        && item.Path.IsDescendantOf(path))
+PrintResults(await dbContext
+    .MockItemsPaths.FromSql($"""
+        SELECT id, description
+        FROM mock_items_paths
+        WHERE description ||| {"running shoes"}
+          AND path <@ {path}::ltree
+        """)
     .OrderBy(item => item.Id)
     .Take(10)
     .Select(item => new { item.Id, item.Description })

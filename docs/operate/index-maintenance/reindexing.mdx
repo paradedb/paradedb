@@ -136,7 +136,6 @@ WHERE i.relname = 'search_idx_v2';
 ```
 
 If all three columns are `true`, the original index can safely be dropped. This will redirect queries to the new index.
-If Prisma created the original index, use the physical name returned by `indexName()` from `db.ts` in place of `search_idx`.
 
 ```sql
 DROP INDEX search_idx;

@@ -21,6 +21,29 @@ INSERT INTO array_demo (categories) VALUES
 
 </Tab>
 
+<Tab title="Prisma">
+
+```ts
+import { db } from "./db.ts";
+
+await db.execute(
+  db.raw
+    .sql`CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);`
+    .affectedCount()
+    .build(),
+);
+await db.execute(
+  db.raw.sql`INSERT INTO array_demo (categories) VALUES
+    (ARRAY['food', 'groceries and produce']),
+    (ARRAY['electronics', 'computers']),
+    (ARRAY['books', 'fiction', 'mystery']);`
+    .affectedCount()
+    .build(),
+);
+```
+
+</Tab>
+
 <Tab title="Drizzle">
 
 ```ts
@@ -171,7 +194,7 @@ ArrayDemo.sql(({ cols, constraints }) => ({
   table: "array_demo",
   indexes: [
     constraints.index({
-      name: "search_idx",
+      name: "array_search_idx",
       type: "paradedb",
       options: {},
       expression: indexing.indexExpression(cols.id, cols.categories),
@@ -270,7 +293,7 @@ ArrayDemo.sql(({ cols, constraints }) => ({
   table: "array_demo",
   indexes: [
     constraints.index({
-      name: "search_idx",
+      name: "array_search_idx",
       type: "paradedb",
       options: {},
       expression: indexing.indexExpression(

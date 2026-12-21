@@ -241,13 +241,7 @@ CREATE INDEX pgvector_items_search ON pgvector_items
 USING paradedb (id, embedding vector_cosine_ops);
 ```
 
-Other `pgvector` types like `halfvec`, `sparsevec`, `bit` are not yet supported but are on the roadmap.
-
-### ORM Compatibility
-
-If you define your schema in an ORM, use the mapping for your column type.
-
-<Tabs>
+</Tab>
 <Tab title="Prisma">
 
 Use `indexing.vector({ dimensions: 8 })` for a native `pdb.vector` column and
@@ -255,6 +249,7 @@ Use `indexing.vector({ dimensions: 8 })` for a native `pdb.vector` column and
 Define the column in your Prisma contract and apply the migration.
 
 </Tab>
+
 <Tab title="Drizzle">
 
 Use `indexing.pgvector` for an existing pgvector column. Use `indexing.vector`

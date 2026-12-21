@@ -41,10 +41,7 @@ await db.query(
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
-const query = db
+var query = db
   .select({ id: mockItems.id })
   .from(mockItems)
   .where(
@@ -54,16 +51,15 @@ const query = db
     ),
   );
 
-await db.execute(sql`EXPLAIN (COSTS OFF) ${query}`);
+console.log(await diagnostics.explain(db, query));
 ```
 
 ```python Django
 from paradedb import Expand, MatchAny, ParadeDB
 
-query = MockItem.objects.filter(
-    description=ParadeDB(MatchAny(Expand('couch', ShopSynonym, 'rule')))
-).values('id')
-print(query.explain(costs=False))
+print(MockItem.objects.filter(
+    description=ParadeDB(MatchAny(Expand("couch", ShopSynonym, "rule")))
+).values("id").explain(costs=False))
 ```
 
 ```python SQLAlchemy
@@ -81,6 +77,7 @@ print(paradedb_explain(session, stmt))
 query = MockItem.search(:description)
                 .match_any(ParadeDB.expand("couch", ShopSynonym, :rule))
                 .select(:id)
+
 puts query.explain("COSTS OFF").inspect
 ```
 
@@ -121,14 +118,10 @@ SELECT * FROM pdb.synonym_expansion('shop_synonyms_idx', 'red sofa');
 ```
 
 ```ts Prisma
-import { db, indexName } from "./db.ts";
+import { db } from "./db.ts";
 import { diagnostics } from "@paradedb/prisma-paradedb";
 
-await diagnostics.synonymExpansion(
-  db,
-  indexName("shop_synonyms", "shop_synonyms_idx"),
-  "red sofa",
-);
+await diagnostics.synonymExpansion(db, "shop_synonyms_idx", "red sofa");
 ```
 
 ```ts Drizzle

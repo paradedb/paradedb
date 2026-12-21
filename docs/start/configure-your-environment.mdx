@@ -7,8 +7,7 @@ canonical: https://www.paradedb.com/docs/start/configure-your-environment
 
 Choose your preferred SQL client or ORM below to connect to ParadeDB and
 populate the `mock_items` table with sample data. This table is used throughout
-the tutorial and the rest of the documentation. If you're using an ORM,
-there's no need to run migrations or open a separate SQL client.
+the tutorial and the rest of the documentation.
 
 The examples use the connection settings from the [Docker installation](/start/install).
 Replace `<PASSWORD>` with your database password. If you used a different host,
@@ -46,8 +45,8 @@ To get started, create a TypeScript project with [Prisma](https://www.prisma.io/
 ```bash
 npm init -y
 npm pkg set type=module
-npm install @paradedb/prisma-paradedb@0.4.0
-npm install -D prisma@8.0.0-rc.45 @prisma/cli-engine@0.12.2 typescript@7.0.2
+npm install pg temporal-polyfill @paradedb/prisma-paradedb@0.4.0
+npm install -D prisma@8.0.0-rc.45 @prisma/cli-engine@0.12.2 typescript@7.0.2 @types/node
 ```
 
 Define the demo table in your Prisma contract.
@@ -132,7 +131,7 @@ Use `psql` to copy ParadeDB’s sample rows into the table Prisma created.
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
 BEGIN;
 CREATE SCHEMA demo_seed;
-CALL pdb.create_paradedb_test_table(schema_name => 'demo_seed', table_name => 'mock_items');
+CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'demo_seed');
 INSERT INTO mock_items (
   id, description, rating, category, in_stock, metadata, created_at,
   last_updated_date, latest_available_time, weight_range, embedding
@@ -187,12 +186,12 @@ const { sql } = await import("@prisma/orm-postgres/contract-builder");
 </Tab>
 
 <Tab title="Drizzle">
-To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.team/), [postgres.js](https://github.com/porsager/postgres), and [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) installed. Use Node.js 22.12 or later.
+To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.team/), [postgres.js](https://github.com/porsager/postgres), and [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) installed. The ParadeDB integration for Drizzle requires Node.js 22.12+.
 
 ```bash
 npm init -y
 npm pkg set type=module
-npm install postgres @paradedb/drizzle-paradedb@0.11.0 tsx
+npm install postgres tsx drizzle-orm@1.0.0-rc.6 drizzle-kit@1.0.0-rc.6 @paradedb/drizzle-paradedb@0.15.0
 ```
 
 Map the sample table in `db.ts`:
@@ -284,12 +283,12 @@ await db
 </Tab>
 
 <Tab title="Django">
-To get started, create a [Django](https://www.djangoproject.com/) project with [Psycopg](https://www.psycopg.org/) and [django-paradedb](https://pypi.org/project/django-paradedb/) installed. Use Python 3.11 or later.
+To get started, create a [Django](https://www.djangoproject.com/) project with [Psycopg](https://www.psycopg.org/) and [django-paradedb](https://pypi.org/project/django-paradedb/) installed. The ParadeDB integration for Django requires Python 3.11+.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "psycopg[binary]" django-paradedb==0.21.0
+pip install "django>=4.2" django-cte "psycopg[binary]" django-paradedb==0.22.0
 python3 -m django startproject myproject .
 python3 manage.py startapp myapp
 ```
@@ -367,12 +366,12 @@ MockItem.objects.order_by("id").values_list("description", "rating", "category")
 </Tab>
 
 <Tab title="SQLAlchemy">
-To get started, create a [SQLAlchemy](https://www.sqlalchemy.org/) project with [Alembic](https://alembic.sqlalchemy.org/en/latest/), [Psycopg](https://www.psycopg.org/), and [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/) installed. Use Python 3.11 or later.
+To get started, install [SQLAlchemy](https://www.sqlalchemy.org/), [Psycopg](https://www.psycopg.org/), and [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/). The ParadeDB integration for SQLAlchemy requires Python 3.11+.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "psycopg[binary]" alembic sqlalchemy-paradedb==0.20.0
+pip install "sqlalchemy>=2.1" "psycopg[binary]" sqlalchemy-paradedb==0.22.0
 ```
 
 Map the sample table in `models.py`:
@@ -443,7 +442,7 @@ session.execute(
 </Tab>
 
 <Tab title="Rails">
-To get started, create a [Rails](https://rubyonrails.org/) project with PostgreSQL configured and [rails-paradedb](https://rubygems.org/gems/rails-paradedb) installed. Use Ruby 3.4 or later.
+To get started, create a [Rails](https://rubyonrails.org/) app that uses Postgres. The ParadeDB integration for Rails requires Ruby 3.4+.
 
 ```bash
 gem install rails --version "~> 8.1" --no-document
@@ -505,14 +504,12 @@ MockItem.order(:id).limit(3).pluck(:description, :rating, :category)
 </Tab>
 
 <Tab title="EF Core">
-To get started, create a .NET 11 project with [EF Core](https://learn.microsoft.com/en-us/ef/core/), [Npgsql.EntityFrameworkCore.PostgreSQL](https://www.nuget.org/packages/npgsql.entityframeworkcore.postgresql), and [ParadeDB.EntityFrameworkCore](https://www.nuget.org/packages/ParadeDB.EntityFrameworkCore) installed.
+To get started, create a console app with [EF Core](https://learn.microsoft.com/en-us/ef/core/), [Npgsql.EntityFrameworkCore.PostgreSQL](https://www.nuget.org/packages/npgsql.entityframeworkcore.postgresql), and [ParadeDB.EntityFrameworkCore](https://www.nuget.org/packages/ParadeDB.EntityFrameworkCore) installed. This tutorial targets .NET 11 and requires the .NET 11 SDK or later.
 
 ```bash
 dotnet new console --framework net11.0
-dotnet new tool-manifest
-dotnet tool install dotnet-ef --version 11.0.0
-dotnet add package Microsoft.EntityFrameworkCore.Design --version 11.0.0
-dotnet add package ParadeDB.EntityFrameworkCore --version 0.9.0
+dotnet add package Npgsql.EntityFrameworkCore.PostgreSQL --version 11.0.0
+dotnet add package ParadeDB.EntityFrameworkCore --version 0.12.0
 ```
 
 If you use Microsoft's `IVectorSearchable<TRecord>` interface, install the optional [ParadeDB.VectorData](https://www.nuget.org/packages/ParadeDB.VectorData) NuGet package.

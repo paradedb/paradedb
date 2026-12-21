@@ -12,6 +12,11 @@ ParadeDB has native support for datasets with multiple embeddings per document. 
 
 We recommend a normalized schema where each chunk is stored as its own row and shares a `document_id` with the other chunks from the same document.
 
+Run the setup for your client once to create, populate, and index the table. Both `document_id` and `embedding` must be in the ParadeDB index.
+
+<Tabs>
+<Tab title="SQL">
+
 ```sql
 CREATE TABLE document_chunks (
   id bigint PRIMARY KEY,
@@ -26,45 +31,70 @@ INSERT INTO document_chunks (id, document_id, embedding) VALUES
   (4, 103, '[0, 1, 0]'),
   (5, NULL, '[0.95, 0.1, 0]');
 
-The ORM examples use `DocumentChunk` (`documentChunks` in Drizzle) for `document_chunks`.
-
-Both `document_id` and `embedding` must be in the ParadeDB index.
-
-<CodeGroup>
-
-```sql SQL
 CREATE INDEX document_chunks_search_idx ON document_chunks
 USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
 ```
 
-```ts Prisma
-DocumentChunk.sql(({ cols, constraints }) => ({
-  table: "document_chunks",
-  indexes: [
-    constraints.index({
-      name: "document_chunks_search_idx",
-      type: "paradedb",
-      options: {},
-      expression: indexing.indexExpression(
-        cols.id,
-        cols.document_id,
-        indexing.vectorField(cols.embedding, "cosine"),
-      ),
-    }),
-  ],
-}));
+</Tab>
+
+<Tab title="Prisma">
+
+```ts
+import { db } from "./db.ts";
+
+await db.execute(
+  db.raw.sql`CREATE TABLE document_chunks (
+  id bigint PRIMARY KEY,
+  document_id bigint,
+  embedding pdb.vector(3) NOT NULL
+);`
+    .affectedCount()
+    .build(),
+);
+await db.execute(
+  db.raw.sql`INSERT INTO document_chunks (id, document_id, embedding) VALUES
+  (1, 101, '[1, 0, 0]'),
+  (2, 101, '[0.98, 0.1, 0]'),
+  (3, 102, '[0.8, 0.6, 0]'),
+  (4, 103, '[0, 1, 0]'),
+  (5, NULL, '[0.95, 0.1, 0]');`
+    .affectedCount()
+    .build(),
+);
+await db.execute(
+  db.raw.sql`CREATE INDEX document_chunks_search_idx ON document_chunks
+USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);`
+    .affectedCount()
+    .build(),
+);
 ```
 
-```ts Drizzle
-import { indexing } from "@paradedb/drizzle-paradedb";
+</Tab>
 
-indexing
-  .paradedbIndex("document_chunks_search_idx")
-  .on(
-    documentChunks.id,
-    documentChunks.documentId,
-    indexing.vectorField(documentChunks.embedding, "cosine"),
+<Tab title="Drizzle">
+
+```ts
+await db.execute(sql`
+  CREATE TABLE document_chunks (
+    id bigint PRIMARY KEY,
+    document_id bigint,
+    embedding pdb.vector(3) NOT NULL
   );
+`);
+
+await db.execute(sql`
+  INSERT INTO document_chunks (id, document_id, embedding) VALUES
+    (1, 101, '[1, 0, 0]'),
+    (2, 101, '[0.98, 0.1, 0]'),
+    (3, 102, '[0.8, 0.6, 0]'),
+    (4, 103, '[0, 1, 0]'),
+    (5, NULL, '[0.95, 0.1, 0]');
+`);
+
+await db.execute(sql`
+  CREATE INDEX document_chunks_search_idx ON document_chunks
+  USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
+`);
 ```
 
 Map the table in the same REPL:
@@ -282,12 +312,7 @@ await db.query(
 ```
 
 ```ts Drizzle
-import { min } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
-const distance = min(
-  search.cosineDistance(documentChunks.embedding, [1, 0, 0]),
-).mapWith(Number);
+var distance = min(search.cosineDistance(documentChunks.embedding, [1, 0, 0]));
 
 await db
   .select({ documentId: documentChunks.documentId, distance })
@@ -308,7 +333,6 @@ DocumentChunk.objects.values("document_id").annotate(
 
 ```python SQLAlchemy
 from sqlalchemy import Float, func, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import vector
 
 distance = func.min(
@@ -325,29 +349,28 @@ session.execute(stmt).all()
 ```
 
 ```ruby Rails
-distance = DocumentChunk.cosine_distance(:embedding, [1, 0, 0]).minimum
+distance = DocumentChunk.cosine_distance(:embedding, [1, 0, 0])
 
-DocumentChunk.select(:document_id, distance.as("distance"))
+DocumentChunk.select(:document_id, distance.minimum.as("distance"))
              .group(:document_id)
              .order(:distance, :document_id)
              .limit(2)
-             .to_a
 ```
 
 ```cs EF Core
 var queryEmbedding = new float[] { 1, 0, 0 };
 
-var results = await dbContext.Set<DocumentChunk>()
+PrintResults(await dbContext.DocumentChunks
     .GroupBy(chunk => chunk.DocumentId)
     .Select(group => new
     {
         DocumentId = group.Key,
-        Distance = group.Min(chunk => EF.Functions.CosineDistance(chunk.Embedding, queryEmbedding)),
+        Distance = group.Min(chunk => EF.Functions.CosineDistance(chunk.Embedding, queryEmbedding))
     })
     .OrderBy(row => row.Distance)
     .ThenBy(row => row.DocumentId)
     .Take(2)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -385,12 +408,7 @@ await db.query(
 ```
 
 ```ts Drizzle
-import { isNotNull, min } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
-const distance = min(
-  search.cosineDistance(documentChunks.embedding, [1, 0, 0]),
-).mapWith(Number);
+var distance = min(search.cosineDistance(documentChunks.embedding, [1, 0, 0]));
 
 await db
   .select({ documentId: documentChunks.documentId, distance })
@@ -412,7 +430,6 @@ DocumentChunk.objects.filter(document_id__isnull=False).values("document_id").an
 
 ```python SQLAlchemy
 from sqlalchemy import Float, func, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import vector
 
 distance = func.min(
@@ -430,31 +447,30 @@ session.execute(stmt).all()
 ```
 
 ```ruby Rails
-distance = DocumentChunk.cosine_distance(:embedding, [1, 0, 0]).minimum
+distance = DocumentChunk.cosine_distance(:embedding, [1, 0, 0])
 
-DocumentChunk.select(:document_id, distance.as("distance"))
+DocumentChunk.select(:document_id, distance.minimum.as("distance"))
              .where.not(document_id: nil)
              .group(:document_id)
              .order(:distance, :document_id)
              .limit(2)
-             .to_a
 ```
 
 ```cs EF Core
 var queryEmbedding = new float[] { 1, 0, 0 };
 
-var results = await dbContext.Set<DocumentChunk>()
+PrintResults(await dbContext.DocumentChunks
     .Where(chunk => chunk.DocumentId != null)
     .GroupBy(chunk => chunk.DocumentId)
     .Select(group => new
     {
         DocumentId = group.Key,
-        Distance = group.Min(chunk => EF.Functions.CosineDistance(chunk.Embedding, queryEmbedding)),
+        Distance = group.Min(chunk => EF.Functions.CosineDistance(chunk.Embedding, queryEmbedding))
     })
     .OrderBy(row => row.Distance)
     .ThenBy(row => row.DocumentId)
     .Take(2)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

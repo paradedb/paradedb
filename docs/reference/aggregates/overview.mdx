@@ -62,8 +62,6 @@ WHERE category === 'electronics';
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     agg: search.agg({ filter: "*" }),
@@ -82,7 +80,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -91,8 +88,7 @@ stmt = (
     .where(search.term(MockItem.category, "electronics"))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -102,10 +98,10 @@ MockItem.search(:category)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Term(item.Category, "electronics"))
     .Select(item => EF.Functions.Agg(new { filter = "*" }))
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -130,8 +126,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     rating: mockItems.rating,
@@ -156,7 +150,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -167,8 +160,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -183,7 +175,7 @@ MockItem.search(:category)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Term(item.Category, "electronics"))
     .GroupBy(item => item.Rating)
     .Select(group => new
@@ -193,7 +185,7 @@ await dbContext
     })
     .OrderBy(result => result.Rating)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -221,8 +213,6 @@ WHERE category === 'electronics';
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     avgRating: search.agg({ avg: { field: "rating" } }),
@@ -245,7 +235,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, pdb, search
 
 stmt = (
@@ -257,8 +246,7 @@ stmt = (
     .where(search.term(MockItem.category, "electronics"))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -271,14 +259,14 @@ MockItem.search(:category)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Term(item.Category, "electronics"))
     .Select(item => new
     {
         AvgRating = EF.Functions.Agg(new { avg = new { field = "rating" } }),
         Count = EF.Functions.Agg(new { filter = "*" })
     })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -311,8 +299,6 @@ WHERE description ||| 'running shoes';
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     agg: search.agg({ filter: "*" }, false),
@@ -333,7 +319,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -341,8 +326,7 @@ stmt = (
     .where(search.match_any(MockItem.description, "running shoes"))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -352,10 +336,10 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "running shoes"))
     .Select(item => EF.Functions.Agg(new { filter = "*" }, false))
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -374,8 +358,6 @@ WHERE description ||| 'running shoes';
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     agg: search.agg({ filter: "*" }, "threshold"),
@@ -396,7 +378,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -404,8 +385,7 @@ stmt = (
     .where(search.match_any(MockItem.description, "running shoes"))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -415,10 +395,10 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "running shoes"))
     .Select(item => EF.Functions.Agg(new { filter = "*" }, "threshold"))
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -446,7 +426,9 @@ The estimate is made for the query as a whole, so a bucketed aggregation such as
 
 ## JSON Fields
 
-If `metadata` is a JSON field with key `color`, use `metadata.color` as the field name:
+To aggregate on a JSON key, enable columnar storage for the JSON field in your index.
+For example, index `metadata` as `(metadata::pdb.unicode_words('columnar=true'))`
+and use `metadata.color` to aggregate on the `color` key.
 
 <CodeGroup>
 ```sql SQL
@@ -456,8 +438,6 @@ WHERE id @@@ pdb.all();
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     agg: search.agg({ terms: { field: "metadata.color" } }),
@@ -476,7 +456,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, pdb, search
 
 stmt = (
@@ -485,8 +464,7 @@ stmt = (
     .where(search.all(MockItem.id))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -496,10 +474,10 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.All(item.Id))
     .Select(item => EF.Functions.Agg(new { terms = new { field = "metadata.color" } }))
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

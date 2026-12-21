@@ -21,8 +21,6 @@ WHERE description ||| 'running shoes';
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -43,7 +41,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -51,8 +48,7 @@ stmt = (
     .where(search.match_any(MockItem.description, "running shoes"))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -62,12 +58,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "running shoes")
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -122,8 +118,6 @@ WHERE description &&& 'running shoes';
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -144,7 +138,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -152,8 +145,7 @@ stmt = (
     .where(search.match_all(MockItem.description, "running shoes"))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -163,12 +155,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAll(item.Description, "running shoes")
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -233,8 +225,6 @@ WHERE description ||| 'running shoes'::pdb.whitespace;
 ```
 
 ```ts Drizzle
-import { search, tokenizer } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -262,7 +252,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search, tokenizer
 
 stmt = (
@@ -270,8 +259,7 @@ stmt = (
     .where(search.match_any(MockItem.description, search.tokenize("running shoes", tokenizer.whitespace())))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -281,7 +269,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(
             item.Description,
@@ -289,7 +277,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -307,8 +295,6 @@ WHERE description &&& ARRAY['running', 'shoes'];
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -329,7 +315,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -337,8 +322,7 @@ stmt = (
     .where(search.match_all(MockItem.description, ["running", "shoes"]))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -348,12 +332,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAll(item.Description, new[] { "running", "shoes" })
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

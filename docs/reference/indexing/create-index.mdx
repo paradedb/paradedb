@@ -4,15 +4,10 @@ description: Index a Postgres table for ParadeDB search workloads
 canonical: https://www.paradedb.com/docs/reference/indexing/create-index
 ---
 
-<Note>
-  These examples require ParadeDB `0.28.0+` and the ORM client versions listed
-  in the [getting started guide](/start/configure-your-environment).
-</Note>
+<Note>These examples require ParadeDB `0.28.0` or later.</Note>
 
-Before queries can be optimized by ParadeDB, the table(s) must be indexed. ParadeDB uses a
-custom index type called the [ParadeDB
-index](/concepts/architecture#custom-index).
-The following code block creates a ParadeDB index over several columns in the `mock_items` table.
+Create a [ParadeDB index](/concepts/architecture#custom-index) on the columns you want to search.
+If you already created `search_idx` in the [tutorial](/start/create-your-first-index), skip this step.
 
 <CodeGroup>
 ```sql SQL
@@ -21,11 +16,16 @@ USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
 ```
 
 ```ts Drizzle
-import { indexing } from "@paradedb/drizzle-paradedb";
-
-indexing
-  .paradedbIndex("search_idx")
-  .on(mockItems.id, mockItems.description, mockItems.category);
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      table.description,
+      table.category,
+      indexing.vectorField(table.embedding, "cosine"),
+    ),
+);
 ```
 
 ```python Django
@@ -40,6 +40,7 @@ with connection.schema_editor() as schema_editor:
                 "id": {},
                 "description": {},
                 "category": {},
+                "embedding": {"metric": "cosine"},
             },
             name="search_idx",
         ),
@@ -55,6 +56,7 @@ idx = Index(
     indexing.ParadeDBField(MockItem.id),
     indexing.ParadeDBField(MockItem.description),
     indexing.ParadeDBField(MockItem.category),
+    indexing.VectorField(MockItem.embedding, metric="cosine"),
     postgresql_using="paradedb",
 )
 
@@ -68,64 +70,27 @@ ActiveRecord::Base.connection.add_paradedb_index(
   fields: {
     id: {},
     description: {},
-    category: {}
+    category: {},
+    embedding: { metric: :cosine }
   },
   name: :search_idx
 )
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Category);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField(e => e.Category)
+        .HasField(e => e.Embedding, VectorMetric.Cosine)
+);
 ```
 
 </CodeGroup>
 
-<Note>
-You'll need to drop the existing `search_idx` before you can create a new one:
-
-<CodeGroup>
-
-```sql SQL
-DROP INDEX search_idx;
-```
-
-```ts Drizzle
-import { sql } from "drizzle-orm";
-
-await db.execute(sql`DROP INDEX search_idx`);
-```
-
-```python Django
-from django.db import connection
-
-with connection.cursor() as cursor:
-    cursor.execute("DROP INDEX search_idx")
-```
-
-```python SQLAlchemy
-from sqlalchemy import text
-
-with engine.begin() as conn:
-    conn.execute(text("DROP INDEX search_idx"))
-```
-
-```ruby Rails
-ActiveRecord::Base.connection.remove_paradedb_index(:mock_items, name: :search_idx)
-```
-
-```cs EF Core
-await dbContext.Database.ExecuteSqlRawAsync("DROP INDEX search_idx");
-```
-
-</CodeGroup>
-
-</Note>
-
-Notice that the ParadeDB index is designed to bring text, vector embeddings,
-and other fields together. Any columns used for [text search](/reference/full-text/overview),
+Columns used for [text search](/reference/full-text/overview),
 [vector search](/reference/vector/quickstart), [filtering](/reference/filtering-and-sorting/filtering/overview),
 [sorting](/reference/filtering-and-sorting/top-k), or [aggregates](/reference/aggregates/overview),
 along with [join keys](/reference/joins/overview), should be included in the same
@@ -170,14 +135,14 @@ WITH (partition_by = 'rating', target_segment_count = 16);
 ```
 
 ```ts Drizzle
-import { indexing } from "@paradedb/drizzle-paradedb";
-
-indexing
-  .paradedbIndex("search_idx", {
-    partitionBy: ["rating"],
-    targetSegmentCount: 16,
-  })
-  .on(mockItems.id, mockItems.description, mockItems.rating);
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx", {
+      partitionBy: ["rating"],
+      targetSegmentCount: 16,
+    })
+    .on(table.id, table.description, table.rating),
+);
 ```
 
 ```python Django
@@ -229,12 +194,15 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Rating)
-    .HasPartitionBy("rating")
-    .HasTargetSegmentCount(16);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField(e => e.Rating)
+        .HasPartitionBy("rating")
+        .HasTargetSegmentCount(16)
+);
 ```
 
 </CodeGroup>

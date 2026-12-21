@@ -21,8 +21,6 @@ LIMIT 10;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     rating: mockItems.rating,
@@ -46,7 +44,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -56,8 +53,7 @@ stmt = (
     .limit(10)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -71,7 +67,7 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.All(item.Id))
     .GroupBy(item => item.Rating)
     .Select(group => new
@@ -80,7 +76,7 @@ await dbContext
         Agg = EF.Functions.Agg(new { filter = "*" })
     })
     .Take(10)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -108,8 +104,6 @@ LIMIT 10;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     rating: mockItems.rating,
@@ -134,7 +128,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -145,8 +138,7 @@ stmt = (
     .limit(10)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -161,7 +153,7 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.All(item.Id))
     .GroupBy(item => item.Rating)
     .Select(group => new
@@ -171,7 +163,7 @@ await dbContext
     })
     .OrderBy(result => result.Rating)
     .Take(10)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

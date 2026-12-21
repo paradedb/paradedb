@@ -4,6 +4,11 @@ description: Use synonyms with match, phrase, fuzzy, and query parser queries
 canonical: https://www.paradedb.com/docs/reference/full-text/synonyms/query-types
 ---
 
+<Note>
+  These examples use the `shop_synonyms` table and index from the [Synonyms
+  Quickstart](/reference/full-text/synonyms/getting-started).
+</Note>
+
 To add synonyms to a query, use `pdb.expand(<query>, <rule>)`, where
 
 - `<query>` is the query string
@@ -18,8 +23,6 @@ WHERE description &&& (SELECT pdb.expand('leather couch', rule) FROM shop_synony
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -34,15 +37,13 @@ await db
 ```python Django
 from paradedb import Expand, MatchAll, ParadeDB
 
-results = MockItem.objects.filter(
+MockItem.objects.filter(
     description=ParadeDB(MatchAll(Expand('leather couch', ShopSynonym, 'rule')))
 ).values('description')
-list(results)
 ```
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.expand("leather couch", ShopSynonym.rule)
@@ -52,19 +53,17 @@ stmt = (
     .where(search.match_all(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_all(ParadeDB.expand("leather couch", ShopSynonym, :rule))
         .select(:description)
-        .to_a
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAll(
             item.Description,
@@ -72,7 +71,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -94,8 +93,6 @@ WHERE description &&& (SELECT pdb.expand('leather couch', rule) FROM shop_synony
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -110,15 +107,13 @@ await db
 ```python Django
 from paradedb import Expand, MatchAll, ParadeDB
 
-results = MockItem.objects.filter(
+MockItem.objects.filter(
     description=ParadeDB(MatchAll(Expand('leather couch', ShopSynonym, 'rule')))
 ).values('description')
-list(results)
 ```
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.expand("leather couch", ShopSynonym.rule)
@@ -128,19 +123,17 @@ stmt = (
     .where(search.match_all(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_all(ParadeDB.expand("leather couch", ShopSynonym, :rule))
         .select(:description)
-        .to_a
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAll(
             item.Description,
@@ -148,7 +141,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -165,8 +158,6 @@ WHERE description ||| (SELECT pdb.expand('leather couch', rule) FROM shop_synony
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -181,15 +172,13 @@ await db
 ```python Django
 from paradedb import Expand, MatchAny, ParadeDB
 
-results = MockItem.objects.filter(
+MockItem.objects.filter(
     description=ParadeDB(MatchAny(Expand('leather couch', ShopSynonym, 'rule')))
 ).values('description')
-list(results)
 ```
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.expand("leather couch", ShopSynonym.rule)
@@ -199,19 +188,17 @@ stmt = (
     .where(search.match_any(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_any(ParadeDB.expand("leather couch", ShopSynonym, :rule))
         .select(:description)
-        .to_a
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(
             item.Description,
@@ -219,7 +206,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -236,8 +223,6 @@ WHERE description ### (SELECT pdb.expand('sleek sneakers', rule) FROM shop_synon
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -252,15 +237,13 @@ await db
 ```python Django
 from paradedb import Expand, ParadeDB, Phrase
 
-results = MockItem.objects.filter(
+MockItem.objects.filter(
     description=ParadeDB(Phrase(Expand('sleek sneakers', ShopSynonym, 'rule')))
 ).values('description')
-list(results)
 ```
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.expand("sleek sneakers", ShopSynonym.rule)
@@ -270,19 +253,17 @@ stmt = (
     .where(search.phrase(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .phrase(ParadeDB.expand("sleek sneakers", ShopSynonym, :rule))
         .select(:description)
-        .to_a
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Phrase(
             item.Description,
@@ -290,7 +271,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -304,8 +285,6 @@ WHERE description ### (SELECT pdb.expand('sleek sneakers', rule) FROM shop_synon
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -320,15 +299,13 @@ await db
 ```python Django
 from paradedb import Expand, ParadeDB, Phrase, Slop
 
-results = MockItem.objects.filter(
+MockItem.objects.filter(
     description=ParadeDB(Phrase(Slop(Expand('sleek sneakers', ShopSynonym, 'rule'), 1)))
 ).values('description')
-list(results)
 ```
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.slop(search.expand("sleek sneakers", ShopSynonym.rule), 1)
@@ -338,19 +315,17 @@ stmt = (
     .where(search.phrase(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .phrase(ParadeDB.slop(ParadeDB.expand("sleek sneakers", ShopSynonym, :rule), 1))
         .select(:description)
-        .to_a
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Phrase(
             item.Description,
@@ -358,7 +333,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -375,8 +350,6 @@ WHERE description ||| (SELECT pdb.expand('sofa', rule) FROM shop_synonyms)::pdb.
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -391,15 +364,13 @@ await db
 ```python Django
 from paradedb import Expand, Fuzzy, MatchAny, ParadeDB
 
-results = MockItem.objects.filter(
+MockItem.objects.filter(
     description=ParadeDB(MatchAny(Fuzzy(Expand('sofa', ShopSynonym, 'rule'), 1)))
 ).values('description')
-list(results)
 ```
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.fuzzy(search.expand("sofa", ShopSynonym.rule), 1)
@@ -409,19 +380,17 @@ stmt = (
     .where(search.match_any(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_any(ParadeDB.fuzzy(ParadeDB.expand("sofa", ShopSynonym, :rule), 1))
         .select(:description)
-        .to_a
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(
             item.Description,
@@ -429,7 +398,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -447,8 +416,6 @@ WHERE description @@@ (SELECT pdb.expand('sofa OR couch', rule) FROM shop_synony
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -463,15 +430,13 @@ await db
 ```python Django
 from paradedb import Expand, ParadeDB, Parse
 
-results = MockItem.objects.filter(
+MockItem.objects.filter(
     description=ParadeDB(Parse(Expand('sofa OR couch', ShopSynonym, 'rule')))
 ).values('description')
-list(results)
 ```
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.expand("sofa OR couch", ShopSynonym.rule)
@@ -481,19 +446,17 @@ stmt = (
     .where(search.parse(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .parse(ParadeDB.expand("sofa OR couch", ShopSynonym, :rule))
         .select(:description)
-        .to_a
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Parse(
             item.Description,
@@ -501,7 +464,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

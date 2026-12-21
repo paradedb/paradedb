@@ -32,9 +32,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { desc } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -58,7 +55,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import desc, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -68,8 +64,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -82,12 +77,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
     .Select(item => new { item.Id, Score = EF.Functions.Score(item.Id) })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -112,9 +107,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { desc, lt, or } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -144,7 +136,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import desc, or_, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -154,8 +145,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -169,14 +159,14 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "keyboard") || item.Rating < 2
     )
     .Select(item => new { item.Id, Score = EF.Functions.Score(item.Id) })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -188,7 +178,10 @@ A row-level security policy restricts which rows a user may see and adds nothing
 
 ## Joined Scores
 
-First, let's create a second table called `orders` that can be joined with `mock_items`:
+If you already created `orders` in the joins tutorial, skip the table setup and use the mapping for your client. Otherwise, create `orders` and join it to `mock_items` using `product_id`:
+
+<Tabs>
+<Tab title="SQL">
 
 ```sql
 CALL pdb.create_paradedb_test_table(
@@ -197,14 +190,212 @@ CALL pdb.create_paradedb_test_table(
   table_type => 'Orders'
 );
 
+CREATE INDEX orders_idx ON orders
+USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+
 ALTER TABLE orders
 ADD CONSTRAINT foreign_key_product_id
 FOREIGN KEY (product_id)
 REFERENCES mock_items(id);
-
-CREATE INDEX orders_idx ON orders
-USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
 ```
+
+</Tab>
+
+<Tab title="Drizzle">
+
+```ts
+await db.execute(sql`
+  CALL pdb.create_paradedb_test_table(
+    schema_name => 'public',
+    table_name => 'orders',
+    table_type => 'Orders'
+  );
+`);
+
+await db.execute(sql`
+  CREATE INDEX orders_idx ON orders
+  USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+`);
+
+await db.execute(sql`
+  ALTER TABLE orders
+  ADD CONSTRAINT foreign_key_product_id
+  FOREIGN KEY (product_id)
+  REFERENCES mock_items(id);
+`);
+```
+
+Map the table in the same REPL:
+
+```ts
+var orders = pgTable("orders", {
+  orderId: integer("order_id").primaryKey(),
+  productId: integer("product_id"),
+  customerName: text("customer_name"),
+});
+```
+
+</Tab>
+
+<Tab title="Django">
+
+```python
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("""
+        CALL pdb.create_paradedb_test_table(
+          schema_name => 'public',
+          table_name => 'orders',
+          table_type => 'Orders'
+        );
+
+        CREATE INDEX orders_idx ON orders
+        USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+
+        ALTER TABLE orders
+        ADD CONSTRAINT foreign_key_product_id
+        FOREIGN KEY (product_id)
+        REFERENCES mock_items(id);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
+from django.db import models
+
+class Order(models.Model):
+    order_id = models.IntegerField(primary_key=True)
+    product = models.ForeignKey(MockItem, on_delete=models.DO_NOTHING)
+    customer_name = models.TextField()
+    class Meta:
+        app_label = "myapp"
+        db_table = "orders"
+        managed = False
+```
+
+</Tab>
+
+<Tab title="SQLAlchemy">
+
+```python
+with engine.begin() as conn:
+    conn.exec_driver_sql("""
+        CALL pdb.create_paradedb_test_table(
+          schema_name => 'public',
+          table_name => 'orders',
+          table_type => 'Orders'
+        );
+
+        CREATE INDEX orders_idx ON orders
+        USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+
+        ALTER TABLE orders
+        ADD CONSTRAINT foreign_key_product_id
+        FOREIGN KEY (product_id)
+        REFERENCES mock_items(id);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
+from models import Base
+from sqlalchemy import Integer, String
+from sqlalchemy.orm import Mapped, mapped_column
+
+class Order(Base):
+    __tablename__ = "orders"
+    order_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int] = mapped_column(Integer)
+    customer_name: Mapped[str] = mapped_column(String(255))
+```
+
+</Tab>
+
+<Tab title="Rails">
+
+```ruby
+ActiveRecord::Base.connection.execute(<<~SQL)
+  CALL pdb.create_paradedb_test_table(
+    schema_name => 'public',
+    table_name => 'orders',
+    table_type => 'Orders'
+  );
+
+  CREATE INDEX orders_idx ON orders
+  USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+
+  ALTER TABLE orders
+  ADD CONSTRAINT foreign_key_product_id
+  FOREIGN KEY (product_id)
+  REFERENCES mock_items(id);
+SQL
+```
+
+Map the table in the same console:
+
+```ruby
+class Order < ApplicationRecord
+  include ParadeDB::Model
+  self.primary_key = "order_id"
+  belongs_to :mock_item, foreign_key: :product_id
+end
+```
+
+</Tab>
+
+<Tab title="EF Core">
+
+Replace the query block in `Program.cs` with the following code and run `dotnet run`:
+
+```cs
+await dbContext.Database.ExecuteSqlRawAsync(
+    """
+    CALL pdb.create_paradedb_test_table(
+      schema_name => 'public',
+      table_name => 'orders',
+      table_type => 'Orders'
+    );
+
+    CREATE INDEX orders_idx ON orders
+    USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+
+    ALTER TABLE orders
+    ADD CONSTRAINT foreign_key_product_id
+    FOREIGN KEY (product_id)
+    REFERENCES mock_items(id);
+    """
+);
+```
+
+Save the mapping in `Order.cs` next to `Program.cs`:
+
+```cs Order.cs
+using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+
+public sealed partial class AppDbContext
+{
+    public DbSet<Order> Orders => Set<Order>();
+}
+
+[Table("orders")]
+public sealed class Order
+{
+    [Key, Column("order_id")]
+    public int OrderId { get; set; }
+    [Column("product_id")]
+    public int ProductId { get; set; }
+    [Column("customer_name")]
+    public string CustomerName { get; set; } = "";
+}
+```
+
+</Tab>
+</Tabs>
 
 Next, let's compute a combined BM25 score over a join across both tables:
 
@@ -224,15 +415,12 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { desc, eq, or, sql } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
-const score =
-  sql<number>`${search.score(orders.orderId)} + ${search.score(mockItems.id)}`.as(
+var score =
+  sql`${search.score(orders.orderId)} + ${search.score(mockItems.id)}`.as(
     "score",
   );
 
-const results = await db
+await db
   .select({
     orderId: orders.orderId,
     customerName: orders.customerName,
@@ -255,7 +443,7 @@ const results = await db
 from django.db.models import F, Q
 from paradedb import MatchAny, ParadeDB, Score
 
-results = list(
+(
     Order.objects.filter(
         Q(customer_name=ParadeDB(MatchAny("Johnson")))
         | Q(product__description=ParadeDB(MatchAny("running shoes")))
@@ -271,7 +459,6 @@ results = list(
 
 ```python SQLAlchemy
 from sqlalchemy import or_, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 score = (pdb.score(Order.order_id) + pdb.score(MockItem.id)).label("score")
@@ -289,25 +476,21 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    results = session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 orders = Order.arel_table
 products = MockItem.arel_table
-score = Arel::Nodes::Addition.new(
-  Arel::Nodes::NamedFunction.new("pdb.score", [orders[:order_id]]),
-  Arel::Nodes::NamedFunction.new("pdb.score", [products[:id]])
-)
+joined = Order.joins(:mock_item)
+customers = joined.search(:customer_name).match_any("Johnson")
+items = joined.search(products[:description]).match_any("running shoes")
+score = customers.builder.score(orders[:order_id]) + customers.builder.score(products[:id])
 
-results = Order.joins(:mock_item)
-               .search(:customer_name).match_any("Johnson")
-               .or(Order.joins(:mock_item).search(products[:description]).match_any("running shoes"))
-               .select(orders[:order_id], orders[:customer_name],
-                       products[:description], score.as("score"))
-               .order(score.desc, orders[:order_id])
-               .limit(5).to_a
+customers.or(items)
+         .select(orders[:order_id], orders[:customer_name], products[:description], score.as("score"))
+         .order(score.desc, orders[:order_id])
+         .limit(5)
 ```
 
 ```cs EF Core
@@ -326,6 +509,8 @@ var results = await (
         Score = score,
     }
 ).Take(5).ToListAsync();
+
+PrintResults(results);
 ```
 
 </CodeGroup>
@@ -355,9 +540,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { asc, desc } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -381,7 +563,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import desc, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -391,8 +572,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -405,13 +585,13 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
     .Select(item => new { item.Id, Score = EF.Functions.Score(item.Id) })
     .OrderByDescending(item => item.Score)
     .ThenBy(item => item.Id)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -433,14 +613,11 @@ LIMIT 1;
 ```
 
 ```ts Drizzle
-import { asc, desc, sql } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
     score: search.score(mockItems.id),
-    explanation: sql`pdb.explain_score(${mockItems.id})`,
+    explanation: search.explainScore(mockItems.id),
   })
   .from(mockItems)
   .where(search.matchAny(mockItems.description, "shoes"))
@@ -449,61 +626,57 @@ await db
 ```
 
 ```python Django
-from django.db.models import JSONField
-from django.db.models.expressions import RawSQL
-from paradedb import MatchAny, ParadeDB, Score
+from paradedb import MatchAny, ParadeDB, Score, ScoreExplanation
 
 MockItem.objects.filter(
     description=ParadeDB(MatchAny('shoes'))
 ).annotate(
     score=Score(),
-    explanation=RawSQL(
-        'pdb.explain_score(mock_items.id)', [], output_field=JSONField()
-    ),
+    explanation=ScoreExplanation(),
 ).values('id', 'score', 'explanation').order_by('-score', 'id')[:1]
 ```
 
 ```python SQLAlchemy
-from sqlalchemy import desc, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import desc, select
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
     select(
         MockItem.id,
         pdb.score(MockItem.id).label("score"),
-        func.pdb.explain_score(MockItem.id).label("explanation"),
+        pdb.explain_score(MockItem.id).label("explanation"),
     )
     .where(search.match_any(MockItem.description, "shoes"))
     .order_by(desc("score"), MockItem.id)
     .limit(1)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
+        .select(:id)
         .with_score
-        .select(:id, "pdb.explain_score(mock_items.id) AS explanation")
+        .with_score_explanation
         .order(search_score: :desc, id: :asc)
         .limit(1)
 ```
 
 ```cs EF Core
-await dbContext
-    .Database.SqlQuery<string>(
-        $"""
-        SELECT pdb.explain_score(id)::text AS "Value"
-        FROM mock_items
-        WHERE description ||| 'shoes'
-        ORDER BY pdb.score(id) DESC, id ASC
-        LIMIT 1
-        """
-    )
-    .ToListAsync();
+PrintResults(await dbContext
+    .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
+    .OrderByDescending(item => EF.Functions.Score(item.Id))
+    .ThenBy(item => item.Id)
+    .Select(item => new
+    {
+        item.Id,
+        Score = EF.Functions.Score(item.Id),
+        Explanation = EF.Functions.ExplainScore(item.Id),
+    })
+    .Take(1)
+    .ToListAsync());
 ```
 
 </CodeGroup>

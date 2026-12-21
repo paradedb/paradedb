@@ -22,8 +22,6 @@ SELECT * FROM pdb.verify_index('search_idx');
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(diagnostics.verifyIndex("search_idx"));
 ```
 
@@ -44,7 +42,7 @@ ParadeDB.paradedb_verify_index("search_idx")
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex("search_idx").ToListAsync();
+PrintResults(await dbContext.Database.VerifyIndex("search_idx").ToListAsync());
 ```
 
 </CodeGroup>
@@ -78,12 +76,8 @@ SELECT * FROM pdb.verify_index('search_idx', heapallindexed := true);
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(
-  diagnostics.verifyIndex("search_idx", {
-    heapAllIndexed: true,
-  }),
+  diagnostics.verifyIndex("search_idx", { heapAllIndexed: true }),
 );
 ```
 
@@ -96,25 +90,18 @@ paradedb_verify_index("search_idx", heapallindexed=True)
 ```python SQLAlchemy
 from paradedb.sqlalchemy import diagnostics
 
-diagnostics.paradedb_verify_index(
-    engine,
-    "search_idx",
-    heapallindexed=True,
-)
+diagnostics.paradedb_verify_index(engine, "search_idx", heapallindexed=True)
 ```
 
 ```ruby Rails
-ParadeDB.paradedb_verify_index(
-  "search_idx",
-  heapallindexed: true
-)
+ParadeDB.paradedb_verify_index("search_idx", heapallindexed: true)
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions { HeapAllIndexed = true }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -150,8 +137,6 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(
   diagnostics.verifyIndex("search_idx", {
     heapAllIndexed: true,
@@ -190,14 +175,14 @@ ParadeDB.paradedb_verify_index(
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions
     {
         HeapAllIndexed = true,
         SampleRate = 0.1,
     }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -217,8 +202,6 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(
   diagnostics.verifyIndex("search_idx", {
     heapAllIndexed: true,
@@ -257,14 +240,14 @@ ParadeDB.paradedb_verify_index(
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions
     {
         HeapAllIndexed = true,
         ReportProgress = true,
     }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -285,8 +268,6 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(
   diagnostics.verifyIndex("search_idx", {
     heapAllIndexed: true,
@@ -329,7 +310,7 @@ ParadeDB.paradedb_verify_index(
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions
     {
@@ -337,7 +318,7 @@ await dbContext.Database.VerifyIndex(
         ReportProgress = true,
         Verbose = true,
     }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -352,13 +333,7 @@ SELECT * FROM pdb.verify_index('search_idx', on_error_stop := true);
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
-await db.execute(
-  diagnostics.verifyIndex("search_idx", {
-    onErrorStop: true,
-  }),
-);
+await db.execute(diagnostics.verifyIndex("search_idx", { onErrorStop: true }));
 ```
 
 ```python Django
@@ -370,25 +345,18 @@ paradedb_verify_index("search_idx", on_error_stop=True)
 ```python SQLAlchemy
 from paradedb.sqlalchemy import diagnostics
 
-diagnostics.paradedb_verify_index(
-    engine,
-    "search_idx",
-    on_error_stop=True,
-)
+diagnostics.paradedb_verify_index(engine, "search_idx", on_error_stop=True)
 ```
 
 ```ruby Rails
-ParadeDB.paradedb_verify_index(
-  "search_idx",
-  on_error_stop: true
-)
+ParadeDB.paradedb_verify_index("search_idx", on_error_stop: true)
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions { OnErrorStop = true }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -416,8 +384,6 @@ SELECT * FROM pdb.index_segments('search_idx');
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(diagnostics.indexSegments("search_idx"));
 ```
 
@@ -438,7 +404,7 @@ ParadeDB.paradedb_index_segments("search_idx")
 ```
 
 ```cs EF Core
-await dbContext.Database.IndexSegments("search_idx").ToListAsync();
+PrintResults(await dbContext.Database.IndexSegments("search_idx").ToListAsync());
 ```
 
 </CodeGroup>
@@ -475,33 +441,15 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
-const segments = await db.execute(diagnostics.indexSegments("search_idx"));
-const evenSegments = segments
-  .map((row) => row.segment_idx)
-  .filter((segmentIdx) => segmentIdx % 2 === 0);
-const oddSegments = segments
-  .map((row) => row.segment_idx)
-  .filter((segmentIdx) => segmentIdx % 2 === 1);
-
 // Worker 1: Verify even segments
 await db.execute(
-  diagnostics.verifyIndex("search_idx", {
-    heapAllIndexed: true,
-    segmentIds: evenSegments,
-  }),
+  diagnostics.verifyIndex("search_idx", { heapAllIndexed: true, segmentIds: [0, 2] }),
 );
 
 // Worker 2: Verify odd segments
-if (oddSegments.length) {
-  await db.execute(
-    diagnostics.verifyIndex("search_idx", {
-      heapAllIndexed: true,
-      segmentIds: oddSegments,
-    }),
-  );
-}
+await db.execute(
+  diagnostics.verifyIndex("search_idx", { heapAllIndexed: true, segmentIds: [1, 3] }),
+);
 ```
 
 ```python Django
@@ -559,36 +507,17 @@ ParadeDB.paradedb_verify_index(
 ```
 
 ```cs EF Core
-var segments = await dbContext.Database.IndexSegments("search_idx").ToListAsync();
-var evenSegments = segments
-    .Select(segment => segment.SegmentIdx)
-    .Where(segmentIdx => segmentIdx % 2 == 0)
-    .ToArray();
-var oddSegments = segments
-    .Select(segment => segment.SegmentIdx)
-    .Where(segmentIdx => segmentIdx % 2 == 1)
-    .ToArray();
-
-await dbContext.Database.VerifyIndex(
+// Worker 1: Verify even segments
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
-    new VerifyIndexOptions
-    {
-        HeapAllIndexed = true,
-        SegmentIds = evenSegments,
-    }
-).ToListAsync();
+    new VerifyIndexOptions { HeapAllIndexed = true, SegmentIds = [0, 2] }
+).ToListAsync());
 
-if (oddSegments.Length > 0)
-{
-    await dbContext.Database.VerifyIndex(
-        "search_idx",
-        new VerifyIndexOptions
-        {
-            HeapAllIndexed = true,
-            SegmentIds = oddSegments,
-        }
-    ).ToListAsync();
-}
+// Worker 2: Verify odd segments
+PrintResults(await dbContext.Database.VerifyIndex(
+    "search_idx",
+    new VerifyIndexOptions { HeapAllIndexed = true, SegmentIds = [1, 3] }
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -621,16 +550,14 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
-const segments = await db.execute(diagnostics.indexSegments("search_idx"));
+var segments = await db.execute(diagnostics.indexSegments("search_idx"), "objects");
 
 await db.execute(
   diagnostics.verifyIndex("search_idx", {
     heapAllIndexed: true,
     segmentIds: segments
-      .map((row) => row.segment_idx)
-      .filter((segmentIdx) => segmentIdx % 4 === 0),
+      .map((row) => Number(row.segment_idx))
+      .filter((id) => id % 4 === 0),
   }),
 );
 ```
@@ -676,7 +603,7 @@ ParadeDB.paradedb_verify_index(
 ```cs EF Core
 var segments = await dbContext.Database.IndexSegments("search_idx").ToListAsync();
 
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions
     {
@@ -686,7 +613,7 @@ await dbContext.Database.VerifyIndex(
             .Where(segmentIdx => segmentIdx % 4 == 0)
             .ToArray(),
     }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -703,8 +630,6 @@ SELECT * FROM pdb.verify_all_indexes();
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(diagnostics.verifyAllIndexes());
 ```
 
@@ -725,7 +650,7 @@ ParadeDB.paradedb_verify_all_indexes()
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyAllIndexes().ToListAsync();
+PrintResults(await dbContext.Database.VerifyAllIndexes().ToListAsync());
 ```
 
 </CodeGroup>
@@ -753,27 +678,17 @@ SELECT * FROM pdb.verify_all_indexes(
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 // Verify indexes in the 'public' schema only
-await db.execute(
-  diagnostics.verifyAllIndexes({
-    schemaPattern: "public",
-  }),
-);
+await db.execute(diagnostics.verifyAllIndexes({ schemaPattern: "public" }));
 
 // Verify indexes matching a name pattern
-await db.execute(
-  diagnostics.verifyAllIndexes({
-    indexPattern: "search_%",
-  }),
-);
+await db.execute(diagnostics.verifyAllIndexes({ indexPattern: "search_%" }));
 
 // Combine filters
 await db.execute(
   diagnostics.verifyAllIndexes({
-    schemaPattern: "public",
-    indexPattern: "search_%",
+    schemaPattern: "app_%",
+    indexPattern: "%_idx",
     heapAllIndexed: true,
   }),
 );
@@ -800,16 +715,10 @@ paradedb_verify_all_indexes(
 from paradedb.sqlalchemy import diagnostics
 
 # Verify indexes in the 'public' schema only
-diagnostics.paradedb_verify_all_indexes(
-    engine,
-    schema_pattern="public",
-)
+diagnostics.paradedb_verify_all_indexes(engine, schema_pattern="public")
 
 # Verify indexes matching a name pattern
-diagnostics.paradedb_verify_all_indexes(
-    engine,
-    index_pattern="search_%",
-)
+diagnostics.paradedb_verify_all_indexes(engine, index_pattern="search_%")
 
 # Combine filters
 diagnostics.paradedb_verify_all_indexes(
@@ -837,24 +746,24 @@ ParadeDB.paradedb_verify_all_indexes(
 
 ```cs EF Core
 // Verify indexes in the 'public' schema only
-await dbContext.Database.VerifyAllIndexes(
+PrintResults(await dbContext.Database.VerifyAllIndexes(
     new VerifyAllIndexesOptions { SchemaPattern = "public" }
-).ToListAsync();
+).ToListAsync());
 
 // Verify indexes matching a name pattern
-await dbContext.Database.VerifyAllIndexes(
+PrintResults(await dbContext.Database.VerifyAllIndexes(
     new VerifyAllIndexesOptions { IndexPattern = "search_%" }
-).ToListAsync();
+).ToListAsync());
 
 // Combine filters
-await dbContext.Database.VerifyAllIndexes(
+PrintResults(await dbContext.Database.VerifyAllIndexes(
     new VerifyAllIndexesOptions
     {
-        SchemaPattern = "public",
-        IndexPattern = "search_%",
+        SchemaPattern = "app_%",
+        IndexPattern = "%_idx",
         HeapAllIndexed = true,
     }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -871,8 +780,6 @@ SELECT * FROM pdb.indexes();
 ```
 
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
 await db.execute(diagnostics.indexes());
 ```
 
@@ -893,17 +800,7 @@ ParadeDB.paradedb_indexes()
 ```
 
 ```cs EF Core
-await dbContext.Database
-    .Indexes()
-    .Select(index => new
-    {
-        index.SchemaName,
-        index.TableName,
-        index.IndexName,
-        index.NumSegments,
-        index.TotalDocs,
-    })
-    .ToListAsync();
+PrintResults(await dbContext.Database.Indexes().ToListAsync());
 ```
 
 </CodeGroup>
@@ -920,9 +817,36 @@ await dbContext.Database
 
 To see when the index was built:
 
+<CodeGroup>
 ```sql SQL
 SELECT pdb.index_created_at('search_idx');
 ```
+
+```ts Drizzle
+await db.execute(diagnostics.indexCreatedAt("search_idx"));
+```
+
+```python Django
+from paradedb import paradedb_index_created_at
+
+paradedb_index_created_at("search_idx")
+```
+
+```python SQLAlchemy
+from paradedb.sqlalchemy import diagnostics
+
+diagnostics.paradedb_index_created_at(engine, "search_idx")
+```
+
+```ruby Rails
+ParadeDB.paradedb_index_created_at("search_idx")
+```
+
+```cs EF Core
+PrintResults(await dbContext.Database.IndexCreatedAt("search_idx").SingleAsync());
+```
+
+</CodeGroup>
 
 ```ini
        index_created_at

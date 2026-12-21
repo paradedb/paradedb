@@ -32,9 +32,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { and, isNotNull } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 // Top K executed by standard Postgres
 await db
   .select({
@@ -68,67 +65,70 @@ from paradedb import All, ParadeDB
 # Top K executed by standard Postgres
 MockItem.objects.filter(
     rating__isnull=False
-).order_by('rating')[:5]
+).values('id', 'description', 'rating', 'category').order_by('rating')[:5]
 
 # Top K executed by ParadeDB
 MockItem.objects.filter(
     rating__isnull=False,
     id=ParadeDB(All())
-).order_by('rating')[:5]
+).values('id', 'description', 'rating', 'category').order_by('rating')[:5]
 ```
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
-standard_topn_stmt = (
+# Top K executed by standard Postgres
+stmt = (
     select(MockItem.id, MockItem.description, MockItem.rating, MockItem.category)
     .where(MockItem.rating.is_not(None))
     .order_by(MockItem.rating)
     .limit(5)
 )
+session.execute(stmt).all()
 
-paradedb_topn_stmt = (
+# Top K executed by ParadeDB
+stmt = (
     select(MockItem.id, MockItem.description, MockItem.rating, MockItem.category)
     .where(MockItem.rating.is_not(None), search.all(MockItem.id))
     .order_by(MockItem.rating)
     .limit(5)
 )
-
-with Session(engine) as session:
-    {
-        "standard_rows": session.execute(standard_topn_stmt).all(),
-        "paradedb_rows": session.execute(paradedb_topn_stmt).all(),
-    }
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 # Top K executed by standard Postgres
-MockItem.where.not(rating: nil).order(:rating).limit(5)
+MockItem.where.not(rating: nil)
+        .select(:id, :description, :rating, :category)
+        .order(:rating)
+        .limit(5)
 
 # Top K executed by ParadeDB
 MockItem.search(:id)
         .match_all
         .where.not(rating: nil)
+        .select(:id, :description, :rating, :category)
         .order(:rating)
         .limit(5)
 ```
 
 ```cs EF Core
 // Top K executed by standard Postgres
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => item.Rating != null)
     .OrderBy(item => item.Rating)
+    .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 
 // Top K executed by ParadeDB
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => item.Rating != null && EF.Functions.All(item.Id))
     .OrderBy(item => item.Rating)
+    .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

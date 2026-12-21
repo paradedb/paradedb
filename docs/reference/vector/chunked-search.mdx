@@ -12,9 +12,12 @@ ParadeDB has native support for datasets with multiple embeddings per document. 
 
 We recommend a normalized schema where each chunk is stored as its own row and shares a `document_id` with the other chunks from the same document.
 
-<CodeGroup>
+Run the setup for your client once to create, populate, and index the table. Both `document_id` and `embedding` must be in the ParadeDB index.
 
-```sql SQL
+<Tabs>
+<Tab title="SQL">
+
+```sql
 CREATE TABLE document_chunks (
   id bigint PRIMARY KEY,
   document_id bigint,
@@ -27,179 +30,219 @@ INSERT INTO document_chunks (id, document_id, embedding) VALUES
   (3, 102, '[0.8, 0.6, 0]'),
   (4, 103, '[0, 1, 0]'),
   (5, NULL, '[0.95, 0.1, 0]');
-```
 
-```ts Drizzle
-import { sql } from "drizzle-orm";
-
-await db.transaction(async (tx) => {
-  await tx.execute(sql`
-    CREATE TABLE document_chunks (
-      id bigint PRIMARY KEY,
-      document_id bigint,
-      embedding pdb.vector(3) NOT NULL
-    )
-  `);
-  await tx.execute(sql`
-    INSERT INTO document_chunks (id, document_id, embedding) VALUES
-      (1, 101, '[1, 0, 0]'),
-      (2, 101, '[0.98, 0.1, 0]'),
-      (3, 102, '[0.8, 0.6, 0]'),
-      (4, 103, '[0, 1, 0]'),
-      (5, NULL, '[0.95, 0.1, 0]')
-  `);
-});
-```
-
-```python Django
-from django.db import connection, transaction
-
-with transaction.atomic(), connection.cursor() as cursor:
-    cursor.execute("""
-        CREATE TABLE document_chunks (
-          id bigint PRIMARY KEY,
-          document_id bigint,
-          embedding pdb.vector(3) NOT NULL
-        )
-    """)
-    cursor.execute("""
-        INSERT INTO document_chunks (id, document_id, embedding) VALUES
-          (1, 101, '[1, 0, 0]'),
-          (2, 101, '[0.98, 0.1, 0]'),
-          (3, 102, '[0.8, 0.6, 0]'),
-          (4, 103, '[0, 1, 0]'),
-          (5, NULL, '[0.95, 0.1, 0]')
-    """)
-```
-
-```python SQLAlchemy
-from sqlalchemy import text
-
-with engine.begin() as conn:
-    conn.execute(text("""
-        CREATE TABLE document_chunks (
-          id bigint PRIMARY KEY,
-          document_id bigint,
-          embedding pdb.vector(3) NOT NULL
-        )
-    """))
-    conn.execute(text("""
-        INSERT INTO document_chunks (id, document_id, embedding) VALUES
-          (1, 101, '[1, 0, 0]'),
-          (2, 101, '[0.98, 0.1, 0]'),
-          (3, 102, '[0.8, 0.6, 0]'),
-          (4, 103, '[0, 1, 0]'),
-          (5, NULL, '[0.95, 0.1, 0]')
-    """))
-```
-
-```ruby Rails
-connection = ActiveRecord::Base.connection
-connection.transaction do
-  connection.execute <<~SQL
-    CREATE TABLE document_chunks (
-      id bigint PRIMARY KEY,
-      document_id bigint,
-      embedding pdb.vector(3) NOT NULL
-    )
-  SQL
-  connection.execute <<~SQL
-    INSERT INTO document_chunks (id, document_id, embedding) VALUES
-      (1, 101, '[1, 0, 0]'),
-      (2, 101, '[0.98, 0.1, 0]'),
-      (3, 102, '[0.8, 0.6, 0]'),
-      (4, 103, '[0, 1, 0]'),
-      (5, NULL, '[0.95, 0.1, 0]')
-  SQL
-end
-```
-
-```cs EF Core
-await using var transaction = await dbContext.Database.BeginTransactionAsync();
-await dbContext.Database.ExecuteSqlRawAsync("""
-    CREATE TABLE document_chunks (
-      id bigint PRIMARY KEY,
-      document_id bigint,
-      embedding pdb.vector(3) NOT NULL
-    )
-    """);
-await dbContext.Database.ExecuteSqlRawAsync("""
-    INSERT INTO document_chunks (id, document_id, embedding) VALUES
-      (1, 101, '[1, 0, 0]'),
-      (2, 101, '[0.98, 0.1, 0]'),
-      (3, 102, '[0.8, 0.6, 0]'),
-      (4, 103, '[0, 1, 0]'),
-      (5, NULL, '[0.95, 0.1, 0]')
-    """);
-await transaction.CommitAsync();
-```
-
-</CodeGroup>
-
-Both `document_id` and `embedding` must be in the ParadeDB index.
-
-<CodeGroup>
-
-```sql SQL
 CREATE INDEX document_chunks_search_idx ON document_chunks
 USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
 ```
 
-```ts Drizzle
-import { sql } from "drizzle-orm";
+</Tab>
+
+<Tab title="Drizzle">
+
+```ts
+await db.execute(sql`
+  CREATE TABLE document_chunks (
+    id bigint PRIMARY KEY,
+    document_id bigint,
+    embedding pdb.vector(3) NOT NULL
+  );
+`);
+
+await db.execute(sql`
+  INSERT INTO document_chunks (id, document_id, embedding) VALUES
+    (1, 101, '[1, 0, 0]'),
+    (2, 101, '[0.98, 0.1, 0]'),
+    (3, 102, '[0.8, 0.6, 0]'),
+    (4, 103, '[0, 1, 0]'),
+    (5, NULL, '[0.95, 0.1, 0]');
+`);
 
 await db.execute(sql`
   CREATE INDEX document_chunks_search_idx ON document_chunks
-  USING paradedb (id, document_id, embedding pdb.vector_cosine_ops)
+  USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
 `);
 ```
 
-```python Django
+Map the table in the same REPL:
+
+```ts
+var documentChunks = pgTable("document_chunks", {
+  id: bigint("id", { mode: "bigint" }).primaryKey(),
+  documentId: bigint("document_id", { mode: "bigint" }),
+  embedding: indexing.vector("embedding", { dimensions: 3 }).notNull(),
+});
+```
+
+</Tab>
+
+<Tab title="Django">
+
+```python
 from django.db import connection
-from paradedb.indexes import ParadeDBIndex
 
-with connection.schema_editor() as schema_editor:
-    schema_editor.add_index(
-        DocumentChunk,
-        ParadeDBIndex(
-            fields={"id": {}, "document_id": {}, "embedding": {"metric": "cosine"}},
-            name="document_chunks_search_idx",
-        ),
-    )
+with connection.cursor() as cursor:
+    cursor.execute("""
+        CREATE TABLE document_chunks (
+          id bigint PRIMARY KEY,
+          document_id bigint,
+          embedding pdb.vector(3) NOT NULL
+        );
+
+        INSERT INTO document_chunks (id, document_id, embedding) VALUES
+          (1, 101, '[1, 0, 0]'),
+          (2, 101, '[0.98, 0.1, 0]'),
+          (3, 102, '[0.8, 0.6, 0]'),
+          (4, 103, '[0, 1, 0]'),
+          (5, NULL, '[0.95, 0.1, 0]');
+
+        CREATE INDEX document_chunks_search_idx ON document_chunks
+        USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
+    """)
 ```
 
-```python SQLAlchemy
-from sqlalchemy import Index
-from paradedb.sqlalchemy import indexing
+Map the table in the same shell:
 
-index = Index(
-    "document_chunks_search_idx",
-    indexing.ParadeDBField(DocumentChunk.id),
-    indexing.ParadeDBField(DocumentChunk.document_id),
-    indexing.VectorField(DocumentChunk.embedding, metric="cosine"),
-    postgresql_using="paradedb",
-)
+```python
+from paradedb.vector import VectorField
+from django.db import models
 
+class DocumentChunk(models.Model):
+    id = models.BigIntegerField(primary_key=True)
+    document_id = models.BigIntegerField(null=True)
+    embedding = VectorField(dimensions=3)
+    class Meta:
+        app_label = "myapp"
+        db_table = "document_chunks"
+        managed = False
+```
+
+</Tab>
+
+<Tab title="SQLAlchemy">
+
+```python
 with engine.begin() as conn:
-    index.create(conn)
+    conn.exec_driver_sql("""
+        CREATE TABLE document_chunks (
+          id bigint PRIMARY KEY,
+          document_id bigint,
+          embedding pdb.vector(3) NOT NULL
+        );
+
+        INSERT INTO document_chunks (id, document_id, embedding) VALUES
+          (1, 101, '[1, 0, 0]'),
+          (2, 101, '[0.98, 0.1, 0]'),
+          (3, 102, '[0.8, 0.6, 0]'),
+          (4, 103, '[0, 1, 0]'),
+          (5, NULL, '[0.95, 0.1, 0]');
+
+        CREATE INDEX document_chunks_search_idx ON document_chunks
+        USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
+    """)
 ```
 
-```ruby Rails
-ActiveRecord::Base.connection.add_paradedb_index(
-  :document_chunks,
-  fields: { id: {}, document_id: {}, embedding: { metric: :cosine } },
-  name: :document_chunks_search_idx
-)
+Map the table in the same shell:
+
+```python
+from models import Base
+from sqlalchemy import BigInteger
+from sqlalchemy.orm import Mapped, mapped_column
+from paradedb.sqlalchemy.vector import Vector
+
+class DocumentChunk(Base):
+    __tablename__ = "document_chunks"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    document_id: Mapped[int | None] = mapped_column(BigInteger)
+    embedding: Mapped[list[float]] = mapped_column(Vector(3))
 ```
 
-```cs EF Core
-modelBuilder.Entity<DocumentChunk>()
-    .HasParadeDbIndex("document_chunks_search_idx", chunk => chunk.Id)
-    .HasField(chunk => chunk.DocumentId)
-    .HasField(chunk => chunk.Embedding, VectorMetric.Cosine);
+</Tab>
+
+<Tab title="Rails">
+
+```ruby
+ActiveRecord::Base.connection.execute(<<~SQL)
+  CREATE TABLE document_chunks (
+    id bigint PRIMARY KEY,
+    document_id bigint,
+    embedding pdb.vector(3) NOT NULL
+  );
+
+  INSERT INTO document_chunks (id, document_id, embedding) VALUES
+    (1, 101, '[1, 0, 0]'),
+    (2, 101, '[0.98, 0.1, 0]'),
+    (3, 102, '[0.8, 0.6, 0]'),
+    (4, 103, '[0, 1, 0]'),
+    (5, NULL, '[0.95, 0.1, 0]');
+
+  CREATE INDEX document_chunks_search_idx ON document_chunks
+  USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
+SQL
 ```
 
-</CodeGroup>
+Map the table in the same console:
+
+```ruby
+class DocumentChunk < ApplicationRecord
+  include ParadeDB::Model
+end
+```
+
+</Tab>
+
+<Tab title="EF Core">
+
+Replace the query block in `Program.cs` with the following code and run `dotnet run`:
+
+```cs
+await dbContext.Database.ExecuteSqlRawAsync(
+    """
+    CREATE TABLE document_chunks (
+      id bigint PRIMARY KEY,
+      document_id bigint,
+      embedding pdb.vector(3) NOT NULL
+    );
+
+    INSERT INTO document_chunks (id, document_id, embedding) VALUES
+      (1, 101, '[1, 0, 0]'),
+      (2, 101, '[0.98, 0.1, 0]'),
+      (3, 102, '[0.8, 0.6, 0]'),
+      (4, 103, '[0, 1, 0]'),
+      (5, NULL, '[0.95, 0.1, 0]');
+
+    CREATE INDEX document_chunks_search_idx ON document_chunks
+    USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
+    """
+);
+```
+
+Save the mapping in `DocumentChunk.cs` next to `Program.cs`:
+
+```cs DocumentChunk.cs
+using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+
+public sealed partial class AppDbContext
+{
+    public DbSet<DocumentChunk> DocumentChunks => Set<DocumentChunk>();
+}
+
+[Table("document_chunks")]
+public sealed class DocumentChunk
+{
+    [Column("id")]
+    public long Id { get; set; }
+
+    [Column("document_id")]
+    public long? DocumentId { get; set; }
+
+    [Column("embedding", TypeName = "pdb.vector(3)")]
+    public float[] Embedding { get; set; } = [];
+}
+```
+
+</Tab>
+</Tabs>
 
 ## Search for the Nearest Documents
 
@@ -216,16 +259,14 @@ LIMIT 2;
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
+var distance = min(search.cosineDistance(documentChunks.embedding, [1, 0, 0]));
 
-const queryEmbedding = JSON.stringify([1, 0, 0]);
-await db.execute(sql`
-  SELECT document_id, MIN(embedding <=> ${queryEmbedding}::pdb.vector) AS distance
-  FROM document_chunks
-  GROUP BY document_id
-  ORDER BY distance, document_id
-  LIMIT 2
-`);
+await db
+  .select({ documentId: documentChunks.documentId, distance })
+  .from(documentChunks)
+  .groupBy(documentChunks.documentId)
+  .orderBy(distance, documentChunks.documentId)
+  .limit(2);
 ```
 
 ```python Django
@@ -238,8 +279,7 @@ DocumentChunk.objects.values("document_id").annotate(
 ```
 
 ```python SQLAlchemy
-from sqlalchemy import Float, func, literal_column, select
-from sqlalchemy.orm import Session
+from sqlalchemy import Float, func, select
 from paradedb.sqlalchemy import vector
 
 distance = func.min(
@@ -249,35 +289,35 @@ stmt = (
     select(DocumentChunk.document_id, distance)
     .group_by(DocumentChunk.document_id)
     .order_by(distance, DocumentChunk.document_id)
-    .limit(literal_column("2"))
+    .limit(2)
 )
 
-with Session(engine) as session:
-    results = session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
-query_embedding = [1, 0, 0].to_json
-DocumentChunk.find_by_sql([<<~SQL, query_embedding])
-  SELECT document_id, MIN(embedding <=> ?::pdb.vector) AS distance
-  FROM document_chunks
-  GROUP BY document_id
-  ORDER BY distance, document_id
-  LIMIT 2
-SQL
+distance = DocumentChunk.cosine_distance(:embedding, [1, 0, 0])
+
+DocumentChunk.select(:document_id, distance.minimum.as("distance"))
+             .group(:document_id)
+             .order(:distance, :document_id)
+             .limit(2)
 ```
 
 ```cs EF Core
-var queryEmbedding = "[1, 0, 0]";
-var results = await dbContext.Database.SqlQuery<ChunkResult>($"""
-    SELECT document_id AS "DocumentId", MIN(embedding <=> {queryEmbedding}::pdb.vector) AS "Distance"
-    FROM document_chunks
-    GROUP BY document_id
-    ORDER BY "Distance", "DocumentId"
-    LIMIT 2
-    """).ToListAsync();
+var queryEmbedding = new float[] { 1, 0, 0 };
 
-public sealed record ChunkResult(long? DocumentId, double Distance);
+PrintResults(await dbContext.DocumentChunks
+    .GroupBy(chunk => chunk.DocumentId)
+    .Select(group => new
+    {
+        DocumentId = group.Key,
+        Distance = group.Min(chunk => EF.Functions.CosineDistance(chunk.Embedding, queryEmbedding))
+    })
+    .OrderBy(row => row.Distance)
+    .ThenBy(row => row.DocumentId)
+    .Take(2)
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -296,17 +336,15 @@ LIMIT 2;
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
+var distance = min(search.cosineDistance(documentChunks.embedding, [1, 0, 0]));
 
-const queryEmbedding = JSON.stringify([1, 0, 0]);
-await db.execute(sql`
-  SELECT document_id, MIN(embedding <=> ${queryEmbedding}::pdb.vector) AS distance
-  FROM document_chunks
-  WHERE document_id IS NOT NULL
-  GROUP BY document_id
-  ORDER BY distance, document_id
-  LIMIT 2
-`);
+await db
+  .select({ documentId: documentChunks.documentId, distance })
+  .from(documentChunks)
+  .where(isNotNull(documentChunks.documentId))
+  .groupBy(documentChunks.documentId)
+  .orderBy(distance, documentChunks.documentId)
+  .limit(2);
 ```
 
 ```python Django
@@ -319,8 +357,7 @@ DocumentChunk.objects.filter(document_id__isnull=False).values("document_id").an
 ```
 
 ```python SQLAlchemy
-from sqlalchemy import Float, func, literal_column, select
-from sqlalchemy.orm import Session
+from sqlalchemy import Float, func, select
 from paradedb.sqlalchemy import vector
 
 distance = func.min(
@@ -331,37 +368,37 @@ stmt = (
     .where(DocumentChunk.document_id.is_not(None))
     .group_by(DocumentChunk.document_id)
     .order_by(distance, DocumentChunk.document_id)
-    .limit(literal_column("2"))
+    .limit(2)
 )
 
-with Session(engine) as session:
-    results = session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
-query_embedding = [1, 0, 0].to_json
-DocumentChunk.find_by_sql([<<~SQL, query_embedding])
-  SELECT document_id, MIN(embedding <=> ?::pdb.vector) AS distance
-  FROM document_chunks
-  WHERE document_id IS NOT NULL
-  GROUP BY document_id
-  ORDER BY distance, document_id
-  LIMIT 2
-SQL
+distance = DocumentChunk.cosine_distance(:embedding, [1, 0, 0])
+
+DocumentChunk.select(:document_id, distance.minimum.as("distance"))
+             .where.not(document_id: nil)
+             .group(:document_id)
+             .order(:distance, :document_id)
+             .limit(2)
 ```
 
 ```cs EF Core
-var queryEmbedding = "[1, 0, 0]";
-var results = await dbContext.Database.SqlQuery<ChunkResult>($"""
-    SELECT document_id AS "DocumentId", MIN(embedding <=> {queryEmbedding}::pdb.vector) AS "Distance"
-    FROM document_chunks
-    WHERE document_id IS NOT NULL
-    GROUP BY document_id
-    ORDER BY "Distance", "DocumentId"
-    LIMIT 2
-    """).ToListAsync();
+var queryEmbedding = new float[] { 1, 0, 0 };
 
-public sealed record ChunkResult(long? DocumentId, double Distance);
+PrintResults(await dbContext.DocumentChunks
+    .Where(chunk => chunk.DocumentId != null)
+    .GroupBy(chunk => chunk.DocumentId)
+    .Select(group => new
+    {
+        DocumentId = group.Key,
+        Distance = group.Min(chunk => EF.Functions.CosineDistance(chunk.Embedding, queryEmbedding))
+    })
+    .OrderBy(row => row.Distance)
+    .ThenBy(row => row.DocumentId)
+    .Take(2)
+    .ToListAsync());
 ```
 
 </CodeGroup>

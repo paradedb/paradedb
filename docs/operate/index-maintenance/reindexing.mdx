@@ -23,13 +23,16 @@ ON mock_items USING paradedb (id, description, category);
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-
 // Run this statement outside a transaction.
-await db.execute(sql`
-  CREATE INDEX CONCURRENTLY search_idx_v2
-  ON mock_items USING paradedb (id, description, category)
-`);
+await indexing.createIndex(
+  db,
+  mockItems,
+  (table) =>
+    indexing
+      .paradedbIndex("search_idx_v2")
+      .on(table.id, table.description, table.category),
+  { concurrently: true },
+);
 ```
 
 ```python Django
@@ -83,11 +86,14 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx_v2", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Category)
-    .IsCreatedConcurrently();
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx_v2",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField(e => e.Category)
+        .IsCreatedConcurrently()
+);
 ```
 
 </CodeGroup>

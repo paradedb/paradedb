@@ -14,18 +14,17 @@ USING paradedb (id, ((description || ' ' || category)::pdb.simple('alias=descrip
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
-
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      sql`${mockItems.description} || ' ' || ${mockItems.category}`,
-      tokenizer.simple({ alias: "description_concat" }),
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(
+        sql`${table.description} || ' ' || ${table.category}`,
+        tokenizer.simple({ alias: "description_concat" }),
+      ),
     ),
-  );
+);
 ```
 
 ```python Django
@@ -92,12 +91,15 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(
-        "description || ' ' || category",
-        Tokenizer.Simple(new() { ["alias"] = "description_concat" })
-    );
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(
+            "description || ' ' || category",
+            Tokenizer.Simple(new() { ["alias"] = "description_concat" })
+        )
+);
 ```
 
 </CodeGroup>
@@ -135,16 +137,15 @@ USING paradedb (id, description, ((rating + 1)::pdb.alias('rating')));
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-import { indexing, search } from "@paradedb/drizzle-paradedb";
-
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    mockItems.description,
-    search.alias(sql`${mockItems.rating} + 1`, "rating"),
-  );
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      table.description,
+      search.alias(sql`${table.rating} + 1`, "rating"),
+    ),
+);
 ```
 
 ```python Django
@@ -199,10 +200,13 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField("rating + 1", new FieldAlias("rating"));
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField("rating + 1", new FieldAlias("rating"))
+);
 ```
 
 </CodeGroup>

@@ -19,8 +19,6 @@ WHERE weight_range @@@ pdb.range_term(1);
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -40,7 +38,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -48,8 +45,7 @@ stmt = (
     .where(search.range_term(MockItem.weight_range, 1))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -59,10 +55,10 @@ MockItem.search(:weight_range)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.RangeTerm(item.WeightRange, 1))
     .Select(item => new { item.Id, item.WeightRange })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -79,8 +75,6 @@ WHERE weight_range @@@ pdb.range_term('(10, 12]'::int4range, 'Intersects');
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -100,7 +94,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -115,8 +108,7 @@ stmt = (
     )
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -128,12 +120,12 @@ MockItem.search(:weight_range)
 ```cs EF Core
 var range = new NpgsqlRange<int>(10, false, 12, true);
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.RangeTerm(item.WeightRange, range, RangeTermRelation.Intersects)
     )
     .Select(item => new { item.Id, item.WeightRange })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -149,8 +141,6 @@ WHERE weight_range @@@ pdb.range_term('(3, 9]'::int4range, 'Contains');
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -170,7 +160,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -185,8 +174,7 @@ stmt = (
     )
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -198,12 +186,12 @@ MockItem.search(:weight_range)
 ```cs EF Core
 var range = new NpgsqlRange<int>(3, false, 9, true);
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.RangeTerm(item.WeightRange, range, RangeTermRelation.Contains)
     )
     .Select(item => new { item.Id, item.WeightRange })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -219,8 +207,6 @@ WHERE weight_range @@@ pdb.range_term('(2, 11]'::int4range, 'Within');
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -240,7 +226,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -255,8 +240,7 @@ stmt = (
     )
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -268,12 +252,12 @@ MockItem.search(:weight_range)
 ```cs EF Core
 var range = new NpgsqlRange<int>(2, false, 11, true);
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.RangeTerm(item.WeightRange, range, RangeTermRelation.Within)
     )
     .Select(item => new { item.Id, item.WeightRange })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

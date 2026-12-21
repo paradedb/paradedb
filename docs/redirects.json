@@ -481,7 +481,11 @@
   },
   {
     "source": "/deploy/logical-replication/multi-database",
-    "destination": "/operate/deploy/logical-replication/multi-database"
+    "destination": "/operate/deploy/logical-replication/getting-started"
+  },
+  {
+    "source": "/operate/deploy/logical-replication/multi-database",
+    "destination": "/operate/deploy/logical-replication/getting-started"
   },
   {
     "source": "/deploy/byoc",

@@ -20,7 +20,10 @@ use pgrx_bindgen::detect_pg_config;
 
 fn main() {
     const HEAP_SCANS: &str = "src/postgres/heapam.c";
+    const HEAP_MUTATIONS: &str = "src/postgres/heap_mutations.c";
     println!("cargo:rerun-if-changed={HEAP_SCANS}");
+    println!("cargo:rerun-if-changed={HEAP_MUTATIONS}");
+    println!("cargo:rerun-if-changed=src/postgres/heap_mutations.h");
     println!("cargo:rerun-if-env-changed=PGRX_PG_CONFIG_PATH");
     println!("cargo:rerun-if-env-changed=PGRX_PG_CONFIG_AS_ENV");
     println!("cargo:rerun-if-env-changed=PGRX_PG_CONFIG_INCLUDEDIR_SERVER");
@@ -38,6 +41,6 @@ fn main() {
         .flag_if_supported("-fno-strict-aliasing")
         .flag_if_supported("-fwrapv")
         .flag_if_supported("-Werror=incompatible-pointer-types")
-        .file(HEAP_SCANS)
-        .compile("paradedb_heap_scans");
+        .files([HEAP_SCANS, HEAP_MUTATIONS])
+        .compile("paradedb_heap");
 }

@@ -8,6 +8,7 @@
  *   1187, 1331, 1625, 1632-1633       Build using the scan's tuple slot.
  *   1755, 1783-1784, 1812, 1920-1921  Validate using the same slot API.
  *   1894-1901                         Adapt tuplesort_getdatum for PG15.
+ *   1765, 1816, 1914-1916, 1932, 1976 Report eligible roots during validation.
  * The includes, forward declaration and callback registration are local.
  */
 
@@ -55,6 +56,8 @@
 #include "utils/rel.h"
 #include "utils/snapmgr.h"
 #include "utils/tuplesort.h"
+
+#include "heap_mutations.h"
 
 static BlockNumber heapam_scan_get_blocks_done(HeapScanDesc hscan);
 
@@ -652,6 +655,8 @@ heapam_index_validate_scan(Relation heapRelation,
 	OffsetNumber root_offsets[MaxHeapTuplesPerPage];
 	bool		in_index[MaxHeapTuplesPerPage];
 	BlockNumber previous_blkno = InvalidBlockNumber;
+	/* [ParadeDB] Look up participation once per validation scan. */
+	const VisibilityHooks *hooks = paradedb_visibility_hooks(indexRelation);
 
 	/* state variables for the merge */
 	ItemPointer indexcursor = NULL;
@@ -705,6 +710,7 @@ heapam_index_validate_scan(Relation heapRelation,
 		ItemPointer heapcursor = &heapTuple->t_self;
 		ItemPointerData rootTuple;
 		OffsetNumber root_offnum;
+		bool		missing;
 
 		CHECK_FOR_INTERRUPTS();
 
@@ -810,9 +816,11 @@ heapam_index_validate_scan(Relation heapRelation,
 		 * If the tuplesort has overshot *and* we didn't see a match earlier,
 		 * then this tuple is missing from the index, so insert it.
 		 */
-		if ((tuplesort_empty ||
-			 ItemPointerCompare(indexcursor, &rootTuple) > 0) &&
-			!in_index[root_offnum - 1])
+		/* [ParadeDB] Check the predicate for existing entries too when tracking. */
+		missing = (tuplesort_empty ||
+				   ItemPointerCompare(indexcursor, &rootTuple) > 0) &&
+			!in_index[root_offnum - 1];
+		if (missing || hooks)
 		{
 			MemoryContextReset(econtext->ecxt_per_tuple_memory);
 
@@ -827,6 +835,12 @@ heapam_index_validate_scan(Relation heapRelation,
 				if (!ExecQual(predicate, econtext))
 					continue;
 			}
+
+			/* [ParadeDB] Report membership without reinserting existing entries. */
+			if (hooks)
+				hooks->validate(indexRelation, &rootTuple, snapshot, missing);
+			if (!missing)
+				continue;
 
 			/*
 			 * For the current heap tuple, extract all the attributes we use
@@ -870,6 +884,10 @@ heapam_index_validate_scan(Relation heapRelation,
 			state->tups_inserted += 1;
 		}
 	}
+
+	/* [ParadeDB] Signal successful completion even for an empty index. */
+	if (hooks)
+		hooks->validation_complete(indexRelation, snapshot);
 
 	table_endscan(scan);
 

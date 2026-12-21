@@ -17,7 +17,7 @@ INSERT INTO card_mvcc (val, num)
 SELECT md5('cardtest' || ((x % 12) + 1))::uuid, (x % 12) + 1
 FROM generate_series(1, 10000) x;
 
--- `::pdb.literal` indexes the text of `val`, which a Tantivy aggregation reads.
+-- The visibility comparison requires both cardinality queries to run in Tantivy.
 CREATE INDEX idx_card_mvcc ON card_mvcc
 USING paradedb (id, (val::pdb.literal), num);
 

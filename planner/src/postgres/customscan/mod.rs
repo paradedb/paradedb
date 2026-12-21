@@ -366,7 +366,6 @@ impl CreateUpperPathsHookArgs {
         self.has_aggregate_or_group_var(|var| (*var).vartype == pg_sys::NUMERICOID)
     }
 
-    /// Whether `matches` is true for a column that is an aggregate argument or a group key.
     pub unsafe fn has_aggregate_or_group_var(
         &self,
         matches: impl Fn(*mut pg_sys::Var) -> bool,
@@ -380,13 +379,16 @@ impl CreateUpperPathsHookArgs {
             aggregatescan::join_targetlist::unwrap_to_var(expr).is_some_and(&matches)
         };
 
-        if (*parse).targetList.any(|node| {
+        let is_matching_aggregate = |node: *mut pg_sys::Node| {
             crate::nodecast!(Aggref, node).is_some_and(|aggref| {
                 PgList::<pg_sys::TargetEntry>::from_pg((*aggref).args)
                     .iter_ptr()
                     .any(|arg| is_matching_var((*arg).expr.cast()))
             })
-        }) {
+        };
+        if (*parse).targetList.any(is_matching_aggregate)
+            || (!(*parse).havingQual.is_null() && (*parse).havingQual.any(is_matching_aggregate))
+        {
             return true;
         }
 

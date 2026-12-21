@@ -1457,8 +1457,6 @@ impl PdbAggRoute {
             .any(|field| field.field_type.is_numeric())
     }
 
-    /// A spec reads a `uuid` field stored as bytes, which Tantivy aggregations
-    /// cannot read.
     pub fn references_uuid_bytes(&self) -> bool {
         self.requests
             .iter()
@@ -1512,9 +1510,6 @@ pub unsafe fn pdb_agg_route(
                     .push((aggref, lower_pdb_agg(aggref, &sources).ok()?));
             }
         }
-    }
-    if route.references_array() {
-        return None;
     }
     Some(route)
 }

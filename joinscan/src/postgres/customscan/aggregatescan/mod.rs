@@ -307,22 +307,26 @@ unsafe fn validate_and_detect_combine_agg(parse: *mut pg_sys::Query) -> bool {
     found_combine_agg
 }
 
-/// Whether an aggregate argument, a group key or a `pdb.agg()` field is a
-/// `uuid` stored as bytes. Tantivy aggregations do not read bytes columns.
 unsafe fn reads_uuid_bytes(
     args: &CreateUpperPathsHookArgs,
     input_rel: &pg_sys::RelOptInfo,
-    pdb_route: Option<&PdbAggRoute>,
 ) -> bool {
-    let sources = collect_join_agg_sources(args.root, input_rel);
+    let sources = std::cell::OnceCell::new();
     args.has_aggregate_or_group_var(|var| {
+        if !matches!(
+            pg_sys::getBaseType((*var).vartype),
+            pg_sys::UUIDOID | pg_sys::UUIDARRAYOID
+        ) {
+            return false;
+        }
         sources
+            .get_or_init(|| collect_join_agg_sources(args.root, input_rel))
             .iter()
             .find(|source| source.heap_rti == (*var).varno as pg_sys::Index)
             .and_then(SourceContext::schema)
             .and_then(|schema| schema.search_field_with_data_by_attno((*var).varattno))
             .is_some_and(|(field, _)| field.is_uuid_bytes())
-    }) || pdb_route.is_some_and(PdbAggRoute::references_uuid_bytes)
+    })
 }
 
 /// Validates that AggregateScan can preserve PostgreSQL's GROUP BY semantics,
@@ -736,7 +740,23 @@ impl CustomScan for AggregateScan {
                 let pdb_route = has_paradedb_agg
                     .then(|| unsafe { pdb_agg_route(builder.args().root, input_rel, shape) })
                     .flatten();
-                let use_datafusion = shape.is_distinct()
+                let uuid_bytes = pdb_route
+                    .as_ref()
+                    .is_some_and(PdbAggRoute::references_uuid_bytes)
+                    || unsafe { reads_uuid_bytes(builder.args(), input_rel) };
+                if uuid_bytes
+                    && !has_paradedb_agg_recursive
+                    && !gucs::enable_custom_scan_without_operator()
+                    && !unsafe {
+                        search_operator_relations::applies_to(builder.args().root, input_rel.relid)
+                    }
+                {
+                    return Vec::new();
+                }
+                // Tantivy can aggregate arrays unless the query also needs UUID bytes.
+                let pdb_route = pdb_route.filter(|route| uuid_bytes || !route.references_array());
+                let use_datafusion = uuid_bytes
+                    || shape.is_distinct()
                     || unsafe {
                         // If the estimated number of groups exceeds Tantivy's bucket
                         // limit, fall back to DataFusion which has no such limit;
@@ -783,7 +803,6 @@ impl CustomScan for AggregateScan {
                             // rejects DATE(timestamptz) and non-bare timestamp expressions.
                             || (!has_paradedb_agg && builder.args().has_date_group())
                             || groupby::has_ungrouped_column(builder.args())
-                            || reads_uuid_bytes(builder.args(), input_rel, pdb_route.as_ref())
                     };
                 let use_datafusion = use_datafusion && (!has_paradedb_agg || pdb_route.is_some());
                 if use_datafusion {

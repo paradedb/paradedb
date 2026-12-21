@@ -648,12 +648,14 @@ fn build_pdb_aggregate_plan(
 
     // Under MPP, cloned union groups must not share segment pools: each group past the first gets
     // pools one source list apart (matching the launch's `i % sources` manifest replay).
-    let pool_stride = plan.sources().len();
+    let source_count = plan.sources().len();
+    // A single-table terms bucket counts each document once per term.
+    let distinct_per_row = source_count == 1;
     for (group_idx, (needed_keys, levels_in_group)) in groups.into_iter().enumerate() {
         let mut level_plan = if group_idx == 0 {
             input.clone()
         } else {
-            isolate_cloned_sources(input.clone(), group_idx * pool_stride)?
+            isolate_cloned_sources(input.clone(), group_idx * source_count)?
         };
         for ak in &array_keys {
             if needed_keys.contains(&ak.key_idx) {
@@ -662,6 +664,7 @@ fn build_pdb_aggregate_plan(
                     &ak.source_alias,
                     &ak.field_name,
                     NullHandling::PreserveAndExpandEmpty,
+                    distinct_per_row,
                 )?;
             }
         }
@@ -1423,6 +1426,10 @@ impl FilterExpr {
             ))),
             FilterExpr::LitBool(v) => Some(lit(*v)),
             FilterExpr::LitString(v) => Some(lit(v.clone())),
+            FilterExpr::LitUuid(v) => Some(lit(ScalarValue::FixedSizeBinary(
+                UUID_BYTE_WIDTH,
+                Some(v.to_vec()),
+            ))),
             FilterExpr::BinOp { left, op, right } => {
                 let l = left.to_datafusion(ctx)?;
                 let r = right.to_datafusion(ctx)?;

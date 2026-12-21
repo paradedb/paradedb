@@ -346,11 +346,12 @@ unsafe fn convert_window_func_to_aggregate_type(
 
     let context = VarContext::from_query(parse);
     let aggregate_field = ParsedAggregateField::from_query(first_arg, context).ok()?;
-    // Tantivy aggregations do not read a `uuid` stored as bytes, so PostgreSQL runs the window.
-    if is_uuid_bytes_field(
-        aggregate_field.heaprelid(context),
-        aggregate_field.field_name(),
-    ) {
+    if matches!(getBaseType(exprType(first_arg)), UUIDOID | UUIDARRAYOID)
+        && is_uuid_bytes_field(
+            aggregate_field.heaprelid(context),
+            aggregate_field.field_name(),
+        )
+    {
         return None;
     }
     let missing = aggregate_field
@@ -374,7 +375,6 @@ unsafe fn convert_window_func_to_aggregate_type(
     Some(agg_type)
 }
 
-/// Whether `field` of the ParadeDB index on `heaprelid` is a `uuid` stored as bytes.
 fn is_uuid_bytes_field(heaprelid: Option<pg_sys::Oid>, field: &FieldName) -> bool {
     let Some((_, index)) = heaprelid.and_then(rel_get_paradedb_index) else {
         return false;
@@ -386,8 +386,7 @@ fn is_uuid_bytes_field(heaprelid: Option<pg_sys::Oid>, field: &FieldName) -> boo
     if !is_partitioned_index(index.oid()) {
         return field_type(&index).is_some_and(|field_type| field_type.is_uuid_bytes());
     }
-    // A partitioned index has no storage to read the schema from. Its leaves have the same
-    // fields, but a leaf built before `UuidBytes` stores the text.
+    // Each partition can use a different UUID layout.
     for leaf in leaf_partition_indexes(&index) {
         match field_type(&leaf) {
             Some(field_type) if field_type.is_uuid_bytes() => return true,

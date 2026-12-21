@@ -30,7 +30,7 @@ arrow-select.workspace = true
 async-trait.workspace = true
 bigdecimal.workspace = true
 bytes.workspace = true
-datafusion.workspace = true
+datafusion = { workspace = true, features = ["nested_expressions"] }
 datafusion-distributed.workspace = true
 datafusion-proto.workspace = true
 decimal-bytes.workspace = true

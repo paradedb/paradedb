@@ -35,7 +35,7 @@ use crate::postgres::node::NodeExt;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::types::{ConstNode, TantivyValue};
 use crate::postgres::var::{VarContext, fieldname_from_var, find_one_fieldname};
-use crate::query::SearchQueryInput;
+use crate::query::{QueryError, SearchQueryInput};
 use crate::schema::{SearchFieldType, SearchIndexSchema};
 use anyhow::{Context, bail};
 use pgrx::PgList;
@@ -199,13 +199,9 @@ impl AggregateType {
                 strip_relation_qualifier(&mut json_value, &alias, &schema);
             }
 
-            // Check if any existing fields in the custom aggregate are NUMERIC
-            // NUMERIC fields do not support aggregate pushdown
-            // Note: Non-existent fields are caught by validate_fields() with proper error
             let mut fields = HashSet::default();
             extract_fields_from_agg_json(&json_value, &mut fields);
             for field_name in &fields {
-                // Only check NUMERIC support if field exists in schema
                 if schema.search_field(field_name).is_some()
                     && !schema.supports_tantivy_aggregate(field_name)
                 {
@@ -486,17 +482,9 @@ impl AggregateType {
         }
     }
 
-    /// Validate that fields referenced by this aggregate exist in the schema
-    /// and are supported for aggregate pushdown.
-    ///
-    /// Returns an error if:
-    /// - Any referenced field doesn't exist in the index
-    /// - Any referenced field is a NUMERIC type (not supported for aggregation)
-    ///
     /// TODO: remove field existence check once Tantivy aggregation validation is fixed.
     /// <https://github.com/quickwit-oss/tantivy/issues/2767>
     pub fn validate_fields(&self, schema: &SearchIndexSchema) -> Result<(), String> {
-        // Check NUMERIC field support for standard aggregates
         if let Some(field) = self.field_name()
             && !schema.supports_tantivy_aggregate(&field)
         {
@@ -509,7 +497,6 @@ impl AggregateType {
             }));
         }
 
-        // For Custom aggregates, validate field existence and NUMERIC support
         if let AggregateType::Custom { agg_json, .. } = self {
             validate_agg_json_fields(agg_json, schema)?;
         }
@@ -525,39 +512,20 @@ impl AggregateType {
     }
 }
 
-/// The error for an aggregate that the Tantivy backend runs over a `uuid` field stored as
-/// bytes, which it cannot read.
 fn uuid_aggregate_error(schema: &SearchIndexSchema, field: &str) -> Option<String> {
     schema
         .search_field(field)
         .is_some_and(|search_field| search_field.is_uuid_bytes())
-        .then(|| {
-            format!(
-                "Aggregation references uuid field '{field}', which this aggregate cannot read \
-                 from the index. Add `({field}::pdb.literal('alias={field}_text'))` to the index \
-                 and use the field '{field}_text' instead."
-            )
-        })
+        .then(|| QueryError::uuid_has_no_text(schema, field).to_string())
 }
 
-/// Validate that all fields referenced in a JSON aggregation request exist in the
-/// index schema and are supported for aggregate pushdown.
-///
-/// Returns an error if:
-/// - Any referenced field doesn't exist in the index
-/// - Any referenced field is a NUMERIC type (not supported for aggregation)
-/// - Any `top_hits.sort` key has a type Tantivy's sort accessor does not support
-///   (only `I64` / `U64` / `F64` / `Date` / `Numeric64` are accepted)
 pub fn validate_agg_json_fields(
     agg_json: &serde_json::Value,
     schema: &SearchIndexSchema,
 ) -> Result<(), String> {
     let mut fields = HashSet::default();
     extract_fields_from_agg_json(agg_json, &mut fields);
-    // top_hits.sort keys are object keys inside the sort array rather than values under a
-    // "field" key, so extract_fields_from_agg_json will not see them. Collect them here so
-    // the existence check below covers them and validate_top_hits_sort_fields can rely on
-    // schema.get_field_type() returning Some.
+    // A `top_hits` sort names each key outside the `field` property.
     collect_top_hits_sort_field_names(agg_json, &mut fields);
     let indexed_fields: HashSet<String> = schema
         .fields()
@@ -579,7 +547,10 @@ pub fn validate_agg_json_fields(
                 available.join(", ")
             ));
         }
-        // Check NUMERIC support
+    }
+
+    validate_top_hits_sort_fields(agg_json, schema)?;
+    for field in &fields {
         if !schema.supports_tantivy_aggregate(field) {
             return Err(uuid_aggregate_error(schema, field).unwrap_or_else(|| {
                 format!(
@@ -590,8 +561,6 @@ pub fn validate_agg_json_fields(
             }));
         }
     }
-
-    validate_top_hits_sort_fields(agg_json, schema)?;
 
     Ok(())
 }

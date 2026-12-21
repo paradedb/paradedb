@@ -19,8 +19,10 @@ use cc::Build;
 use pgrx_bindgen::detect_pg_config;
 
 fn main() {
-    const HEAP_SCANS: &str = "src/postgres/heapam.c";
-    println!("cargo:rerun-if-changed={HEAP_SCANS}");
+    let sources = ["src/postgres/heapam.c", "src/postgres/tableam/dispatch.c"];
+    for source in sources {
+        println!("cargo:rerun-if-changed={source}");
+    }
     println!("cargo:rerun-if-env-changed=PGRX_PG_CONFIG_PATH");
     println!("cargo:rerun-if-env-changed=PGRX_PG_CONFIG_AS_ENV");
     println!("cargo:rerun-if-env-changed=PGRX_PG_CONFIG_INCLUDEDIR_SERVER");
@@ -42,6 +44,6 @@ fn main() {
         .flag_if_supported("-fno-strict-aliasing")
         .flag_if_supported("-fwrapv")
         .flag_if_supported("-Werror=incompatible-pointer-types")
-        .file(HEAP_SCANS)
+        .files(sources)
         .compile("paradedb_heap");
 }

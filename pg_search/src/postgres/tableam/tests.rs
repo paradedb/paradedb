@@ -32,6 +32,7 @@ pub(super) static HOOKS: VisibilityHooks = VisibilityHooks {
 };
 
 thread_local! {
+    pub(super) static DISCOVERIES: Cell<usize> = const { Cell::new(0) };
     static TARGET: Cell<Oid> = const { Cell::new(pg_sys::InvalidOid) };
     static EVENTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
@@ -111,7 +112,28 @@ unsafe fn validation_complete(_index: Relation, _snapshot: Snapshot) {
 
 #[pgrx::pg_schema]
 mod tests {
+    use super::DISCOVERIES;
     use pgrx::{Spi, pg_test};
+
+    #[pg_test]
+    fn heap_skips_untracked_writes() {
+        DISCOVERIES.set(0);
+        Spi::run(
+            "CREATE TABLE untracked (id int) USING paradedb_heap;
+             INSERT INTO untracked VALUES (1), (2);
+             UPDATE untracked SET id = id + 1;
+             DELETE FROM untracked;",
+        )
+        .unwrap();
+        assert_eq!(DISCOVERIES.take(), 0);
+
+        Spi::run(
+            "ALTER TABLE untracked ADD PRIMARY KEY (id);
+             INSERT INTO untracked VALUES (1), (2) ON CONFLICT DO NOTHING;",
+        )
+        .unwrap();
+        assert_eq!(DISCOVERIES.take(), 1);
+    }
 
     #[pg_test]
     fn heap_index_readiness() {

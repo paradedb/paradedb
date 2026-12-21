@@ -17,8 +17,9 @@
 
 use std::ffi::c_int;
 use std::slice;
-use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(any(test, feature = "pg_test"))]
+use super::tests::DISCOVERIES;
 use super::{HOOKS, VisibilityHooks, heap};
 use crate::postgres::catalog::OidExt;
 use crate::postgres::heap::HeapBufferPin;
@@ -49,8 +50,12 @@ const UPDATE_ALL: UpdateIndexes = true;
 #[cfg(not(feature = "pg15"))]
 use pg_sys::TU_UpdateIndexes::{TU_All as UPDATE_ALL, Type as UpdateIndexes};
 
+unsafe extern "C" {
+    fn paradedb_install_mutation_dispatch(am: *mut TableAmRoutine);
+    fn paradedb_relcache_epoch() -> u64;
+}
+
 pub(super) unsafe fn install(am: &mut TableAmRoutine) {
-    pg_sys::CacheRegisterRelcacheCallback(Some(invalidate), Datum::null());
     am.tuple_insert = Some(tuple_insert);
     am.multi_insert = Some(multi_insert);
     am.tuple_insert_speculative = Some(tuple_insert_speculative);
@@ -58,13 +63,7 @@ pub(super) unsafe fn install(am: &mut TableAmRoutine) {
     am.tuple_delete = Some(tuple_delete);
     am.tuple_update = Some(tuple_update);
     am.relation_vacuum = Some(relation_vacuum);
-}
-
-// Changing indisready can invalidate just the index, leaving the heap's rd_amcache intact.
-static RELCACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
-
-unsafe extern "C-unwind" fn invalidate(_arg: Datum, _relid: Oid) {
-    RELCACHE_EPOCH.fetch_add(1, Ordering::Relaxed);
+    pg_guard_ffi_boundary(|| paradedb_install_mutation_dispatch(am));
 }
 
 struct Index(Relation);
@@ -80,19 +79,11 @@ struct Participants {
 
 impl Participants {
     unsafe fn open(rel: Relation) -> Option<Self> {
+        #[cfg(any(test, feature = "pg_test"))]
+        DISCOVERIES.with(|count| count.set(count.get() + 1));
         let hooks = HOOKS?;
-        let class = (*rel).rd_rel;
-        if !(*class).relhasindex
-            || (*class).relpersistence as u8 != pg_sys::RELPERSISTENCE_PERMANENT
-        {
-            return None;
-        }
         loop {
-            let epoch = RELCACHE_EPOCH.load(Ordering::Relaxed);
-            let cached = (*rel).rd_amcache.cast::<u64>();
-            if !cached.is_null() && *cached == epoch {
-                return None;
-            }
+            let epoch = paradedb_relcache_epoch();
             let mut indexes = Vec::new();
             let oids = PgList::<Oid>::from_pg(pg_sys::RelationGetIndexList(rel));
             for oid in oids.iter_oid() {
@@ -116,7 +107,7 @@ impl Participants {
                 }
             }
             pg_sys::list_free(oids.into_pg());
-            if epoch != RELCACHE_EPOCH.load(Ordering::Relaxed) {
+            if epoch != paradedb_relcache_epoch() {
                 check_for_interrupts();
                 continue;
             }

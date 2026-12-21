@@ -27,21 +27,28 @@ USING paradedb (rule);
 
 ```ts
 await db.execute(
-  db.raw
-    .sql`CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);`
+  db.raw.sql`
+    CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
+  `
     .affectedCount()
     .build(),
 );
+
 await db.execute(
-  db.raw.sql`INSERT INTO shop_synonyms (rule) VALUES
-    ('couch, sofa, divan'),
-    ('sneakers => running shoes');`
+  db.raw.sql`
+    INSERT INTO shop_synonyms (rule) VALUES
+        ('couch, sofa, divan'),
+        ('sneakers => running shoes');
+  `
     .affectedCount()
     .build(),
 );
+
 await db.execute(
-  db.raw.sql`CREATE INDEX shop_synonyms_idx ON shop_synonyms
-USING paradedb (rule);`
+  db.raw.sql`
+    CREATE INDEX shop_synonyms_idx ON shop_synonyms
+    USING paradedb (rule);
+  `
     .affectedCount()
     .build(),
 );
@@ -336,10 +343,12 @@ Load each line as a separate rule. The examples preserve backslashes, blank line
 ```ts Prisma
 var { createReadStream } = await import("node:fs");
 var { createInterface } = await import("node:readline");
+
 var lines = createInterface({
   input: createReadStream("synonyms.txt"),
   crlfDelay: Infinity,
 });
+
 var rules = await Array.fromAsync(lines, (rule) => ({ rule }));
 if (rules.length) {
   await synonymDb.execute(shopSynonyms.insert(rules).build());

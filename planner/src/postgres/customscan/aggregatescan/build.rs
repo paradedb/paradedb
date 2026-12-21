@@ -35,6 +35,7 @@ use crate::postgres::customscan::explain::cleanup_json_for_explain;
 use crate::postgres::customscan::explainer::Explainer;
 use crate::postgres::customscan::pullup::SourceContext;
 use crate::postgres::node::NodeExt;
+use crate::postgres::partial_index::partial_index_decline;
 use crate::postgres::search_operator_relations;
 use crate::postgres::utils::{missing_partial_index_predicate, sort_json_keys};
 use crate::query::SearchQueryInput;
@@ -445,7 +446,10 @@ impl AggregateCSClause {
         // clauses below report a narrower reason for the same decline.
         let (restrict_info, _) = restrict_info(args.input_rel());
         if missing_partial_index_predicate(index.rd_indpred, context.heap_rti, &restrict_info) {
-            return Err("query does not imply the partial index predicate".into());
+            let index = index.clone();
+            return Err(CustomScanBuildError::IncompatibleWithRemedy(Box::new(
+                move || partial_index_decline(&index),
+            )));
         }
 
         let extracted_target = ExtractedTantivyTarget::from_pg(args, context)?;

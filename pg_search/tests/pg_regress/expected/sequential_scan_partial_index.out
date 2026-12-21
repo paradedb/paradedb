@@ -138,7 +138,7 @@ SELECT a.id, b.id
 FROM partial_index_fallback a LEFT JOIN partial_index_fallback b ON b.id = a.id + 1
 WHERE b.id IS NULL OR b.body === 'allowed'
 ORDER BY a.id;
-WARNING:  JoinScan not used: query does not imply the partial index predicate (tables: a, b)
+WARNING:  JoinScan not used: partial index "partial_index_fallback_idx" has only the rows where (active AND (priority > 0)), and this query may need other rows. If the query needs those rows, recreate index "partial_index_fallback_idx" without its WHERE clause (tables: a, b)
  id | id 
 ----+----
   2 |  3

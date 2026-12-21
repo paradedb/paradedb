@@ -66,7 +66,7 @@ SELECT count(*)
 FROM orders_part o JOIN products p ON o.order_id = p.product_id
 WHERE o.customer_name ||| 'John' OR p.description ||| 'blue'
 $$);
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 explain_redact_oid                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -83,7 +83,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (r
 SELECT count(*)
 FROM orders_part o JOIN products p ON o.order_id = p.product_id
 WHERE o.customer_name ||| 'John' OR p.description ||| 'blue';
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
  count 
 -------
     43
@@ -124,7 +124,7 @@ WHERE o.customer_name ||| 'John' OR p.description ||| 'blue';
 SELECT count(*)
 FROM orders_part o JOIN products p ON o.order_id = p.product_id
 WHERE o.customer_name @@@ pdb.regex('john.*') OR p.description @@@ pdb.regex('blue.*');
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
  count 
 -------
     43
@@ -133,7 +133,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (r
 SELECT count(*)
 FROM orders_part o JOIN products p ON o.order_id = p.product_id
 WHERE o.customer_name @@@ pdb.match('Jonh', distance => 1) OR p.description @@@ pdb.match('bleu', distance => 1);
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
  count 
 -------
     43
@@ -144,7 +144,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (r
 SELECT count(*)
 FROM orders_part o JOIN products p ON o.order_id = p.product_id
 WHERE o.customer_name &&& 'John Smith' OR p.description &&& 'blue widget';
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
  count 
 -------
     43
@@ -153,7 +153,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (r
 SELECT count(*)
 FROM orders_part o JOIN products p ON o.order_id = p.product_id
 WHERE o.customer_name === 'john' OR p.description === 'blue';
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
  count 
 -------
     43
@@ -162,7 +162,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (r
 SELECT count(*)
 FROM orders_part o JOIN products p ON o.order_id = p.product_id
 WHERE o.customer_name ### 'john smith' OR p.description ### 'blue widget';
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
  count 
 -------
     43
@@ -175,42 +175,42 @@ SELECT count(*)
 FROM orders_part o JOIN products p ON o.order_id = p.product_id
 WHERE o.customer_name ||| $1 OR p.description ||| $2;
 EXECUTE join_or('John', 'blue');
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
  count 
 -------
     43
 (1 row)
 
 EXECUTE join_or('John', 'blue');
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
  count 
 -------
     43
 (1 row)
 
 EXECUTE join_or('John', 'blue');
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
  count 
 -------
     43
 (1 row)
 
 EXECUTE join_or('John', 'blue');
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
  count 
 -------
     43
 (1 row)
 
 EXECUTE join_or('John', 'blue');
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
  count 
 -------
     43
 (1 row)
 
 EXECUTE join_or('John', 'blue');
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
  count 
 -------
     43
@@ -231,7 +231,7 @@ if you are not sure why, please file an issue: https://github.com/paradedb/parad
 SELECT count(*)
 FROM orders_part o JOIN products p ON o.order_id = p.product_id
 WHERE o.customer_name ||| 'John' OR p.description ||| 'blue';
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
  count 
 -------
     43
@@ -243,7 +243,7 @@ RESET paradedb.enable_custom_scan;
 SELECT count(*)
 FROM products p LEFT JOIN orders_part o ON o.order_id = p.product_id AND o.part_key = 0
 WHERE o.customer_name ||| 'John' OR p.description ||| 'blue';
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 2 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
 WARNING:  BaseScan: PostgreSQL simplified the search predicate away, so `pdb.score` and `pdb.snippet` only reflect the remaining predicates. To disable this warning: SET paradedb.planner_warnings = 'off' (table: o)
 WARNING:  Query on table "orders_part_0" has predicate not covered by the index: (part_key = 0). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
@@ -256,7 +256,7 @@ WARNING:  Query on table "orders_part_0" has predicate not covered by the index:
 SELECT count(*)
 FROM orders_part o JOIN products p ON o.order_id = p.product_id
 WHERE o.part_key = 0 AND (o.customer_name ||| 'John' OR p.description ||| 'zzznomatch');
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: o, p)
 WARNING:  Query on table "orders_part_0" has predicate not covered by the index: (part_key = 0). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  count 
 -------
@@ -518,7 +518,7 @@ SELECT explain_redact_oid($$
 SELECT count(*) FROM orders_part o JOIN items i ON o.product_id = i.id
 WHERE NOT (o.customer_name ||| 'John') OR i.description ||| 'keyboard'
 $$);
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: i, o)
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         explain_redact_oid                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -534,7 +534,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (r
 
 SELECT count(*) FROM orders_part o JOIN items i ON o.product_id = i.id
 WHERE NOT (o.customer_name ||| 'John') OR i.description ||| 'keyboard';
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: i, o)
  count 
 -------
     64
@@ -543,7 +543,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (r
 SET paradedb.enable_custom_scan = off;
 SELECT count(*) FROM orders_part o JOIN items i ON o.product_id = i.id
 WHERE NOT (o.customer_name ||| 'John') OR i.description ||| 'keyboard';
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 0), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: orders_part AS o is a partitioned table, which is not supported (tables: i, o)
  count 
 -------
     64
@@ -605,7 +605,7 @@ if you are not sure why, please file an issue: https://github.com/paradedb/parad
 SELECT count(*) FROM (SELECT * FROM orders_part ORDER BY order_id LIMIT 100) o
 JOIN items i ON o.product_id = i.id
 WHERE i.description ||| 'keyboard' OR o.customer_name ||| 'John';
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 1), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: o is a subquery, which is not supported (tables: i, o)
  count 
 -------
     16
@@ -615,7 +615,7 @@ SET paradedb.enable_custom_scan = off;
 SELECT count(*) FROM (SELECT * FROM orders_part ORDER BY order_id LIMIT 100) o
 JOIN items i ON o.product_id = i.id
 WHERE i.description ||| 'keyboard' OR o.customer_name ||| 'John';
-WARNING:  Aggregate Scan (DataFusion) not used: RTI 1 is not a plain relation (rtekind: 1), which is not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: o is a subquery, which is not supported (tables: i, o)
  count 
 -------
     16

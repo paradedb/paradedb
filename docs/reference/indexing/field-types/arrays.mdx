@@ -57,6 +57,8 @@ await db.execute(sql`
 `);
 ```
 
+Map the table in the same REPL:
+
 ```ts
 var arrayDemo = pgTable("array_demo", {
   id: serial("id").primaryKey(),

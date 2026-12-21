@@ -483,27 +483,17 @@ SELECT * FROM pdb.verify_index('search_idx',
 ```
 
 ```ts Prisma
-var segments = await diagnostics.indexSegments(db, "search_idx");
-var evenSegments = segments
-  .map((row) => row.segment_idx)
-  .filter((segmentIdx) => segmentIdx % 2 === 0);
-var oddSegments = segments
-  .map((row) => row.segment_idx)
-  .filter((segmentIdx) => segmentIdx % 2 === 1);
-
 // Worker 1: Verify even segments
 await diagnostics.verifyIndex(db, "search_idx", {
   heapAllIndexed: true,
-  segmentIds: evenSegments,
+  segmentIds: [0, 2],
 });
 
 // Worker 2: Verify odd segments
-if (oddSegments.length) {
-  await diagnostics.verifyIndex(db, "search_idx", {
-    heapAllIndexed: true,
-    segmentIds: oddSegments,
-  });
-}
+await diagnostics.verifyIndex(db, "search_idx", {
+  heapAllIndexed: true,
+  segmentIds: [1, 3],
+});
 ```
 
 ```ts Drizzle

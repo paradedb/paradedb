@@ -452,8 +452,7 @@ PrintResults(await dbContext
 
 ## Highlighting
 
-Finally, let's also [highlight](/reference/full-text/highlight) the relevant portions of the documents that were matched.
-To do this, we'll use `pdb.snippet`.
+Use `pdb.snippet` to [highlight](/reference/full-text/highlight) matching terms in each description.
 
 <CodeGroup>
 ```sql SQL
@@ -555,7 +554,7 @@ PrintResults(await dbContext
 [Facet queries](/reference/aggregates/facets) allow a single query to return both the Top K results and an aggregate value,
 which is more CPU-efficient than issuing two separate queries.
 
-For example, the following query returns the top 3 results as well as the total number of results matched.
+Three items match the search. The query returns only the first two by rating, but `doc_count` includes all three.
 
 <CodeGroup>
 ```sql SQL
@@ -565,7 +564,7 @@ SELECT
 FROM mock_items
 WHERE description ||| 'running shoes'
 ORDER BY rating
-LIMIT 5;
+LIMIT 2;
 ```
 
 ```ts Drizzle
@@ -579,7 +578,7 @@ await db
   .from(mockItems)
   .where(search.matchAny(mockItems.description, "running shoes"))
   .orderBy(mockItems.rating)
-  .limit(5);
+  .limit(2);
 ```
 
 ```python Django
@@ -589,7 +588,7 @@ from paradedb import MatchAny, ParadeDB
     MockItem.objects
     .filter(description=ParadeDB(MatchAny('running shoes')))
     .order_by('rating')
-    .values('description', 'rating', 'category')[:5]
+    .values('description', 'rating', 'category')[:2]
     .facets(agg='{"filter": "*"}')
 )
 ```
@@ -602,7 +601,7 @@ base = (
     select(MockItem.description, MockItem.rating, MockItem.category)
     .where(search.match_any(MockItem.description, "running shoes"))
     .order_by(MockItem.rating)
-    .limit(5)
+    .limit(2)
 )
 
 stmt = facets.with_rows(base, agg={"filter": "*"}, field=MockItem.id)
@@ -616,7 +615,7 @@ MockItem.search(:description)
         .select(:description, :rating, :category)
         .with_agg(agg: { filter: "*" })
         .order(:rating)
-        .limit(5)
+        .limit(2)
 ```
 
 ```cs EF Core
@@ -630,19 +629,18 @@ PrintResults(await dbContext
         item.Category,
         Agg = EF.Functions.AggOver(new { filter = "*" })
     })
-    .Take(5)
+    .Take(2)
     .ToListAsync());
 ```
 
 </CodeGroup>
 
 ```ini Expected Response
-     description     | rating | category |      agg
----------------------+--------+----------+----------------
+     description     | rating | category |       agg
+---------------------+--------+----------+------------------
  White jogging shoes |      3 | Footwear | {"doc_count": 3}
  Generic shoes       |      4 | Footwear | {"doc_count": 3}
- Sleek running shoes |      5 | Footwear | {"doc_count": 3}
-(3 rows)
+(2 rows)
 ```
 
 That's it! Next, let's [load your data](/start/load-data) to start running real queries.

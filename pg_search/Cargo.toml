@@ -29,6 +29,7 @@ depends = ["postgresql${PG_MAJOR_VERSION}-server", "openblas"]
 files = [
   { source = "${BUILD_BASE_PATH}/${PG_PKGLIBDIR}/${LIB_FILE}", dest = "/usr/pgsql-${PG_MAJOR_VERSION}/lib/${LIB_FILE}", mode = "0755" },
   { source = "${WORKSPACE_ROOT}/LICENSE", dest = "/usr/share/licenses/${NAME}_${PG_MAJOR_VERSION}/LICENSE", mode = "0644" },
+  { source = "debian/copyright", dest = "/usr/share/licenses/${NAME}_${PG_MAJOR_VERSION}/copyright", mode = "0644" },
 ]
 
 [package.metadata.deb]
@@ -137,6 +138,10 @@ strum.workspace = true
 tantivy.workspace = true
 tantivy-common.workspace = true
 tokenizers = { path = "../tokenizers" }
+
+[build-dependencies]
+cc = "1"
+pgrx-bindgen = "=0.20.1"
 
 [dev-dependencies]
 common = { path = "../common", default-features = false, features = [

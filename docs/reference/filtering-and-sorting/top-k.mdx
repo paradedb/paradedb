@@ -198,8 +198,6 @@ with either the literal or literal normalized tokenizer. See [indexing expressio
 
 Text sorts also depend on the column's [collation](#collation).
 
-The [tutorial index](/start/create-your-first-index) already indexes `lower(description)` with the literal tokenizer, so the following query is optimized for Top K sorting.
-
 <CodeGroup>
 ```sql SQL
 SELECT description, rating, category

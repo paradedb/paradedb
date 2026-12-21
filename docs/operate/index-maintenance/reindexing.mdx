@@ -24,10 +24,15 @@ ON mock_items USING paradedb (id, description, category);
 
 ```ts Drizzle
 // Run this statement outside a transaction.
-await db.execute(sql`
-  CREATE INDEX CONCURRENTLY search_idx_v2
-  ON mock_items USING paradedb (id, description, category)
-`);
+await indexing.createIndex(
+  db,
+  mockItems,
+  (table) =>
+    indexing
+      .paradedbIndex("search_idx_v2")
+      .on(table.id, table.description, table.category),
+  { concurrently: true },
+);
 ```
 
 ```python Django

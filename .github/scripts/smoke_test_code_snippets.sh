@@ -214,7 +214,7 @@ if has_target drizzle; then
   # Skip peer resolution for Drizzle's unused optional integrations (e.g. effect).
   echo '{"type":"module"}' >"$JAVASCRIPT_ENV_DIR/package.json"
   npm --prefix "$JAVASCRIPT_ENV_DIR" install --legacy-peer-deps \
-    "@paradedb/drizzle-paradedb@0.13.0" \
+    "@paradedb/drizzle-paradedb@0.14.0" \
     "drizzle-orm@1.0.0-rc.6" \
     "drizzle-kit@1.0.0-rc.6" \
     "postgres" \

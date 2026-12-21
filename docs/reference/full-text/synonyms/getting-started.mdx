@@ -50,19 +50,15 @@ USING paradedb (rule);`
 Map the table in the same REPL.
 
 ```ts
-var shopSynonyms = postgres({
-  ...clientOptions,
-  contract: defineContract({
-    ...contractOptions,
-    models: {
-      ShopSynonym: model("ShopSynonym", {
-        fields: {
-          rule: field.column(rawColumn(sql`pdb.synonym_rule`)),
-        },
-      }).sql({ table: "shop_synonyms" }),
-    },
+var shopSynonyms = postgres(
+  withModels({
+    ShopSynonym: model("ShopSynonym", {
+      fields: {
+        rule: field.column(rawColumn(sql`pdb.synonym_rule`)),
+      },
+    }).sql({ table: "shop_synonyms" }),
   }),
-});
+);
 ```
 
 </Tab>

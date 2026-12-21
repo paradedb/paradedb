@@ -70,21 +70,17 @@ USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);`
 Map the table in the same REPL.
 
 ```ts
-var documentChunks = postgres({
-  ...clientOptions,
-  contract: defineContract({
-    ...contractOptions,
-    models: {
-      DocumentChunk: model("DocumentChunk", {
-        fields: {
-          id: field.column(int8BigIntColumn).id(),
-          document_id: field.column(int8BigIntColumn).optional(),
-          embedding: field.column(indexing.vector({ dimensions: 3 })),
-        },
-      }).sql({ table: "document_chunks" }),
-    },
+var documentChunks = postgres(
+  withModels({
+    DocumentChunk: model("DocumentChunk", {
+      fields: {
+        id: field.column(int8BigIntColumn).id(),
+        document_id: field.column(int8BigIntColumn).optional(),
+        embedding: field.column(indexing.vector({ dimensions: 3 })),
+      },
+    }).sql({ table: "document_chunks" }),
   }),
-});
+);
 ```
 
 </Tab>

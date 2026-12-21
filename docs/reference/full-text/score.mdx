@@ -256,22 +256,18 @@ REFERENCES mock_items(id);`
 Map the table in the same REPL.
 
 ```ts
-var orders = postgres({
-  ...clientOptions,
-  contract: defineContract({
-    ...contractOptions,
-    models: {
-      Item,
-      Order: model("Order", {
-        fields: {
-          order_id: field.column(int4Column),
-          product_id: field.column(int4Column),
-          customer_name: field.column(textColumn),
-        },
-      }).sql({ table: "orders" }),
-    },
+var orders = postgres(
+  withModels({
+    Item,
+    Order: model("Order", {
+      fields: {
+        order_id: field.column(int4Column),
+        product_id: field.column(int4Column),
+        customer_name: field.column(textColumn),
+      },
+    }).sql({ table: "orders" }),
   }),
-});
+);
 ```
 
 </Tab>

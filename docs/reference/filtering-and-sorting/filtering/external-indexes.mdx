@@ -69,21 +69,17 @@ USING paradedb (id, description, category);`
 Map the table in the same REPL.
 
 ```ts
-var mockItemsGeo = postgres({
-  ...clientOptions,
-  contract: defineContract({
-    ...contractOptions,
-    models: {
-      GeoItem: model("GeoItem", {
-        fields: {
-          id: field.column(int8BigIntColumn),
-          description: field.column(textColumn),
-          location: field.column(rawColumn(sql`point`)),
-        },
-      }).sql({ table: "mock_items_geo" }),
-    },
+var mockItemsGeo = postgres(
+  withModels({
+    GeoItem: model("GeoItem", {
+      fields: {
+        id: field.column(int8BigIntColumn),
+        description: field.column(textColumn),
+        location: field.column(rawColumn(sql`point`)),
+      },
+    }).sql({ table: "mock_items_geo" }),
   }),
-});
+);
 ```
 
 </Tab>
@@ -497,21 +493,17 @@ USING gist (path);`
 Map the table in the same REPL.
 
 ```ts
-var mockItemsPaths = postgres({
-  ...clientOptions,
-  contract: defineContract({
-    ...contractOptions,
-    models: {
-      PathItem: model("PathItem", {
-        fields: {
-          id: field.column(int4Column),
-          description: field.column(textColumn),
-          path: field.column(rawColumn(sql`ltree`)),
-        },
-      }).sql({ table: "mock_items_paths" }),
-    },
+var mockItemsPaths = postgres(
+  withModels({
+    PathItem: model("PathItem", {
+      fields: {
+        id: field.column(int4Column),
+        description: field.column(textColumn),
+        path: field.column(rawColumn(sql`ltree`)),
+      },
+    }).sql({ table: "mock_items_paths" }),
   }),
-});
+);
 ```
 
 </Tab>

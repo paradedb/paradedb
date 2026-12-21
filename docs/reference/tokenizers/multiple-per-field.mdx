@@ -22,8 +22,6 @@ USING paradedb (
 Under the hood, two distinct fields are created in the index: a field called `description`, which uses the literal tokenizer,
 and an aliased field called `description_simple`, which uses the simple tokenizer.
 
-The tutorial index already includes `description_simple`, so you can run the following queries without replacing it.
-
 To query against the aliased field, cast it to `pdb.alias('alias_name')`:
 
 {/* prettier-ignore-start */}

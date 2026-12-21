@@ -122,8 +122,6 @@ MockItem.nearest(:embedding, query_embedding, metric: :cosine)
 ```
 
 ```cs EF Core
-// If you use Microsoft's IVectorSearchable<TRecord> interface,
-// install the optional ParadeDB.VectorData NuGet package.
 var queryEmbedding = await dbContext
     .MockItems.Where(item => item.Id == 3)
     .Select(item => item.Embedding!)

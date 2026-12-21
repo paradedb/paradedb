@@ -87,6 +87,7 @@ MockItem.search(:id)
         .match_all
         .aggregate_by(
           :rating,
+          select_group_fields: false,
           agg: ParadeDB::Aggregations.top_hits(
             size: 3,
             sort: [{ created_at: "desc" }],
@@ -216,6 +217,7 @@ MockItem.search(:id)
         .match_all
         .aggregate_by(
           :rating,
+          select_group_fields: false,
           agg: ParadeDB::Aggregations.top_hits(
             size: 3,
             from: 1,
@@ -327,6 +329,7 @@ MockItem.search(:id)
         .match_all
         .aggregate_by(
           :rating,
+          select_group_fields: false,
           agg: ParadeDB::Aggregations.top_hits(
             size: 3,
             sort: [{ created_at: "desc" }, { id: "asc" }],

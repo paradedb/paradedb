@@ -214,7 +214,7 @@ if has_target rails; then
   echo "Installing rails-paradedb from RubyGems..."
   GEM_HOME="$RUBY_GEM_HOME" GEM_PATH="$RUBY_GEM_HOME" \
     gem install --silent --no-document --install-dir "$RUBY_GEM_HOME" \
-    "rails-paradedb:0.21.0" \
+    "rails-paradedb:0.22.0" \
     "pg" \
     "json:<3"
 
@@ -268,7 +268,7 @@ if has_target efcore; then
   export DOCS_CONNECTION_STRING="Host=$PGHOST;Port=$PGPORT;Database=$PGDATABASE;Username=$PGUSER;Password=$PGPASSWORD"
   cp "$VERIFY_DIR"/fixtures/*.cs "$CSHARP_ENV_DIR/"
   dotnet add "$CSHARP_ENV_DIR" package ParadeDB.EntityFrameworkCore \
-    --version 0.12.0 \
+    --version 0.13.0 \
     >/dev/null
   dotnet restore "$CSHARP_ENV_DIR" -p:NuGetAudit=false >/dev/null
 

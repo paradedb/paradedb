@@ -1,5 +1,5 @@
--- Warnings about a partial index name the index and its WHERE clause. Warnings about a source
--- that the aggregate scan cannot read name it the way the query wrote it.
+-- Warnings about a partial index show the index and its WHERE clause. Warnings about a source
+-- that the aggregate scan cannot read show the source as the query wrote it.
 SET max_parallel_workers_per_gather = 0;
 SET paradedb.enable_aggregate_custom_scan = on;
 SET paradedb.enable_join_custom_scan = on;
@@ -76,7 +76,7 @@ WITH c AS MATERIALIZED (SELECT id FROM ssd_inh)
 SELECT count(*) FROM ssd_right r JOIN c ON r.left_id = c.id WHERE r.id @@@ pdb.all()
 $$, 'COSTS OFF');
 
--- A partitioned table, from the issue, and with quoted names.
+-- A partitioned table, also with quoted names.
 CREATE TABLE ssd_orders (order_id int, customer_name text, part_key int) PARTITION BY LIST (part_key);
 CREATE TABLE ssd_orders_0 PARTITION OF ssd_orders FOR VALUES IN (0);
 CREATE TABLE ssd_orders_1 PARTITION OF ssd_orders FOR VALUES IN (1);

@@ -108,10 +108,12 @@ use datafusion::common::tree_node::{Transformed, TransformedResult, TreeNode, Tr
 use datafusion::logical_expr::Operator;
 use datafusion::physical_expr::PhysicalExpr;
 use datafusion::physical_expr::expressions::{
-    BinaryExpr, Column, DynamicFilterPhysicalExpr, IsNullExpr, Literal, NotExpr,
+    BinaryExpr, Column, DynamicFilterPhysicalExpr, IsNullExpr, Literal, NotExpr, lit,
 };
+use datafusion::physical_expr_common::physical_expr::proto_encode::PhysicalExprEncodeCtx;
 use datafusion::physical_plan::expressions::InListExpr;
 use datafusion::physical_plan::joins::HashTableLookupExpr;
+use datafusion_proto::protobuf::PhysicalExprNode;
 use parking_lot::Mutex;
 use tantivy::columnar::{ColumnType, MonotonicallyMappableToU64};
 use tantivy::{ProbeCost, ProbePerDocCost, ProbeSetupCost, Score, SegmentOrdinal};
@@ -361,6 +363,19 @@ impl PhysicalExpr for RankLookupPhysicalExpr {
 
     fn fmt_sql(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{self}")
+    }
+
+    /// Encodes as `lit(true)`, which is the idle state of the lookup filter.
+    ///
+    /// A `RankLookupPhysicalExpr` is not a monotonically-tightening predicate. It's a request from
+    /// a `RankJoinStream` for a specific batch of rows, and only means something while that stream
+    /// is awaiting the result. A serialized copy has nothing making such a request, and therefore
+    /// shouldn't carry a pending one. So we just encode as `lit(true)` instead.
+    fn try_to_proto(
+        &self,
+        ctx: &PhysicalExprEncodeCtx<'_>,
+    ) -> datafusion::common::Result<Option<PhysicalExprNode>> {
+        Ok(Some(ctx.encode_child(&lit(true))?))
     }
 }
 

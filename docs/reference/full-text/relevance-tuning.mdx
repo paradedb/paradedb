@@ -102,8 +102,8 @@ session.execute(stmt).all()
 MockItem.search(:description)
         .match_any(ParadeDB.boost("shoes", 2))
         .or(MockItem.search(:category).match_any("footwear"))
-        .with_score
         .select(:id, :description, :category)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
@@ -203,8 +203,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .regex("key.*", boost: 2)
-        .with_score
         .select(:id, :description, :category)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
@@ -308,8 +308,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any(ParadeDB.boost(ParadeDB.fuzzy("shose", 2), 2))
-        .with_score
         .select(:id, :description, :category)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
@@ -411,8 +411,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any(ParadeDB.constant("shoes", 1))
-        .with_score
         .select(:id, :description, :category)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```

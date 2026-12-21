@@ -282,8 +282,8 @@ session.execute(stmt).all()
 MockItem.search(:description)
         .match_any("running shoes")
         .where(rating: 3..)
-        .with_score
         .select(:description)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
@@ -612,9 +612,9 @@ session.execute(stmt).all()
 MockItem.search(:description)
         .match_any("running shoes")
         .where(rating: 3..)
+        .select(:description)
         .with_snippet(:description)
         .with_score
-        .select(:description)
         .order(search_score: :desc)
         .limit(5)
 ```

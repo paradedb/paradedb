@@ -81,8 +81,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
-        .with_score
         .select(:id)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
@@ -176,8 +176,8 @@ session.execute(stmt).all()
 MockItem.search(:description)
         .match_any("keyboard")
         .or(MockItem.where(rating: ...2))
-        .with_score
         .select(:id)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
@@ -694,8 +694,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
-        .with_score
         .select(:id)
+        .with_score
         .order(search_score: :desc, id: :asc)
         .limit(5)
 ```

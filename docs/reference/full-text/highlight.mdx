@@ -75,8 +75,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
-        .with_snippet(:description)
         .select(:id)
+        .with_snippet(:description)
         .limit(5)
 ```
 
@@ -174,8 +174,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
-        .with_snippet(:description, start_tag: "<i>", end_tag: "</i>")
         .select(:id)
+        .with_snippet(:description, start_tag: "<i>", end_tag: "</i>")
         .limit(5)
 ```
 
@@ -257,8 +257,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("artistic vase")
-        .with_snippets(:description, max_chars: 15)
         .select(:id)
+        .with_snippets(:description, max_chars: 15)
         .limit(5)
 ```
 
@@ -375,8 +375,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("running")
-        .with_snippets(:description, max_chars: 15, limit: 1)
         .select(:id)
+        .with_snippets(:description, max_chars: 15, limit: 1)
         .limit(5)
 ```
 
@@ -467,8 +467,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("running")
-        .with_snippets(:description, max_chars: 15, limit: 1, offset: 1)
         .select(:id)
+        .with_snippets(:description, max_chars: 15, limit: 1, offset: 1)
         .limit(5)
 ```
 
@@ -561,8 +561,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("artistic vase")
-        .with_snippets(:description, max_chars: 15, sort_by: :position)
         .select(:id)
+        .with_snippets(:description, max_chars: 15, sort_by: :position)
         .limit(5)
 ```
 
@@ -659,9 +659,9 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
+        .select(:id)
         .with_snippet(:description)
         .with_snippet_positions(:description, limit: 1, offset: 0)
-        .select(:id)
         .limit(5)
 ```
 

@@ -14,6 +14,7 @@ USING paradedb (id, ((description || ' ' || category)::pdb.simple('alias=descrip
 ```
 
 ```ts Drizzle
+// Replace the mockItems declaration in db.ts, then generate and apply a migration.
 export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
   indexing
     .paradedbIndex("search_idx")
@@ -91,6 +92,7 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
+// Add this to OnModelCreating for a table managed by EF Core migrations.
 modelBuilder.Entity<MockItem>()
     .HasParadeDbIndex("search_idx", e => e.Id)
     .HasField(

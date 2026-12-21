@@ -4,27 +4,10 @@ description: Index a Postgres table for ParadeDB search workloads
 canonical: https://www.paradedb.com/docs/reference/indexing/create-index
 ---
 
-<Note>
-  These examples require ParadeDB `0.28.0+` and the ORM client versions listed
-  in the [getting started guide](/start/configure-your-environment).
-</Note>
+<Note>These examples require ParadeDB `0.28.0` or later.</Note>
 
-Before queries can be optimized by ParadeDB, the table(s) must be indexed. ParadeDB uses a
-custom index type called the [ParadeDB
-index](/concepts/architecture#custom-index).
-The examples below define a smaller index than the one in the tutorial.
-If you're following the tutorial, keep `search_idx` for the other examples.
-To try this definition instead, first drop the existing index in your SQL client:
-
-```sql
-DROP INDEX search_idx;
-```
-
-The Drizzle and EF Core examples are schema definitions. Apply them through
-your project's migration workflow.
-
-- **Drizzle** — Replace the `export const mockItems` declaration in `db.ts` with the example below.
-- **EF Core** — Add the example to `OnModelCreating` in your `DbContext`. The tutorial maps an existing table with `ExcludeFromMigrations()`, so use a migration-managed table or run the SQL directly.
+Create a [ParadeDB index](/concepts/architecture#custom-index) on the columns you want to search.
+If you already created `search_idx` in the [tutorial](/start/create-your-first-index), skip this step.
 
 <CodeGroup>
 ```sql SQL
@@ -33,6 +16,7 @@ USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
 ```
 
 ```ts Drizzle
+// Replace the mockItems declaration in db.ts, then generate and apply a migration.
 export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
   indexing
     .paradedbIndex("search_idx")
@@ -95,6 +79,8 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
+// Add this to OnModelCreating and apply a migration.
+// The tutorial excludes mock_items from migrations.
 modelBuilder.Entity<MockItem>()
     .HasParadeDbIndex("search_idx", e => e.Id)
     .HasField(e => e.Description)
@@ -104,8 +90,7 @@ modelBuilder.Entity<MockItem>()
 
 </CodeGroup>
 
-Notice that the ParadeDB index is designed to bring text, vector embeddings,
-and other fields together. Any columns used for [text search](/reference/full-text/overview),
+Columns used for [text search](/reference/full-text/overview),
 [vector search](/reference/vector/quickstart), [filtering](/reference/filtering-and-sorting/filtering/overview),
 [sorting](/reference/filtering-and-sorting/top-k), or [aggregates](/reference/aggregates/overview),
 along with [join keys](/reference/joins/overview), should be included in the same

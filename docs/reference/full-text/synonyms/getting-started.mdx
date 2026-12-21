@@ -272,11 +272,11 @@ Every rule must be parseable Solr syntax, otherwise the `INSERT` will fail.
 
 ## Load a Synonym File
 
-In `psql`, use `\copy` with a delimiter and a quote character that don't exist in the file. The ORM tabs
-insert each line as one rule. Both approaches preserve backslashes and allow blank lines and comments in the rules.
+Load each line as a separate rule. The examples preserve backslashes, blank lines, and comments.
 
 <CodeGroup>
 ```sql SQL
+-- In psql, choose a delimiter and a quote character that don't appear in the file.
 \copy shop_synonyms (rule) FROM 'synonyms.txt' WITH (FORMAT csv, DELIMITER E'\x01', QUOTE E'\x02', FORCE_NOT_NULL (rule))
 ```
 

@@ -89,11 +89,6 @@ run_psql_file() {
     output="$(grep -Fv "$expected_warning" <<<"$output" || true)"
   fi
 
-  # PostgreSQL validates this foreign key with an internal join before orders_idx exists.
-  if grep -Fq 'ADD CONSTRAINT foreign_key_product_id' "$sql_file"; then
-    output="$(grep -Fv 'WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: fk, pk)' <<<"$output" || true)"
-  fi
-
   if grep -E '(^|:) WARNING:' <<<"$output" >/dev/null; then
     return 1
   fi

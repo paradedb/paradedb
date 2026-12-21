@@ -184,6 +184,7 @@ class MockItem(models.Model):
     rating = models.IntegerField(null=True)
     category = models.CharField(max_length=255, null=True)
     in_stock = models.BooleanField(null=True)
+    created_at = models.DateTimeField(null=True)
     metadata = models.JSONField(null=True)
     weight_range = IntegerRangeField(null=True)
     embedding = VectorField(dimensions=8, null=True)
@@ -231,6 +232,7 @@ pip install "sqlalchemy>=2.1" "psycopg[binary]" sqlalchemy-paradedb==0.22.0
 Map the sample table in `models.py`:
 
 ```python models.py
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Boolean, Integer, String, Text
@@ -252,6 +254,7 @@ class MockItem(Base):
     rating: Mapped[int | None] = mapped_column(Integer)
     category: Mapped[str | None] = mapped_column(String(255))
     in_stock: Mapped[bool | None] = mapped_column(Boolean)
+    created_at: Mapped[datetime | None]
     metadata_: Mapped[dict[str, Any] | None] = mapped_column("metadata", JSONB)
     weight_range: Mapped[Range[int] | None] = mapped_column(INT4RANGE)
     embedding: Mapped[list[float] | None] = mapped_column(Vector(8))

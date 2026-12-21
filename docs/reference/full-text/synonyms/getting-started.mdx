@@ -290,30 +290,24 @@ var lines = createInterface({
 });
 
 for await (const rule of lines) {
-  await db.execute(sql`INSERT INTO shop_synonyms (rule) VALUES (${rule})`);
+  await db.insert(shopSynonyms).values({ rule });
 }
 ```
 
 ```python Django
-from django.db import connection
-
-with open('synonyms.txt') as rules, connection.cursor() as cursor:
-    cursor.executemany(
-        'INSERT INTO shop_synonyms (rule) VALUES (%s)',
-        [(line.rstrip('\r\n'),) for line in rules],
+with open("synonyms.txt") as rules:
+    ShopSynonym.objects.bulk_create(
+        ShopSynonym(rule=line.rstrip("\r\n")) for line in rules
     )
 ```
 
 ```python SQLAlchemy
-from sqlalchemy import text
+from sqlalchemy import insert
 
-with open('synonyms.txt') as rules, engine.begin() as conn:
-    rows = [{'rule': line.rstrip('\r\n')} for line in rules]
+with open("synonyms.txt") as rules, engine.begin() as conn:
+    rows = [{"rule": line.rstrip("\r\n")} for line in rules]
     if rows:
-        conn.execute(
-            text('INSERT INTO shop_synonyms (rule) VALUES (:rule)'),
-            rows,
-        )
+        conn.execute(insert(ShopSynonym), rows)
 ```
 
 ```ruby Rails
@@ -322,12 +316,9 @@ ShopSynonym.insert_all(rules.map { |rule| { rule: rule } })
 ```
 
 ```cs EF Core
-foreach (var rule in File.ReadLines("synonyms.txt"))
-{
-    await dbContext.Database.ExecuteSqlInterpolatedAsync(
-        $"INSERT INTO shop_synonyms (rule) VALUES ({rule})"
-    );
-}
+var rules = File.ReadLines("synonyms.txt");
+dbContext.ShopSynonyms.AddRange(rules.Select(rule => new ShopSynonym { Rule = rule }));
+await dbContext.SaveChangesAsync();
 ```
 
 </CodeGroup>

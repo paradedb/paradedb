@@ -67,24 +67,39 @@ await indexing.createIndex(db, mockItems, (table) =>
 
 ```python
 from django.db import connection
+from django.db.models.functions import Lower
+from paradedb.indexes import IndexExpression, ParadeDBIndex
+from paradedb.search import Tokenizer
 
-with connection.cursor() as cursor:
-    cursor.execute("""
-        CREATE INDEX search_idx ON mock_items
-        USING paradedb (
-          id,
-          description,
-          embedding pdb.vector_cosine_ops,
-          category,
-          rating,
-          in_stock,
-          created_at,
-          (metadata::pdb.unicode_words('columnar=true')),
-          weight_range,
-          (description::pdb.simple('alias=description_simple')),
-          (lower(description)::pdb.literal('alias=literal_description'))
-        );
-    """)
+index = ParadeDBIndex(
+    name="search_idx",
+    fields={
+        "id": {},
+        "description": {},
+        "embedding": {"metric": "cosine"},
+        "category": {},
+        "rating": {},
+        "in_stock": {},
+        "created_at": {},
+        "metadata": {"tokenizer": Tokenizer.unicode_words(options={"columnar": True})},
+        "weight_range": {},
+    },
+    expressions=[
+        IndexExpression(
+            "description",
+            alias="description_simple",
+            tokenizer=Tokenizer.simple(options={"alias": "description_simple"}),
+        ),
+        IndexExpression(
+            Lower("description"),
+            alias="literal_description",
+            tokenizer=Tokenizer.literal(options={"alias": "literal_description"}),
+        ),
+    ],
+)
+
+with connection.schema_editor() as schema_editor:
+    schema_editor.add_index(MockItem, index)
 ```
 
 </Tab>
@@ -92,23 +107,35 @@ with connection.cursor() as cursor:
 <Tab title="SQLAlchemy">
 
 ```python
-with engine.begin() as conn:
-    conn.exec_driver_sql("""
-        CREATE INDEX search_idx ON mock_items
-        USING paradedb (
-          id,
-          description,
-          embedding pdb.vector_cosine_ops,
-          category,
-          rating,
-          in_stock,
-          created_at,
-          (metadata::pdb.unicode_words('columnar=true')),
-          weight_range,
-          (description::pdb.simple('alias=description_simple')),
-          (lower(description)::pdb.literal('alias=literal_description'))
-        );
-    """)
+from sqlalchemy import Index, func
+from paradedb.sqlalchemy import indexing, tokenizer
+
+idx = Index(
+    "search_idx",
+    indexing.ParadeDBField(MockItem.id),
+    indexing.ParadeDBField(MockItem.description),
+    indexing.VectorField(MockItem.embedding, metric="cosine"),
+    indexing.ParadeDBField(MockItem.category),
+    indexing.ParadeDBField(MockItem.rating),
+    indexing.ParadeDBField(MockItem.in_stock),
+    indexing.ParadeDBField(MockItem.created_at),
+    indexing.ParadeDBField(
+        MockItem.metadata_,
+        tokenizer=tokenizer.unicode_words(options={"columnar": True}),
+    ),
+    indexing.ParadeDBField(MockItem.weight_range),
+    indexing.ParadeDBField(
+        MockItem.description,
+        tokenizer=tokenizer.simple(options={"alias": "description_simple"}),
+    ),
+    indexing.ParadeDBField(
+        func.lower(MockItem.description),
+        tokenizer=tokenizer.literal(options={"alias": "literal_description"}),
+    ),
+    postgresql_using="paradedb",
+)
+
+idx.create(engine)
 ```
 
 </Tab>
@@ -116,22 +143,27 @@ with engine.begin() as conn:
 <Tab title="Rails">
 
 ```ruby
-ActiveRecord::Base.connection.execute(<<~SQL)
-  CREATE INDEX search_idx ON mock_items
-  USING paradedb (
-    id,
-    description,
-    embedding pdb.vector_cosine_ops,
-    category,
-    rating,
-    in_stock,
-    created_at,
-    (metadata::pdb.unicode_words('columnar=true')),
-    weight_range,
-    (description::pdb.simple('alias=description_simple')),
-    (lower(description)::pdb.literal('alias=literal_description'))
-  );
-SQL
+ActiveRecord::Base.connection.add_paradedb_index(
+  :mock_items,
+  fields: {
+    id: {},
+    description: {},
+    embedding: { metric: :cosine },
+    category: {},
+    rating: {},
+    in_stock: {},
+    created_at: {},
+    metadata: { tokenizer: ParadeDB::Tokenizer.unicode_words(options: { columnar: true }) },
+    weight_range: {},
+    "(description)" => {
+      tokenizer: ParadeDB::Tokenizer.simple(options: { alias: "description_simple" })
+    },
+    "lower(description)" => {
+      tokenizer: ParadeDB::Tokenizer.literal(options: { alias: "literal_description" })
+    }
+  },
+  name: :search_idx
+)
 ```
 
 </Tab>

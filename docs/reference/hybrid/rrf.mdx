@@ -238,6 +238,7 @@ with_cte(
     fused,
     select=fused.join(MockItem, id=fused.col.id)
     .annotate(score=fused.col.score)
+    .values('id', 'description', 'score')
     .order_by('-score', 'id')[:5],
 )
 ```

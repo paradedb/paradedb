@@ -23,7 +23,6 @@ PARADEDB_DATABASE="${PARADEDB_DATABASE:-postgres}"
 PARADEDB_USER="${PARADEDB_USER:-$(id -un)}"
 PARADEDB_PASSWORD="${PARADEDB_PASSWORD:-}"
 PYTHON_ENV_DIR="$(mktemp -d -t paradedb-docs-python.XXXXXX)"
-PYTHON_BIN="$PYTHON_ENV_DIR/bin/python"
 RUBY_GEM_HOME="$(mktemp -d -t paradedb-docs-ruby.XXXXXX)"
 JAVASCRIPT_ENV_DIR="$(mktemp -d -t paradedb-docs-javascript.XXXXXX)"
 CSHARP_ENV_DIR="$(mktemp -d -t paradedb-docs-csharp.XXXXXX)"
@@ -184,13 +183,11 @@ fi
 django_pass_count=0
 django_fail_count=0
 if has_target django; then
-  if [[ ! -x "$PYTHON_BIN" ]]; then
-    echo "Creating temporary Python environment for Python snippet verification..."
-    python3 -m venv "$PYTHON_ENV_DIR"
-  fi
+  python3 -m venv "$PYTHON_ENV_DIR/django"
+  DJANGO_PYTHON="$PYTHON_ENV_DIR/django/bin/python"
 
   echo "Installing Django ParadeDB client from PyPI..."
-  PIP_DISABLE_PIP_VERSION_CHECK=1 "$PYTHON_BIN" -m pip install --quiet --upgrade \
+  PIP_DISABLE_PIP_VERSION_CHECK=1 "$DJANGO_PYTHON" -m pip install --quiet --upgrade \
     "django-paradedb==0.22.0" \
     "django~=6.1.0" \
     "django-cte>=2.0" \
@@ -200,7 +197,7 @@ if has_target django; then
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
     prepare_snippet "$snippet_file"
 
-    if PYTHONPATH="$VERIFY_DIR/fixtures" "$PYTHON_BIN" "$SCRIPT_DIR/django_snippet_harness.py" "$snippet_file" >/dev/null; then
+    if PYTHONPATH="$VERIFY_DIR/fixtures" "$DJANGO_PYTHON" "$SCRIPT_DIR/django_snippet_harness.py" "$snippet_file" >/dev/null; then
       echo "${GREEN}[SUCCESS]${RESET} $rel_snippet" >&2
       django_pass_count=$((django_pass_count + 1))
     else
@@ -240,13 +237,11 @@ fi
 sqlalchemy_pass_count=0
 sqlalchemy_fail_count=0
 if has_target sqlalchemy; then
-  if [[ ! -x "$PYTHON_BIN" ]]; then
-    echo "Creating temporary Python environment for Python snippet verification..."
-    python3 -m venv "$PYTHON_ENV_DIR"
-  fi
+  python3 -m venv "$PYTHON_ENV_DIR/sqlalchemy"
+  SQLALCHEMY_PYTHON="$PYTHON_ENV_DIR/sqlalchemy/bin/python"
 
   echo "Installing SQLAlchemy ParadeDB client from PyPI..."
-  PIP_DISABLE_PIP_VERSION_CHECK=1 "$PYTHON_BIN" -m pip install --quiet --upgrade \
+  PIP_DISABLE_PIP_VERSION_CHECK=1 "$SQLALCHEMY_PYTHON" -m pip install --quiet --upgrade \
     "sqlalchemy-paradedb==0.22.0" \
     "psycopg[binary]"
 
@@ -254,7 +249,7 @@ if has_target sqlalchemy; then
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
     prepare_snippet "$snippet_file"
 
-    if PYTHONPATH="$VERIFY_DIR/fixtures" "$PYTHON_BIN" "$SCRIPT_DIR/sqlalchemy_snippet_harness.py" "$snippet_file" >/dev/null; then
+    if PYTHONPATH="$VERIFY_DIR/fixtures" "$SQLALCHEMY_PYTHON" "$SCRIPT_DIR/sqlalchemy_snippet_harness.py" "$snippet_file" >/dev/null; then
       echo "${GREEN}[SUCCESS]${RESET} $rel_snippet" >&2
       sqlalchemy_pass_count=$((sqlalchemy_pass_count + 1))
     else

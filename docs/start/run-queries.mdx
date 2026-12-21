@@ -695,15 +695,16 @@ await db
 ```
 
 ```python Django
-from paradedb import MatchAny, ParadeDB
+from django.db.models import Window
+from paradedb import Agg, MatchAny, ParadeDB
 
-(
-    MockItem.objects
-    .filter(description=ParadeDB(MatchAny('running shoes')))
-    .order_by('rating')
-    .values('description', 'rating', 'category')[:2]
-    .facets(agg='{"filter": "*"}')
-)
+MockItem.objects.filter(
+    description=ParadeDB(MatchAny('running shoes'))
+).values(
+    'description', 'rating', 'category'
+).annotate(
+    agg=Window(expression=Agg('{"filter": "*"}'))
+).order_by('rating')[:2]
 ```
 
 ```python SQLAlchemy

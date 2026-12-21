@@ -554,7 +554,7 @@ PrintResults(await dbContext
 [Facet queries](/reference/aggregates/facets) allow a single query to return both the Top K results and an aggregate value,
 which is more CPU-efficient than issuing two separate queries.
 
-Three items match the search. The query returns only the first two by rating, but `doc_count` includes all three.
+For example, the following query returns the top 2 results as well as the total number of results matched.
 
 <CodeGroup>
 ```sql SQL

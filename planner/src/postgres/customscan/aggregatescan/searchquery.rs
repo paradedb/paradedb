@@ -105,7 +105,8 @@ impl CustomScanClause for SearchQueryClause {
         let mut where_qual_state = QualExtractState::default();
 
         // Filter out predicates implied by the partial index predicate
-        let filtered_restrict_info = filter_implied_predicates(index.rd_indpred, &restrict_info);
+        let filtered_restrict_info =
+            filter_implied_predicates(index.rd_indpred, context.heap_rti, &restrict_info);
 
         // SECURITY: nothing runs above this scan, so a leaky filter would run before RLS.
         let has_leaky_filter = unsafe {

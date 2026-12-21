@@ -4,7 +4,6 @@
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,8 +15,6 @@ from extract_code_snippets import (
     COVERAGE_PATH,
     DOCS_ROOT,
     FENCE_PATTERN,
-    OUTPUT_ROOT,
-    SCRIPT_DIR,
     SETUP_PAGES,
     classify,
     efcore_program,
@@ -201,55 +198,6 @@ assert.deepEqual(rows.map(row => row.description), {json.dumps(EXPECTED_DESCRIPT
 await db.close();
 """
     run([node, "--input-type=module"], cwd, env, source)
-
-
-def run_prisma_snippets(cwd, env):
-    """Add the reference pages' model entries after checking the tutorial."""
-    snippets = sorted((OUTPUT_ROOT / "prisma").glob("*.ts"))
-    models = "".join(
-        path.read_text()
-        for path in sorted((OUTPUT_ROOT / "fixtures").glob("*.prisma.ts"))
-    )
-    contract = cwd / "mock-items.ts"
-    contract.write_text(
-        contract.read_text().replace("models: {", "models: {" + models, 1)
-    )
-    shell("npx prisma contract emit", cwd, env)
-    bindings = block("prisma", "ts REPL")
-    for snippet in snippets:
-        (cwd / snippet.name).write_text(bindings + "\n" + snippet.read_text())
-    run(
-        [
-            "npx",
-            "tsc",
-            "--noEmit",
-            "--types",
-            "node",
-            "--strict",
-            "--skipLibCheck",
-            "--module",
-            "nodenext",
-            "--allowImportingTsExtensions",
-            "--resolveJsonModule",
-            "mock-items.ts",
-            "prisma.config.ts",
-            *(s.name for s in snippets),
-        ],
-        cwd,
-        env,
-    )
-    harness = SCRIPT_DIR / "prisma_snippet_harness.ts"
-    shutil.copyfile(harness, cwd / harness.name)
-    run(
-        [
-            block("prisma", "bash", 2).strip(),
-            harness.name,
-            str(SCRIPT_DIR),
-            *(s.name for s in snippets),
-        ],
-        cwd,
-        env,
-    )
 
 
 def setup_drizzle(cwd, env):
@@ -465,8 +413,6 @@ def main():
                 globals()["setup_" + target](cwd, env)
                 validate_setup_coverage(target)
                 verify_index(cwd, env)
-                if target == "prisma":
-                    run_prisma_snippets(cwd, env)
                 print(
                     f"PASS: {LABELS[target]} setup, first index and first query",
                     flush=True,

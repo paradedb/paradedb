@@ -360,6 +360,17 @@ def write_tutorial_fixtures():
     )
     config = (DOCS_ROOT / ENVIRONMENT_PAGE).read_text()
     setup = dict(FENCE_PATTERN.findall(config))
+    prisma = config.split('<Tab title="Prisma">', 1)[1].split("</Tab>", 1)[0]
+    fences = FENCE_PATTERN.findall(prisma)
+    prisma_setup = dict(fences)
+    project = fixtures / "prisma"
+    project.mkdir()
+    install = next(body for info, body in fences if info == "bash")
+    (project / "install.sh").write_text(install)
+    for name in ("db.ts", "mock-items.ts", "prisma.config.ts"):
+        (project / name).write_text(prisma_setup[f"ts {name}"])
+    (project / "bindings.ts").write_text(prisma_setup["ts REPL"])
+
     drizzle = config.split('<Tab title="Drizzle">', 1)[1].split("</Tab>", 1)[0]
     drizzle_setup = dict(FENCE_PATTERN.findall(drizzle))
     (fixtures / "models.py").write_text(setup["python models.py"])
@@ -395,6 +406,7 @@ def validate_setup(name, commands):
 def setup_examples(groups):
     """Run each client setup independently and reuse its mapping in query examples."""
     setups, models = {}, {}
+    prisma_models = []
     for name, (model, _) in MODEL_GROUPS.items():
         tabs = re.findall(r'<Tab title="([^"]+)">(.*?)</Tab>', groups[name], re.DOTALL)
         commands, mappings = {}, {}
@@ -414,7 +426,7 @@ def setup_examples(groups):
             if target == "prisma":
                 if info != "ts mock-items.ts":
                     raise ValueError(f"Expected a Prisma model in {name}")
-                (OUTPUT_ROOT / "fixtures" / f"{model}.prisma.ts").write_text(body)
+                prisma_models.append(body)
             elif target == "efcore":
                 if info != f"cs {model}.cs":
                     raise ValueError(f"Expected {model}.cs in {name}")
@@ -424,6 +436,12 @@ def setup_examples(groups):
                 commands[target] += "\n" + body
         validate_setup(name, commands)
         setups[name], models[model] = commands, mappings
+    contract = OUTPUT_ROOT / "fixtures/prisma/mock-items.ts"
+    contract.write_text(
+        contract.read_text().replace(
+            "models: {", "models: {" + "".join(prisma_models), 1
+        )
+    )
     return setups, models
 
 

@@ -122,6 +122,71 @@ if has_target sql; then
   done < <(find "$SQL_DIR" -type f -name '*.sql' | LC_ALL=C sort)
 fi
 
+# Compile each client's examples together, then run each with a fresh SQL fixture.
+run_typescript_snippets() {
+  local target="$1" project="$2" close="$3" runner="$4"
+  local snippet_file rel_snippet
+  ts_pass_count=0
+  ts_fail_count=0
+  for snippet_file in "$VERIFY_DIR/$target"/*.ts; do
+    # REPL examples must parse as JavaScript even when the project uses TypeScript.
+    node --input-type=module --check <"$snippet_file"
+    {
+      cat "$project/bindings.ts" "$snippet_file"
+      echo "await $close;"
+    } >"$project/${snippet_file##*/}"
+  done
+  (cd "$project" && ./node_modules/.bin/tsc --noEmit --strict --skipLibCheck \
+    --module nodenext --target esnext --allowImportingTsExtensions --resolveJsonModule --types node ./*.ts)
+
+  while IFS= read -r snippet_file; do
+    rel_snippet="${snippet_file#"$REPO_ROOT"/}"
+    prepare_snippet "$snippet_file"
+    if (cd "$project" && "$runner" "${snippet_file##*/}"); then
+      echo "${GREEN}[SUCCESS]${RESET} $rel_snippet" >&2
+      ts_pass_count=$((ts_pass_count + 1))
+    else
+      exit_if_interrupted "$?"
+      echo "${RED}[FAIL]${RESET} $rel_snippet" >&2
+      ts_fail_count=$((ts_fail_count + 1))
+    fi
+  done < <(find "$VERIFY_DIR/$target" -type f -name '*.ts' | LC_ALL=C sort)
+}
+
+prisma_pass_count=0
+prisma_fail_count=0
+if has_target prisma; then
+  prisma_dir="$JAVASCRIPT_ENV_DIR/prisma"
+  cp -R "$VERIFY_DIR/fixtures/prisma" "$prisma_dir"
+  (cd "$prisma_dir" && npm_config_legacy_peer_deps=true bash -e install.sh && npx prisma contract emit)
+  run_typescript_snippets prisma "$prisma_dir" 'db.close()' node
+  prisma_pass_count=$ts_pass_count
+  prisma_fail_count=$ts_fail_count
+fi
+
+drizzle_pass_count=0
+drizzle_fail_count=0
+if has_target drizzle; then
+  drizzle_dir="$JAVASCRIPT_ENV_DIR/drizzle"
+  mkdir "$drizzle_dir"
+  echo "Installing @paradedb/drizzle-paradedb from npm..."
+  # Keep the Drizzle version aligned with the integration's peer dependency.
+  # Skip peer resolution for Drizzle's unused optional integrations (e.g. effect).
+  echo '{"type":"module"}' >"$drizzle_dir/package.json"
+  npm --prefix "$drizzle_dir" install --legacy-peer-deps \
+    "@paradedb/drizzle-paradedb@0.15.0" \
+    "drizzle-orm@1.0.0-rc.6" \
+    "drizzle-kit@1.0.0-rc.6" \
+    "postgres" \
+    "tsx" "typescript" "@types/node"
+  cp "$VERIFY_DIR/fixtures/db.ts" "$drizzle_dir/db.ts"
+
+  cp "$VERIFY_DIR/fixtures/bindings.ts" "$drizzle_dir/bindings.ts"
+  run_typescript_snippets drizzle "$drizzle_dir" 'client.end()' ./node_modules/.bin/tsx
+  drizzle_pass_count=$ts_pass_count
+  drizzle_fail_count=$ts_fail_count
+fi
+
 django_pass_count=0
 django_fail_count=0
 if has_target django; then
@@ -206,48 +271,6 @@ if has_target sqlalchemy; then
   done < <(find "$SQLALCHEMY_DIR" -type f -name '*.py' | LC_ALL=C sort)
 fi
 
-drizzle_pass_count=0
-drizzle_fail_count=0
-if has_target drizzle; then
-  echo "Installing @paradedb/drizzle-paradedb from npm..."
-  # Keep the Drizzle version aligned with the integration's peer dependency.
-  # Skip peer resolution for Drizzle's unused optional integrations (e.g. effect).
-  echo '{"type":"module"}' >"$JAVASCRIPT_ENV_DIR/package.json"
-  npm --prefix "$JAVASCRIPT_ENV_DIR" install --legacy-peer-deps \
-    "@paradedb/drizzle-paradedb@0.15.0" \
-    "drizzle-orm@1.0.0-rc.6" \
-    "drizzle-kit@1.0.0-rc.6" \
-    "postgres" \
-    "tsx" "typescript" "@types/node"
-  cp "$VERIFY_DIR/fixtures/db.ts" "$JAVASCRIPT_ENV_DIR/db.ts"
-
-  # Compile complete modules together, then run each in its own process and database fixture.
-  for snippet_file in "$VERIFY_DIR"/drizzle/*.ts; do
-    {
-      # Node's interactive shell needs JavaScript syntax, even with tsx loading db.ts.
-      node --input-type=module --check <"$snippet_file"
-      cat "$VERIFY_DIR/fixtures/bindings.ts" "$snippet_file"
-      echo "await client.end();"
-    } >"$JAVASCRIPT_ENV_DIR/${snippet_file##*/}"
-  done
-  (cd "$JAVASCRIPT_ENV_DIR" && ./node_modules/.bin/tsc --noEmit --strict --skipLibCheck \
-    --module nodenext --target esnext --allowImportingTsExtensions --types node ./*.ts)
-
-  while IFS= read -r snippet_file; do
-    rel_snippet="${snippet_file#"$REPO_ROOT"/}"
-    prepare_snippet "$snippet_file"
-
-    if (cd "$JAVASCRIPT_ENV_DIR" && ./node_modules/.bin/tsx "${snippet_file##*/}"); then
-      echo "${GREEN}[SUCCESS]${RESET} $rel_snippet" >&2
-      drizzle_pass_count=$((drizzle_pass_count + 1))
-    else
-      exit_if_interrupted "$?"
-      echo "${RED}[FAIL]${RESET} $rel_snippet" >&2
-      drizzle_fail_count=$((drizzle_fail_count + 1))
-    fi
-  done < <(find "${VERIFY_DIR}/drizzle" -type f -name '*.ts' | LC_ALL=C sort)
-fi
-
 efcore_pass_count=0
 efcore_fail_count=0
 if has_target efcore; then
@@ -280,12 +303,13 @@ read -r -a setup_targets <<<"$ORMS"
 python3 "${SCRIPT_DIR}/smoke_test_getting_started.py" "${setup_targets[@]}"
 
 echo "SQL passed: $sql_pass_count failed: $sql_fail_count"
-echo "Django passed: $django_pass_count failed: $django_fail_count"
-echo "Rails passed: $rails_pass_count failed: $rails_fail_count"
-echo "SQLAlchemy passed: $sqlalchemy_pass_count failed: $sqlalchemy_fail_count"
+echo "Prisma passed: $prisma_pass_count failed: $prisma_fail_count"
 echo "Drizzle passed: $drizzle_pass_count failed: $drizzle_fail_count"
+echo "Django passed: $django_pass_count failed: $django_fail_count"
+echo "SQLAlchemy passed: $sqlalchemy_pass_count failed: $sqlalchemy_fail_count"
+echo "Rails passed: $rails_pass_count failed: $rails_fail_count"
 echo "EF Core passed: $efcore_pass_count failed: $efcore_fail_count"
 
-if [[ $sql_fail_count -gt 0 || $django_fail_count -gt 0 || $rails_fail_count -gt 0 || $sqlalchemy_fail_count -gt 0 || $drizzle_fail_count -gt 0 || $efcore_fail_count -gt 0 ]]; then
+if [[ $sql_fail_count -gt 0 || $prisma_fail_count -gt 0 || $django_fail_count -gt 0 || $rails_fail_count -gt 0 || $sqlalchemy_fail_count -gt 0 || $drizzle_fail_count -gt 0 || $efcore_fail_count -gt 0 ]]; then
   exit 1
 fi

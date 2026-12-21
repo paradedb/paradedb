@@ -346,6 +346,7 @@ var vector = await dbContext
     .Take(20)
     .ToListAsync();
 
+// EF Core runs the two searches in PostgreSQL and combines their ranks in memory.
 var results = text
     .Select((item, index) => (item.Id, item.Description, Weight: 1.0 / (60 + index + 1)))
     .Concat(

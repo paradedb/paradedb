@@ -41,27 +41,35 @@ USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
 
 ```ts
 await db.execute(
-  db.raw.sql`CREATE TABLE document_chunks (
-  id bigint PRIMARY KEY,
-  document_id bigint,
-  embedding pdb.vector(3) NOT NULL
-);`
+  db.raw.sql`
+    CREATE TABLE document_chunks (
+      id bigint PRIMARY KEY,
+      document_id bigint,
+      embedding pdb.vector(3) NOT NULL
+    );
+  `
     .affectedCount()
     .build(),
 );
+
 await db.execute(
-  db.raw.sql`INSERT INTO document_chunks (id, document_id, embedding) VALUES
-  (1, 101, '[1, 0, 0]'),
-  (2, 101, '[0.98, 0.1, 0]'),
-  (3, 102, '[0.8, 0.6, 0]'),
-  (4, 103, '[0, 1, 0]'),
-  (5, NULL, '[0.95, 0.1, 0]');`
+  db.raw.sql`
+    INSERT INTO document_chunks (id, document_id, embedding) VALUES
+      (1, 101, '[1, 0, 0]'),
+      (2, 101, '[0.98, 0.1, 0]'),
+      (3, 102, '[0.8, 0.6, 0]'),
+      (4, 103, '[0, 1, 0]'),
+      (5, NULL, '[0.95, 0.1, 0]');
+  `
     .affectedCount()
     .build(),
 );
+
 await db.execute(
-  db.raw.sql`CREATE INDEX document_chunks_search_idx ON document_chunks
-USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);`
+  db.raw.sql`
+    CREATE INDEX document_chunks_search_idx ON document_chunks
+    USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
+  `
     .affectedCount()
     .build(),
 );

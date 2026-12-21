@@ -25,16 +25,20 @@ INSERT INTO array_demo (categories) VALUES
 
 ```ts
 await db.execute(
-  db.raw
-    .sql`CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);`
+  db.raw.sql`
+    CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);
+  `
     .affectedCount()
     .build(),
 );
+
 await db.execute(
-  db.raw.sql`INSERT INTO array_demo (categories) VALUES
-    (ARRAY['food', 'groceries and produce']),
-    (ARRAY['electronics', 'computers']),
-    (ARRAY['books', 'fiction', 'mystery']);`
+  db.raw.sql`
+    INSERT INTO array_demo (categories) VALUES
+        (ARRAY['food', 'groceries and produce']),
+        (ARRAY['electronics', 'computers']),
+        (ARRAY['books', 'fiction', 'mystery']);
+  `
     .affectedCount()
     .build(),
 );

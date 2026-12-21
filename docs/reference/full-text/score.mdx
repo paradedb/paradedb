@@ -229,25 +229,33 @@ REFERENCES mock_items(id);
 
 ```ts
 await db.execute(
-  db.raw.sql`CALL pdb.create_paradedb_test_table(
-  schema_name => 'public',
-  table_name => 'orders',
-  table_type => 'Orders'
-);`
+  db.raw.sql`
+    CALL pdb.create_paradedb_test_table(
+      schema_name => 'public',
+      table_name => 'orders',
+      table_type => 'Orders'
+    );
+  `
     .affectedCount()
     .build(),
 );
+
 await db.execute(
-  db.raw.sql`CREATE INDEX orders_idx ON orders
-USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);`
+  db.raw.sql`
+    CREATE INDEX orders_idx ON orders
+    USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+  `
     .affectedCount()
     .build(),
 );
+
 await db.execute(
-  db.raw.sql`ALTER TABLE orders
-ADD CONSTRAINT foreign_key_product_id
-FOREIGN KEY (product_id)
-REFERENCES mock_items(id);`
+  db.raw.sql`
+    ALTER TABLE orders
+    ADD CONSTRAINT foreign_key_product_id
+    FOREIGN KEY (product_id)
+    REFERENCES mock_items(id);
+  `
     .affectedCount()
     .build(),
 );

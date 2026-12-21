@@ -188,7 +188,6 @@ def setup_prisma(cwd, env):
 
 def setup_drizzle(cwd, env):
     """Run the Drizzle tutorial."""
-    env["npm_config_legacy_peer_deps"] = "true"
     setup_typescript("drizzle", cwd, env, "client.end()")
 
 

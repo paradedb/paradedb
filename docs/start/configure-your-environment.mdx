@@ -91,14 +91,14 @@ export function withModels<const M extends Record<string, ModelLike>>(
 export const Item = model("Item", {
   fields: {
     id: field.column(columns.int4Column).id(),
-    description: field.column(columns.textColumn),
-    rating: field.column(columns.int4Column),
-    category: field.column(columns.varcharColumn(255)),
-    in_stock: field.column(columns.boolColumn),
-    metadata: field.column(columns.jsonbColumn),
-    created_at: field.column(columns.timestampStringColumn),
-    weight_range: field.column(columns.rawColumn(sql`int4range`)),
-    embedding: field.column(indexing.vector({ dimensions: 8 })),
+    description: field.column(columns.textColumn).optional(),
+    rating: field.column(columns.int4Column).optional(),
+    category: field.column(columns.varcharColumn(255)).optional(),
+    in_stock: field.column(columns.boolColumn).optional(),
+    metadata: field.column(columns.jsonbColumn).optional(),
+    created_at: field.column(columns.timestampStringColumn).optional(),
+    weight_range: field.column(columns.rawColumn(sql`int4range`)).optional(),
+    embedding: field.column(indexing.vector({ dimensions: 8 })).optional(),
   },
 }).sql({ table: "mock_items" });
 

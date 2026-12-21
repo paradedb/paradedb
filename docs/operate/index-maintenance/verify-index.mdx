@@ -761,8 +761,8 @@ await diagnostics.verifyAllIndexes(db, {
 
 // Combine filters
 await diagnostics.verifyAllIndexes(db, {
-  schemaPattern: "public",
-  indexPattern: "search_%",
+  schemaPattern: "app_%",
+  indexPattern: "%_idx",
   heapAllIndexed: true,
 });
 ```

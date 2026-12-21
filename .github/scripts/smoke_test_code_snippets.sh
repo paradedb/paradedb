@@ -173,9 +173,9 @@ fi
 drizzle_pass_count=0
 drizzle_fail_count=0
 if has_target drizzle; then
-  npm_config_legacy_peer_deps=true install_typescript_project drizzle
+  install_typescript_project drizzle
   # The tutorial runs with tsx alone. Only the snippet type check needs tsc.
-  (cd "$JAVASCRIPT_ENV_DIR/drizzle" && npm install --no-save --legacy-peer-deps typescript @types/node)
+  (cd "$JAVASCRIPT_ENV_DIR/drizzle" && npm install --no-save typescript @types/node)
   run_typescript_snippets drizzle 'client.end()' ./node_modules/.bin/tsx
   drizzle_pass_count=$ts_pass_count
   drizzle_fail_count=$ts_fail_count

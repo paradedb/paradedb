@@ -72,7 +72,7 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-var { embedding: queryEmbedding } = await db
+var source = await db
   .query(
     items
       .select("embedding")
@@ -80,6 +80,8 @@ var { embedding: queryEmbedding } = await db
       .build(),
   )
   .firstOrThrow();
+if (!source.embedding) throw new Error("Missing source embedding");
+var queryEmbedding = source.embedding;
 
 await db.query(
   items
@@ -181,7 +183,7 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-var { embedding: queryEmbedding } = await db
+var source = await db
   .query(
     items
       .select("embedding")
@@ -189,6 +191,8 @@ var { embedding: queryEmbedding } = await db
       .build(),
   )
   .firstOrThrow();
+if (!source.embedding) throw new Error("Missing source embedding");
+var queryEmbedding = source.embedding;
 
 await db.query(
   items

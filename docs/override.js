@@ -50,7 +50,6 @@
 (function () {
   const storageKey = "paradedb-docs-framework-tab";
   const startPaths = new Set([
-    "/start/connect-your-app",
     "/start/configure-your-environment",
     "/start/create-your-first-index",
     "/start/run-queries",

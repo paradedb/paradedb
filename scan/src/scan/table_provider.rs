@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::{HashSet, MvccVisibility};
 use crate::index::fast_fields_helper::{
-    CanonicalColumn, FFHelper, FieldCardinality, FieldDelivery, WhichFastField,
+    CanonicalColumn, FFHelper, FieldCardinality, FieldDelivery, TermKind, WhichFastField,
 };
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::{SearchIndexManifest, SearchIndexReader};
@@ -446,10 +446,9 @@ impl PgSearchTableProvider {
                 delivery: FieldDelivery::Deferred,
             } = wff
             {
-                let is_bytes = field_type.is_bytes_storage();
                 deferred.push(DeferredField {
                     name: name.clone(),
-                    is_bytes,
+                    terms: TermKind::of(field_type),
                     cardinality: *cardinality,
                     canonical: CanonicalColumn {
                         indexrelid: self.scan_info.indexrelid.to_u32(),

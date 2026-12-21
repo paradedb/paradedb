@@ -50,7 +50,7 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::UInt32Type;
 use arrow_array::{
     Array, ArrayRef, BinaryArray, BooleanArray, GenericListArray, RecordBatch, RecordBatchOptions,
-    Scalar, UInt32Array, UInt64Array, new_null_array,
+    Scalar, StringViewArray, UInt32Array, UInt64Array, new_null_array,
 };
 use arrow_schema::{DataType, Field, FieldRef, Schema, SchemaRef};
 use datafusion::arrow::compute::kernels::zip::zip;
@@ -77,6 +77,7 @@ use pgrx::{IntoDatum, pg_sys};
 use super::{literal_arg, reject_distinct};
 use crate::postgres::customscan::aggregatescan::datafusion_exec::{
     PdbMetricCall, make_plan_position_col, pdb_key_expr, pdb_metric_call, pdb_missing_scalar,
+    pdb_value_type,
 };
 use crate::postgres::customscan::aggregatescan::pdb_agg::{
     PdbAggColumn, PdbAggFieldRef, PdbAggPlan, PdbAggRequest, PdbKeySpec, PdbMetricSpec, PdbStat,
@@ -84,6 +85,7 @@ use crate::postgres::customscan::aggregatescan::pdb_agg::{
 };
 use crate::postgres::customscan::joinscan::build::RelNode;
 use crate::scan::deferred_encode::{deferred_data_type, is_deferred_field};
+use crate::schema::uuid_bytes_to_term;
 
 pub const PDB_AGG_NAME: &str = "pdb_agg";
 pub const PDB_PRECOMBINE_AGG_NAME: &str = "pdb_precombine_agg";
@@ -475,7 +477,7 @@ impl PdbAggAccumulator {
             .map(|(k, key)| {
                 Arc::new(Field::new(
                     format!("__pdb_k{k}"),
-                    key.field.field_type.arrow_data_type(),
+                    pdb_value_type(&key.field, key.missing.as_ref()),
                     true,
                 ))
             })
@@ -697,6 +699,16 @@ fn explode(list: &GenericListArray<i32>) -> Result<(UInt32Array, ArrayRef)> {
     Ok((UInt32Array::from(row_of_element), elements))
 }
 
+fn uuid_text_array(column: &ArrayRef) -> ArrayRef {
+    Arc::new(
+        column
+            .as_fixed_size_binary()
+            .iter()
+            .map(|bytes| bytes.and_then(uuid_bytes_to_term))
+            .collect::<StringViewArray>(),
+    )
+}
+
 impl Accumulator for PdbAggAccumulator {
     /// A level keyed on an array sees one row per element, with the row's other
     /// keys and metric arguments repeated alongside: a row is in the bucket of
@@ -709,6 +721,7 @@ impl Accumulator for PdbAggAccumulator {
             return Ok(());
         }
         let metrics = &self.metrics;
+        let key_fields = &self.key_fields;
         let key_missing = &self.key_missing;
         for (_, state) in self
             .levels
@@ -738,6 +751,12 @@ impl Accumulator for PdbAggAccumulator {
                         elements
                     }
                     None => column,
+                };
+                // The plan gives a scalar key its interned type, but an array
+                // key reaches here as the column's own elements.
+                let column = match (column.data_type(), key_fields[key].data_type()) {
+                    (DataType::FixedSizeBinary(_), DataType::Utf8View) => uuid_text_array(&column),
+                    _ => column,
                 };
                 let column = match &key_missing[key] {
                     Some(missing) => zip(

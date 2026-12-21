@@ -14,9 +14,9 @@ USING paradedb (id, metadata);
 ```
 
 ```ts Drizzle
-import { indexing } from "@paradedb/drizzle-paradedb";
-
-indexing.paradedbIndex("search_idx").on(mockItems.id, mockItems.metadata);
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing.paradedbIndex("search_idx").on(table.id, table.metadata),
+);
 ```
 
 ```python Django
@@ -63,9 +63,11 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Metadata);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index.HasField(e => e.Metadata)
+);
 ```
 
 </CodeGroup>
@@ -87,14 +89,14 @@ USING paradedb (id, (metadata::pdb.ngram(2,3)));
 ```
 
 ```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
-
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(mockItems.metadata, tokenizer.ngram(2, 3)),
-  );
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(table.metadata, tokenizer.ngram(2, 3)),
+    ),
+);
 ```
 
 ```python Django
@@ -147,9 +149,11 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Metadata, Tokenizer.Ngram(2, 3));
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index.HasField(e => e.Metadata, Tokenizer.Ngram(2, 3))
+);
 ```
 
 </CodeGroup>
@@ -164,17 +168,17 @@ USING paradedb (id, ((metadata->>'color')::pdb.ngram(2,3)));
 ```
 
 ```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
-
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      indexing.jsonText(mockItems.metadata, "color"),
-      tokenizer.ngram(2, 3),
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(
+        indexing.jsonText(table.metadata, "color"),
+        tokenizer.ngram(2, 3),
+      ),
     ),
-  );
+);
 ```
 
 ```python Django
@@ -231,9 +235,24 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField("metadata->>'color'", Tokenizer.Ngram(2, 3));
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index.HasField("metadata->>'color'", Tokenizer.Ngram(2, 3))
+);
 ```
 
 </CodeGroup>
+
+## Keys with Dots
+
+By default, a dot in a key splits the key into a path, so `{"a.b": "x"}` is indexed like `{"a": {"b": "x"}}`.
+To index a key with dots as one key, add `expand_dots=false` to the tokenizer cast:
+
+```sql
+CREATE INDEX search_idx ON mock_items
+USING paradedb (id, (metadata::pdb.unicode_words('expand_dots=false')));
+```
+
+To search such a key, escape its dots in a query string, such as `metadata @@@ 'a\.b:x'`.
+The `->>` operator can't reach such a key yet. `metadata->>'a.b'` searches the key `b` inside the key `a` instead.

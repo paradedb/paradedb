@@ -134,7 +134,7 @@ fn read_only_scan_sets_visibility_map(mut conn: PgConnection) {
 
 #[rstest]
 #[tokio::test]
-async fn visibility_map_shortcuts(database: Db) {
+async fn visibility_map_shortcuts(database: Db, #[values(1, 2)] _part: u32) {
     let pool = MutexObjectPool::<PgConnection>::new(
         move || block_on(async { database.connection().await }),
         |_| {},
@@ -144,7 +144,8 @@ async fn visibility_map_shortcuts(database: Db) {
         "SHOW paradedb.enable_visibility_map_shortcuts".fetch_one(&mut pool.pull());
     assert_eq!(default.0, "on");
 
-    proptest!(ProptestConfig::with_cases(32), |(
+    // The two parts run as parallel tests, 32 cases in total.
+    proptest!(ProptestConfig::with_cases(16), |(
         num_docs in 256u32..2048,
         padding in 32u32..600,
         fillfactor in 50u32..100,
@@ -200,13 +201,13 @@ async fn visibility_map_shortcuts(database: Db) {
             for enabled in [true, false] {
                 format!("SET paradedb.enable_visibility_map_shortcuts = {enabled}").execute(&mut conn);
                 for workers in [0, 2] {
-                    format!("SET max_parallel_workers_per_gather = {workers}").execute(&mut conn);
+                    format!("SET max_parallel_workers_per_gather = {workers}").execute_and_discard_plans(&mut conn);
                     let count: (i64,) =
                         "SELECT count(*) FROM visibility_blocks WHERE id @@@ pdb.all()"
                             .fetch_one(&mut conn);
                     prop_assert_eq!(count, expected_count, "phase {}, shortcuts {}, workers {}", phase, enabled, workers);
                 }
-                "SET max_parallel_workers_per_gather = 0".execute(&mut conn);
+                "SET max_parallel_workers_per_gather = 0".execute_and_discard_plans(&mut conn);
                 let query = "SELECT count(*), sum(value) FROM visibility_blocks WHERE title === 'database'";
                 let (plan,): (serde_json::Value,) =
                     format!("EXPLAIN (FORMAT JSON) {query}").fetch_one(&mut conn);

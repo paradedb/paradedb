@@ -27,7 +27,9 @@ use std::time::Instant;
 
 use crate::aggregate::mvcc_collector::MVCCFilterCollector;
 use crate::api::version::Version;
-use crate::api::{CTID_FIELD_NAME, FieldName, HashSet, OrderByFeature, OrderByInfo, SortDirection};
+use crate::api::{
+    CTID_FIELD_NAME, FieldName, HashMap, HashSet, OrderByFeature, OrderByInfo, SortDirection,
+};
 use crate::gucs;
 use crate::index::directory::utils::load_metas;
 use crate::index::fast_fields_helper::FFHelper;
@@ -52,6 +54,10 @@ use crate::postgres::types::TantivyValue;
 use crate::query::SearchQueryInput;
 use crate::query::estimate::{EstimateContext, PgColumnStats, QueryEstimate};
 use crate::query::estimate_tree::QueryWithEstimates;
+use crate::query::proximity::ProximityClause;
+use crate::query::proximity::highlight::{
+    Expansions, FieldFilter, Highlighter, leaves, split_proximity, without_exclusions,
+};
 use crate::query::segment_pruning::SegmentPruner;
 use crate::scan::info::RowEstimate;
 use crate::schema::{SearchFieldType, SearchIndexSchema};
@@ -69,7 +75,8 @@ use tantivy::collector::{Collector, SegmentCollector, SortKeyComputer, TopDocs};
 use tantivy::columnar::Cardinality;
 use tantivy::index::{Index, Order, SegmentId, SegmentMetaInventory};
 use tantivy::query::{
-    ConstScoreQuery, EnableScoring, QueryParser, Scorer, UnpositionedScorer, Weight,
+    BooleanQuery, BoostQuery, ConstScoreQuery, EnableScoring, QueryParser, Scorer,
+    UnpositionedScorer, Weight,
 };
 use tantivy::schema::Field;
 use tantivy::snippet::SnippetGenerator;
@@ -189,6 +196,9 @@ pub struct TopKWindow {
     pub limit: TopKLimit,
     pub offset: TopKOffset,
 }
+
+/// Candidates already visited by lazy Top-K. The flag records membership in a ranked window.
+pub type TopKEmittedDocs = HashMap<DocAddress, bool>;
 
 pub enum VectorRouting {
     Local,
@@ -449,7 +459,7 @@ fn collect_lookup_only_segment(
     base_filter_weight: Option<&Arc<LazyWeight>>,
     disjunct_weight: Option<&Arc<LazyWeight>>,
     score_threshold: Option<Score>,
-    emitted_docs: &mut crate::api::HashSet<DocAddress>,
+    emitted_docs: &mut TopKEmittedDocs,
     results: &mut Vec<(SearchIndexScore, DocAddress)>,
 ) {
     let alive_bitset = segment_reader.alive_bitset();
@@ -467,12 +477,12 @@ fn collect_lookup_only_segment(
     while doc_id != tantivy::TERMINATED {
         let addr = DocAddress::new(segment_ord, doc_id);
         if alive_bitset.is_none_or(|b| b.is_alive(doc_id))
-            && !emitted_docs.contains(&addr)
+            && !emitted_docs.contains_key(&addr)
             && base_filter.matches(doc_id)
         {
             let score = disjunct_scorer.score_for(doc_id);
             if score_threshold.is_none_or(|t| score > t) {
-                emitted_docs.insert(addr);
+                emitted_docs.insert(addr, false);
                 results.push((SearchIndexScore::new(score), addr));
             }
         }
@@ -493,7 +503,7 @@ fn intersect_scorer_with_lookup<S: Scorer + ?Sized>(
     disjunct_weight: Option<&Arc<LazyWeight>>,
     score_threshold: Option<Score>,
     base_filter_weight: Option<&Arc<LazyWeight>>,
-    emitted_docs: &mut crate::api::HashSet<DocAddress>,
+    emitted_docs: &mut TopKEmittedDocs,
     results: &mut Vec<(SearchIndexScore, DocAddress)>,
 ) {
     if driver.doc() == tantivy::TERMINATED {
@@ -557,7 +567,7 @@ fn intersect_scorer_with_lookup<S: Scorer + ?Sized>(
             tantivy::SeekDangerResult::Found => {
                 let addr = DocAddress::new(segment_ord, doc_id);
                 if alive_bitset.is_none_or(|b| b.is_alive(doc_id))
-                    && !emitted_docs.contains(&addr)
+                    && !emitted_docs.contains_key(&addr)
                     && base_filter.matches(doc_id)
                 {
                     let base_score = if driver_contributes_score {
@@ -567,7 +577,7 @@ fn intersect_scorer_with_lookup<S: Scorer + ?Sized>(
                     };
                     let score = base_score + disjunct_scorer.score_for(doc_id);
                     if score_threshold.is_none_or(|t| score > t) {
-                        emitted_docs.insert(addr);
+                        emitted_docs.insert(addr, false);
                         results.push((SearchIndexScore::new(score), addr));
                     }
                 }
@@ -769,6 +779,7 @@ pub struct SearchIndexReader {
     vector_segments_valid: OnceCell<tantivy::Result<()>>,
     pub vector_routing_plan: Option<Arc<SharedVectorRouting>>,
     pub vector_filter_strategy: Option<VectorFilterStrategy>,
+    topk_rejected_docs: HashSet<DocAddress>,
     /// Whether a Top K vector search returns per-segment scan statistics in
     /// [`TopKSearch::vector_stats`]. A scan whose statistics nothing reads turns it off.
     pub vector_segment_info: bool,
@@ -821,6 +832,7 @@ impl Clone for SearchIndexReader {
             vector_segments_valid: self.vector_segments_valid.clone(),
             vector_routing_plan: self.vector_routing_plan.clone(),
             vector_filter_strategy: self.vector_filter_strategy,
+            topk_rejected_docs: self.topk_rejected_docs.clone(),
             vector_segment_info: self.vector_segment_info,
             pruning_estimate: self.pruning_estimate.clone(),
             candidate_segments: Arc::clone(&self.candidate_segments),
@@ -1012,6 +1024,16 @@ impl SearchIndexReader {
     pub fn vector_filter_strategy(&self) -> VectorFilterStrategy {
         self.vector_filter_strategy
             .expect("vector filter strategy must be selected before routing or collection")
+    }
+
+    pub fn set_topk_rejected_docs(&mut self, docs: HashSet<DocAddress>) {
+        self.topk_rejected_docs = docs;
+    }
+
+    fn top_docs(&self, limit: usize, offset: usize) -> TopDocs {
+        TopDocs::with_limit(limit)
+            .and_offset(offset)
+            .ignore(self.topk_rejected_docs.iter().copied())
     }
 
     pub fn plan_vector_filter(&self, name: &FieldName) -> Result<VectorFilterStrategy> {
@@ -1447,6 +1469,7 @@ impl SearchIndexReader {
             vector_segments_valid: OnceCell::new(),
             vector_routing_plan: None,
             vector_filter_strategy: None,
+            topk_rejected_docs: Default::default(),
             vector_segment_info: true,
             pruning_estimate: OnceLock::new(),
             candidate_segments,
@@ -1505,15 +1528,20 @@ impl SearchIndexReader {
         self
     }
 
-    /// Pruning keeps deciding from the original query input, which stays correct because a
-    /// further AND never makes a rejected segment match. The compiled query is kept as is: it may
-    /// contain Params resolved with an execution ExprContext.
-    pub fn inject_and_query(&mut self, additional_query: Box<dyn Query>) {
-        let orig_query = self.query.box_clone();
-        self.query = Arc::new(tantivy::query::BooleanQuery::new(vec![
-            (tantivy::query::Occur::Must, orig_query),
-            (tantivy::query::Occur::Must, additional_query),
-        ]));
+    /// Conjoin a zero-scoring filter without changing how the original query computes scores.
+    pub fn inject_filter(&mut self, filter: Box<dyn Query>) {
+        let mut query = self.query.box_clone();
+        if self.need_scores && query.is::<BooleanQuery>() {
+            // Flattening the conjunction can change the order of floating-point score additions.
+            query = Box::new(BoostQuery::new(query, 1.0));
+        }
+        self.inject_and_query(query, filter);
+    }
+
+    /// Pruning still uses the original query input because adding a conjunction can only
+    /// narrow the result. Keep the compiled query so resolved Params are preserved.
+    fn inject_and_query(&mut self, query: Box<dyn Query>, additional_query: Box<dyn Query>) {
+        self.query = Arc::new(BooleanQuery::intersection(vec![query, additional_query]));
         self.pruning_estimate = OnceLock::new();
         self.estimate_from_statistics = false;
     }
@@ -1522,7 +1550,7 @@ impl SearchIndexReader {
     /// further AND never makes a rejected segment match. The compiled query is kept as is: it may
     /// contain Params resolved with an execution ExprContext.
     pub fn and_query(mut self, additional_query: Box<dyn Query>) -> Self {
-        self.inject_and_query(additional_query);
+        self.inject_and_query(self.query.box_clone(), additional_query);
         self
     }
 
@@ -1912,8 +1940,7 @@ impl SearchIndexReader {
         Ok(self.underlying_index.validate_checksum()?)
     }
 
-    /// The snippet generator for `column`, built over every indexed field the column is stored
-    /// under.
+    /// The highlighter for `column`, built over every indexed field the column is stored under.
     ///
     /// A column can back more than one field: an alias carries its own tokenizer over the same
     /// text, and a column indexed only through an aliased expression has no field of its own.
@@ -1921,13 +1948,105 @@ impl SearchIndexReader {
     /// lookups go through the segment readers and an empty index reports that nothing is
     /// addressed at all. So the fields come from the index settings, and the generator selects
     /// fragments over the union of their matches.
-    pub fn snippet_generator(
+    ///
+    /// Nothing under a `must_not` is highlighted. In a text field that a proximity clause
+    /// searches, only the occurrences the clause matches are: see [`FieldFilter`].
+    pub fn highlighter(
         &self,
         field_name: impl AsRef<str> + Display,
         query: &SearchQueryInput,
         expr_context: Option<NonNull<pgrx::pg_sys::ExprContext>>,
-    ) -> SnippetGenerator {
-        let named = self.schema.search_field(&field_name);
+    ) -> Highlighter {
+        let query = &without_exclusions(query);
+        let fields = self.snippet_fields(&field_name);
+        let generator = SnippetGenerator::create_for_fields(
+            &self.searcher,
+            &self.make_query(query, expr_context),
+            fields.iter().map(|field| field.field()).collect::<Vec<_>>(),
+        )
+        .unwrap_or_else(|err| {
+            panic!("failed to create snippet generator for field: {field_name}... {err}")
+        });
+
+        let (rest, clauses) = split_proximity(query);
+        let mut filters = Vec::new();
+        if !clauses.is_empty() {
+            let rest = self.make_query(&rest, expr_context);
+            // A JSON field keeps highlighting every occurrence: its terms carry a path.
+            for field in fields.iter().filter(|field| field.is_text()) {
+                filters.extend(self.field_filter(field.field(), &clauses, rest.as_ref()));
+            }
+        }
+        Highlighter::new(generator, filters)
+    }
+
+    /// What a snippet replays on the text of `field`. `None` when no clause searches it.
+    fn field_filter(
+        &self,
+        field: Field,
+        clauses: &[(FieldName, ProximityClause)],
+        rest: &dyn Query,
+    ) -> Option<FieldFilter> {
+        let clauses: Vec<ProximityClause> = clauses
+            .iter()
+            .filter(|(name, _)| {
+                self.schema
+                    .search_field(name.root())
+                    .is_some_and(|search_field| search_field.field() == field)
+            })
+            .map(|(_, clause)| clause.clone())
+            .collect();
+        if clauses.is_empty() {
+            return None;
+        }
+
+        // Terms as the snippet generator collects them: across every segment. A regex is
+        // capped per segment on the index, so a row can highlight a term its own segment
+        // cut off, as the generator does with the terms of the rest of the query.
+        let mut open_terms = std::collections::HashSet::new();
+        let mut expansions = Expansions::new();
+        for segment_reader in self.searcher.segment_readers() {
+            rest.query_terms(field, segment_reader, &mut |term, _| {
+                if term.field() == field
+                    && let Some(text) = term.value().as_str()
+                {
+                    open_terms.insert(text.to_lowercase());
+                }
+            });
+            for leaf in clauses.iter().flat_map(leaves) {
+                if let ProximityClause::Regex {
+                    pattern,
+                    max_expansions,
+                } = leaf
+                {
+                    let terms = leaf
+                        .terms(field, Some(segment_reader))
+                        .unwrap_or_else(|err| panic!("failed to expand regex {pattern:?}: {err}"));
+                    expansions
+                        .entry((pattern.as_str().to_string(), *max_expansions))
+                        .or_default()
+                        .extend(terms.map(|term| term.into_owned()));
+                }
+            }
+        }
+
+        let analyzer = self
+            .searcher
+            .index()
+            .tokenizer_for_field(field)
+            .unwrap_or_else(|err| panic!("no tokenizer for field {field:?}: {err}"));
+        Some(FieldFilter::new(
+            field, analyzer, clauses, expansions, open_terms,
+        ))
+    }
+
+    /// The fields a snippet of `column` reads: the field named after it, and every other text
+    /// field backed by the same column.
+    fn snippet_fields(
+        &self,
+        field_name: &(impl AsRef<str> + Display),
+    ) -> Vec<crate::schema::SearchField> {
+        let named = self.schema.search_field(field_name);
         if let Some(field) = &named
             && !(field.is_text() || field.is_json())
         {
@@ -1936,13 +2055,12 @@ impl SearchIndexReader {
             )
         }
 
-        let mut fields: Vec<_> = named.iter().map(|field| field.field()).collect();
+        let mut fields: Vec<_> = named.into_iter().collect();
         let siblings: Vec<_> = self
             .fields_backed_by(field_name.as_ref())
             .into_iter()
             .filter(|sibling| sibling.is_text() || sibling.is_json())
-            .map(|sibling| sibling.field())
-            .filter(|sibling| !fields.contains(sibling))
+            .filter(|sibling| !fields.iter().any(|field| field.field() == sibling.field()))
             .collect();
         fields.extend(siblings);
         if fields.is_empty() {
@@ -1950,15 +2068,7 @@ impl SearchIndexReader {
                 "cannot generate snippet for field {field_name} because it was not found in the index"
             )
         }
-
-        SnippetGenerator::create_for_fields(
-            &self.searcher,
-            &self.make_query(query, expr_context),
-            fields,
-        )
-        .unwrap_or_else(|err| {
-            panic!("failed to create snippet generator for field: {field_name}... {err}")
-        })
+        fields
     }
 
     /// Every indexed field whose text comes from the heap column `column`.
@@ -2168,7 +2278,7 @@ impl SearchIndexReader {
         weights: &RaLookupWeights,
         lookup_query: Box<dyn Query>,
         score_threshold: Option<Score>,
-        emitted_docs: &mut crate::api::HashSet<DocAddress>,
+        emitted_docs: &mut TopKEmittedDocs,
     ) -> Vec<(SearchIndexScore, DocAddress)> {
         let lookup_weight = lookup_query
             .weight(EnableScoring::disabled_from_searcher(&self.searcher))
@@ -2232,7 +2342,7 @@ impl SearchIndexReader {
         disjunct_weight: Option<&Arc<LazyWeight>>,
         lookup_weight: &dyn Weight,
         score_threshold: Option<Score>,
-        emitted_docs: &mut crate::api::HashSet<DocAddress>,
+        emitted_docs: &mut TopKEmittedDocs,
         results: &mut Vec<(SearchIndexScore, DocAddress)>,
     ) {
         if let Some(base_weight) = base_filter.scored() {
@@ -2692,15 +2802,22 @@ impl SearchIndexReader {
                 ..
             } => unreachable!("ScoreSum ORDER BY is only used in JoinScan"),
             OrderByInfo {
+                feature: OrderByFeature::DistinctExpr { .. },
+                ..
+            } => unreachable!("DISTINCT expression ORDER BY is only used in JoinScan"),
+            OrderByInfo {
                 feature:
                     OrderByFeature::VectorDistance {
-                        name, query_vector, ..
+                        name,
+                        query_vector,
+                        distinct_by,
+                        ..
                     },
                 ..
             } => {
                 if orderby_info[1..].iter().any(|o| o.is_score()) {
-                    panic!(
-                        "pdb.score() cannot tie-break a vector distance ORDER BY: no score is computed when ordering by a vector field"
+                    unreachable!(
+                        "the planner declines pdb.score() as a tiebreaker of a vector distance ORDER BY"
                     );
                 }
                 // Only the field ID is needed; constructing a SearchField loads PostgreSQL
@@ -2715,11 +2832,19 @@ impl SearchIndexReader {
                     .expect("vector ORDER BY query vector was never resolved")
                     .to_vec();
                 let max_scan_levels = gucs::vector_max_scan_levels();
-                let mut collector = TopDocs::with_limit(n)
-                    .and_offset(offset)
+                let mut collector = self
+                    .top_docs(n, offset)
                     .order_by_similarity(tantivy_field, query_vector)
                     .with_probe_params(probe_params(self))
                     .with_max_scan_levels(max_scan_levels);
+                if let Some(key) = distinct_by {
+                    let field = self
+                        .schema
+                        .tantivy_schema()
+                        .get_field(&key.field.root())
+                        .expect("distinct key should exist in index schema");
+                    collector = collector.distinct_by(field, key.nulls);
+                }
                 if let Some(state) = parallel_state_holding_shared_threshold {
                     collector = collector.with_shared_threshold(std::sync::Arc::new(
                         crate::postgres::shared_threshold::new_score_threshold(state),
@@ -2862,8 +2987,8 @@ impl SearchIndexReader {
         // if last erased feature is score, then we need to return the score
         match erased_features.len() {
             0 => {
-                let top_docs_collector = TopDocs::with_limit(n)
-                    .and_offset(offset)
+                let top_docs_collector = self
+                    .top_docs(n, offset)
                     .order_by::<S::SortKey>(first_feature);
 
                 let (top_docs, aggregation_results) = self.collect_maybe_auxiliary(
@@ -2883,8 +3008,8 @@ impl SearchIndexReader {
             }
             1 => {
                 let erased_feature = erased_features.pop().unwrap();
-                let top_docs_collector = TopDocs::with_limit(n)
-                    .and_offset(offset)
+                let top_docs_collector = self
+                    .top_docs(n, offset)
                     .order_by((first_feature, erased_feature));
 
                 let (top_docs, aggregation_results) = self.collect_maybe_auxiliary(
@@ -2908,7 +3033,7 @@ impl SearchIndexReader {
             2 => {
                 let erased_feature2 = erased_features.pop().unwrap();
                 let erased_feature1 = erased_features.pop().unwrap();
-                let top_docs_collector = TopDocs::with_limit(n).and_offset(offset).order_by((
+                let top_docs_collector = self.top_docs(n, offset).order_by((
                     first_feature,
                     erased_feature1,
                     erased_feature2,
@@ -2936,7 +3061,7 @@ impl SearchIndexReader {
                 let erased_feature3 = erased_features.pop().unwrap();
                 let erased_feature2 = erased_features.pop().unwrap();
                 let erased_feature1 = erased_features.pop().unwrap();
-                let top_docs_collector = TopDocs::with_limit(n).and_offset(offset).order_by((
+                let top_docs_collector = self.top_docs(n, offset).order_by((
                     first_feature,
                     erased_feature1,
                     erased_feature2,
@@ -2967,7 +3092,7 @@ impl SearchIndexReader {
                 let erased_feature3 = erased_features.pop().unwrap();
                 let erased_feature2 = erased_features.pop().unwrap();
                 let erased_feature1 = erased_features.pop().unwrap();
-                let top_docs_collector = TopDocs::with_limit(n).and_offset(offset).order_by((
+                let top_docs_collector = self.top_docs(n, offset).order_by((
                     first_feature,
                     erased_feature1,
                     erased_feature2,
@@ -3041,7 +3166,7 @@ impl SearchIndexReader {
         match sortdir {
             // requires tweaking the score, which is a bit slower
             SortDirection::AscNullsFirst | SortDirection::AscNullsLast => {
-                let top_docs_collector = TopDocs::with_limit(n).and_offset(offset).tweak_score(
+                let top_docs_collector = self.top_docs(n, offset).tweak_score(
                     move |_segment_reader: &tantivy::SegmentReader| {
                         move |_doc: DocId, original_score: Score| AscendingScore {
                             score: original_score,
@@ -3074,9 +3199,7 @@ impl SearchIndexReader {
                         )));
                 }
 
-                let top_docs_collector = TopDocs::with_limit(n)
-                    .and_offset(offset)
-                    .order_by::<Score>(computer);
+                let top_docs_collector = self.top_docs(n, offset).order_by::<Score>(computer);
 
                 let (top_docs, aggregation_results) = self.collect_maybe_auxiliary(
                     readers,
@@ -3642,7 +3765,7 @@ impl SearchIndexReader {
         });
         (
             collector
-                .merge_fruits(fruits)
+                .merge_segments(fruits, on_segment)
                 .expect("vector results should merge"),
             aggregation,
         )
@@ -3744,10 +3867,16 @@ impl SearchIndexReader {
                     ..
                 } => unreachable!("ScoreSum ORDER BY is only used in JoinScan"),
                 OrderByInfo {
+                    feature: OrderByFeature::DistinctExpr { .. },
+                    ..
+                } => unreachable!("DISTINCT expression ORDER BY is only used in JoinScan"),
+                OrderByInfo {
                     feature: OrderByFeature::VectorDistance { .. },
                     ..
                 } => {
-                    unimplemented!("Vector distance ORDER BY can only be the primary sort key")
+                    unreachable!(
+                        "the planner declines a vector distance ORDER BY that is not the first key"
+                    )
                 }
             }
         }
@@ -5489,6 +5618,7 @@ mod tests {
                 rti: 0,
                 query_vector: crate::api::QueryVector::Resolved(vec![1.0, 0.0, 0.0]),
                 metric: crate::vector::metric::VectorMetric::L2,
+                distinct_by: None,
             },
             direction: SortDirection::AscNullsLast,
         }];
@@ -5529,6 +5659,7 @@ mod tests {
                 rti: 0,
                 query_vector: QueryVector::Resolved(vec![0.0, 1.0, 0.0]),
                 metric: VectorMetric::L2,
+                distinct_by: None,
             },
             direction: SortDirection::AscNullsLast,
         }];
@@ -5604,6 +5735,7 @@ mod tests {
         use crate::vector::metric::VectorMetric;
         Spi::run(
             "CREATE TABLE candidate_vectors (id bigint PRIMARY KEY, embedding pdb.vector(3));
+             SET paradedb.vector_allow_scalar_partition = on;
              CREATE INDEX candidate_vectors_idx ON candidate_vectors
              USING paradedb (id, embedding pdb.vector_l2_ops)
              WITH (partition_by = 'id', target_segment_count = 8, background_layer_sizes = '0');
@@ -5670,6 +5802,7 @@ mod tests {
                             rti: 0,
                             query_vector: QueryVector::Resolved(vec![1.0, 0.0, 0.0]),
                             metric: VectorMetric::L2,
+                            distinct_by: None,
                         },
                         direction: SortDirection::AscNullsLast,
                     }];
@@ -5767,6 +5900,7 @@ mod tests {
              SET paradedb.global_mutable_segment_rows = 0;
              SET paradedb.vector_cluster_max_probe = 1;
              CREATE TABLE retry_vectors (id bigint PRIMARY KEY, embedding pdb.vector(3));
+             SET paradedb.vector_allow_scalar_partition = on;
              CREATE INDEX retry_vectors_idx ON retry_vectors
              USING paradedb (id, embedding pdb.vector_l2_ops)
              WITH (partition_by = 'id', target_segment_count = 1, background_layer_sizes = '0');
@@ -5795,6 +5929,7 @@ mod tests {
                 rti: 0,
                 query_vector: QueryVector::Resolved(query),
                 metric: VectorMetric::L2,
+                distinct_by: None,
             },
             direction: SortDirection::AscNullsLast,
         }];

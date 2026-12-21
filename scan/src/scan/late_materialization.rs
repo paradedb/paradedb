@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use std::fmt::{self, Debug};
 use std::sync::Arc;
 
-use crate::index::fast_fields_helper::{CanonicalColumn, FFHelper, FieldCardinality};
+use crate::index::fast_fields_helper::{CanonicalColumn, FFHelper, FieldCardinality, TermKind};
 use crate::postgres::customscan::datafusion::carry_value::CARRY_VALUE_NAME;
 use crate::scan::deferred_aggregate_rule::{
     LiftableAggCall, NullOnlyArgHook, classify_liftable_agg_call,
@@ -265,7 +265,7 @@ fn materialized_field(
 ) -> arrow_schema::Field {
     arrow_schema::Field::new(
         field.name(),
-        decoded_data_type(deferred.is_bytes, deferred.cardinality),
+        decoded_data_type(deferred.terms, deferred.cardinality),
         field.is_nullable(),
     )
 }
@@ -1009,7 +1009,7 @@ impl ExtensionPlanner for LateMaterializePlanner {
                     col_idx,
                     target: DecodeTarget::Column,
                     display_name: deferred.name.clone(),
-                    is_bytes: deferred.is_bytes,
+                    terms: deferred.terms,
                     cardinality: deferred.cardinality,
                     canonical: deferred.canonical.clone(),
                     heap_rti: deferred.heap_rti,
@@ -1046,7 +1046,7 @@ impl ExtensionPlanner for LateMaterializePlanner {
 /// as they bubble up through projections and joins. However, the schema engine does
 /// *not* preserve custom metadata attached to fields.
 ///
-/// We use `DeferredField` to manually carry the Tantivy `ff_index` and `is_bytes` metadata
+/// We use `DeferredField` to manually carry the Tantivy `ff_index` and `terms` metadata
 /// alongside the logical column's base `name`. As columns are renamed
 /// or fully qualified (e.g. from `name` to `p.name` or `col_1`), `LateMaterializationRule`
 /// uses logical plan tracing to recursively discover the original table scan column,
@@ -1059,7 +1059,7 @@ impl ExtensionPlanner for LateMaterializePlanner {
 )]
 pub struct DeferredField {
     pub name: String,
-    pub is_bytes: bool,
+    pub terms: TermKind,
     /// Whether the column holds a list per row. A list has no term ordinal state, since one
     /// row holds many terms: its doc address goes all the way to the decode point, which reads
     /// the whole list in one step, so no fetch takes it and `fetch_at_scan` is always false

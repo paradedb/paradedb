@@ -19,8 +19,6 @@ FROM mock_items;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     electronicsCount: search
@@ -51,7 +49,6 @@ MockItem.objects.aggregate(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = select(
@@ -63,12 +60,11 @@ stmt = select(
     .label("footwear_count"),
 ).select_from(MockItem)
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
-result = MockItem.facets_agg(
+MockItem.facets_agg(
   electronics_count: ParadeDB::Aggregations.filtered(
     { filter: "*" },
     field: :category,
@@ -83,7 +79,7 @@ result = MockItem.facets_agg(
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Select(item => new
     {
         ElectronicsCount = EF.Functions.AggFilter(
@@ -95,7 +91,7 @@ await dbContext
             EF.Functions.Term(item.Category, "footwear")
         )
     })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

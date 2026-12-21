@@ -29,7 +29,7 @@
 //! ensuring that we only replace window functions with ParadeDB placeholders
 //! when we are certain that the query can be executed as a Top K query.
 
-use crate::api::{FieldName, QueryVector};
+use crate::api::{FieldName, QueryVector, SortDirection};
 use crate::index::reader::index::MAX_TOPK_FEATURES;
 use crate::nodecast;
 use crate::postgres::customscan::aggregatescan::join_targetlist::unwrap_to_var;
@@ -37,10 +37,13 @@ use crate::postgres::customscan::builders::custom_path::OrderByStyle;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
 use crate::postgres::customscan::node::CustomScanNodeExt;
 use crate::postgres::customscan::score_funcoids;
+use crate::postgres::customscan::vector_sort::{VectorSortDecline, VectorSortReason};
+use crate::postgres::deparse::node_to_string_owned;
 use crate::postgres::index::is_partitioned_index;
 use crate::postgres::node::{NodeExt, WalkControl};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::rel_get_paradedb_index;
+use crate::postgres::search_operator_relations::translate_ancestor_expression;
 use crate::postgres::var::{
     VarContext, fieldname_from_var, find_one_fieldname, find_one_var, strip_identity_wrappers,
 };
@@ -95,13 +98,8 @@ pub enum UnusableReason {
     PrefixOnly { matched: usize },
     /// Columns are not indexed with fast=true or not sortable
     NotSortable,
-    /// ORDER BY uses a vector distance operator whose implied metric
-    /// disagrees with the index attribute's opclass (e.g. `<=>` on a
-    /// column built with `vector_l2_ops`).
-    VectorMetricMismatch {
-        field_metric: VectorMetric,
-        op_metric: VectorMetric,
-    },
+    /// A vector distance ORDER BY that the vector index does not serve.
+    Vector(VectorSortDecline),
     /// We cannot pushdown collations that are not byte-ordered (C-like)
     UnsafeCollation,
     /// ORDER BY uses an unsupported expression shape containing pdb.score()
@@ -201,6 +199,7 @@ pub unsafe fn analyze_sort_expression(
     node: *mut pg_sys::Node,
     context: VarContext,
     source: Option<&SourceContext>,
+    allow_init_plan: bool,
 ) -> Option<(SortExpressionType, *mut pg_sys::Var, Option<FieldName>)> {
     // Strip order-preserving wrappers (e.g. `id + 0`, RelabelType, CoerceToDomain)
     // so that the expression reaches the pattern-matching below in canonical form.
@@ -226,7 +225,8 @@ pub unsafe fn analyze_sort_expression(
     }
 
     if let Some(source_context) = source
-        && let Some((var, vector_sort)) = extract_vector_distance(node, context, source_context)
+        && let Some((var, vector_sort)) =
+            extract_vector_distance(node, context, source_context, allow_init_plan)
     {
         let field_name = source_context.get_attname((*var).varattno);
         return Some((vector_sort, var, field_name));
@@ -253,7 +253,7 @@ pub unsafe fn analyze_sort_expression(
 }
 
 /// Resolve an indexed vector column through binary-compatible type relabels.
-unsafe fn resolve_vector_expr(
+pub(crate) unsafe fn resolve_vector_expr(
     node: *mut pg_sys::Node,
     context: VarContext,
     source: &SourceContext,
@@ -282,6 +282,7 @@ pub unsafe fn extract_vector_distance(
     node: *mut pg_sys::Node,
     context: VarContext,
     source: &SourceContext,
+    allow_init_plan: bool,
 ) -> Option<(*mut pg_sys::Var, SortExpressionType)> {
     let opexpr = nodecast!(OpExpr, node)?;
     let op_metric = VectorMetric::from_opoid((*opexpr).opno)?;
@@ -331,41 +332,33 @@ pub unsafe fn extract_vector_distance(
         ));
     }
 
-    if let Some(param) = nodecast!(Param, value_node) {
-        // Only PARAM_EXTERN values (prepared-statement bindings) live in
-        // EState.es_param_list_info. PARAM_EXEC (subplan params) require
-        // a different resolution path that we don't yet support — leave
-        // those queries to fall back to a regular sort.
-        if (*param).paramkind != pg_sys::ParamKind::PARAM_EXTERN {
-            return None;
-        }
-        return Some((
-            var_node,
-            SortExpressionType::VectorDistance {
-                query_vector: QueryVector::Param((*param).paramid),
-                metric: op_metric,
-            },
-        ));
-    }
-
-    if pg_sys::contain_volatile_functions(value_node) || pg_sys::contain_var_clause(value_node) {
+    if value_node.contains_type(pg_sys::NodeTag::T_SubPlan)
+        || value_node.contains_type(pg_sys::NodeTag::T_SubLink)
+        || pg_sys::contain_volatile_functions(value_node)
+        || pg_sys::contain_var_clause(value_node)
+    {
         return None;
     }
-    let serialized = {
-        let c_str = pg_sys::nodeToString(value_node.cast());
-        if c_str.is_null() {
+
+    let query_vector = if let Some(param) = nodecast!(Param, value_node)
+        && (*param).paramkind == pg_sys::ParamKind::PARAM_EXTERN
+    {
+        QueryVector::Param((*param).paramid)
+    } else if value_node.contains_exec_param() {
+        let VarContext::Planner(root) = context else {
+            return None;
+        };
+        if !allow_init_plan || value_node.contains_correlated_param(root) {
             return None;
         }
-        let owned = std::ffi::CStr::from_ptr(c_str)
-            .to_string_lossy()
-            .into_owned();
-        pg_sys::pfree(c_str.cast());
-        owned
+        QueryVector::InitPlan(node_to_string_owned(value_node))
+    } else {
+        QueryVector::Expr(node_to_string_owned(value_node))
     };
     Some((
         var_node,
         SortExpressionType::VectorDistance {
-            query_vector: QueryVector::Expr(serialized),
+            query_vector,
             metric: op_metric,
         },
     ))
@@ -388,32 +381,15 @@ fn extract_funcexpr_from_placeholder(
     None
 }
 
-/// Check if a varno is valid for the current relation (rti).
-///
-/// Returns true if:
-/// 1. varno matches rti (exact match)
-/// 2. varno is the parent of rti (partitioned/inheritance case)
-unsafe fn is_varno_valid_for_relation(
-    root: *mut pg_sys::PlannerInfo,
-    varno: pg_sys::Index,
-    current_rti: pg_sys::Index,
-) -> bool {
-    // 1. Exact match
-    if varno == current_rti {
-        return true;
+/// A pathkey member's expression, unwrapped from a PlaceHolderVar around a sortable function.
+unsafe fn member_sort_expr(member: *mut pg_sys::EquivalenceMember) -> *mut pg_sys::Node {
+    let expr = (*member).em_expr;
+    if let Some(phv) = nodecast!(PlaceHolderVar, expr)
+        && let Some(funcexpr) = extract_funcexpr_from_placeholder(phv)
+    {
+        return funcexpr.cast();
     }
-
-    // 2. Check if varno is parent of current_rti
-    if !(*root).append_rel_list.is_null() {
-        let append_rels = PgList::<pg_sys::AppendRelInfo>::from_pg((*root).append_rel_list);
-        for appinfo in append_rels.iter_ptr() {
-            if (*appinfo).parent_relid == varno && (*appinfo).child_relid == current_rti {
-                return true;
-            }
-        }
-    }
-
-    false
+    expr.cast()
 }
 
 /// Find TargetEntry by ressortgroupref
@@ -455,6 +431,8 @@ where
         let members = PgList::<pg_sys::EquivalenceMember>::from_pg((*equivclass).ec_members);
 
         let mut found_valid_member = false;
+        // Why a vector distance member of this pathkey is not served, when one is not.
+        let mut vector_decline: Option<VectorSortDecline> = None;
 
         // If the collation for this pathkey isn't "safe" (C-like), then we can't pushdown as Tantivy uses byte ordering
         let collation = (*equivclass).ec_collation;
@@ -467,34 +445,39 @@ where
         }
 
         for member in members.iter_ptr() {
-            let expr = (*member).em_expr;
+            let expr_to_analyze = member_sort_expr(member);
 
-            // Handle PlaceHolderVar: unwrap to check if it contains a sortable expression.
-            // We support any valid sort expression (Score, Lower, Raw, IndexedExpression)
-            // that might be wrapped.
-            let mut expr_to_analyze = expr;
-            if let Some(phv) = nodecast!(PlaceHolderVar, expr)
-                && let Some(funcexpr) = extract_funcexpr_from_placeholder(phv)
-            {
-                expr_to_analyze = funcexpr.cast();
-            }
-
-            if let Some((sort_type, var, field_name_opt)) = analyze_sort_expression(
+            let Some(var) = extract_any_var_from_expr(expr_to_analyze.cast()) else {
+                continue;
+            };
+            let varno = (*var).varno as pg_sys::Index;
+            let Some(translated) = translate_ancestor_expression(
+                root,
                 expr_to_analyze.cast(),
+                varno,
+                context.heap_rti,
+            ) else {
+                continue;
+            };
+
+            if let Some((sort_type, _, field_name_opt)) = analyze_sort_expression(
+                translated.cast(),
                 VarContext::from_planner(root),
                 Some(context),
+                true,
             ) {
-                // Verify the var belongs to the correct relation (either the relation itself or its parent)
-                if !is_varno_valid_for_relation(
-                    root,
-                    (*var).varno as pg_sys::Index,
-                    context.heap_rti,
-                ) {
-                    continue;
-                }
-
                 match sort_type {
                     SortExpressionType::Score => {
+                        if let Some(OrderByStyle::VectorDistance { name, metric, .. }) =
+                            pathkey_styles.first()
+                        {
+                            vector_decline.get_or_insert_with(|| VectorSortDecline {
+                                column: name.clone(),
+                                operator: *metric,
+                                reason: VectorSortReason::ScoreTiebreak,
+                            });
+                            continue;
+                        }
                         pathkey_styles.push(OrderByStyle::Score {
                             pathkey,
                             rti: context.heap_rti,
@@ -504,8 +487,7 @@ where
                     }
                     SortExpressionType::Lower => {
                         if let Some(field_name) = field_name_opt
-                            && let Some(hf) =
-                                context.resolve_heap_field(ResTarget::Field(&field_name))
+                            && let Some(hf) = context.resolve_column_field(&field_name)
                             && lower_sortability_check(&hf.field)
                             && sortable_at_position(&hf.field.field_type(), pathkey_styles.len())
                         {
@@ -520,8 +502,7 @@ where
                     }
                     SortExpressionType::Raw => {
                         if let Some(field_name) = field_name_opt
-                            && let Some(hf) =
-                                context.resolve_heap_field(ResTarget::Field(&field_name))
+                            && let Some(hf) = context.resolve_column_field(&field_name)
                             && regular_sortability_check(&hf.field)
                             && sortable_at_position(&hf.field.field_type(), pathkey_styles.len())
                         {
@@ -536,10 +517,10 @@ where
                     }
                     SortExpressionType::IndexedExpression => {
                         if let Some(field_name) = field_name_opt
-                            && let Some(resolved) = context
-                                .resolve_fast_field(ResTarget::Field(&field_name), Access::Any)
-                            && let Some(field_type) = resolved.field.field_type()
-                            && sortable_at_position(field_type, pathkey_styles.len())
+                            && let Some(hf) =
+                                context.resolve_heap_field(ResTarget::Field(&field_name))
+                            && hf.field.is_raw_sortable()
+                            && sortable_at_position(&hf.field.field_type(), pathkey_styles.len())
                         {
                             pathkey_styles.push(OrderByStyle::Field {
                                 pathkey,
@@ -555,13 +536,27 @@ where
                         metric,
                     } => {
                         if let Some(field_name) = field_name_opt {
-                            pathkey_styles.push(OrderByStyle::VectorDistance {
+                            let style = OrderByStyle::VectorDistance {
                                 pathkey,
-                                name: field_name,
+                                name: field_name.clone(),
                                 rti: context.heap_rti,
                                 query_vector: query_vector.clone(),
                                 metric,
-                            });
+                            };
+                            if let Some(reason) = VectorSortReason::for_distance_key(
+                                root,
+                                context.heap_rti,
+                                pathkey_styles.len(),
+                                style.direction(),
+                            ) {
+                                vector_decline.get_or_insert(VectorSortDecline {
+                                    column: field_name,
+                                    operator: metric,
+                                    reason,
+                                });
+                                continue;
+                            }
+                            pathkey_styles.push(style);
                             found_valid_member = true;
                             break;
                         }
@@ -574,10 +569,17 @@ where
                         // members — the user clearly intended this
                         // metric and we want the warning to surface
                         // that specific reason.
-                        return PathKeyInfo::Unusable(UnusableReason::VectorMetricMismatch {
-                            field_metric,
-                            op_metric,
-                        });
+                        if let Some(field_name) = field_name_opt {
+                            return PathKeyInfo::Unusable(UnusableReason::Vector(
+                                VectorSortDecline {
+                                    column: field_name,
+                                    operator: op_metric,
+                                    reason: VectorSortReason::MetricMismatch {
+                                        index: field_metric,
+                                    },
+                                },
+                            ));
+                        }
                     }
                 }
             }
@@ -586,6 +588,30 @@ where
         // If we couldn't find any valid member for this pathkey, then we can't handle this series
         // of pathkeys.
         if !found_valid_member {
+            // A distance this function did not recognize as a vector sort, such as a wrapped
+            // distance or a query vector that depends on the row. Past the first key, the
+            // position is the reason.
+            let vector_decline = vector_decline.or_else(|| {
+                let decline = members.iter_ptr().find_map(|member| {
+                    VectorSortDecline::for_expression(
+                        member_sort_expr(member),
+                        VarContext::from_planner(root),
+                        context,
+                        true,
+                    )
+                })?;
+                Some(if pathkey_styles.is_empty() {
+                    decline
+                } else {
+                    VectorSortDecline {
+                        reason: VectorSortReason::NotFirstKey,
+                        ..decline
+                    }
+                })
+            });
+            if let Some(decline) = vector_decline {
+                return PathKeyInfo::Unusable(UnusableReason::Vector(decline));
+            }
             if pathkey_styles.is_empty() {
                 let has_score = members.iter_ptr().any(|m| (*m).em_expr.contains_score());
                 if has_score {
@@ -646,15 +672,7 @@ pub fn validate_topk_compatibility(parse: *mut pg_sys::Query) -> bool {
             return false;
         }
 
-        // Use analyze_sort_expression to identify the sort key type and underlying variable
-        let sort_info = unsafe {
-            analyze_sort_expression(
-                expr,
-                VarContext::from_query(parse),
-                target_relation_context.as_ref(),
-            )
-        };
-        let Some((sort_type, var, field_name_opt)) = sort_info else {
+        let Some(var) = extract_any_var_from_expr(expr) else {
             return false;
         };
 
@@ -702,6 +720,21 @@ pub fn validate_topk_compatibility(parse: *mut pg_sys::Query) -> bool {
 
         // Validate sortability
         let context = target_relation_context.as_ref().unwrap();
+        // A table Var has a heap attribute number. For a view or subquery,
+        // varattno is a position in its target list.
+        let reads_heap = unsafe { PgList::<pg_sys::RangeTblEntry>::from_pg((*parse).rtable) }
+            .get_ptr(varno as usize - 1)
+            .is_some_and(|rte| unsafe { (*rte).rtekind } == pg_sys::RTEKind::RTE_RELATION);
+        let Some((sort_type, _, field_name_opt)) = (unsafe {
+            analyze_sort_expression(
+                expr,
+                VarContext::from_query(parse),
+                reads_heap.then_some(context),
+                false,
+            )
+        }) else {
+            return false;
+        };
 
         match sort_type {
             SortExpressionType::Score => {
@@ -712,8 +745,7 @@ pub fn validate_topk_compatibility(parse: *mut pg_sys::Query) -> bool {
                 let Some(field_name) = field_name_opt else {
                     return false;
                 };
-                let Some(hf) = context.resolve_heap_field(ResTarget::Field(&field_name.root()))
-                else {
+                let Some(hf) = context.resolve_column_field(&field_name.root()) else {
                     return false;
                 };
                 if !hf.field.is_lower_sortable()
@@ -726,8 +758,7 @@ pub fn validate_topk_compatibility(parse: *mut pg_sys::Query) -> bool {
                 let Some(field_name) = field_name_opt else {
                     return false;
                 };
-                let Some(hf) = context.resolve_heap_field(ResTarget::Field(&field_name.root()))
-                else {
+                let Some(hf) = context.resolve_column_field(&field_name.root()) else {
                     return false;
                 };
                 if !hf.field.is_raw_sortable()
@@ -744,13 +775,27 @@ pub fn validate_topk_compatibility(parse: *mut pg_sys::Query) -> bool {
                 else {
                     return false;
                 };
-                if !hf.field.is_fast() || !sortable_at_position(&hf.field.field_type(), position) {
+                if !hf.field.is_raw_sortable()
+                    || !sortable_at_position(&hf.field.field_type(), position)
+                {
                     return false;
                 }
             }
             SortExpressionType::VectorDistance { .. } => {
-                // Vector distance is always valid if the field exists in the index
-                continue;
+                let direction = unsafe {
+                    SortDirection::from_sort_op((*sort_clause).sortop, (*sort_clause).nulls_first)
+                };
+                // In step with `VectorSortReason::for_distance_key`.
+                let score_selected = unsafe {
+                    (*parse)
+                        .targetList
+                        .cast::<pg_sys::Node>()
+                        .contains_score_for_relation(score_funcoids(), varno)
+                };
+                if position != 0 || direction != Some(SortDirection::AscNullsLast) || score_selected
+                {
+                    return false;
+                }
             }
             SortExpressionType::VectorMetricMismatch { .. } => {
                 // Operator/opclass disagreement; not pushable.

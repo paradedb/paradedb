@@ -29,7 +29,7 @@ use crate::postgres::storage::block::{
     LinkedList, MVCCEntry, SegmentMetaEntry, SegmentMetaEntryContent,
 };
 use crate::postgres::storage::metadata::MetaPage;
-use crate::postgres::utils::{item_pointer_to_u64, u64_to_item_pointer};
+use crate::postgres::utils::item_pointer_to_u64;
 use crate::query::SearchQueryInput;
 use crate::query::pdb_query::pdb as pdb_query;
 use crate::schema::{FastFieldNormalizerExt, IndexRecordOption, SearchFieldType};
@@ -643,239 +643,310 @@ fn validate_checksum(index: IndexOid) -> Result<SetOfIterator<'static, String>> 
     ))
 }
 
-/// Result of heap reference check: (total_checked, total_docs, missing_ctids)
-/// - total_checked: number of documents successfully checked
-/// - total_docs: number of documents attempted (after sampling)
-/// - missing_ctids: list of (block, offset) pairs for ctids not found in heap
-///
-/// Note: if total_checked < total_docs, then (total_docs - total_checked) documents
-/// had missing ctid fields, indicating index corruption.
-type HeapCheckResult = Result<(usize, usize, Vec<(u32, u16)>)>;
+/// Outcome of the `heapallindexed` check.
+struct HeapAllIndexedResult {
+    /// Live index documents read.
+    index_docs: usize,
+    /// Live index documents with no ctid value, which means the index is corrupt.
+    docs_without_ctid: usize,
+    /// Heap tuples visible to the snapshot that the index should contain.
+    heap_tuples: usize,
+    /// How many of `heap_tuples` were checked after sampling.
+    heap_tuples_checked: usize,
+    /// (block, offset) of each checked heap tuple that has no index document.
+    unindexed: Vec<(u32, u16)>,
+}
 
-/// Helper function to verify that all indexed ctids exist in the heap.
-/// Returns (total_checked, total_docs, missing_ctids).
-fn verify_heap_references(
+/// Whether `ctid` falls in the sample. Both sides of the check sample by ctid, so a sampled
+/// heap tuple is only ever compared against the sampled index documents that could match it.
+fn ctid_in_sample(ctid: u64, threshold: Option<u32>) -> bool {
+    threshold.is_none_or(|threshold| {
+        let hash = (ctid.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32;
+        hash <= threshold
+    })
+}
+
+/// Postgres' Bloom filter (`lib/bloomfilter.h`), the one amcheck's `heapallindexed` uses.
+/// pgrx does not bind it.
+#[repr(C)]
+struct BloomFilter {
+    _private: [u8; 0],
+}
+
+unsafe extern "C" {
+    fn bloom_create(
+        total_elems: i64,
+        bloom_work_mem: std::ffi::c_int,
+        seed: u64,
+    ) -> *mut BloomFilter;
+    fn bloom_free(filter: *mut BloomFilter);
+    fn bloom_add_element(filter: *mut BloomFilter, elem: *mut u8, len: usize);
+    fn bloom_lacks_element(filter: *mut BloomFilter, elem: *mut u8, len: usize) -> bool;
+    fn bloom_prop_bits_set(filter: *mut BloomFilter) -> f64;
+}
+
+/// The ctids the index holds, fingerprinted into a Bloom filter as amcheck does: sized for
+/// the expected number of elements, at most `maintenance_work_mem`, with a fresh random seed.
+///
+/// A Bloom filter never lacks an element it was given, so every heap tuple reported missing
+/// is missing. It may claim elements it was never given, so it can miss a missing tuple; a
+/// fresh seed each run keeps those misses from repeating.
+///
+/// The filter is allocated in the current memory context, which frees it if verification
+/// errors out.
+struct IndexedCtids(*mut BloomFilter);
+
+impl IndexedCtids {
+    fn new(expected: usize) -> Self {
+        unsafe {
+            let seed = pg_sys::pg_prng_uint64(&raw mut pg_sys::pg_global_prng_state);
+            // amcheck never sizes for zero elements, and bloom_create divides by the count.
+            IndexedCtids(bloom_create(
+                expected.max(1) as i64,
+                pg_sys::maintenance_work_mem,
+                seed,
+            ))
+        }
+    }
+
+    fn insert(&mut self, ctid: u64) {
+        let mut bytes = ctid.to_le_bytes();
+        unsafe { bloom_add_element(self.0, bytes.as_mut_ptr(), bytes.len()) };
+    }
+
+    fn lacks(&self, ctid: u64) -> bool {
+        let mut bytes = ctid.to_le_bytes();
+        unsafe { bloom_lacks_element(self.0, bytes.as_mut_ptr(), bytes.len()) }
+    }
+
+    /// The fraction of the filter's bits that are set.
+    fn prop_bits_set(&self) -> f64 {
+        unsafe { bloom_prop_bits_set(self.0) }
+    }
+
+    fn free(self) {
+        unsafe { bloom_free(self.0) };
+    }
+}
+
+/// State for [`heapallindexed_callback`].
+struct HeapAllIndexedScan {
+    /// Ctids of the sampled live index documents.
+    indexed: IndexedCtids,
+    sample_threshold: Option<u32>,
+    heap_tuples: usize,
+    heap_tuples_checked: usize,
+    unindexed: Vec<(u32, u16)>,
+    report_progress: bool,
+    progress_interval: usize,
+}
+
+#[pg_guard]
+unsafe extern "C-unwind" fn heapallindexed_callback(
+    _indexrel: pg_sys::Relation,
+    ctid: pg_sys::ItemPointer,
+    _values: *mut pg_sys::Datum,
+    _isnull: *mut bool,
+    _tuple_is_alive: bool,
+    state: *mut std::os::raw::c_void,
+) {
+    let state = &mut *state.cast::<HeapAllIndexedScan>();
+    state.heap_tuples += 1;
+    if state.heap_tuples.is_multiple_of(10_000) {
+        pgrx::check_for_interrupts();
+    }
+
+    // For a heap-only tuple the scan passes the ctid of its HOT chain's root, which is the
+    // ctid the index holds for it.
+    let ctid_u64 = item_pointer_to_u64(*ctid);
+    if !ctid_in_sample(ctid_u64, state.sample_threshold) {
+        return;
+    }
+    state.heap_tuples_checked += 1;
+    if state.indexed.lacks(ctid_u64) {
+        state
+            .unindexed
+            .push(pgrx::itemptr::item_pointer_get_both(*ctid));
+    }
+
+    if state.report_progress
+        && state
+            .heap_tuples_checked
+            .is_multiple_of(state.progress_interval)
+    {
+        pgrx::notice!(
+            "verify_index: Heap check progress: {} heap tuples checked, {} missing from index so far",
+            state.heap_tuples_checked,
+            state.unindexed.len()
+        );
+    }
+}
+
+/// Verifies that every heap tuple the index should contain has a document in the index,
+/// mirroring amcheck's `heapallindexed`.
+///
+/// The ctids of the live documents in every segment `search_reader` sees are fingerprinted
+/// first, into a Bloom filter sized like amcheck's (see [`IndexedCtids`]).
+/// The heap is then scanned with `table_index_build_scan`, the scan an index build uses, under
+/// the same MVCC snapshot the reader was opened with, so it yields exactly the tuples (HOT chain
+/// roots, partial index predicate applied) that an index built from that snapshot would hold.
+/// Each one whose ctid is not among the indexed ctids is reported.
+///
+/// Dead heap tuples are not visible to the snapshot and are not checked, so index documents
+/// for them, which remain until VACUUM removes them, do not count as failures.
+fn verify_heap_all_indexed(
+    index_rel: &PgSearchRelation,
     heap_rel: &PgSearchRelation,
     search_reader: &SearchIndexReader,
     sample_rate: Option<f64>,
     report_progress: bool,
     verbose: bool,
-    segment_filter: &Option<HashSet<usize>>,
-) -> HeapCheckResult {
-    // Set up heap fetch state
-    let scan = unsafe { crate::postgres::utils::table_index_fetch_begin(heap_rel.as_ptr(), false) };
-    let slot = unsafe {
-        crate::postgres::utils::make_tuple_table_slot(
-            pg_sys::CreateTupleDesc(0, std::ptr::null_mut()),
-            &pg_sys::TTSOpsBufferHeapTuple,
-        )
-    };
-    let snapshot = unsafe { pg_sys::GetActiveSnapshot() };
-
-    let mut total_checked = 0usize;
-    let mut total_docs = 0usize;
-    let mut missing_ctids = Vec::new();
-
-    // For sampling, we use a simple deterministic approach based on doc_id
-    // This ensures reproducible results for the same sample_rate
-    // None means check all (no sampling)
+) -> Result<HeapAllIndexedResult> {
     let sample_threshold = sample_rate.map(|r| (r * u32::MAX as f64) as u32);
 
-    // Calculate total docs for progress reporting (only for segments we'll check)
-    let total_alive_docs: usize = search_reader
+    // Phase 1: fingerprint the ctids of the sampled live index documents.
+    let live_docs: usize = search_reader
         .segment_readers()
         .iter()
-        .enumerate()
-        .filter(|(idx, _)| {
-            segment_filter
-                .as_ref()
-                .is_none_or(|filter| filter.contains(idx))
-        })
-        .map(|(_, r)| r.num_docs() as usize)
+        .map(|r| r.num_docs() as usize)
         .sum();
-
-    // Progress reporting interval (report every ~5% or every 100k docs, whichever is larger)
-    let progress_interval = (total_alive_docs / 20).max(100_000);
-    let mut last_progress_report = 0usize;
-
-    // Build list of segments to process for progress logging
-    let segments_to_check: Vec<usize> = search_reader
-        .segment_readers()
-        .iter()
-        .enumerate()
-        .filter(|(idx, _)| {
-            segment_filter
-                .as_ref()
-                .is_none_or(|filter| filter.contains(idx))
-        })
-        .map(|(idx, _)| idx)
-        .collect();
-    let mut segments_completed = 0usize;
-
-    // Iterate through all segments and all documents
+    let expected = (live_docs as f64 * sample_rate.unwrap_or(1.0)).ceil() as usize;
+    let mut indexed = IndexedCtids::new(expected);
+    let mut index_docs = 0usize;
+    let mut docs_without_ctid = 0usize;
     for (seg_idx, segment_reader) in search_reader.segment_readers().iter().enumerate() {
-        // Skip segments not in the filter (if filter is specified)
-        if let Some(filter) = segment_filter
-            && !filter.contains(&seg_idx)
-        {
-            continue;
-        }
-
-        let segment_id = segment_reader.segment_id().short_uuid_string();
-        let fast_fields = segment_reader.fast_fields();
-        let ctid_column = FFType::new_ctid(fast_fields);
-        let alive_bitset = segment_reader.alive_bitset();
-
         if verbose {
             pgrx::notice!(
-                "verify_index: Heap check - starting segment {}/{} (index={}, id={}, {} docs)",
-                segments_completed + 1,
-                segments_to_check.len(),
+                "verify_index: Heap check - reading ctids of segment {} (id={}, {} docs)",
                 seg_idx,
-                segment_id,
+                segment_reader.segment_id().short_uuid_string(),
                 segment_reader.num_docs()
             );
         }
-
-        // Iterate through all document IDs in this segment
+        let ctid_column = FFType::new_ctid(segment_reader.fast_fields());
+        let alive_bitset = segment_reader.alive_bitset();
         for doc_id in 0..segment_reader.max_doc() {
-            // Skip deleted documents
             if let Some(bitset) = &alive_bitset
                 && !bitset.is_alive(doc_id)
             {
                 continue;
             }
-
-            // Apply sampling: use a hash of the doc_id for deterministic sampling
-            // None means check all (no sampling)
-            if let Some(threshold) = sample_threshold {
-                // Simple hash: multiply by a prime and take modulo
-                let hash = doc_id.wrapping_mul(2654435761);
-                if hash > threshold {
-                    continue;
-                }
+            index_docs += 1;
+            // Every indexed document must have a ctid.
+            match ctid_column.as_u64(doc_id) {
+                Some(ctid) if ctid_in_sample(ctid, sample_threshold) => indexed.insert(ctid),
+                Some(_) => {}
+                None => docs_without_ctid += 1,
             }
-
-            // Count documents we're attempting to check (after sampling)
-            total_docs += 1;
-
-            // Get the ctid for this document
-            // Every indexed document MUST have a ctid - if missing, the index is corrupted
-            let ctid_u64 = match ctid_column.as_u64(doc_id) {
-                Some(val) => val,
-                None => continue, // Will be detected as total_docs > total_checked
-            };
-
-            total_checked += 1;
-
-            // Report progress periodically
-            if report_progress && total_checked - last_progress_report >= progress_interval {
-                let pct = (total_docs as f64 / total_alive_docs as f64 * 100.0).min(100.0);
-                pgrx::notice!(
-                    "verify_index: Progress {:.1}% ({} docs checked, {} missing so far)",
-                    pct,
-                    total_checked,
-                    missing_ctids.len()
-                );
-                last_progress_report = total_checked;
-            }
-
-            // Guard against stale ctids referencing heap blocks truncated by VACUUM.
-            if !unsafe {
-                crate::postgres::utils::ctid_satisfies_nblocks(
-                    ctid_u64,
-                    heap_rel.as_ptr(),
-                    heap_rel.fork_number(),
-                )
-            } {
-                let mut tid = pg_sys::ItemPointerData::default();
-                u64_to_item_pointer(ctid_u64, &mut tid);
-                let (block, offset) = pgrx::itemptr::item_pointer_get_both(tid);
-                missing_ctids.push((block, offset));
-                continue;
-            }
-
-            // Convert u64 to ItemPointerData
-            let mut tid = pg_sys::ItemPointerData::default();
-            u64_to_item_pointer(ctid_u64, &mut tid);
-
-            // Check if the tuple exists in the heap
-            let mut call_again = false;
-            let mut all_dead = false;
-            let found = unsafe {
-                pg_sys::ExecClearTuple(slot);
-                pg_sys::table_index_fetch_tuple(
-                    scan,
-                    &mut tid,
-                    snapshot,
-                    slot,
-                    &mut call_again,
-                    &mut all_dead,
-                )
-            };
-
-            if !found {
-                let (block, offset) = pgrx::itemptr::item_pointer_get_both(tid);
-                missing_ctids.push((block, offset));
-            }
-
-            // Check for interrupts periodically (every 10k docs)
-            if total_checked.is_multiple_of(10_000) {
+            if index_docs.is_multiple_of(10_000) {
                 pgrx::check_for_interrupts();
             }
         }
-
-        // Log segment completion with resume hint (verbose mode only)
-        segments_completed += 1;
-        if verbose {
-            let remaining: Vec<String> = segments_to_check
-                .iter()
-                .filter(|&&i| i > seg_idx)
-                .map(|i| i.to_string())
-                .collect();
-            if remaining.is_empty() {
-                pgrx::notice!(
-                    "verify_index: Heap check - completed segment {}/{} (index={}, id={}). All segments done.",
-                    segments_completed,
-                    segments_to_check.len(),
-                    seg_idx,
-                    segment_id
-                );
-            } else {
-                pgrx::notice!(
-                    "verify_index: Heap check - completed segment {}/{} (index={}, id={}). To resume: segment_ids := ARRAY[{}]",
-                    segments_completed,
-                    segments_to_check.len(),
-                    seg_idx,
-                    segment_id,
-                    remaining.join(", ")
-                );
-            }
-        }
-    }
-
-    // Clean up
-    unsafe {
-        pg_sys::ExecDropSingleTupleTableSlot(slot);
-        pg_sys::table_index_fetch_end(scan);
     }
 
     if report_progress {
-        let without_ctid = total_docs - total_checked;
         pgrx::notice!(
-            "verify_index: Heap check complete. Checked {} of {} docs, {} missing{}",
-            total_checked,
-            total_docs,
-            missing_ctids.len(),
-            if without_ctid > 0 {
-                format!(", {} without ctid (corruption)", without_ctid)
+            "verify_index: Heap check - fingerprinted the ctids of {} docs, scanning heap",
+            index_docs
+        );
+    }
+
+    let mut scan_state = HeapAllIndexedScan {
+        indexed,
+        sample_threshold,
+        heap_tuples: 0,
+        heap_tuples_checked: 0,
+        unindexed: Vec::new(),
+        report_progress,
+        progress_interval: (index_docs / 20).max(100_000),
+    };
+
+    // Phase 2: scan the heap for the tuples the index should contain.
+    unsafe {
+        // The snapshot the reader was opened with: a heap tuple committed after it is absent
+        // from the reader's segments without that being a fault.
+        let snapshot = pg_sys::RegisterSnapshot(pg_sys::GetActiveSnapshot());
+
+        // As amcheck does: under a transaction snapshot, an index whose pg_index row carries
+        // indcheckxmin may lack entries for broken HOT chains that snapshot still sees.
+        let index = index_rel.as_ptr();
+        if pg_sys::XactIsoLevel >= pg_sys::XACT_REPEATABLE_READ as i32
+            && (*(*index).rd_index).indcheckxmin
+        {
+            let index_xmin = (*(*(*index).rd_indextuple).t_data).t_choice.t_heap.t_xmin;
+            if !pg_sys::TransactionIdPrecedes(index_xmin, (*snapshot).xmin) {
+                pg_sys::UnregisterSnapshot(snapshot);
+                anyhow::bail!(
+                    "index \"{}\" cannot be verified using transaction snapshot",
+                    index_rel.name()
+                );
+            }
+        }
+
+        let scan = pg_sys::table_beginscan_strat(
+            heap_rel.as_ptr(),
+            snapshot,
+            0,
+            std::ptr::null_mut(),
+            true,
+            true,
+        );
+        let index_info = index_rel.index_info();
+        // An MVCC scan: only the tuples visible to `snapshot` reach the callback.
+        (*index_info).ii_Concurrent = true;
+        (*index_info).ii_Unique = false;
+        (*index_info).ii_ExclusionOps = std::ptr::null_mut();
+        (*index_info).ii_ExclusionProcs = std::ptr::null_mut();
+        (*index_info).ii_ExclusionStrats = std::ptr::null_mut();
+
+        // Ends `scan`, but leaves `snapshot` registered.
+        pg_sys::table_index_build_scan(
+            heap_rel.as_ptr(),
+            index,
+            index_info,
+            true,
+            false,
+            Some(heapallindexed_callback),
+            std::ptr::addr_of_mut!(scan_state).cast(),
+            scan,
+        );
+        pg_sys::UnregisterSnapshot(snapshot);
+    }
+
+    if report_progress {
+        pgrx::notice!(
+            "verify_index: Heap check complete. Checked {} of {} heap tuples, {} missing from index{}",
+            scan_state.heap_tuples_checked,
+            scan_state.heap_tuples,
+            scan_state.unindexed.len(),
+            if docs_without_ctid > 0 {
+                format!(
+                    ", {} index docs without ctid (corruption)",
+                    docs_without_ctid
+                )
             } else {
                 String::new()
             }
         );
     }
 
-    Ok((total_checked, total_docs, missing_ctids))
+    // As amcheck does, report how full the filter was only at DEBUG1: the fuller, the more
+    // likely a missing tuple went undetected.
+    pgrx::debug1!(
+        "finished verifying presence of {} tuples from table \"{}\" with bitset {:.2}% set",
+        scan_state.heap_tuples_checked,
+        heap_rel.name(),
+        100.0 * scan_state.indexed.prop_bits_set()
+    );
+    scan_state.indexed.free();
+
+    Ok(HeapAllIndexedResult {
+        index_docs,
+        docs_without_ctid,
+        heap_tuples: scan_state.heap_tuples,
+        heap_tuples_checked: scan_state.heap_tuples_checked,
+        unindexed: scan_state.unindexed,
+    })
 }
 
 #[pg_extern(sql = "")]
@@ -1402,11 +1473,12 @@ pub mod pdb {
     /// - Index readability: Verifies the index can be opened for reading
     /// - Segment checksum validation: Uses Tantivy's built-in checksums to detect corruption
     /// - Segment metadata consistency: Checks that segment metadata is internally consistent
-    /// - Heap reference validation (optional): Verifies all indexed ctids exist in the heap table
+    /// - Heap-all-indexed validation (optional): Like amcheck's `heapallindexed`, verifies that every
+    ///   heap tuple visible to the current snapshot has a document in the index
     ///
     /// # Arguments
     /// * `index` - The ParadeDB index to verify (name or OID)
-    /// * `heapallindexed` - If true, verify that all indexed ctids exist in the heap table.
+    /// * `heapallindexed` - If true, verify that every visible heap tuple is in the index.
     ///   This is expensive but thorough. Default: false
     /// * `sample_rate` - For large indexes, check only this fraction of documents (0.0-1.0).
     ///   Default: NULL (100%). Use lower values for quick spot checks.
@@ -1767,48 +1839,62 @@ pub mod pdb {
                 }
             }
 
-            // Check 5: Heap reference validation (optional, expensive)
+            // Check 5: Heap-all-indexed validation (optional, expensive). Like amcheck's
+            // heapallindexed, verifies that every heap tuple the index should contain has a
+            // document in it.
             if heapallindexed {
+                let check_name = format!("{}: heap_references_valid", partition_name);
+                // A heap tuple can be in any segment, so this check always reads every segment.
+                let segment_note = if segment_filter.is_some() {
+                    " (segment_ids does not apply to the heap check, which covers all segments)"
+                } else {
+                    ""
+                };
                 if report_progress {
-                    let segment_info = if segment_filter.is_some() {
-                        format!(" for {} selected segments", segments_checked)
-                    } else {
-                        String::new()
-                    };
                     let sample_pct = sample_rate.map(|r| r * 100.0).unwrap_or(100.0);
                     pgrx::notice!(
-                        "verify_index: Starting heap reference check for {} (sample_rate: {:.0}%){}",
+                        "verify_index: Starting heap-all-indexed check for {} (sample_rate: {:.0}%){}",
                         partition_name,
                         sample_pct,
-                        segment_info
+                        segment_note
                     );
                 }
-                let heap_check_result = super::verify_heap_references(
+
+                // An index that is not valid (one CREATE INDEX CONCURRENTLY has not finished
+                // building) is still missing heap tuples, so amcheck refuses to check it.
+                if !unsafe { (*(*partition.as_ptr()).rd_index).indisvalid } {
+                    results.push((
+                        check_name,
+                        false,
+                        Some(
+                            "Index is not valid; cannot check that all heap tuples are indexed"
+                                .to_string(),
+                        ),
+                    ));
+                    if on_error_stop {
+                        return Ok(TableIterator::new(results));
+                    }
+                    continue;
+                }
+
+                let heap_check_result = super::verify_heap_all_indexed(
+                    &partition,
                     partition.heap(),
                     &search_reader,
                     sample_rate,
                     report_progress,
                     verbose,
-                    &segment_filter,
                 );
                 match heap_check_result {
-                    Ok((total_checked, total_docs, missing_ctids)) => {
-                        let sample_info = if sample_rate.is_some_and(|r| r < 1.0) {
-                            format!(" (sampled {} of {} docs)", total_checked, total_docs)
-                        } else {
-                            String::new()
-                        };
-
-                        // Check for documents without ctid (indicates index corruption)
-                        // This is detected when total_checked < total_docs
-                        let docs_without_ctid = total_docs - total_checked;
-                        if docs_without_ctid > 0 {
+                    Ok(result) => {
+                        // A live document without a ctid means the index is corrupt.
+                        if result.docs_without_ctid > 0 {
                             results.push((
                                 format!("{}: ctid_field_valid", partition_name),
                                 false,
                                 Some(format!(
                                     "{} documents missing ctid in index (corruption detected)",
-                                    docs_without_ctid
+                                    result.docs_without_ctid
                                 )),
                             ));
                             if on_error_stop {
@@ -1819,43 +1905,53 @@ pub mod pdb {
                                 format!("{}: ctid_field_valid", partition_name),
                                 true,
                                 Some(format!(
-                                    "All {} documents have valid ctid{}",
-                                    total_checked, sample_info
+                                    "All {} documents have valid ctid",
+                                    result.index_docs
                                 )),
                             ));
                         }
 
-                        if missing_ctids.is_empty() {
+                        let sample_info = if sample_rate.is_some_and(|r| r < 1.0) {
+                            format!(
+                                " (sampled {} of {} heap tuples)",
+                                result.heap_tuples_checked, result.heap_tuples
+                            )
+                        } else {
+                            String::new()
+                        };
+                        if result.unindexed.is_empty() {
                             results.push((
-                                format!("{}: heap_references_valid", partition_name),
+                                check_name,
                                 true,
                                 Some(format!(
-                                    "All {} indexed ctids exist in heap{}",
-                                    total_checked, sample_info
+                                    "All {} visible heap tuples are indexed{}{}",
+                                    result.heap_tuples_checked, sample_info, segment_note
                                 )),
                             ));
                         } else {
-                            // Limit the number of reported missing ctids
-                            let sample: Vec<_> = missing_ctids
+                            // Limit the number of reported ctids
+                            let sample: Vec<_> = result
+                                .unindexed
                                 .iter()
                                 .take(10)
                                 .map(|ctid| format!("{:?}", ctid))
                                 .collect();
-                            let more = if missing_ctids.len() > 10 {
-                                format!(" (and {} more)", missing_ctids.len() - 10)
+                            let more = if result.unindexed.len() > 10 {
+                                format!(" (and {} more)", result.unindexed.len() - 10)
                             } else {
                                 String::new()
                             };
                             results.push((
-                                format!("{}: heap_references_valid", partition_name),
+                                check_name,
                                 false,
                                 Some(format!(
-                                    "{} of {} indexed ctids missing from heap{}: {}{}",
-                                    missing_ctids.len(),
-                                    total_checked,
+                                    "{} of {} visible heap tuples missing from index{}: {}{}{}",
+                                    result.unindexed.len(),
+                                    result.heap_tuples_checked,
                                     sample_info,
                                     sample.join(", "),
-                                    more
+                                    more,
+                                    segment_note
                                 )),
                             ));
                             if on_error_stop {
@@ -1865,9 +1961,9 @@ pub mod pdb {
                     }
                     Err(e) => {
                         results.push((
-                            format!("{}: heap_references_valid", partition_name),
+                            check_name,
                             false,
-                            Some(format!("Heap reference check failed: {}", e)),
+                            Some(format!("Heap check failed: {}", e)),
                         ));
                         if on_error_stop {
                             return Ok(TableIterator::new(results));
@@ -2108,7 +2204,7 @@ pub mod pdb {
     ///   Example: 'public' or 'app_%'
     /// * `index_pattern` - Optional index name pattern to filter indexes (SQL LIKE pattern).
     ///   Example: 'search_%' or '%_idx'
-    /// * `heapallindexed` - If true, verify all indexed ctids exist in the heap.
+    /// * `heapallindexed` - If true, verify every visible heap tuple is in the index.
     ///   Default: false
     /// * `sample_rate` - Fraction of documents to check (0.0-1.0). Default: NULL (100%)
     /// * `report_progress` - Emit progress messages. Default: false

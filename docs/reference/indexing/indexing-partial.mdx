@@ -18,13 +18,12 @@ WHERE description IS NOT NULL;
 ```
 
 ```ts Drizzle
-import { isNotNull } from "drizzle-orm";
-import { indexing } from "@paradedb/drizzle-paradedb";
-
-indexing
-  .paradedbIndex("search_idx")
-  .on(mockItems.id, mockItems.description, mockItems.category)
-  .where(isNotNull(mockItems.description));
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(table.id, table.description, table.category)
+    .where(isNotNull(table.description)),
+);
 ```
 
 ```python Django
@@ -78,11 +77,14 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Category)
-    .HasFilter("description IS NOT NULL");
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField(e => e.Category)
+        .HasFilter("description IS NOT NULL")
+);
 ```
 
 </CodeGroup>

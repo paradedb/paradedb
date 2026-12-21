@@ -17,7 +17,9 @@
 
 use tests::fixtures::fault_grace::QgenConnectionPool;
 use tests::fixtures::querygen::distinctgen::arb_distinct_mode;
-use tests::fixtures::querygen::groupbygen::{SelectItem, arb_group_by};
+use tests::fixtures::querygen::groupbygen::{
+    AggExactness, SelectItem, arb_group_by, arb_projected_group_by,
+};
 use tests::fixtures::querygen::joingen::{
     JoinConditionPolicy, JoinType, arb_joins, arb_joins_with, arb_semi_joins,
 };
@@ -43,7 +45,7 @@ use tests::fixtures::*;
 use num_traits::ToPrimitive;
 use proptest::prelude::*;
 use rstest::*;
-use sqlx::{PgConnection, Row};
+use sqlx::{Column as _, PgConnection, Row, ValueRef as _};
 
 #[cfg(feature = "dst")]
 #[test]
@@ -65,6 +67,14 @@ fn qgen_proptest_config() -> proptest::test_runner::Config {
         config.max_shrink_iters = 0;
         config.source_file = Some("tests/tests/qgen.rs");
     }
+    config
+}
+
+/// The configuration of a test that runs as `parts` parallel tests, each on a separate database.
+/// Together the parts run the same number of cases as one test with `qgen_proptest_config()`.
+fn qgen_proptest_config_for_part(parts: u32) -> proptest::test_runner::Config {
+    let mut config = qgen_proptest_config();
+    config.cases = config.cases.div_ceil(parts);
     config
 }
 
@@ -219,7 +229,7 @@ const COLUMNS: &[Column] = &[
         .orderable(false)
         .index_expression(IndexExpression::VectorCosine)
         .random_generator_sql(
-            "ARRAY[(floor(random() * 10) + 1)::float4, (floor(random() * 10) + 1)::float4, (floor(random() * 10) + 1)::float4]::vector(3)",
+            "ARRAY[(random() * 2.0 - 1.0)::float4, (random() * 2.0 - 1.0)::float4, (random() + 0.1)::float4]::vector(3)",
         ),
 ];
 
@@ -638,125 +648,162 @@ async fn generated_group_by_aggregates(database: Db, #[case] churn_on: bool) {
     );
 
     proptest!(qgen_proptest_config(), |(
-            text_where_expr in arb_wheres(
-                vec![table_name],
-                &where_columns,
-            ),
-            numeric_where_expr in arb_wheres(
-                vec![table_name],
-                &columns_named(vec!["age", "price", "rating"]),
-            ),
-            group_by_expr in arb_group_by(grouping_columns.clone(), vec![
-                "COUNT(*)", "SUM(price)", "AVG(price)", "MIN(quantity)", "MAX(quantity)", "SUM(age)", "AVG(age)",
-                "COUNT(metadata->>'brand')",
-                "COUNT((metadata->>'rating')::bigint)",
-                "SUM((metadata->>'rating')::bigint)",
-                "AVG((metadata->>'rating')::bigint)",
-                "MIN((metadata->>'rating')::bigint)",
-                "MAX((metadata->>'rating')::bigint)",
-                "COUNT(COALESCE((metadata->>'rating')::bigint, 0))",
-                "SUM(COALESCE((metadata->>'rating')::bigint, -1))",
-                "SUM(COALESCE((metadata->>'rating')::bigint, 7))",
-                "SUM((metadata->'details'->>'score')::double precision)",
-                "AVG((metadata->'details'->>'score')::double precision)",
-                "MIN((metadata->'details'->>'score')::double precision)",
-                "MAX((metadata->'details'->>'score')::double precision)",
-                "AVG(COALESCE((metadata->'details'->>'score')::double precision, 1.5))",
-            ]),
-            limit in prop::option::of(5..21_usize),
-            offset in prop::option::of(0..4_usize),
-            gucs in any::<PgGucs>(),
-        )| {
-            let select_list = group_by_expr.to_select_list();
-            let group_by_clause = group_by_expr.to_sql();
+        text_where_expr in arb_wheres(
+            vec![table_name],
+            &where_columns,
+        ),
+        numeric_where_expr in arb_wheres(
+            vec![table_name],
+            &columns_named(vec!["age", "price", "rating"]),
+        ),
+        group_by_expr in arb_projected_group_by(
+            grouping_columns.clone(),
+            vec![
+                ("COUNT(*)", AggExactness::ExactInt),
+                ("SUM(price)", AggExactness::ApproximateOrDecimal),
+                ("AVG(price)", AggExactness::ApproximateOrDecimal),
+                ("MIN(quantity)", AggExactness::ExactInt),
+                ("MAX(quantity)", AggExactness::ExactInt),
+                ("SUM(age)", AggExactness::ExactInt),
+                ("AVG(age)", AggExactness::ApproximateOrDecimal),
+                ("COUNT(metadata->>'brand')", AggExactness::ExactInt),
+                ("COUNT((metadata->>'rating')::bigint)", AggExactness::ExactInt),
+                ("SUM((metadata->>'rating')::bigint)", AggExactness::ApproximateOrDecimal),
+                ("AVG((metadata->>'rating')::bigint)", AggExactness::ApproximateOrDecimal),
+                ("MIN((metadata->>'rating')::bigint)", AggExactness::ExactInt),
+                ("MAX((metadata->>'rating')::bigint)", AggExactness::ExactInt),
+                ("COUNT(COALESCE((metadata->>'rating')::bigint, 0))", AggExactness::ExactInt),
+                ("SUM(COALESCE((metadata->>'rating')::bigint, -1))", AggExactness::ApproximateOrDecimal),
+                ("SUM(COALESCE((metadata->>'rating')::bigint, 7))", AggExactness::ApproximateOrDecimal),
+                ("SUM((metadata->'details'->>'score')::double precision)", AggExactness::ApproximateOrDecimal),
+                ("AVG((metadata->'details'->>'score')::double precision)", AggExactness::ApproximateOrDecimal),
+                ("MIN((metadata->'details'->>'score')::double precision)", AggExactness::ApproximateOrDecimal),
+                ("MAX((metadata->'details'->>'score')::double precision)", AggExactness::ApproximateOrDecimal),
+                ("AVG(COALESCE((metadata->'details'->>'score')::double precision, 1.5))", AggExactness::ApproximateOrDecimal),
+            ],
+            "quantity",
+        ),
+        force_empty in proptest::bool::weighted(0.15),
+        limit in prop::option::of(5..21_usize),
+        offset in prop::option::of(0..4_usize),
+        gucs in any::<PgGucs>(),
+    )| {
+        let select_keyword = group_by_expr.select_keyword();
+        let select_list = group_by_expr.to_select_list();
+        let group_by_clause = group_by_expr.to_sql();
 
-            let order_by_and_offset_clause: String = if group_by_expr.group_by_columns.is_empty() {
-                String::new()
-            } else {
-                let order_by_items: Vec<String> = group_by_expr.group_by_columns
-                    .iter()
-                    .map(|item| {format!("{item} ASC NULLS LAST")})
-                    .collect();
-                // only apply OFFSET when there are grouping columns, otherwise
-                // we'd offset the single aggregate row
-                let offset_clause = offset
-                    .map(|value| format!(" OFFSET {value}"))
-                    .unwrap_or_default();
-
-                format!("ORDER BY {}{offset_clause}", order_by_items.join(", "))
-            };
-
-            let limit_clause = limit
-                .map(|value| format!(" LIMIT {value}"))
+        let order_by_and_offset_clause: String = if group_by_expr.group_by_columns.is_empty() {
+            String::new()
+        } else {
+            let order_by_items: Vec<String> = group_by_expr.group_by_columns
+                .iter()
+                .map(|item| {format!("{item} ASC NULLS LAST")})
+                .collect();
+            // only apply OFFSET when there are grouping columns, otherwise
+            // we'd offset the single aggregate row
+            let offset_clause = offset
+                .map(|value| format!(" OFFSET {value}"))
                 .unwrap_or_default();
 
-            // Create combined WHERE clause for PostgreSQL using = operator
-            let pg_where_clause = format!(
-                "({}) AND ({})",
-                text_where_expr.to_sql(" = "),
-                numeric_where_expr.to_sql(" < ")
-            );
+            format!("ORDER BY {}{offset_clause}", order_by_items.join(", "))
+        };
 
-            // Create combined WHERE clause for BM25 using appropriate operators
-            let bm25_where_clause = format!(
-                "({}) AND ({})",
-                text_where_expr.to_sql("@@@"),
-                numeric_where_expr.to_sql(" < ")
-            );
+        let limit_clause = limit
+            .map(|value| format!(" LIMIT {value}"))
+            .unwrap_or_default();
 
-            let pg_query = format!(
-                "SELECT {select_list} FROM {table_name} WHERE {pg_where_clause} {group_by_clause} {order_by_and_offset_clause}{limit_clause}",
-            );
+        let (pg_empty_clause, bm25_empty_clause) = if force_empty {
+            (
+                " AND name = 'nonexistent_qgen_token'",
+                " AND name @@@ 'nonexistent_qgen_token'",
+            )
+        } else {
+            ("", "")
+        };
 
-            let bm25_query = format!(
-                "SELECT {select_list} FROM {table_name} WHERE {bm25_where_clause} {group_by_clause} {order_by_and_offset_clause}{limit_clause}",
-            );
+        // Create combined WHERE clause for PostgreSQL using = operator
+        let pg_where_clause = format!(
+            "({}) AND ({}){pg_empty_clause}",
+            text_where_expr.to_sql(" = "),
+            numeric_where_expr.to_sql(" < ")
+        );
 
-            // Custom result comparator for GROUP BY results
-            let compare_results =
-                |query: &str, _: QuerySide, conn: &mut PgConnection| -> Result<Vec<String>, sqlx::Error> {
-                // Fetch all rows as dynamic results and convert to string representation
-                let rows = query.fetch_dynamic_result(conn)?;
-                let string_rows: Vec<String> = rows
-                    .into_iter()
-                    .map(|row| {
-                        // Convert entire row to a string representation for comparison
-                        let mut row_string = String::new();
-                        for i in 0..row.len() {
-                            if i > 0 {
-                                row_string.push('|');
-                            }
+        // Create combined WHERE clause for BM25 using appropriate operators
+        let bm25_where_clause = format!(
+            "({}) AND ({}){bm25_empty_clause}",
+            text_where_expr.to_sql("@@@"),
+            numeric_where_expr.to_sql(" < ")
+        );
 
-                            // Try to get value as different types, converting to string
-                            let value_str = if let Ok(val) = row.try_get::<i64, _>(i) {
-                                val.to_string()
-                            } else if let Ok(val) = row.try_get::<i32, _>(i) {
-                                val.to_string()
-                            } else if let Ok(val) = row.try_get::<sqlx::types::BigDecimal, _>(i) {
-                                format!("{val:.6}")
-                            } else if let Ok(val) = row.try_get::<f64, _>(i) {
-                                format!("{val:.6}")
-                            } else if let Ok(val) = row.try_get::<sqlx::types::Uuid, _>(i) {
-                                val.to_string()
-    } else if let Ok(val) = row.try_get::<serde_json::Value, _>(i) {
-        val.to_string()
-                            } else if let Ok(val) = row.try_get::<String, _>(i) {
-                                val
-                            } else {
-                                "NULL".to_string()
-                            };
+        let pg_query = format!(
+            "{select_keyword} {select_list} FROM {table_name} WHERE {pg_where_clause} {group_by_clause} {order_by_and_offset_clause}{limit_clause}",
+        );
 
-                            row_string.push_str(&value_str);
-                        }
-                        row_string
-                    })
-                    .collect();
+        let bm25_query = format!(
+            "{select_keyword} {select_list} FROM {table_name} WHERE {bm25_where_clause} {group_by_clause} {order_by_and_offset_clause}{limit_clause}",
+        );
 
-                Ok(string_rows)
-            };
+        // Custom result comparator for GROUP BY results
+        let compare_results =
+            |query: &str, _: QuerySide, conn: &mut PgConnection| -> Result<Vec<String>, sqlx::Error> {
+            // Fetch all rows as dynamic results and convert to string representation
+            let rows = query.fetch_dynamic_result(conn)?;
+            let mut string_rows = Vec::with_capacity(rows.len());
+            for row in rows {
+                // Convert entire row to a string representation for comparison
+                let mut row_string = String::new();
+                for i in 0..row.len() {
+                    if i > 0 {
+                        row_string.push('|');
+                    }
 
-            qgen_oracle!("qgen: generated_group_by_aggregates - ParadeDB result matches PostgreSQL", compare_outcome_retrying(&pg_query, &bm25_query, &gucs, &pool, &setup_sql, compare_results))?;
-        });
+                    let value_str = if row.try_get_raw(i)?.is_null() {
+                        "NULL".to_string()
+                    } else if let Ok(val) = row.try_get::<bool, _>(i) {
+                        val.to_string()
+                    } else if let Ok(val) = row.try_get::<i64, _>(i) {
+                        val.to_string()
+                    } else if let Ok(val) = row.try_get::<i32, _>(i) {
+                        val.to_string()
+                    } else if let Ok(val) = row.try_get::<sqlx::types::BigDecimal, _>(i) {
+                        format!("{val:.6}")
+                    } else if let Ok(val) = row.try_get::<f64, _>(i) {
+                        format!("{val:.6}")
+                    } else if let Ok(val) = row.try_get::<sqlx::types::Uuid, _>(i) {
+                        val.to_string()
+                    } else if let Ok(val) =
+                        row.try_get::<chrono::DateTime<chrono::Utc>, _>(i)
+                    {
+                        val.to_rfc3339()
+                    } else if let Ok(val) = row.try_get::<serde_json::Value, _>(i) {
+                        val.to_string()
+                    } else if let Ok(val) = row.try_get::<Vec<Option<String>>, _>(i) {
+                        format!("{val:?}")
+                    } else if let Ok(val) = row.try_get::<Vec<Option<i64>>, _>(i) {
+                        format!("{val:?}")
+                    } else if let Ok(val) = row.try_get::<Vec<Option<i32>>, _>(i) {
+                        format!("{val:?}")
+                    } else if let Ok(val) = row.try_get::<Vec<u8>, _>(i) {
+                        format!("{val:?}")
+                    } else if let Ok(val) = row.try_get::<String, _>(i) {
+                        val
+                    } else {
+                        panic!(
+                            "Unsupported non-NULL column type at index {i}: {:?}",
+                            row.column(i).type_info()
+                        );
+                    };
+
+                    row_string.push_str(&value_str);
+                }
+                string_rows.push(row_string);
+            }
+
+            Ok(string_rows)
+        };
+
+        qgen_oracle!("qgen: generated_group_by_aggregates - ParadeDB result matches PostgreSQL", compare_outcome_retrying(&pg_query, &bm25_query, &gucs, &pool, &setup_sql, compare_results))?;
+    });
 }
 
 #[rstest]
@@ -790,7 +837,7 @@ async fn generated_paging_small(database: Db) {
 /// to use a large segment count rather than a large table size.
 #[rstest]
 #[tokio::test]
-async fn generated_paging_large(database: Db) {
+async fn generated_paging_large(database: Db, #[values(1, 2)] _part: u32) {
     let pool = QgenConnectionPool::new(database);
 
     let table_name = "users";
@@ -802,7 +849,7 @@ async fn generated_paging_large(database: Db) {
         &columns_named(vec!["id", "uuid", "name", "age", "quantity"]),
     );
 
-    proptest!(qgen_proptest_config(), |(
+    proptest!(qgen_proptest_config_for_part(2), |(
         paging_exprs in arb_paging_exprs(table_name, vec![], vec!["uuid"], 100),
         gucs in any::<PgGucs>(),
     )| {
@@ -1658,19 +1705,117 @@ async fn generated_pdb_agg_single_table(database: Db) {
     });
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DistinctGroupKeySource {
+    JoinKey,
+    NonJoinKey,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum DistinctNullFilters {
+    None,
+    EmbeddingNotNull,
+    KeyNotNull,
+    BothNotNull,
+}
+
+impl DistinctNullFilters {
+    fn append_to(self, base_where: &str, table: &str, key_col: &str) -> String {
+        match self {
+            Self::None => base_where.to_string(),
+            Self::EmbeddingNotNull => format!("({base_where}) AND {table}.embedding IS NOT NULL"),
+            Self::KeyNotNull => format!("({base_where}) AND {table}.{key_col} IS NOT NULL"),
+            Self::BothNotNull => {
+                format!(
+                    "({base_where}) AND {table}.embedding IS NOT NULL AND {table}.{key_col} IS NOT NULL"
+                )
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum RankJoinOrderKind {
     FastField,
     Score(usize),
-    VectorDistance { query: [u8; 3], table_idx: usize },
+    VectorDistance {
+        query: [u8; 3],
+        table_idx: usize,
+    },
+    VectorDistinct {
+        query: [u8; 3],
+        table_idx: usize,
+        key_source: DistinctGroupKeySource,
+        null_filters: DistinctNullFilters,
+    },
 }
 
-/// Property test for top-K scored, fast-field-ordered, and vector-distance-ordered `INNER` and
-/// `SEMI` joins comparing `HashJoinExec` (`paradedb.enable_rank_join = off`) against
-/// `RankJoinExec` (`paradedb.enable_rank_join = on`, `paradedb.rank_join_min_rows = 0`).
+/// Tie- and `f32`/`f64`-tolerant oracle for grouped vector distinct top-K (`GROUP BY key ORDER BY
+/// MIN(distance) LIMIT L OFFSET O`): the baseline fetches all groups from PostgreSQL and validates
+/// the candidate's limited page against `rows[slice]`.
+#[derive(Debug)]
+enum VectorDistinctOutcome {
+    Full {
+        rows: Vec<(Option<String>, f64)>,
+        slice: std::ops::Range<usize>,
+    },
+    Page(Vec<(Option<String>, f64)>),
+}
+
+impl PartialEq for VectorDistinctOutcome {
+    fn eq(&self, other: &Self) -> bool {
+        const EPS: f64 = 1e-5;
+        let (rows, slice, page) = match (self, other) {
+            (Self::Full { rows, slice }, Self::Page(page))
+            | (Self::Page(page), Self::Full { rows, slice }) => (rows, slice, page),
+            _ => return false,
+        };
+        let start = slice.start.min(rows.len());
+        let end = slice.end.min(rows.len());
+        let expected = &rows[start..end];
+        if page.len() != expected.len() {
+            return false;
+        }
+        if page.is_empty() {
+            return true;
+        }
+
+        let full_by_key: std::collections::HashMap<Option<&str>, f64> =
+            rows.iter().map(|(k, d)| (k.as_deref(), *d)).collect();
+        let mut seen = std::collections::HashSet::with_capacity(page.len());
+        for (idx, (key, dist)) in page.iter().enumerate() {
+            if !seen.insert(key.as_deref()) {
+                return false;
+            }
+            let Some(&full_dist) = full_by_key.get(&key.as_deref()) else {
+                return false;
+            };
+            if (*dist - full_dist).abs() > EPS
+                || (*dist - expected[idx].1).abs() > EPS
+                || (idx > 0 && page[idx - 1].1 > *dist + EPS)
+            {
+                return false;
+            }
+        }
+
+        let lo = expected[0].1;
+        let hi = expected[expected.len() - 1].1;
+        rows.iter().all(|(key, dist)| {
+            let strictly_inside =
+                (start == 0 || *dist > lo + EPS) && (end == rows.len() || *dist < hi - EPS);
+            !strictly_inside || seen.contains(&key.as_deref())
+        })
+    }
+}
+
+/// Property test for top-K scored, fast-field-ordered, flat vector-distance-ordered, and grouped
+/// vector-distinct (`GROUP BY key ORDER BY MIN(distance) LIMIT K`) `INNER` and `SEMI` joins
+/// comparing `HashJoinExec` (`paradedb.enable_rank_join = off`) against `RankJoinExec`
+/// (`paradedb.enable_rank_join = on`, `paradedb.rank_join_min_rows = 0`) and (for grouped vector
+/// distinct) PostgreSQL native aggregation.
 #[rstest]
 #[tokio::test]
-async fn generated_rank_join(database: Db) {
+async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
     let pool = QgenConnectionPool::new(database);
 
     let tables_and_sizes = [("users", 40), ("products", 40), ("orders", 40)];
@@ -1742,9 +1887,33 @@ async fn generated_rank_join(database: Db) {
                 query: [x, y, z],
                 table_idx,
             }),
+        2 => (
+            1..=5u8,
+            1..=5u8,
+            1..=5u8,
+            0..3usize,
+            prop_oneof![
+                4 => Just(DistinctGroupKeySource::JoinKey),
+                1 => Just(DistinctGroupKeySource::NonJoinKey),
+            ],
+            prop_oneof![
+                Just(DistinctNullFilters::None),
+                Just(DistinctNullFilters::EmbeddingNotNull),
+                Just(DistinctNullFilters::KeyNotNull),
+                Just(DistinctNullFilters::BothNotNull),
+            ],
+        )
+            .prop_map(|(x, y, z, table_idx, key_source, null_filters)| {
+                RankJoinOrderKind::VectorDistinct {
+                    query: [x, y, z],
+                    table_idx,
+                    key_source,
+                    null_filters,
+                }
+            }),
     ];
 
-    proptest!(qgen_proptest_config(), |(
+    proptest!(qgen_proptest_config_for_part(2), |(
         (join, table_wheres, extra_base_where, order_parts) in join_and_where_strategy,
         semi_exists in proptest::option::of(proptest::bool::ANY),
         disjunctive in proptest::bool::ANY,
@@ -1762,7 +1931,7 @@ async fn generated_rank_join(database: Db) {
         let used_tables = join.used_tables();
         let first_table = used_tables[0];
 
-        let (from_prefix, where_clauses, visible_tables, mut order_parts, use_disjunctive) =
+        let (from_prefix, where_clauses, visible_tables, semi_join_col, mut order_parts, use_disjunctive) =
             if let Some(((outer, inner, join_col), use_exists)) =
                 join.as_equi_pair().zip(semi_exists)
             {
@@ -1781,6 +1950,7 @@ async fn generated_rank_join(database: Db) {
                     format!("FROM {outer}"),
                     format!("({outer_where}) AND {subq}"),
                     &used_tables[..1],
+                    Some(join_col),
                     vec![format!("{outer}.id")],
                     false,
                 )
@@ -1795,6 +1965,7 @@ async fn generated_rank_join(database: Db) {
                     join_clause.clone(),
                     where_clauses,
                     &used_tables[..],
+                    None,
                     order_parts,
                     disjunctive,
                 )
@@ -1812,9 +1983,10 @@ async fn generated_rank_join(database: Db) {
             None => where_clauses,
         };
 
-        // Non-equi / keyless steps decline vector distance ORDER BY in JoinScan; fall
-        // back to FastField ordering on keyless join shapes so every vector-ordered
-        // case exercises JoinScan.
+        // Non-equi / keyless steps decline flat vector distance ORDER BY in JoinScan; fall
+        // back to FastField ordering on keyless join shapes so every flat vector-ordered
+        // case exercises JoinScan. Grouped vector-distinct keeps keyless shapes to exercise
+        // safe fallback to ordinary aggregation.
         let effective_order = match order_kind {
             RankJoinOrderKind::VectorDistance { .. } if join.has_keyless_step() => {
                 RankJoinOrderKind::FastField
@@ -1822,8 +1994,9 @@ async fn generated_rank_join(database: Db) {
             other => other,
         };
         let is_vector_order = matches!(effective_order, RankJoinOrderKind::VectorDistance { .. });
+        let is_vector_distinct = matches!(effective_order, RankJoinOrderKind::VectorDistinct { .. });
         let n_scored = match effective_order {
-            RankJoinOrderKind::VectorDistance { .. } => 0,
+            RankJoinOrderKind::VectorDistance { .. } | RankJoinOrderKind::VectorDistinct { .. } => 0,
             RankJoinOrderKind::FastField if !use_disjunctive => 0,
             RankJoinOrderKind::FastField => visible_tables.len(),
             RankJoinOrderKind::Score(n) => {
@@ -1835,58 +2008,15 @@ async fn generated_rank_join(database: Db) {
             }
         };
 
-        let (select_table, order_by) = match effective_order {
-            RankJoinOrderKind::VectorDistance {
-                query: [x, y, z],
-                table_idx,
-            } => {
-                let vec_table = visible_tables[table_idx % visible_tables.len()];
-                let mut parts = vec![format!(
-                    "{vec_table}.embedding <=> '[{x},{y},{z}]'::vector ASC"
-                )];
-                if extra_vector_tiebreaker {
-                    parts.push(format!("{vec_table}.age {dir}"));
-                }
-                parts.push(format!("{vec_table}.id {dir}"));
-                (vec_table, parts.join(", "))
-            }
-            RankJoinOrderKind::FastField | RankJoinOrderKind::Score(_) => {
-                let lead_order = if n_scored == 0 {
-                    format!("{first_table}.quantity {dir}")
-                } else {
-                    let combined = visible_tables[..n_scored]
-                        .iter()
-                        .map(|t| format!("pdb.score({t}.id)"))
-                        .collect::<Vec<_>>()
-                        .join(" + ");
-                    format!("{combined} {dir}")
-                };
-                order_parts.insert(0, lead_order);
-                (first_table, order_parts.join(", "))
-            }
-        };
-
-        let select_id_expr = if project_score_and_subquery && n_scored > 0 {
-            format!(
-                "({select_table}.id + COALESCE((SELECT MAX(age) FROM {first_table}), 0) + (pdb.score({select_table}.id) * 0.0)::bigint)::bigint"
-            )
-        } else {
-            format!("{select_table}.id")
-        };
-
-        let bm25_query = format!(
-            "SELECT {select_id_expr}, {select_table}.name {from_prefix} \
-             WHERE {where_bm25} \
-             ORDER BY {order_by} \
-             LIMIT {limit} OFFSET {offset}"
-        );
-
         gucs.join_custom_scan = true;
         gucs.custom_scan = true;
-        if is_vector_order {
+        if is_vector_order || is_vector_distinct {
             // Vector distance ORDER BY requires `enable_filter_pushdown` when local scalar/heap
             // predicates are present so `RankJoinExec` and `HashJoinExec` push identical index queries.
             gucs.filter_pushdown = true;
+        }
+        if is_vector_distinct {
+            gucs.aggregate_custom_scan = true;
         }
 
         let base_gucs = gucs.set();
@@ -1904,17 +2034,168 @@ async fn generated_rank_join(database: Db) {
             ),
         };
 
-        qgen_oracle!(
-            "qgen: generated_rank_join - RankJoinExec matches HashJoinExec",
-            compare_outcome_retrying_on(
-                &sides,
-                &bm25_query,
-                &bm25_query,
-                &pool,
-                &setup_sql,
-                |query, _, conn| query.fetch_result::<(i64, String)>(conn),
-            )
-        )?;
+        let mut distinct_plan_eligible = true;
+        let bm25_query = if let RankJoinOrderKind::VectorDistinct {
+            query: [x, y, z],
+            table_idx,
+            key_source,
+            null_filters,
+        } = effective_order
+        {
+            let vec_table = visible_tables[table_idx % visible_tables.len()];
+            let vec_equi_cols: Vec<&str> = match semi_join_col {
+                Some(col) => vec![col],
+                None => join.equi_join_columns_for(vec_table),
+            };
+            let group_col = match key_source {
+                DistinctGroupKeySource::JoinKey if !vec_equi_cols.is_empty() => vec_equi_cols[0],
+                _ => "color",
+            };
+            // A `first_table.<group key> = constant` base filter makes the join key a constant:
+            // Postgres pushes it into each joined table and drops the join clause, so no rank
+            // join is planned.
+            let join_key_pinned = base_where_is_pushdown_filter
+                && extra_base_where.as_ref().is_some_and(|base_w| {
+                    base_w.requires_atom_on(&format!("{first_table}.{group_col}"))
+                        && (vec_table == first_table
+                            || join.equi_joined_on(first_table, group_col).contains(&vec_table))
+                });
+            distinct_plan_eligible = key_source == DistinctGroupKeySource::JoinKey
+                && !use_disjunctive
+                && vec_equi_cols.len() == 1
+                && !join_key_pinned;
+
+            let where_distinct = null_filters.append_to(&where_bm25, vec_table, group_col);
+            let order_by_distinct = if extra_vector_tiebreaker {
+                format!("distance ASC, {vec_table}.{group_col} {dir}")
+            } else {
+                "distance ASC".to_string()
+            };
+            let select_prefix = format!(
+                "SELECT {vec_table}.{group_col}, MIN({vec_table}.embedding <=> '[{x},{y},{z}]'::vector) AS distance \
+                 {from_prefix} \
+                 WHERE {where_distinct} \
+                 GROUP BY {vec_table}.{group_col}"
+            );
+            let full_query = format!(
+                "{select_prefix} ORDER BY distance ASC, {vec_table}.{group_col} ASC"
+            );
+            let limited_query = format!(
+                "{select_prefix} ORDER BY {order_by_distinct} LIMIT {limit} OFFSET {offset}"
+            );
+            let pg_native_baseline = format!(
+                "{base_gucs}\
+                 SET paradedb.enable_aggregate_custom_scan TO off;\n\
+                 SET paradedb.enable_join_custom_scan TO off;\n"
+            );
+            let slice = offset..offset.saturating_add(limit);
+            let run_distinct = |query: &str, side: QuerySide, conn: &mut PgConnection| {
+                let rows = format!("SELECT k::text, d FROM ({query}) _s(k, d)")
+                    .fetch_result::<(Option<String>, f64)>(conn)?;
+                Ok(match side {
+                    QuerySide::Baseline => VectorDistinctOutcome::Full {
+                        rows,
+                        slice: slice.clone(),
+                    },
+                    QuerySide::Candidate => VectorDistinctOutcome::Page(rows),
+                })
+            };
+
+            let hj_vs_pg = Sides {
+                baseline: pg_native_baseline.clone(),
+                candidate: sides.baseline.clone(),
+            };
+            qgen_oracle!(
+                "qgen: generated_rank_join - vector distinct HashJoinExec matches PostgreSQL",
+                compare_outcome_retrying_on(
+                    &hj_vs_pg,
+                    &full_query,
+                    &limited_query,
+                    &pool,
+                    &setup_sql,
+                    run_distinct,
+                )
+            )?;
+
+            let rj_vs_pg = Sides {
+                baseline: pg_native_baseline,
+                candidate: sides.candidate.clone(),
+            };
+            qgen_oracle!(
+                "qgen: generated_rank_join - vector distinct RankJoinExec matches PostgreSQL",
+                compare_outcome_retrying_on(
+                    &rj_vs_pg,
+                    &full_query,
+                    &limited_query,
+                    &pool,
+                    &setup_sql,
+                    run_distinct,
+                )
+            )?;
+
+            limited_query
+        } else {
+            let (select_table, order_by) = match effective_order {
+                RankJoinOrderKind::VectorDistance {
+                    query: [x, y, z],
+                    table_idx,
+                } => {
+                    let vec_table = visible_tables[table_idx % visible_tables.len()];
+                    let mut parts = vec![format!(
+                        "{vec_table}.embedding <=> '[{x},{y},{z}]'::vector ASC"
+                    )];
+                    if extra_vector_tiebreaker {
+                        parts.push(format!("{vec_table}.age {dir}"));
+                    }
+                    parts.push(format!("{vec_table}.id {dir}"));
+                    (vec_table, parts.join(", "))
+                }
+                RankJoinOrderKind::FastField | RankJoinOrderKind::Score(_) => {
+                    let lead_order = if n_scored == 0 {
+                        format!("{first_table}.quantity {dir}")
+                    } else {
+                        let combined = visible_tables[..n_scored]
+                            .iter()
+                            .map(|t| format!("pdb.score({t}.id)"))
+                            .collect::<Vec<_>>()
+                            .join(" + ");
+                        format!("{combined} {dir}")
+                    };
+                    order_parts.insert(0, lead_order);
+                    (first_table, order_parts.join(", "))
+                }
+                RankJoinOrderKind::VectorDistinct { .. } => unreachable!(),
+            };
+
+            let select_id_expr = if project_score_and_subquery && n_scored > 0 {
+                format!(
+                    "({select_table}.id + COALESCE((SELECT MAX(age) FROM {first_table}), 0) + (pdb.score({select_table}.id) * 0.0)::bigint)::bigint"
+                )
+            } else {
+                format!("{select_table}.id")
+            };
+
+            let bm25_query = format!(
+                "SELECT {select_id_expr}, {select_table}.name {from_prefix} \
+                 WHERE {where_bm25} \
+                 ORDER BY {order_by} \
+                 LIMIT {limit} OFFSET {offset}"
+            );
+
+            qgen_oracle!(
+                "qgen: generated_rank_join - RankJoinExec matches HashJoinExec",
+                compare_outcome_retrying_on(
+                    &sides,
+                    &bm25_query,
+                    &bm25_query,
+                    &pool,
+                    &setup_sql,
+                    |query, _, conn| query.fetch_result::<(i64, String)>(conn),
+                )
+            )?;
+
+            bm25_query
+        };
 
         let wheres_eligible = n_scored == 0
             || if use_disjunctive {
@@ -1972,6 +2253,7 @@ async fn generated_rank_join(database: Db) {
         // next key. That key can be one that a rank join does not accept as its first key.
         let lead_order_is_constant = n_scored == 0
             && !is_vector_order
+            && !is_vector_distinct
             && extra_base_where
                 .as_ref()
                 .is_some_and(|base_w| base_w.requires_atom_on(&format!("{first_table}.quantity")));
@@ -1986,8 +2268,9 @@ async fn generated_rank_join(database: Db) {
             && (n_scored == 0 || descending)
             && gucs.filter_pushdown
             && wheres_eligible
+            && distinct_plan_eligible
         {
-            let forbidden_candidate: &[&str] = if is_vector_order {
+            let forbidden_candidate: &[&str] = if is_vector_order || is_vector_distinct {
                 &["Sort Key:"]
             } else {
                 &[]
@@ -2005,7 +2288,7 @@ async fn generated_rank_join(database: Db) {
                 )
             )?;
 
-            if is_vector_order {
+            if is_vector_order || is_vector_distinct {
                 let baseline_plan_sides = Sides {
                     baseline: sides.candidate.clone(),
                     candidate: sides.baseline.clone(),

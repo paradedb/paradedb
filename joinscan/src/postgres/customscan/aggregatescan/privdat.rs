@@ -32,6 +32,7 @@ use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeIterator, Tre
 use pgrx::PgList;
 use pgrx::pg_sys::AsPgCStr;
 use pgrx::prelude::*;
+use planner::postgres::customscan::vector_cost::VectorParallelInputs;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -353,6 +354,8 @@ pub enum PrivateData {
         /// `PlannerGlobal.parallelModeOK`, non-`TEMP` sources, and parallel-safe worker
         /// expressions).
         parallel_mode_ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vector_parallel_inputs: Option<Box<VectorParallelInputs>>,
     },
 }
 

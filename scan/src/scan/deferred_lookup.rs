@@ -19,8 +19,8 @@
 //!
 //! A deferred string/bytes column moves through three states: a packed doc address
 //! (State 0), a term ordinal in one segment's dictionary (State 1), and the decoded
-//! `Utf8View` / `BinaryView` value. `TantivyFetchExec` takes State 0 to State 1 and
-//! `TantivyDecodeExec` takes State 1 to the value. The two run as separate nodes because
+//! `Utf8View` / `BinaryView` / `FixedSizeBinary` value. `TantivyFetchExec` takes State 0 to
+//! State 1 and `TantivyDecodeExec` takes State 1 to the value. The two run as separate nodes because
 //! a fast-field fetch wants doc order while a dictionary decode is random access either
 //! way, so a planner can place each where it costs least. A list column skips State 1: one
 //! row of it holds many terms, so `TantivyDecodeExec` reads it from its doc address.
@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use crate::api::{HashMap, HashSet};
 use crate::index::fast_fields_helper::{
-    CanonicalColumn, FFHelper, FFIndex, FieldCardinality, WhichFastField,
+    CanonicalColumn, FFHelper, FFIndex, FieldCardinality, TermKind, WhichFastField,
 };
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::SearchIndexReader;
@@ -39,11 +39,10 @@ use crate::scan::late_materialization::DeferredLookupRebuild;
 
 use arrow_schema::{DataType, SchemaRef};
 use datafusion::common::{DataFusionError, Result};
+use datafusion::physical_expr::equivalence::EquivalenceGroup;
 use datafusion::physical_expr::expressions::Column;
-use datafusion::physical_expr::{
-    EquivalenceProperties, LexOrdering, PhysicalExpr, PhysicalSortExpr,
-};
-use datafusion::physical_plan::ExecutionPlan;
+use datafusion::physical_expr::{EquivalenceProperties, LexOrdering, PhysicalSortExpr};
+use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 
 /// Where inside an input batch column a deferred `UInt64` array sits.
 #[derive(
@@ -88,7 +87,7 @@ pub struct PhysicalDeferredField {
     pub target: DecodeTarget,
     /// A human-readable name used purely for `EXPLAIN` formatting
     pub display_name: String,
-    pub is_bytes: bool,
+    pub terms: TermKind,
     /// See [`DeferredField`].
     ///
     /// [`DeferredField`]: crate::scan::late_materialization::DeferredField
@@ -104,19 +103,15 @@ pub struct PhysicalDeferredField {
 
 impl PhysicalDeferredField {
     pub fn output_data_type(&self) -> DataType {
-        decoded_data_type(self.is_bytes, self.cardinality)
+        decoded_data_type(self.terms, self.cardinality)
     }
 }
 
 /// The type a deferred column decodes to. The logical plan's view of a decoded column and
 /// the decode node's output both read it here, because DataFusion requires an extension
 /// node's physical schema to match its logical one, and a list type includes its item field.
-pub fn decoded_data_type(is_bytes: bool, cardinality: FieldCardinality) -> DataType {
-    cardinality.wrap(if is_bytes {
-        DataType::BinaryView
-    } else {
-        DataType::Utf8View
-    })
+pub fn decoded_data_type(terms: TermKind, cardinality: FieldCardinality) -> DataType {
+    cardinality.wrap(terms.data_type())
 }
 
 /// The fast-field helper that reads a deferred column's index.
@@ -255,56 +250,111 @@ pub fn rebuild_missing_ffhelpers(
     Ok(())
 }
 
+/// The maximum number of equivalent orderings that can be added to the equivalence properties
+/// returned by `preservered_ordering`
+const MAX_EQUIVALENT_ORDERINGS: usize = 32;
+
 /// Carries the input's output ordering onto `output_schema` for a node that keeps row order
 /// and only changes column types, so DataFusion does not add a sort above it.
 pub fn preserved_ordering(
     input: &Arc<dyn ExecutionPlan>,
     output_schema: SchemaRef,
 ) -> EquivalenceProperties {
-    use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
-
     let input_schema = input.schema();
     let mut eq_props = EquivalenceProperties::new(output_schema.clone());
-    if let Some(input_ordering) = input.properties().output_ordering() {
-        let rewritten: Vec<_> = input_ordering
-            .iter()
-            .filter_map(|sort_expr| {
-                if let Some(col) = sort_expr.expr.downcast_ref::<Column>() {
-                    if col.index() >= output_schema.fields().len() {
-                        return None;
-                    }
-                    return Some(PhysicalSortExpr {
-                        expr: Arc::new(Column::new(col.name(), col.index()))
-                            as Arc<dyn PhysicalExpr>,
-                        options: sort_expr.options,
-                    });
-                }
-                // For composite sort expressions (such as `score_a + score_b` from
-                // `RankJoinExec`), preserve the expression when every referenced column
-                // remains in bounds and keeps the same `DataType` in `output_schema`.
-                let mut valid = true;
-                let _ = sort_expr.expr.apply(|node| {
-                    if let Some(col) = node.downcast_ref::<Column>()
-                        && (col.index() >= output_schema.fields().len()
-                            || col.index() >= input_schema.fields().len()
-                            || output_schema.field(col.index()).data_type()
-                                != input_schema.field(col.index()).data_type())
-                    {
-                        valid = false;
-                        return Ok(TreeNodeRecursion::Stop);
-                    }
-                    Ok(TreeNodeRecursion::Continue)
-                });
-                valid.then(|| sort_expr.clone())
-            })
-            .collect();
-        if rewritten.len() == input_ordering.len()
-            && let Some(lex) = LexOrdering::new(rewritten)
-        {
-            eq_props.add_ordering(lex);
+    let input_eq = input.equivalence_properties();
+    for ordering in input_eq.oeq_class().iter() {
+        if !can_carry_ordering(ordering, &input_schema, &output_schema) {
+            continue;
         }
+        eq_props.add_orderings(with_equal_columns(
+            ordering,
+            input_eq.eq_group(),
+            &input_schema,
+            &output_schema,
+        ));
     }
     eq_props
+}
+
+/// `ordering`, plus a copy for each column that an equivalence class makes equal to one of its
+/// keys.
+fn with_equal_columns(
+    ordering: &LexOrdering,
+    eq_group: &EquivalenceGroup,
+    input_schema: &SchemaRef,
+    output_schema: &SchemaRef,
+) -> Vec<LexOrdering> {
+    let mut orderings = vec![ordering.to_vec()];
+    for (i, sort_expr) in ordering.iter().enumerate() {
+        let Some(class) = eq_group.get_equivalence_class(&sort_expr.expr) else {
+            continue;
+        };
+        let eq_members = class
+            .iter()
+            // get class member column expressions that are not `sort_expr` and are the same type in both
+            // the input and output schemas
+            .filter(|m| {
+                *m != &sort_expr.expr
+                    && m.downcast_ref::<Column>().is_some_and(|c| {
+                        c.index() < output_schema.fields().len()
+                            && c.index() < input_schema.fields().len()
+                            && output_schema.field(c.index()).data_type()
+                                == input_schema.field(c.index()).data_type()
+                    })
+            });
+
+        let mut grow = Vec::new();
+        'members: for member in eq_members {
+            for base in orderings.iter() {
+                if orderings.len() + grow.len() >= MAX_EQUIVALENT_ORDERINGS {
+                    break 'members;
+                }
+                let mut alt = base.to_vec();
+                alt[i] = PhysicalSortExpr {
+                    expr: Arc::clone(member),
+                    options: sort_expr.options,
+                };
+                grow.push(alt);
+            }
+        }
+        orderings.extend(grow);
+    }
+    orderings.into_iter().filter_map(LexOrdering::new).collect()
+}
+
+/// Whether `ordering` can be carried from the `input_schema` to the `output_schema`.
+fn can_carry_ordering(
+    ordering: &LexOrdering,
+    input_schema: &SchemaRef,
+    output_schema: &SchemaRef,
+) -> bool {
+    use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+
+    ordering.iter().all(|sort_expr| {
+        // If this is a single column expression, just confirm that that column is in bounds for
+        // the output schema
+        if let Some(col) = sort_expr.expr.downcast_ref::<Column>() {
+            return col.index() < output_schema.fields().len();
+        }
+        // For composite sort expressions (such as `score_a + score_b` from
+        // `RankJoinExec`), preserve the expression when every referenced column
+        // remains in bounds and keeps the same `DataType` in `output_schema`.
+        let mut valid = true;
+        let _ = sort_expr.expr.apply(|node| {
+            if let Some(col) = node.downcast_ref::<Column>()
+                && (col.index() >= output_schema.fields().len()
+                    || col.index() >= input_schema.fields().len()
+                    || output_schema.field(col.index()).data_type()
+                        != input_schema.field(col.index()).data_type())
+            {
+                valid = false;
+                return Ok(TreeNodeRecursion::Stop);
+            }
+            Ok(TreeNodeRecursion::Continue)
+        });
+        valid
+    })
 }
 
 #[cfg(any(test, feature = "pg_test"))]
@@ -337,7 +387,7 @@ mod tests {
             col_idx: ff_index,
             target: DecodeTarget::Column,
             display_name: name.into(),
-            is_bytes: false,
+            terms: TermKind::Str,
             cardinality,
             canonical: CanonicalColumn {
                 indexrelid,

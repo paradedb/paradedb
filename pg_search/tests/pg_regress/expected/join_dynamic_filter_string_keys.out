@@ -1,7 +1,7 @@
 -- Hash-join InList dynamic filters on string-backed join keys.
 --
--- `uuid` and tokenizer-cast text columns both store as Utf8View, the same
--- as a plain `text` field, but only `text` used to convert the join-derived
+-- `uuid` and tokenizer-cast text columns both store their terms as text, the
+-- same as a plain `text` field, but only `text` used to convert the join-derived
 -- InList into a TermSetQuery. The others fell back to a post-search pre-filter,
 -- so the probe side read every document in the index.
 --
@@ -56,8 +56,8 @@ JOIN strkey_probe p ON p.fk_uuid = b.id
 WHERE b.id @@@ pdb.all() AND b.keep = true AND p.amount >= 0
 ORDER BY b.ordinal ASC
 LIMIT 10;
-                                                                                                                                                                                                 QUERY PLAN                                                                                                                                                                                                  
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                                                                                                 QUERY PLAN                                                                                                                                                                                                                                                                                                                                                  
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=10.00 loops=1)
    Relation Tree: b INNER p
    Join Cond: p.fk_uuid = b.id
@@ -67,11 +67,11 @@ LIMIT 10;
      : ProjectionExec: expr=[ordinal@1 as col_1, ctid_0@0 as ctid_0], metrics=[output_rows=10, output_bytes=160.0 B, output_batches=1]
      :   SortExec: TopK(fetch=10), expr=[ordinal@1 ASC NULLS LAST], preserve_partitioning=[false], filter=[ordinal@1 < 10], metrics=[output_rows=10, output_bytes=160.0 B, output_batches=1, row_replacements=10]
      :     VisibilityFilterExec: tables=[b, p], pruned=[p], metrics=[output_rows=20, output_bytes=64.2 KB, output_batches=1, ctids_fetched=20, ctids_lazy=0]
-     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, fk_uuid@0)], projection=[ctid_0@0, ordinal@2, ctid_1@4], metrics=[output_rows=20, output_bytes=192.0 KB, output_batches=1, build_mem_used=2.4 KB, array_map_created_count=0, build_input_batches=1, build_input_rows=20, input_batches=1, input_rows=20, avg_fanout=100% (20/20), output_rows_skew=0%, probe_hit_rate=100% (20/20)]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, fk_uuid@0)], projection=[ctid_0@0, ordinal@2, ctid_1@4], metrics=[output_rows=20, output_bytes=192.0 KB, output_batches=1, build_mem_used=1328.0 B, array_map_created_count=0, build_input_batches=1, build_input_rows=20, input_batches=1, input_rows=20, avg_fanout=100% (20/20), output_rows_skew=0%, probe_hit_rate=100% (20/20)]
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"keep","value":true}}]}}, metrics=[output_rows=20, output_bytes=1792.0 B, output_batches=1, rows_pruned=0, rows_scanned=20]
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ ordinal@2 < 10 ]], query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"keep","value":true}}]}}, metrics=[output_rows=20, output_bytes=640.0 B, output_batches=1, rows_pruned=0, rows_scanned=20]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"range":{"field":"amount","lower_bound":{"included":0},"upper_bound":null}}, metrics=[output_rows=20, output_bytes=1632.0 B, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=20]
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ fk_uuid@0 >= 0219E2F70FD952718097... AND fk_uuid@0 <= FF5E2C3E7CFF28F4D962... AND fk_uuid@0 IN (SET) ([B637B17AF08ACED8850C..., 61620957A1443C946A14..., F7AB469D1DC79166FC87..., C90B440E841A6B82E1F9..., 97B2F1EDF640580F6605..., 4D693A8619963F775046..., 0219E2F70FD952718097..., 0304E80268763562DD0B..., 533F4C9B5413D9ECBF62..., E2586F3A475714F9959F..., ... 10 more]) ]], query={"range":{"field":"amount","lower_bound":{"included":0},"upper_bound":null}}, metrics=[output_rows=20, output_bytes=480.0 B, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=20]
 (14 rows)
 
 SELECT b.ordinal
@@ -104,8 +104,8 @@ JOIN strkey_probe p ON p.fk_txt = b.id_txt
 WHERE b.id @@@ pdb.all() AND b.keep = true AND p.amount >= 0
 ORDER BY b.ordinal ASC
 LIMIT 10;
-                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                   
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                                                       
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=10.00 loops=1)
    Relation Tree: b INNER p
    Join Cond: p.fk_txt = b.id_txt
@@ -117,9 +117,9 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[b, p], pruned=[p], metrics=[output_rows=20, output_bytes=64.2 KB, output_batches=1, ctids_fetched=20, ctids_lazy=0]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id_txt@1, fk_txt@0)], projection=[ctid_0@0, ordinal@2, ctid_1@4], metrics=[output_rows=20, output_bytes=192.0 KB, output_batches=1, build_mem_used=2.3 KB, array_map_created_count=0, build_input_batches=1, build_input_rows=20, input_batches=1, input_rows=20, avg_fanout=100% (20/20), output_rows_skew=0%, probe_hit_rate=100% (20/20)]
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"keep","value":true}}]}}, metrics=[output_rows=20, output_bytes=1664.0 B, output_batches=1, rows_pruned=0, rows_scanned=20]
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ ordinal@2 < 10 ]], query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"keep","value":true}}]}}, metrics=[output_rows=20, output_bytes=1664.0 B, output_batches=1, rows_pruned=0, rows_scanned=20]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"range":{"field":"amount","lower_bound":{"included":0},"upper_bound":null}}, metrics=[output_rows=20, output_bytes=1504.0 B, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=20]
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ fk_txt@0 >= 0219e2f70fd952718097b6a19a33046c AND fk_txt@0 <= ff5e2c3e7cff28f4d962d00130315149 AND fk_txt@0 IN (SET) ([b637b17af08aced8850c18cccde915da, 61620957a1443c946a143cf99a7d24fa, f7ab469d1dc79166fc874dadcc0dd854, c90b440e841a6b82e1f9b3299164296b, 97b2f1edf640580f66056cc4bfcf6335, 4d693a8619963f7750462b678770e604, 0219e2f70fd952718097b6a19a33046c, 0304e80268763562dd0b89268dbd0d33, 533f4c9b5413d9ecbf6284f110a9789a, e2586f3a475714f9959f74986e64ee13, ... 10 more]) ]], query={"range":{"field":"amount","lower_bound":{"included":0},"upper_bound":null}}, metrics=[output_rows=20, output_bytes=1504.0 B, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=20]
 (14 rows)
 
 SELECT b.ordinal

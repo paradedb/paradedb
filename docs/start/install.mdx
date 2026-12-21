@@ -1,7 +1,7 @@
 ---
 title: Install ParadeDB
 sidebarTitle: Install ParadeDB
-description: Run ParadeDB locally
+description: Run ParadeDB with Docker, Postgres.app, self-hosted PostgreSQL, Kubernetes, or ParadeDB Cloud
 canonical: https://www.paradedb.com/docs/start/install
 ---
 
@@ -10,29 +10,22 @@ canonical: https://www.paradedb.com/docs/start/install
   Cloud](/operate/deploy/cloud).
 </Note>
 
-Get started locally with our Curlbash installer, Docker, or Postgres.app.
+You can run ParadeDB locally, on your own infrastructure, or in ParadeDB Cloud. If you're trying ParadeDB locally, we recommend Docker or Postgres.app.
+
+Select your preferred deployment option below:
 
 <Tabs>
-<Tab title="Curlbash">
+<Tab title="Docker">
 
-ParadeDB supports PostgreSQL 15 through 19. The Curlbash installer uses the PostgreSQL 19 ParadeDB Docker image by default.
+The easiest way to get started with Docker is to use our Curlbash installer. It pulls the latest ParadeDB Docker image for PostgreSQL 19 and drops you straight into a `psql` session:
 
 ```bash
 curl -fsSL https://paradedb.com/install.sh | sh
 ```
 
-The Curlbash installer starts ParadeDB in Docker with persistent storage, prints your connection credentials, and opens a `psql` session. Save the generated password to connect from your application.
+The installer sets up persistent storage and prints your connection credentials. Save the generated password to connect from your application.
 
-To reconnect later, run:
-
-```bash
-docker exec -it paradedb psql -U postgres -d paradedb
-```
-
-</Tab>
-<Tab title="Docker">
-
-ParadeDB supports PostgreSQL 15 through 19. The `latest` tag uses PostgreSQL 19. To deploy a different PostgreSQL version, see the [available Docker tags](https://hub.docker.com/r/paradedb/paradedb/tags).
+If you prefer to run Docker directly, replace `mygoodpassword` with your own password and run:
 
 ```bash
 docker run \
@@ -46,18 +39,20 @@ docker run \
   paradedb/paradedb:latest
 ```
 
-Replace `mygoodpassword` with your chosen password and adjust the username and database name as needed. To connect, run:
+To connect with `psql` after either setup, run:
 
 ```bash
-docker exec -it paradedb psql -U postgres -d paradedb -W
+docker exec -it paradedb psql -U postgres -d paradedb
 ```
 
+The `latest` tag uses PostgreSQL 19. For PostgreSQL 15 through 18, choose the corresponding [Docker tag](https://hub.docker.com/r/paradedb/paradedb/tags).
+
 </Tab>
-<Tab title="Postgres.app (macOS)">
+<Tab title="Postgres.app">
 
-ParadeDB supports PostgreSQL 15 through 19. The [Postgres.app](https://postgresapp.com/) installer for `pg_search` is available for PostgreSQL 18 and 19. For other self-hosted installations, see the [Self-Hosted PostgreSQL guide](/operate/deploy/self-hosted/extension).
+If you're developing locally on macOS with [Postgres.app](https://postgresapp.com/), you can install our Postgres extension directly into your cluster running PostgreSQL 18+.
 
-1. Download the `pg_search` installer from the [Postgres.app extensions page](https://postgresapp.com/extensions/) and install it.
+1. Download and run the `pg_search` installer for your PostgreSQL version from the [Postgres.app extensions page](https://postgresapp.com/extensions/).
 2. Connect to your database via `psql`, run `SHOW config_file;` to locate `postgresql.conf`, then add `pg_search` to `shared_preload_libraries`:
 
 ```ini
@@ -72,7 +67,26 @@ Lastly, connect to your database via `psql` and enable ParadeDB:
 CREATE EXTENSION pg_search;
 ```
 
-ParadeDB includes `pdb.vector`; pgvector can be installed separately if needed.
+</Tab>
+<Tab title="Self-Hosted PostgreSQL">
+
+If you already self-host PostgreSQL, you can install our Postgres extension directly in your existing cluster.
+
+We provide prebuilt binaries for PostgreSQL 15 through 19 on Debian, Ubuntu, Red Hat Enterprise Linux, and macOS. See the [Self-Hosted PostgreSQL guide](/operate/deploy/self-hosted/extension) for supported OS versions and installation instructions for each platform.
+
+</Tab>
+<Tab title="Kubernetes">
+
+If you already use Kubernetes, you can deploy our [Helm chart](/operate/deploy/self-hosted/kubernetes#deploying-with-the-helm-chart) to self-host PostgreSQL with ParadeDB using [CloudNativePG](https://cloudnative-pg.io/).
+
+If you already use CloudNativePG, you can add the [ParadeDB extension image](/operate/deploy/self-hosted/kubernetes#using-the-extension-image-with-cloudnativepg) directly to your existing `Cluster` resource. This requires PostgreSQL 18 or later and Kubernetes support for image volumes.
+
+</Tab>
+<Tab title="ParadeDB Cloud">
+
+[ParadeDB Cloud](/operate/deploy/cloud) is our fully managed platform for ParadeDB. It automates the full lifecycle of your Postgres clusters and ParadeDB indexes. We recommend ParadeDB Cloud for production deployments.
+
+To get started, [sign up for ParadeDB Cloud](https://auth.paradedb.com/sign-up) and create a cluster. Once it's ready, use the connection details in the console to connect with `psql` or your preferred SQL client.
 
 </Tab>
 </Tabs>

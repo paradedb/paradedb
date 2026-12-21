@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Fixed partial BM25 index detection when the indexed table is not the first relation in a query by remapping `rd_indpred` `Var` nodes to the scanned relation's range-table index.

@@ -824,7 +824,7 @@ fn rewrite(
 #[pgrx::pg_schema]
 mod tests {
     use super::*;
-    use crate::index::fast_fields_helper::{CanonicalColumn, FFHelper};
+    use crate::index::fast_fields_helper::{CanonicalColumn, FFHelper, TermKind};
     use crate::query::SearchQueryInput;
     use crate::scan::deferred_encode::deferred_field;
     use crate::scan::deferred_lookup::DecodeTarget;
@@ -988,7 +988,7 @@ mod tests {
             Arc::new(SearchQueryInput::All),
             vec![DeferredField {
                 name: "title".into(),
-                is_bytes: false,
+                terms: TermKind::Str,
                 cardinality: FieldCardinality::Scalar,
                 canonical: CanonicalColumn {
                     indexrelid,
@@ -1154,7 +1154,7 @@ mod tests {
                 .enumerate()
                 .map(|(i, (name, cardinality))| DeferredField {
                     name: (*name).into(),
-                    is_bytes: false,
+                    terms: TermKind::Str,
                     cardinality: *cardinality,
                     canonical: canonical(i + 1),
                     heap_rti: 1,
@@ -1186,7 +1186,7 @@ mod tests {
                         col_idx: i + 1,
                         target: DecodeTarget::Column,
                         display_name: (*name).into(),
-                        is_bytes: false,
+                        terms: TermKind::Str,
                         cardinality: *cardinality,
                         canonical: canonical(i + 1),
                         heap_rti: 1,
@@ -1275,7 +1275,7 @@ mod tests {
             Arc::new(SearchQueryInput::All),
             vec![DeferredField {
                 name: "title".into(),
-                is_bytes: false,
+                terms: TermKind::Str,
                 cardinality: FieldCardinality::Scalar,
                 canonical: canonical.clone(),
                 heap_rti: 1,
@@ -1308,7 +1308,7 @@ mod tests {
                     col_idx: 0,
                     target: DecodeTarget::Column,
                     display_name: "title".into(),
-                    is_bytes: false,
+                    terms: TermKind::Str,
                     cardinality: FieldCardinality::Scalar,
                     canonical: canonical.clone(),
                     heap_rti: 1,

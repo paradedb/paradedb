@@ -148,7 +148,7 @@ pub mod planning;
 pub mod predicate;
 pub mod privdat;
 pub mod scan_state;
-mod vector_explain;
+pub(crate) mod vector_explain;
 pub mod window_func;
 
 use self::build::{FunctionRti, JoinCSClause, PlannerRootId, RelNode, RelationAlias};
@@ -198,6 +198,7 @@ use crate::postgres::customscan::mpp::launch::{exec_mpp_budget, mpp_budget};
 use crate::postgres::customscan::mpp::worker::{
     MppMetricsCollection, build_mpp_exec_context, build_mpp_plan_context,
 };
+use crate::postgres::customscan::vector_sort::VectorSortDecline;
 use crate::scan::deferred_encode::DeferredCtid;
 use arrow_array::{Array, ArrayRef, RecordBatch, UInt64Array};
 use arrow_buffer::ScalarBuffer;
@@ -260,6 +261,8 @@ pub enum JoinDeclineReason {
         message: String,
         details: Option<Vec<String>>,
     },
+    /// The vector index does not serve the join's vector distance ORDER BY.
+    VectorSort(VectorSortDecline),
 }
 
 impl JoinDeclineReason {
@@ -272,8 +275,8 @@ impl JoinDeclineReason {
 
     pub fn with_details(self, new_details: Vec<String>) -> Self {
         match self {
-            Self::ContainsAggregate => {
-                debug_assert!(false, "Cannot add details to ContainsAggregate");
+            Self::ContainsAggregate | Self::VectorSort(_) => {
+                debug_assert!(false, "Cannot add details to {self:?}");
                 self
             }
             Self::Message {
@@ -307,10 +310,17 @@ impl JoinDeclineReason {
             }
             Self::Message { message, details } => {
                 if let Some(details) = details {
-                    JoinScan::add_detailed_planner_warning(message, aliases, details.clone());
+                    JoinScan::add_detailed_planner_warning(
+                        message.as_str(),
+                        aliases,
+                        details.clone(),
+                    );
                 } else {
-                    JoinScan::add_planner_warning(message, aliases);
+                    JoinScan::add_planner_warning(message.as_str(), aliases);
                 }
+            }
+            Self::VectorSort(decline) => {
+                JoinScan::add_planner_warning(decline.warning(), aliases);
             }
         }
     }
@@ -1130,6 +1140,7 @@ impl JoinScan {
             &mut cs.datafusion_stream,
             &mut cs.current_batch,
             &mut cs.physical_plan,
+            &mut cs.physical_task_ctx,
             &mut cs.runtime,
             &mut cs.mpp,
             &cs.spilled,
@@ -1610,6 +1621,7 @@ impl CustomScan for JoinScan {
                 // leader's own nodes.
                 let plan = get_plan_with_merged_metrics(
                     physical_plan,
+                    state.custom_state().physical_task_ctx.as_ref(),
                     state.custom_state().mpp.is_active(),
                     state.custom_state().runtime.is_some(),
                     explainer,
@@ -1915,6 +1927,7 @@ impl CustomScan for JoinScan {
                     )),
                 );
                 let t_exec = std::time::Instant::now();
+                state.custom_state_mut().physical_task_ctx = Some(Arc::clone(&task_ctx));
                 let stream = {
                     let _guard = runtime.enter();
                     plan.execute(0, task_ctx)

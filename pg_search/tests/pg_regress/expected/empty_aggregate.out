@@ -43,7 +43,7 @@ SELECT COUNT(*) FROM empty_test WHERE id @@@ pdb.all();
                                                  QUERY PLAN                                                  
 -------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.empty_test
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: empty_test_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: COUNT(*)
@@ -69,7 +69,7 @@ SELECT SUM(value) FROM empty_test WHERE id @@@ pdb.all();
                                                                           QUERY PLAN                                                                           
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.empty_test
-   Output: pdb.agg_fn('SUM'::text)
+   Output: (sum(value))
    Index: empty_test_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: SUM(value)
@@ -88,7 +88,7 @@ SELECT AVG(value) FROM empty_test WHERE id @@@ pdb.all();
                                                               QUERY PLAN                                                               
 ---------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.empty_test
-   Output: pdb.agg_fn('AVG'::text)
+   Output: (avg(value))
    Index: empty_test_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: AVG(value)
@@ -107,7 +107,7 @@ SELECT MIN(value) FROM empty_test WHERE id @@@ pdb.all();
                                                               QUERY PLAN                                                               
 ---------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.empty_test
-   Output: pdb.agg_fn('MIN'::text)
+   Output: (min(value))
    Index: empty_test_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: MIN(value)
@@ -126,7 +126,7 @@ SELECT MAX(value) FROM empty_test WHERE id @@@ pdb.all();
                                                               QUERY PLAN                                                               
 ---------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.empty_test
-   Output: pdb.agg_fn('MAX'::text)
+   Output: (max(value))
    Index: empty_test_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: MAX(value)
@@ -146,7 +146,7 @@ FROM empty_test WHERE id @@@ pdb.all();
                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                  
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.empty_test
-   Output: pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('COUNT'::text), pdb.agg_fn('SUM'::text), pdb.agg_fn('AVG'::text), pdb.agg_fn('MIN'::text), pdb.agg_fn('MAX'::text)
+   Output: (count(*)), (count(value)), (sum(value)), (avg(value)), (min(value)), (max(value))
    Index: empty_test_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: COUNT(*), COUNT(value), SUM(value), AVG(value), MIN(value), MAX(value)
@@ -178,7 +178,7 @@ GROUP BY category;
                                                QUERY PLAN                                               
 --------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.empty_test
-   Output: category, pdb.agg_fn('COUNT(*)'::text)
+   Output: category, (count(*))
    Index: empty_test_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: COUNT(*)
@@ -203,7 +203,7 @@ ORDER BY category;
                                                                                                                         QUERY PLAN                                                                                                                        
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.empty_test
-   Output: category, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('SUM'::text), pdb.agg_fn('AVG'::text)
+   Output: category, (count(*)), (sum(value)), (avg(value))
    Index: empty_test_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: COUNT(*), SUM(value), AVG(value)
@@ -238,7 +238,7 @@ ORDER BY category, value;
                                                                                                               QUERY PLAN                                                                                                               
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.empty_test
-   Output: category, value, pdb.agg_fn('COUNT(*)'::text)
+   Output: category, value, (count(*))
    Index: empty_test_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: COUNT(*)

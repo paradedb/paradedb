@@ -165,6 +165,43 @@ fn config_dump_filter_changes_are_checked_as_installation_actions() {
 }
 
 #[test]
+fn install_only_notice_leaves_the_adjacent_login_trigger_checked() {
+    let dir = std::env::temp_dir().join(format!("schemabot-login-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let login = include_str!("../../pg_search/src/bootstrap/psql_login.sql");
+    let notice = "-- schemabot: install-only\nDO $$ BEGIN RAISE INFO 'Welcome'; END $$;";
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_schemabot"))
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    std::fs::write(dir.join("base.sql"), "").unwrap();
+    std::fs::write(dir.join("head.sql"), format!("{notice}\n{login}")).unwrap();
+    let diff = run(&["diff", "base.sql", "head.sql"]);
+    assert!(diff.status.success());
+    let suggested = String::from_utf8(diff.stdout).unwrap();
+    assert!(suggested.contains("CREATE EVENT TRIGGER pdb_psql_login"));
+    assert!(!suggested.contains("Welcome"));
+    assert!(!run(&["check", "base.sql", "head.sql"]).status.success());
+    std::fs::write(dir.join("fragment.sql"), login).unwrap();
+    assert!(
+        run(&["check", "base.sql", "head.sql", "fragment.sql"])
+            .status
+            .success()
+    );
+
+    std::fs::write(
+        dir.join("head.sql"),
+        "-- schemabot: install-only\nCREATE TABLE required(x int);",
+    )
+    .unwrap();
+    assert!(!run(&["diff", "base.sql", "head.sql"]).status.success());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn check_without_fragments_passes_only_for_unchanged_schemas() {
     let dir = std::env::temp_dir().join(format!("schemabot-empty-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

@@ -18,6 +18,7 @@
 
 use crate::api::version::VersionInfo;
 use crate::api::{CTID_FIELD_NAME, FieldName};
+use crate::gucs;
 use crate::index::index_settings;
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::synonym_index::rule_field_options;
@@ -128,13 +129,6 @@ pub extern "C-unwind" fn ambuild(
     let mut index_relation = unsafe { PgSearchRelation::from_pg(indexrel) };
     index_relation.set_is_create_index();
 
-    // Capture the relation's inherent WAL-needed flag before suppressing WAL during build.
-    let needs_wal = index_relation.need_wal();
-
-    // Do not emit WAL records inside the tuple insertion/page building loop.
-    // Instead, log all pages to the WAL at the end of the build via log_newpage_range.
-    index_relation.set_need_wal(false);
-
     unsafe {
         build_empty(&index_relation);
     }
@@ -154,26 +148,6 @@ pub extern "C-unwind" fn ambuild(
     let heap_tuples = build.reltuples();
 
     build.leader.enter(BuildPhase::Finalizing);
-    pgrx::debug1!("build_index: flushing buffers");
-
-    // At the conclusion of the build, log all pages to the WAL if required.
-    if needs_wal {
-        let nblocks = unsafe {
-            pg_sys::RelationGetNumberOfBlocksInFork(indexrel, pg_sys::ForkNumber::MAIN_FORKNUM)
-        };
-
-        pgrx::debug1!(
-            "{heap_tuples} rows indexed.  Sending the newly created index to the WAL, totaling {nblocks} blocks, or about {} bytes",
-            nblocks as usize * pg_sys::BLCKSZ as usize
-        );
-
-        unsafe {
-            pg_sys::log_newpage_range(indexrel, pg_sys::ForkNumber::MAIN_FORKNUM, 0, nblocks, true)
-        };
-    }
-
-    // `emit_init_record` checks `need_wal`; restore the flag suppressed above.
-    index_relation.set_need_wal(needs_wal);
     custom_rmgr::emit_init_record(&index_relation);
     build.finish(index_relation.name()).report();
 
@@ -335,13 +309,44 @@ unsafe fn validate_index_config(index_relation: &PgSearchRelation) {
     let schema = planned_schema(index_relation);
     check_fast_dims(&schema, &sort_by, "sort_by").unwrap_or_else(|e| panic!("{e}"));
 
+    // A scalar `partition_by` gives each range partition its own clusters, while vector search
+    // routes and budgets probes as if the segments partitioned the vector space. A vector index
+    // is partitioned by its vector field or not at all, unless the session sets
+    // `paradedb.vector_allow_scalar_partition` for queries that each filter to one partition.
+    let vector_partition =
+        partition_vector_field(&schema, &partition_by).unwrap_or_else(|e| panic!("{e}"));
+    let vector_field = options
+        .attributes()
+        .iter()
+        .find(|(_, attr)| matches!(attr.tantivy_type, SearchFieldType::Vector(..)))
+        .map(|(name, _)| name.clone());
+    if let Some(vector_field) = vector_field
+        && vector_partition.is_none()
+        && !partition_by.is_empty()
+        && !gucs::vector_allow_scalar_partition()
+    {
+        let fields = partition_by
+            .iter()
+            .map(|f| f.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        pg_sys::panic::ErrorReport::new(
+            PgSqlErrorCode::ERRCODE_FEATURE_NOT_SUPPORTED,
+            format!(
+                "partition_by = '{fields}' is not supported on an index with a vector field"
+            ),
+            function_name!(),
+        )
+        .set_hint(format!(
+            "Each partition gets its own clusters, so recall holds only for queries that filter to one partition; to build it anyway, SET paradedb.vector_allow_scalar_partition = on; otherwise leave partition_by unset (or set it to '{vector_field}') to partition by the vector field, or set partition_by = ''."
+        ))
+        .report(PgLogLevel::ERROR);
+    }
+
     // `partition_by` cuts on the raw heap value and prunes on the columnar field, so a
     // normalized one leaves it with boundaries nothing can test against. `sort_by` only lays the
     // segment out, and a normalized one still orders it, so that costs pruning alone.
-    if partition_vector_field(&schema, &partition_by)
-        .unwrap_or_else(|e| panic!("{e}"))
-        .is_none()
-    {
+    if vector_partition.is_none() {
         check_fast_dims(&schema, &partition_by, "partition_by").unwrap_or_else(|e| panic!("{e}"));
         if let Some(dim) = normalized_dims(&schema, &partition_by).first() {
             panic!(

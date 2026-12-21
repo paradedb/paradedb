@@ -82,6 +82,24 @@ mod tests {
         directory.0.atomic_read(&path).unwrap() == [1, 2, 3]
     }
 
+    // Register before the first cache access so this runs after any later
+    // before_shmem_exit callbacks, like PostgreSQL's parallel teardown.
+    #[pg_extern]
+    fn test_watch_exit_pin(id: i32) {
+        unsafe { pg_sys::before_shmem_exit(Some(check_exit_pin), pg_sys::Datum::from(id)) };
+    }
+
+    #[pgrx::pg_guard]
+    unsafe extern "C-unwind" fn check_exit_pin(_code: i32, arg: pg_sys::Datum) {
+        let id = arg.value() as i32;
+        // Make early release observable to the control connection. A correctly
+        // pinned entry will remain cached with zero readers after backend exit.
+        if test_mutable_cache_readers(id, false) == 0 {
+            let key = lifecycle_key(id);
+            invalidate_segment(key.database_oid, key.index_oid, &key.segment_id);
+        }
+    }
+
     #[pg_test]
     fn test_oversized_allocation_preserves_cached_segments() {
         share_cache_for_test();
@@ -1038,6 +1056,43 @@ mod backend {
                 .unwrap()
                 .get(0)
         });
+    }
+
+    #[test]
+    fn leader_pin_survives_parallel_teardown() {
+        let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
+        let mut control = connect_control();
+        let mut leader = connect();
+        let id = 72137_i32;
+        let pid: i32 = leader
+            .query_one(
+                "SELECT pg_backend_pid(), tests.test_watch_exit_pin($1)",
+                &[&id],
+            )
+            .unwrap()
+            .get(0);
+        let handle = spawn(move || {
+            leader.query_one(
+                "SELECT tests.test_mutable_cache_access($1, false, true)",
+                &[&id],
+            )
+        });
+        wait_for_event(&mut control, pid, "PgSleep");
+        assert!(
+            control
+                .query_one("SELECT pg_terminate_backend($1, 5000)", &[&pid])
+                .unwrap()
+                .get::<_, bool>(0)
+        );
+        assert!(handle.join().unwrap().is_err());
+        let readers: i64 = control
+            .query_one("SELECT tests.test_mutable_cache_readers($1, false)", &[&id])
+            .unwrap()
+            .get(0);
+        assert_eq!(
+            readers, 0,
+            "leader released its pin before parallel teardown"
+        );
     }
 
     #[test]

@@ -594,7 +594,7 @@ unsafe fn build_scan_node(
         let rel = *rel_array.offset(rti as isize);
         if !rel.is_null() {
             let baserestrictinfo = PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo);
-            if missing_partial_index_predicate(paradedb_index.rd_indpred, &baserestrictinfo) {
+            if missing_partial_index_predicate(paradedb_index.rd_indpred, rti, &baserestrictinfo) {
                 return Err("query does not imply the partial index predicate".into());
             }
             classified = classify_base_restrictinfo(root, (*rel).baserestrictinfo);
@@ -2221,10 +2221,18 @@ pub unsafe fn populate_required_fields(
             })?;
         }
 
-        // Aggregate arguments - match by plan_position.
+        // Aggregate arguments - match by plan_position. A vector distance reads the source's
+        // vector score, which the scan computes rather than a fast field it stores.
         for agg in &targetlist.aggregates {
             for r in &agg.field_refs {
-                if source.plan_position == r.plan_position {
+                if source.plan_position != r.plan_position {
+                    continue;
+                }
+                if let super::join_targetlist::AggKind::VectorDistance(_) = agg.agg_kind {
+                    source
+                        .scan_info
+                        .add_field(0, WhichFastField::vector_score());
+                } else {
                     let attno = r.attno;
                     let field_name = &r.field_name;
                     require_fast_field(source, &context, attno, || {

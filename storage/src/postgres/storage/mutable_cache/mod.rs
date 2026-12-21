@@ -773,8 +773,11 @@ impl Drop for InflightBuildGuard {
 fn register_backend_exit() {
     if !BACKEND_EXIT_REGISTERED.load(Ordering::Relaxed) {
         // FATAL exits skip Rust destructors, including the query's scan state.
+        // ShutdownPostgres aborts the transaction and waits for parallel workers in
+        // before_shmem_exit. Keep the leader's generations pinned until those workers
+        // have finished opening their readers and exited.
         unsafe {
-            pg_sys::before_shmem_exit(Some(release_backend_resources), pg_sys::Datum::from(0));
+            pg_sys::on_shmem_exit(Some(release_backend_resources), pg_sys::Datum::from(0));
         }
         BACKEND_EXIT_REGISTERED.store(true, Ordering::Relaxed);
     }

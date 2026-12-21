@@ -87,16 +87,18 @@
 //! `dynamic_filter_pushdown_<strategy>` (`TermSetQuery`) and
 //! `dynamic_filter_pushdown_hash_<strategy>` (`TermPredicateQuery`), and batch-level
 //! pre-filtering via `rows_pruned` and `rows_scanned` (`rows_pruned > 0` confirms
-//! pre-filtering ran). The `dynamic_filters=N` annotation in the non-ANALYZE plan shows
-//! how many dynamic filters were attached to the scan.
+//! pre-filtering ran), and its `dynamic_filters=[...]` annotation lists the dynamic filters
+//! attached to it with the values they ended with (`DynamicFilter [ empty ]` if a producer never
+//! published one). A plain `EXPLAIN` shows how many are attached, `dynamic_filters=N`.
 
+use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::Arc;
 
 use arrow_schema::SchemaRef;
 use datafusion::arrow::array::{
-    Array, ArrayRef, BinaryViewArray, BooleanArray, Float64Array, Int64Array, NullArray,
-    StringViewArray, TimestampMicrosecondArray, UInt64Array,
+    Array, ArrayRef, BinaryViewArray, BooleanArray, FixedSizeBinaryArray, Float64Array, Int64Array,
+    NullArray, StringViewArray, TimestampMicrosecondArray, UInt64Array,
 };
 use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::{DataType, Field, Schema, TimeUnit};
@@ -120,7 +122,9 @@ use crate::postgres::pdb_owned_value::{PdbOwnedValue, PdbOwnedValueScalarExt};
 use crate::postgres::types_arrow::datetime_to_pg_micros;
 use crate::query::value_to_term;
 use crate::scan::deferred_encode::is_deferred_field;
-use crate::schema::FastFieldNormalizerExt;
+use crate::schema::{
+    FastFieldNormalizerExt, UUID_BYTE_WIDTH, uuid_bytes_to_term, uuid_term_to_bytes,
+};
 use tantivy::Term;
 use tantivy::query::{
     BooleanQuery, BoundsRange, ConstScoreQuery, ExactFastField, ExactPostings, Occur, Query,
@@ -737,7 +741,7 @@ pub fn collect_filters(
         try_extract_score_threshold(expr, score_col_schema_idx),
         &score_threshold,
     ) {
-        (Some(new), Some(existing)) => Some(new.min(*existing)),
+        (Some(new), Some(existing)) => Some(new.max(*existing)),
         (Some(new), None) => Some(new),
         (None, Some(existing)) => Some(*existing),
         (None, None) => None,
@@ -776,7 +780,7 @@ fn expr_always_false(expr: &Arc<dyn PhysicalExpr>, score_col_schema_idx: usize) 
 /// Attempt to extract a minimum score threshold from the expression. Bounds propagate as:
 /// - `score > t`  => `t`
 /// - `score = t`  => `t.next_down()` (rows at exactly `t` must survive)
-/// - `AND`        => the minimum of the bounds from either side (so it holds for the whole conjunction)
+/// - `AND`        => the maximum of the bounds from either side (both conjuncts must hold, so the tighter bound holds)
 /// - `OR`  
 ///     - If both sides contain a bound, keep the minimum. If one side has a bound, use
 ///       it only in the case the other side always evaluates to false. Any OR with a
@@ -824,7 +828,7 @@ fn try_extract_score_threshold(
                 try_extract_score_threshold(binary_expr.left(), Some(score_col_schema_idx)),
                 try_extract_score_threshold(binary_expr.right(), Some(score_col_schema_idx)),
             ) {
-                (Some(left), Some(right)) => Some(left.min(right)),
+                (Some(left), Some(right)) => Some(left.max(right)),
                 (Some(v), None) | (None, Some(v)) => Some(v),
                 (None, None) => None,
             }
@@ -855,7 +859,7 @@ fn try_extract_score_threshold(
 /// Helper to centrally identify string, bytes, dictionary, and deferred string columns. A
 /// deferred column is a `UInt64` of term ordinals that string literals compare against once
 /// `try_rewrite_binary` has translated them, so it counts as a string here.
-fn is_string_like_field(field: &Field) -> bool {
+pub(crate) fn is_string_like_field(field: &Field) -> bool {
     is_deferred_field(field)
         || matches!(
             field.data_type(),
@@ -865,6 +869,7 @@ fn is_string_like_field(field: &Field) -> bool {
                 | DataType::Binary
                 | DataType::LargeBinary
                 | DataType::BinaryView
+                | DataType::FixedSizeBinary(UUID_BYTE_WIDTH)
                 | DataType::Dictionary(_, _)
         )
 }
@@ -1005,21 +1010,27 @@ fn try_rewrite_binary(
     Ok(None)
 }
 
-fn extract_bytes_from_scalar(scalar: &ScalarValue) -> Option<Option<&[u8]>> {
+/// The dictionary term a literal compares as. A `uuid` literal is its 16 bytes, while the
+/// dictionary holds its text.
+fn extract_bytes_from_scalar(scalar: &ScalarValue) -> Option<Option<Cow<'_, [u8]>>> {
     match scalar {
         ScalarValue::Utf8(Some(s))
         | ScalarValue::LargeUtf8(Some(s))
-        | ScalarValue::Utf8View(Some(s)) => Some(Some(s.as_bytes())),
+        | ScalarValue::Utf8View(Some(s)) => Some(Some(Cow::Borrowed(s.as_bytes()))),
         ScalarValue::Binary(Some(b))
         | ScalarValue::LargeBinary(Some(b))
-        | ScalarValue::BinaryView(Some(b)) => Some(Some(b.as_slice())),
+        | ScalarValue::BinaryView(Some(b)) => Some(Some(Cow::Borrowed(b.as_slice()))),
+        ScalarValue::FixedSizeBinary(UUID_BYTE_WIDTH, Some(b)) => {
+            Some(Some(Cow::Owned(uuid_bytes_to_term(b)?.into_bytes())))
+        }
 
         ScalarValue::Utf8(None)
         | ScalarValue::LargeUtf8(None)
         | ScalarValue::Utf8View(None)
         | ScalarValue::Binary(None)
         | ScalarValue::LargeBinary(None)
-        | ScalarValue::BinaryView(None) => Some(None),
+        | ScalarValue::BinaryView(None)
+        | ScalarValue::FixedSizeBinary(UUID_BYTE_WIDTH, None) => Some(None),
 
         _ => None,
     }
@@ -1058,7 +1069,7 @@ fn try_rewrite_in_list(
             Some(lit) => lit,
             None => return Ok(None),
         };
-        let bytes = match extract_bytes_from_scalar(lit.value()) {
+        let term = match extract_bytes_from_scalar(lit.value()) {
             Some(Some(b)) => b,
             Some(None) => {
                 // Push None to preserve 3VL semantics when a NULL is in the IN list
@@ -1067,6 +1078,7 @@ fn try_rewrite_in_list(
             }
             None => return Ok(None), // Early abort if non-string literal is found
         };
+        let bytes: &[u8] = &term;
 
         // Terms absent from this segment's dictionary map to `NULL_TERM_ORDINAL` (a sentinel
         // ordinal that no non-null row in the segment can hold) rather than `None`, which
@@ -1117,11 +1129,12 @@ fn rewrite_col_op_lit(
     let ff_index = check_column_index(col, schema)?;
     let ff_type = ffhelper.column(segment_ord, ff_index);
 
-    let bytes = match extract_bytes_from_scalar(lit.value()) {
+    let term = match extract_bytes_from_scalar(lit.value()) {
         Some(Some(b)) => b,
         Some(None) => return Ok(Some(Arc::new(Literal::new(ScalarValue::Boolean(None))))),
         None => return Ok(None), // Not a string/bytes literal. Leave for native DataFusion eval over numerics.
     };
+    let bytes: &[u8] = &term;
 
     let dict = match ff_type {
         FFType::Text(c) => c.dictionary(),
@@ -1330,17 +1343,23 @@ impl TermPredicate for ExprTermPredicate {
         if num_rows == 0 {
             return;
         }
-        // `resolve_predicate_substrates` restricts bytes/string columns to the view types
-        // emitted by `SearchFieldType::arrow_data_type` (`BinaryView` and `Utf8View`).
+        // `resolve_predicate_substrates` restricts bytes/string columns to the types
+        // emitted by `SearchFieldType::arrow_data_type` (`BinaryView`, `FixedSizeBinary` for a
+        // `uuid`, and `Utf8View`).
+        let term = |i: usize| &data[offsets[i] as usize..offsets[i + 1] as usize];
         let array: ArrayRef = if matches!(self.probe_data_type, DataType::BinaryView) {
-            Arc::new(BinaryViewArray::from_iter_values(
-                (0..num_rows).map(|i| &data[offsets[i] as usize..offsets[i + 1] as usize]),
-            ))
+            Arc::new(BinaryViewArray::from_iter_values((0..num_rows).map(term)))
+        } else if matches!(self.probe_data_type, DataType::FixedSizeBinary(_)) {
+            Arc::new(
+                FixedSizeBinaryArray::try_from_iter((0..num_rows).map(|i| {
+                    uuid_term_to_bytes(term(i)).expect("a uuid column holds only uuid terms")
+                }))
+                .expect("every uuid value is UUID_BYTE_WIDTH bytes"),
+            )
         } else {
             let mut views = Vec::with_capacity(num_rows);
             for i in 0..num_rows {
-                let bytes = &data[offsets[i] as usize..offsets[i + 1] as usize];
-                let s = std::str::from_utf8(bytes)
+                let s = std::str::from_utf8(term(i))
                     .expect("Tantivy Str dictionary entry must be valid UTF-8");
                 views.push(s);
             }
@@ -1595,8 +1614,9 @@ fn resolve_pushdown_column<'a>(
 /// JSON path prefixes) and returns the usable fast-field / exact-postings substrates when at
 /// least one can evaluate [`ExprTermPredicate`].
 ///
-/// Only the 7 scalar Arrow types emitted by `SearchFieldType::arrow_data_type` (`Int64`,
-/// `UInt64`, `Float64`, `Boolean`, `Timestamp(Microsecond, None)`, `Utf8View`, `BinaryView`)
+/// Only the 8 scalar Arrow types emitted by `SearchFieldType::arrow_data_type` (`Int64`,
+/// `UInt64`, `Float64`, `Boolean`, `Timestamp(Microsecond, None)`, `Utf8View`, `BinaryView`,
+/// `FixedSizeBinary`)
 /// are matched here because eager named scan columns never carry narrower numeric or non-view
 /// string/binary Arrow types.
 fn resolve_predicate_substrates(
@@ -1699,7 +1719,7 @@ fn resolve_predicate_substrates(
                 SearchFieldType::Text(_)
                     | SearchFieldType::Tokenized(..)
                     | SearchFieldType::Uuid(_)
-            ) && matches!(probe_data_type, DataType::Utf8View) =>
+            ) && *probe_data_type == search_field.field_type().arrow_data_type() =>
         {
             // Reject normalized fast fields (e.g. `citext` or `normalizer=lowercase`):
             // `TermSetWeight` reads the `StrColumn` dictionary directly, which would
@@ -2334,7 +2354,7 @@ pub fn try_dynamic_filter_pushdown(
             .map(|q| (Occur::Must, q))
             .collect();
         let boolean_query = BooleanQuery::new(combined_musts);
-        reader.inject_and_query(Box::new(boolean_query));
+        reader.inject_filter(Box::new(boolean_query));
     }
 
     outcome
@@ -2436,6 +2456,26 @@ mod tests {
             try_extract_score_threshold(&expr, Some(SCORE_IDX)),
             Some(1.5f32)
         );
+
+        // Two ANDed bounds must tighten to their maximum; two ORed bounds relax to their minimum.
+        let both_and = bin(
+            bin(score(), Operator::Gt, f32_lit(1.5)),
+            Operator::And,
+            bin(score(), Operator::Gt, f32_lit(3.0)),
+        );
+        assert_eq!(
+            try_extract_score_threshold(&both_and, Some(SCORE_IDX)),
+            Some(3.0f32)
+        );
+        let both_or = bin(
+            bin(score(), Operator::Gt, f32_lit(1.5)),
+            Operator::Or,
+            bin(score(), Operator::Gt, f32_lit(3.0)),
+        );
+        assert_eq!(
+            try_extract_score_threshold(&both_or, Some(SCORE_IDX)),
+            Some(1.5f32)
+        );
     }
 
     #[test]
@@ -2518,6 +2558,22 @@ mod tests {
         .unwrap();
         assert_eq!(filters.len(), 1);
         assert_eq!(filters[0].required_columns, vec![ID_IDX]);
+
+        // Multiple ANDed score thresholds collected into `collect_filters` must tighten to max.
+        let multi_thresh = bin(
+            bin(score(), Operator::Gt, f32_lit(1.5)),
+            Operator::And,
+            bin(score(), Operator::Gt, f32_lit(3.0)),
+        );
+        collect_filters(
+            &multi_thresh,
+            &schema,
+            &mut filters,
+            Some(SCORE_IDX),
+            &mut threshold,
+        )
+        .unwrap();
+        assert_eq!(threshold, Some(3.0f32));
 
         // An out-of-bounds physical column index must return an internal error.
         let oob_col = Arc::new(Column::new("missing", 99)) as Arc<dyn PhysicalExpr>;

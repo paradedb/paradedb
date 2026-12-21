@@ -64,9 +64,9 @@ type MockDeliveryRow = (
 
 // The V1 API has this procedure in the `paradedb` schema. The second statement keeps that name.
 #[pg_extern(sql = "
-CREATE OR REPLACE PROCEDURE pdb.create_paradedb_test_table(table_name VARCHAR DEFAULT 'bm25_test_table', schema_name VARCHAR DEFAULT 'paradedb', table_type pdb.TestTable DEFAULT 'Items')
+CREATE OR REPLACE PROCEDURE pdb.create_paradedb_test_table(table_name VARCHAR DEFAULT 'paradedb_test_table', schema_name VARCHAR DEFAULT 'paradedb', table_type pdb.TestTable DEFAULT 'Items')
 LANGUAGE c AS 'MODULE_PATHNAME', '@FUNCTION_NAME@';
-CREATE OR REPLACE PROCEDURE paradedb.create_paradedb_test_table(table_name VARCHAR DEFAULT 'bm25_test_table', schema_name VARCHAR DEFAULT 'paradedb', table_type pdb.TestTable DEFAULT 'Items')
+CREATE OR REPLACE PROCEDURE paradedb.create_paradedb_test_table(table_name VARCHAR DEFAULT 'paradedb_test_table', schema_name VARCHAR DEFAULT 'paradedb', table_type pdb.TestTable DEFAULT 'Items')
 LANGUAGE c AS 'MODULE_PATHNAME', '@FUNCTION_NAME@';
 ", requires = [ TestTable ])]
 fn create_paradedb_test_table(
@@ -74,7 +74,7 @@ fn create_paradedb_test_table(
     schema_name: Option<&str>,
     table_type: Option<TestTable>,
 ) -> Result<()> {
-    let table_name = table_name.unwrap_or("bm25_test_table");
+    let table_name = table_name.unwrap_or("paradedb_test_table");
     let schema_name = schema_name.unwrap_or("paradedb");
     let table_type = table_type.unwrap_or(TestTable::Items);
     let full_table_name = format!("{schema_name}.{table_name}");

@@ -5,7 +5,7 @@ description: Run your first queries on ParadeDB
 canonical: https://www.paradedb.com/docs/start/run-queries
 ---
 
-Now that your [environment is configured](/start/configure-your-environment), select the codetab for your tool and run some queries.
+Once you've [created your first index](/start/create-your-first-index), choose the tab for your SQL client or ORM and run the examples below.
 
 ## Text Search
 
@@ -21,9 +21,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { and, gt } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -52,7 +49,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -62,8 +58,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -76,14 +71,14 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "running shoes") && item.Rating > 2
     )
     .OrderBy(item => item.Rating)
     .Select(item => new { item.Description, item.Rating, item.Category })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -111,9 +106,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { and, gt } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -142,7 +134,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -152,8 +143,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -166,14 +156,14 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAll(item.Description, "running shoes") && item.Rating > 2
     )
     .OrderBy(item => item.Rating)
     .Select(item => new { item.Description, item.Rating, item.Category })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -199,9 +189,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { and, desc, gt } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -231,7 +218,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import desc, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -241,8 +227,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -256,14 +241,14 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "running shoes") && item.Rating > 2
     )
     .Select(item => new { item.Description, Score = EF.Functions.Score(item.Id) })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -280,8 +265,9 @@ await dbContext
 ## Vector Search
 
 <Note>
-  We strongly recommend **`0.27.0`** or later for substantial vector search
-  improvements.
+  We recommend **`0.28.0`** or later for substantial improvements to vector
+  search. Vector search works best on mostly static datasets while we develop
+  incremental index maintenance.
 </Note>
 
 The `mock_items` table also contains an `embedding` column. Let's execute the same query above, but order results by vector similarity
@@ -297,10 +283,7 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { and, gt } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
-const queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 
 await db
   .select({
@@ -334,7 +317,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search, vector
 
 query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
@@ -346,8 +328,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -364,14 +345,14 @@ MockItem.search(:description)
 ```cs EF Core
 var queryEmbedding = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "running shoes") && item.Rating > 2
     )
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .Select(item => new { item.Description, item.Embedding })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -402,8 +383,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -426,7 +405,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -436,8 +414,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -449,12 +426,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "running shoes"))
     .OrderBy(item => item.Rating)
     .Select(item => new { item.Description, item.Rating, item.Category })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -475,8 +452,7 @@ await dbContext
 
 ## Highlighting
 
-Finally, let's also [highlight](/reference/full-text/highlight) the relevant portions of the documents that were matched.
-To do this, we'll use `pdb.snippet`.
+Use `pdb.snippet` to [highlight](/reference/full-text/highlight) matching terms in each description.
 
 <CodeGroup>
 ```sql SQL
@@ -488,9 +464,6 @@ LIMIT 5;
 ```
 
 ```ts Drizzle
-import { and, desc, gt } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -522,7 +495,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import desc, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -536,8 +508,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -552,7 +523,7 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "running shoes") && item.Rating > 2
     )
@@ -564,7 +535,7 @@ await dbContext
     })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -583,7 +554,7 @@ await dbContext
 [Facet queries](/reference/aggregates/facets) allow a single query to return both the Top K results and an aggregate value,
 which is more CPU-efficient than issuing two separate queries.
 
-For example, the following query returns the top 3 results as well as the total number of results matched.
+For example, the following query returns the top 2 results as well as the total number of results matched.
 
 <CodeGroup>
 ```sql SQL
@@ -593,12 +564,10 @@ SELECT
 FROM mock_items
 WHERE description ||| 'running shoes'
 ORDER BY rating
-LIMIT 5;
+LIMIT 2;
 ```
 
 ```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     description: mockItems.description,
@@ -609,7 +578,7 @@ await db
   .from(mockItems)
   .where(search.matchAny(mockItems.description, "running shoes"))
   .orderBy(mockItems.rating)
-  .limit(5);
+  .limit(2);
 ```
 
 ```python Django
@@ -619,44 +588,38 @@ from paradedb import MatchAny, ParadeDB
     MockItem.objects
     .filter(description=ParadeDB(MatchAny('running shoes')))
     .order_by('rating')
-    .values('description', 'rating', 'category')[:5]
+    .values('description', 'rating', 'category')[:2]
     .facets(agg='{"filter": "*"}')
 )
 ```
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, search
 
 base = (
     select(MockItem.description, MockItem.rating, MockItem.category)
     .where(search.match_any(MockItem.description, "running shoes"))
     .order_by(MockItem.rating)
-    .limit(5)
+    .limit(2)
 )
 
 stmt = facets.with_rows(base, agg={"filter": "*"}, field=MockItem.id)
 
-with Session(engine) as session:
-    rows = session.execute(stmt).all()
-    facets.extract(rows)
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
-relation = MockItem.search(:description)
-                   .match_any("running shoes")
-                   .with_agg(agg: { filter: "*" })
-                   .order(:rating)
-                   .select(:description, :rating, :category)
-                   .limit(5)
-
-rows = relation.to_a
-facets = relation.aggregates
+MockItem.search(:description)
+        .match_any("running shoes")
+        .select(:description, :rating, :category)
+        .with_agg(agg: { filter: "*" })
+        .order(:rating)
+        .limit(2)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "running shoes"))
     .OrderBy(item => item.Rating)
     .Select(item => new
@@ -666,19 +629,18 @@ await dbContext
         item.Category,
         Agg = EF.Functions.AggOver(new { filter = "*" })
     })
-    .Take(5)
-    .ToListAsync();
+    .Take(2)
+    .ToListAsync());
 ```
 
 </CodeGroup>
 
 ```ini Expected Response
-     description     | rating | category |      agg
----------------------+--------+----------+----------------
+     description     | rating | category |       agg
+---------------------+--------+----------+------------------
  White jogging shoes |      3 | Footwear | {"doc_count": 3}
  Generic shoes       |      4 | Footwear | {"doc_count": 3}
- Sleek running shoes |      5 | Footwear | {"doc_count": 3}
-(3 rows)
+(2 rows)
 ```
 
 That's it! Next, let's [load your data](/start/load-data) to start running real queries.

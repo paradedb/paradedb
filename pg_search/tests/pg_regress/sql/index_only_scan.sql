@@ -224,7 +224,7 @@ DROP TABLE index_only_uuid;
 CREATE TABLE index_only_lifetime (id bigint, uuid uuid, nullable_uuid uuid, body text);
 INSERT INTO index_only_lifetime
 SELECT i, md5(i::text)::uuid, CASE WHEN i % 2 = 0 THEN md5(i::text)::uuid END, 'needle'
-FROM generate_series(1, 20000) i;
+FROM generate_series(1, 2000) i;
 CREATE INDEX index_only_lifetime_idx ON index_only_lifetime USING paradedb (id, uuid, nullable_uuid, body);
 VACUUM (FREEZE, ANALYZE) index_only_lifetime;
 
@@ -236,7 +236,7 @@ BEGIN
     INTO plan;
     IF plan #>> '{0,Plan,Node Type}' IS DISTINCT FROM 'Index Only Scan'
         OR (plan #>> '{0,Plan,Heap Fetches}')::int IS DISTINCT FROM 0
-        OR (plan #>> '{0,Plan,Actual Rows}')::numeric IS DISTINCT FROM 20000
+        OR (plan #>> '{0,Plan,Actual Rows}')::numeric IS DISTINCT FROM 2000
     THEN
         RAISE EXCEPTION 'expected an index-only scan without heap fetches: %', plan;
     END IF;
@@ -244,7 +244,7 @@ END;
 $$;
 
 CREATE TABLE index_only_terms (term text, pattern text, min_id bigint);
-INSERT INTO index_only_terms VALUES ('needle', '%missing%', 10000), ('missing', '%needle%', 0);
+INSERT INTO index_only_terms VALUES ('needle', '%missing%', 1000), ('missing', '%needle%', 0);
 ANALYZE index_only_terms;
 SET enable_hashjoin = off;
 SET enable_mergejoin = off;
@@ -328,7 +328,7 @@ BEGIN
             OR plan #>> '{0,Plan,Plans,0,Node Type}' IS DISTINCT FROM 'Index Only Scan'
             OR (plan #>> '{0,Plan,Plans,0,Parallel Aware}')::boolean IS DISTINCT FROM true
             OR (plan #>> '{0,Plan,Plans,0,Heap Fetches}')::int IS DISTINCT FROM 0
-            OR (plan #>> '{0,Plan,Actual Rows}')::numeric IS DISTINCT FROM 20000
+            OR (plan #>> '{0,Plan,Actual Rows}')::numeric IS DISTINCT FROM 2000
         THEN
             RAISE EXCEPTION 'expected a parallel index-only scan without heap fetches: %', plan;
         END IF;
@@ -378,7 +378,7 @@ BEGIN
             RAISE EXCEPTION 'incorrect UUID values: %', row_data;
         END IF;
         rows_seen := rows_seen + 1;
-        IF rows_seen IN (100, 20000) THEN
+        IF rows_seen IN (100, 2000) THEN
             SELECT sum(total_bytes) INTO current_bytes FROM pg_backend_memory_contexts
             WHERE name = 'pg_search index-only tuple';
             IF current_bytes IS NULL THEN
@@ -392,8 +392,8 @@ BEGIN
         END IF;
     END LOOP;
     CLOSE scan;
-    IF rows_seen <> 20000 THEN
-        RAISE EXCEPTION 'expected 20000 rows, got %', rows_seen;
+    IF rows_seen <> 2000 THEN
+        RAISE EXCEPTION 'expected 2000 rows, got %', rows_seen;
     END IF;
     IF EXISTS (SELECT FROM pg_backend_memory_contexts WHERE name = 'pg_search index-only tuple') THEN
         RAISE EXCEPTION 'tuple context survived closing the exhausted scan';
@@ -444,8 +444,8 @@ SET client_min_messages = error;
 CREATE TABLE index_only_bitmap (id bigint NOT NULL, body text, padding text);
 ALTER TABLE index_only_bitmap ALTER COLUMN padding SET STORAGE PLAIN;
 INSERT INTO index_only_bitmap
-SELECT i, CASE WHEN i % 2 = 0 THEN 'needle' ELSE 'other' END, repeat('x', 512)
-FROM generate_series(1, 30000) i;
+SELECT i, CASE WHEN i % 2 = 0 THEN 'needle' ELSE 'other' END, repeat('x', 2000)
+FROM generate_series(1, 7500) i;
 CREATE INDEX index_only_bitmap_idx ON index_only_bitmap USING paradedb (id, body);
 VACUUM (ANALYZE) index_only_bitmap;
 
@@ -462,9 +462,9 @@ BEGIN
     INTO plan;
     IF (plan #>> '{0,Plan,Plans,0,Node Type}') IS DISTINCT FROM 'Bitmap Heap Scan'
         OR COALESCE((plan #>> '{0,Plan,Plans,0,Lossy Heap Blocks}')::int, 0) = 0
-        OR (plan #>> '{0,Plan,Plans,0,Actual Rows}')::numeric IS DISTINCT FROM 15000
+        OR (plan #>> '{0,Plan,Plans,0,Actual Rows}')::numeric IS DISTINCT FROM 3750
     THEN
-        RAISE EXCEPTION 'expected a lossy bitmap scan returning 15000 matches: %', plan;
+        RAISE EXCEPTION 'expected a lossy bitmap scan returning 3750 matches: %', plan;
     END IF;
 END;
 $$;

@@ -1,0 +1,72 @@
+---
+title: Migrating from the V1 API
+description: Fix deprecated ParadeDB SQL warnings in queries and index definitions
+canonical: https://www.paradedb.com/docs/operate/deploy/migrate-v1
+---
+
+If you see a warning about the deprecated ParadeDB V1 API, the accompanying
+`HINT` shows you how to update your SQL. You can migrate one query at a time.
+For example, you might see the following when searching for an exact token.
+
+```text
+WARNING:  paradedb.term() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
+HINT:  Use field === value for an indexed text token. For other column types, use field = value.
+```
+
+## Updating a Query
+
+Suppose your application uses `id @@@ paradedb.term('description', 'shoes')`
+to search the `description` column. With the current API, you put the operator
+directly on the column you're searching.
+
+```sql
+SELECT id, description, pdb.score(id)
+FROM mock_items
+WHERE description === 'shoes'
+ORDER BY pdb.score(id) DESC, id
+LIMIT 10;
+```
+
+Choose the [search operator](/reference/operators-and-functions) that matches
+what your query does. For example, `===` looks up a token exactly as it was
+indexed. It doesn't tokenize the search string.
+
+| To match               | Use                                  |
+| ---------------------- | ------------------------------------ |
+| Any token              | `description \|\|\| 'running shoes'` |
+| All tokens             | `description &&& 'running shoes'`    |
+| A phrase               | `description ### 'running shoes'`    |
+| An exact indexed token | `description === 'shoes'`            |
+
+You can still use `@@@` with a [query builder](/reference/sql-functions#query-builders)
+when there's no dedicated operator. If you use fuzzy matching or boost individual
+terms, check the hint for any options you need to set explicitly. For example,
+`paradedb.fuzzy_term` counts transpositions as one edit by default, while
+`pdb.fuzzy` defaults to two.
+
+## Updating an Index Definition
+
+For new indexes, use `USING paradedb` in place of `USING bm25` and omit
+`key_field`. If your old definition specified a tokenizer in `text_fields`,
+move it into the column list. For example, to index a category as a single token
+on the [sample table](/start/configure-your-environment), include the `pdb.literal` cast in the index definition.
+
+```sql
+CREATE INDEX search_idx ON mock_items
+USING paradedb (id, description, (category::pdb.literal));
+```
+
+If you already have an index, changing a tokenizer requires [rebuilding the index](/operate/index-maintenance/reindexing).
+
+## Checking Your Changes
+
+Use `pdb.score` and `pdb.snippet` for scoring and highlighting. Check the
+[maintenance function replacements](/reference/sql-functions#deprecated-maintenance-functions)
+against your [installed version](/operate/deploy/upgrading#getting-the-current-version).
+For example, `pdb.version_info()` is only available after upgrading past 0.28.0.
+
+Compare the rows and ranking before and after each change. Run `EXPLAIN` to
+check which parts of the query ParadeDB executes. On versions that emit V1
+warnings, you can also set [`paradedb.planner_warnings`](/reference/configuration)
+to `error` in a test session to catch deprecated SQL. This setting also turns
+other planner warnings into errors.

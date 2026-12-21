@@ -663,7 +663,7 @@ ORDER BY category;
                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                  
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.pa_products
-   Output: category, pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('COUNT(*)'::text)
+   Output: category, (pdb.agg('{"aggs": {"total": {"sum": {"field": "price"}}}, "terms": {"field": "brand", "order": {"_key": "asc"}}}'::jsonb)), (pdb.agg('{"sum": {"field": "price"}}'::jsonb)), (count(*))
    Index: pa_products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"aggs":{"total":{"sum":{"field":"price"}}},"terms":{"field":"brand","order":{"_key":"asc"}}}), CUSTOM_AGG({"sum":{"field":"price"}}), COUNT(*)
@@ -733,7 +733,7 @@ ORDER BY category;
                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                  
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.pa_products
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"range": {"field": "price", "ranges": [{"to": 100}]}}'::jsonb))
    Index: pa_products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"range":{"field":"price","ranges":[{"to":100}]}})
@@ -750,7 +750,7 @@ ORDER BY category;
                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                  
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.pa_products
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"sum": {"field": "metadata.qty"}}'::jsonb))
    Index: pa_products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"sum":{"field":"metadata.qty"}})
@@ -857,7 +857,7 @@ WHERE (p.description ||| 'laptop' OR p.description ||| 'shoes');
                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                  
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.pa_products p
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"terms": {"field": "p.category", "order": {"_key": "asc"}}}'::jsonb))
    Index: pa_products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"category","order":{"_key":"asc"}}})
@@ -912,12 +912,12 @@ LIMIT 2;
                                                                                                                                                                                                         QUERY PLAN                                                                                                                                                                                                        
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: category, (pdb.agg_fn('COUNT(*)'::text)), (pdb.agg_fn('pdb.agg'::text))
+   Output: category, (count(*)), (pdb.agg('{"aggs": {"again": {"terms": {"field": "brand"}}}, "terms": {"field": "brand", "order": {"_key": "asc"}}}'::jsonb))
    ->  Sort
-         Output: category, (pdb.agg_fn('COUNT(*)'::text)), (pdb.agg_fn('pdb.agg'::text))
-         Sort Key: (pdb.agg_fn('COUNT(*)'::text)) DESC
+         Output: category, (count(*)), (pdb.agg('{"aggs": {"again": {"terms": {"field": "brand"}}}, "terms": {"field": "brand", "order": {"_key": "asc"}}}'::jsonb))
+         Sort Key: (count(*)) DESC
          ->  Custom Scan (ParadeDB Aggregate Scan) on public.pa_products
-               Output: category, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('pdb.agg'::text)
+               Output: category, (count(*)), (pdb.agg('{"aggs": {"again": {"terms": {"field": "brand"}}}, "terms": {"field": "brand", "order": {"_key": "asc"}}}'::jsonb))
                Index: pa_products_idx
                Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
                  Applies to Aggregates: COUNT(*), CUSTOM_AGG({"aggs":{"again":{"terms":{"field":"brand"}}},"terms":{"field":"brand","order":{"_key":"asc"}}})
@@ -1265,12 +1265,12 @@ LIMIT 5;
                                                                                                QUERY PLAN                                                                                                
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: category, (pdb.agg_fn('COUNT(*)'::text)), (pdb.agg_fn('pdb.agg'::text))
+   Output: category, (count(*)), (pdb.agg('{"terms": {"field": "tags", "order": {"_key": "asc"}}}'::jsonb))
    ->  Sort
-         Output: category, (pdb.agg_fn('COUNT(*)'::text)), (pdb.agg_fn('pdb.agg'::text))
-         Sort Key: (pdb.agg_fn('COUNT(*)'::text)) DESC
+         Output: category, (count(*)), (pdb.agg('{"terms": {"field": "tags", "order": {"_key": "asc"}}}'::jsonb))
+         Sort Key: (count(*)) DESC
          ->  Custom Scan (ParadeDB Aggregate Scan) on public.pa_posts
-               Output: category, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('pdb.agg'::text)
+               Output: category, (count(*)), (pdb.agg('{"terms": {"field": "tags", "order": {"_key": "asc"}}}'::jsonb))
                Index: pa_posts_idx
                Tantivy Query: {"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
                  Applies to Aggregates: COUNT(*), CUSTOM_AGG({"terms":{"field":"tags","order":{"_key":"asc"}}})
@@ -1303,7 +1303,7 @@ GROUP BY category;
                                                                                          QUERY PLAN                                                                                         
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.pa_posts
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"terms": {"field": "tags", "order": {"_key": "asc"}}}'::jsonb))
    Index: pa_posts_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"tags","order":{"_key":"asc"}}})

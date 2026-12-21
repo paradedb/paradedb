@@ -44,6 +44,7 @@ use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::u64_to_item_pointer;
 use crate::postgres::{ParallelScanArgs, ParallelScanState};
 use crate::query::SearchQueryInput;
+use crate::query::proximity::highlight::Highlighter;
 use crate::query::tid_bitmap_stream::BitmapCell;
 use std::ptr::NonNull;
 
@@ -53,7 +54,6 @@ use pgrx::heap_tuple::PgHeapTuple;
 use pgrx::{JsonB, PgTupleDesc, pg_sys};
 use tantivy::DocAddress;
 use tantivy::query::Weight;
-use tantivy::snippet::SnippetGenerator;
 
 #[derive(Default)]
 pub struct BaseScanState {
@@ -76,6 +76,7 @@ pub struct BaseScanState {
     pub vector_routing_plan: Option<Arc<SharedVectorRouting>>,
     pub vector_routing_pending: bool,
     pub vector_filter_plan: Option<VectorFilterPlan>,
+    pub resolved_orderby_info: Option<Vec<OrderByInfo>>,
 
     // Note: the range table index at execution time might be different from the one at planning time,
     // so we need to use the one at execution time when creating the custom scan state.
@@ -134,7 +135,7 @@ pub struct BaseScanState {
     pub snippets_funcoids: [pg_sys::Oid; 2],
     pub snippet_positions_funcoids: [pg_sys::Oid; 2],
 
-    pub snippet_generators: HashMap<SnippetType, Option<SnippetGenerator>>,
+    pub highlighters: HashMap<SnippetType, Option<Highlighter>>,
 
     pub var_attname_lookup: HashMap<(Varno, pg_sys::AttrNumber), FieldName>,
     pub placeholders: Option<BasePlaceholders>,
@@ -315,7 +316,7 @@ impl BaseScanState {
 
     #[inline(always)]
     pub fn need_snippets(&self) -> bool {
-        !self.snippet_generators.is_empty()
+        !self.highlighters.is_empty()
     }
 
     #[track_caller]
@@ -382,9 +383,9 @@ impl BaseScanState {
         resolved_start_tag: &str,
         resolved_end_tag: &str,
     ) -> Option<String> {
-        let text = unsafe { self.doc_from_heap(ctid, snippet_type.field())? };
-        let generator = self.snippet_generators.get(snippet_type)?.as_ref()?;
-        let mut snippet = generator.snippet(&text);
+        let values = unsafe { self.doc_from_heap(ctid, snippet_type.field())? };
+        let highlighter = self.highlighters.get(snippet_type)?.as_ref()?;
+        let mut snippet = highlighter.snippet(&values);
         if matches!(snippet_type, SnippetType::SingleText(_, _, _)) {
             snippet.set_snippet_prefix_postfix(resolved_start_tag, resolved_end_tag);
         }
@@ -404,11 +405,11 @@ impl BaseScanState {
         resolved_start_tag: &str,
         resolved_end_tag: &str,
     ) -> Option<Vec<String>> {
-        let text = unsafe { self.doc_from_heap(ctid, snippet_type.field())? };
-        let generator = self.snippet_generators.get(snippet_type)?.as_ref()?;
+        let values = unsafe { self.doc_from_heap(ctid, snippet_type.field())? };
+        let highlighter = self.highlighters.get(snippet_type)?.as_ref()?;
         let apply_tags = matches!(snippet_type, SnippetType::MultipleText(_, _, _, _));
-        let snippets: Vec<_> = generator
-            .snippets(&text)
+        let snippets: Vec<_> = highlighter
+            .snippets(&values)
             .into_iter()
             .flat_map(|mut snippet| {
                 if apply_tags {
@@ -431,9 +432,9 @@ impl BaseScanState {
         ctid: u64,
         snippet_type: &SnippetType,
     ) -> Option<IntArray2D> {
-        let text = unsafe { self.doc_from_heap(ctid, snippet_type.field())? };
-        let generator = self.snippet_generators.get(snippet_type)?.as_ref()?;
-        let snippet = generator.snippet(&text);
+        let values = unsafe { self.doc_from_heap(ctid, snippet_type.field())? };
+        let highlighter = self.highlighters.get(snippet_type)?.as_ref()?;
+        let snippet = highlighter.snippet(&values);
         let highlighted = snippet.highlighted();
 
         if highlighted.is_empty() {
@@ -476,7 +477,12 @@ impl BaseScanState {
         query_area: *mut pg_sys::dsa_area,
         defer: bool,
     ) {
-        let plan = match self.orderby_info().as_ref().and_then(|infos| infos.first()) {
+        self.vector_routing_pending = false;
+        let plan = match self
+            .resolved_orderby_info
+            .as_ref()
+            .and_then(|infos| infos.first())
+        {
             Some(OrderByInfo {
                 feature:
                     OrderByFeature::VectorDistance {
@@ -566,20 +572,19 @@ impl BaseScanState {
             .and_then(|reader| reader.vector_filter_strategy)
             .map(VectorFilterPlan::Planned)
             .unwrap_or(plan);
-        let layers = self
+        let field = self
             .orderby_info()
             .as_ref()
             .and_then(|orders| orders.first())
             .and_then(|order| match &order.feature {
                 OrderByFeature::VectorDistance { name, .. } => Some(name),
                 _ => None,
-            })
-            .and_then(|field| {
-                self.indexrel()
-                    .options()
-                    .field_config_or_default(field)
-                    .quantization_layers()
-            });
+            })?;
+        let layers = self
+            .indexrel()
+            .options()
+            .field_config_or_default(field)
+            .quantization_layers();
         Some(VectorScanSummary {
             probe: self.telemetry.vector_stats().summary(),
             filtering: if self.base_search_query_input().is_match_all() {
@@ -632,10 +637,12 @@ impl BaseScanState {
         self.exec_method_mut().reset(self);
     }
 
-    /// Given a ctid and field name, get the corresponding value from the heap
+    /// Given a ctid and field name, get the corresponding values from the heap: one for a text,
+    /// one per non-null element for an array. A snippet highlights them joined by a space, to
+    /// emulate Tantivy's default behavior for highlighting text arrays.
     ///
     /// This function supports text, text[], and json/jsonb fields
-    unsafe fn doc_from_heap(&self, ctid: u64, field: &FieldName) -> Option<String> {
+    unsafe fn doc_from_heap(&self, ctid: u64, field: &FieldName) -> Option<Vec<String>> {
         let heaprel = self.heaprel.as_ref().expect("should have a heap relation");
         let mut ipd = pg_sys::ItemPointerData::default();
         u64_to_item_pointer(ctid, &mut ipd);
@@ -662,8 +669,6 @@ impl BaseScanState {
             let (index, attribute) = heap_tuple.get_attribute_by_name(&field.root()).unwrap();
 
             if unsafe { pgrx::type_is_array!(attribute.type_oid().value()) } {
-                // varchar[] and text[] are flattened into a single string
-                // to emulate Tantivy's default behavior for highlighting text arrays
                 Some(
                     pgrx::htup::heap_getattr::<Vec<Option<String>>, _>(
                         &pgrx::pgbox::PgBox::from_pg(htup),
@@ -673,8 +678,7 @@ impl BaseScanState {
                     .unwrap_or_default()
                     .into_iter()
                     .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" "),
+                    .collect::<Vec<_>>(),
                 )
             } else {
                 match (field.root(), field.path()) {
@@ -708,7 +712,7 @@ impl BaseScanState {
                             }
                         };
                         match field {
-                            serde_json::Value::String(val) => Some(val),
+                            serde_json::Value::String(val) => Some(vec![val]),
                             serde_json::Value::Array(array) => Some(
                                 array
                                     .into_iter()
@@ -716,8 +720,7 @@ impl BaseScanState {
                                         serde_json::Value::String(s) => Some(s),
                                         _ => None,
                                     })
-                                    .collect::<Vec<_>>()
-                                    .join(" "),
+                                    .collect::<Vec<_>>(),
                             ),
                             val => unimplemented!(
                                 "only text fields for json/jsonb are supported for snippets, found {:?}",
@@ -726,8 +729,9 @@ impl BaseScanState {
                         }
                     }
                     (root, None) => heap_tuple
-                        .get_by_name(&root)
-                        .unwrap_or_else(|_| panic!("doc_from_heap: should be able to read {root}")),
+                        .get_by_name::<String>(&root)
+                        .unwrap_or_else(|_| panic!("doc_from_heap: should be able to read {root}"))
+                        .map(|value| vec![value]),
                 }
             }
         })();

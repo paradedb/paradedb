@@ -21,23 +21,42 @@ CREATE TABLE vsp (
 );
 
 INSERT INTO vsp VALUES
-    (1, 'east wind',  '[1,    0,   0]'),
-    (2, 'east gate',  '[0.9,  0,   0.1]'),
-    (3, 'north wind', '[0,    1,   0]'),
-    (4, 'up draft',   '[0,    0,   1]'),
-    (5, 'mid point',  '[0.7,  0.7, 0]');
+    (1, 'east wind retry retry retry', '[1,    0,   0]'),
+    (3, 'north wind retry retry',      '[0,    1,   0]'),
+    (4, 'up draft',                    '[0,    0,   1]');
 
 
 -- ============================================================
 -- vector_l2_ops
 -- ============================================================
 CREATE INDEX vsp_idx ON vsp
-    USING paradedb (id, label, vec vector_l2_ops);
+    USING paradedb (id, label, vec vector_l2_ops)
+    WITH (mutable_segment_rows = 0, layer_sizes = '0', background_layer_sizes = '0');
+
+INSERT INTO vsp VALUES
+    (2, 'east gate retry retry retry', '[0.9,  0,   0.1]'),
+    (5, 'mid point retry',             '[0.7,  0.7, 0]');
 
 -- match: <-> pushes down
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
 SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]' LIMIT 2;
+
+BEGIN;
+SET LOCAL max_parallel_workers_per_gather = 0;
+SET LOCAL paradedb.limit_fetch_multiplier = 1;
+SET LOCAL paradedb.max_topk_chunk_size = 2;
+DELETE FROM vsp WHERE id IN (1, 2);
+\pset format unaligned
+SELECT id FROM vsp ORDER BY vec <-> '[1,0,0]', id LIMIT 2;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT id FROM vsp WHERE label ||| 'retry' ORDER BY pdb.score(id) DESC LIMIT 2;
+SELECT id FROM vsp WHERE label ||| 'retry' ORDER BY pdb.score(id) DESC LIMIT 2;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
+SELECT id FROM vsp WHERE id @@@ pdb.all() ORDER BY id LIMIT 2;
+\pset format aligned
+ROLLBACK;
 
 -- mismatch: <=> falls back, planner warns
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
@@ -435,6 +454,13 @@ ORDER BY c.vec <=> $1, c.id
 LIMIT 2;
 
 EXECUTE vsp_join_prep('[1,0,0]'::vector);
+
+-- A generic plan keeps the query vector a Param: plain EXPLAIN builds the join's plan before the
+-- Param is resolved.
+SET plan_cache_mode = force_generic_plan;
+EXPLAIN (COSTS OFF) EXECUTE vsp_join_prep('[1,0,0]'::vector);
+EXECUTE vsp_join_prep('[1,0,0]'::vector);
+RESET plan_cache_mode;
 DEALLOCATE vsp_join_prep;
 
 SELECT set_config('vsp.join_qvec', '[1,0,0]', false);
@@ -497,10 +523,51 @@ WHERE c.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
 LIMIT 2;
 
--- Threshold GUC (`paradedb.rank_join_unscored_selectivity_threshold`) switches between
+-- Ranked retries skip invisible joined vectors that were seen in the previous pull.
+BEGIN;
+SET LOCAL max_parallel_workers_per_gather = 0;
+SET LOCAL paradedb.limit_fetch_multiplier = 1;
+SET LOCAL paradedb.vector_stats = on;
+DELETE FROM vsp_children WHERE id IN (10, 20, 30, 40);
+PREPARE vsp_join_retry AS
+SELECT c.id
+FROM vsp_children c JOIN vsp_parents p ON p.id = c.parent_id
+WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
+ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
+LIMIT 2;
+DO $$
+DECLARE
+    line text;
+    pulls integer;
+    flat_rows integer;
+    rescored_rows CONSTANT integer := 2 * 6;
+BEGIN
+    FOR line IN EXECUTE 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) EXECUTE vsp_join_retry'
+    LOOP
+        IF position('PgSearchScan: table=c,' IN line) > 0 THEN
+            pulls := substring(line FROM '[ ,]queries=([0-9]+)')::integer;
+        ELSIF position('Rows Scored:' IN line) > 0 THEN
+            flat_rows := substring(line FROM 'flat=([0-9]+)')::integer;
+        END IF;
+    END LOOP;
+    IF pulls IS DISTINCT FROM 2 THEN
+        RAISE EXCEPTION 'expected two vector pulls, got %', pulls;
+    END IF;
+    IF flat_rows IS NULL OR flat_rows >= rescored_rows THEN
+        RAISE EXCEPTION 'expected the retry to skip invisible vectors, scored %', flat_rows;
+    END IF;
+END
+$$;
+\pset format unaligned
+EXECUTE vsp_join_retry;
+\pset format aligned
+DEALLOCATE vsp_join_retry;
+ROLLBACK;
+
+-- Threshold GUC (`paradedb.vector_rank_join_unscored_selectivity_threshold`) switches between
 -- `RankJoinExec` and `HashJoinExec` when `rank_join_min_rows > 0`
 SET paradedb.rank_join_min_rows = 1;
-SET paradedb.rank_join_unscored_selectivity_threshold = 0.0;
+SET paradedb.vector_rank_join_unscored_selectivity_threshold = 0.0;
 
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
 SELECT c.id, c.parent_id
@@ -512,7 +579,8 @@ WHERE c.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
 LIMIT 2;
 
-SET paradedb.rank_join_unscored_selectivity_threshold = 0.99;
+-- Default `vector_rank_join_unscored_selectivity_threshold` (0.40) exceeds 25% selectivity (`p.category = 'beta'`).
+RESET paradedb.vector_rank_join_unscored_selectivity_threshold;
 
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
 SELECT c.id, c.parent_id
@@ -525,7 +593,6 @@ ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
 LIMIT 2;
 
 RESET paradedb.rank_join_min_rows;
-RESET paradedb.rank_join_unscored_selectivity_threshold;
 
 -- Cross-table OR filter (`ScanMode::Tagged`) + residual filter with vector ORDER BY
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
@@ -864,7 +931,7 @@ WHERE c.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
 LIMIT 2;
 
--- Edge Case 7: Selective parent filter (2 / 100 = 2% < rank_join_unscored_selectivity_threshold)
+-- Edge Case 7: Selective parent filter (2 / 100 = 2% < vector_rank_join_unscored_selectivity_threshold)
 -- over an IVF segment where build distinct-key count exceeds
 -- `hash_join_inlist_max_distinct_values` (`HashTableLookupExpr` -> `TermPredicateQuery`).
 INSERT INTO vsp_parents

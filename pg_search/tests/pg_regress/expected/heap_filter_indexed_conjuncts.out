@@ -63,7 +63,7 @@ WARNING:  Query on table "hfic_items" has predicate not covered by the index: hf
                                                                                                                                                                  QUERY PLAN                                                                                                                                                                  
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.hfic_items
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: hfic_items_idx
    Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"category","query_string":"a","lenient":null,"conjunction_mode":null}}}}]}},"always_filters":[{"heap_filter":"hfic_within(lat, lng, '1000'::double precision, 'hfic_calls1'::regclass)"}]}}]}}
      Applies to Aggregates: COUNT(*)

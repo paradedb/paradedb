@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Fixed Join Scans and Aggregate Scans reading values of type `name`, such as `current_user`, `current_schema`, or a cast to `name`, as text, which could cause errors like `compressed pglz data is corrupt` or crash the server.

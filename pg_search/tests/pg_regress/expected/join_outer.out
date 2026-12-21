@@ -552,7 +552,7 @@ WHERE p.page_text ||| 'Page';
                                                                                            QUERY PLAN                                                                                           
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.outer_pages p
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: outer_pages_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"page_text","value":"Page","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: COUNT(*)

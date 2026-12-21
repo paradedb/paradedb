@@ -21,6 +21,7 @@ pub mod batch_scanner;
 pub mod deferred_aggregate_rule;
 pub mod deferred_lookup;
 pub mod deferred_placement_rule;
+pub(crate) mod dynamic_filter_display;
 pub mod execution_plan;
 pub mod filter_passthrough_exec;
 pub mod filter_pushdown;
@@ -38,6 +39,7 @@ pub mod segmented_topk_rule;
 pub mod table_provider;
 pub mod tantivy_decode_exec;
 pub mod tantivy_fetch_exec;
+pub mod vector_distinct;
 pub mod vector_metrics;
 pub mod visibility_ctid_resolver_rule;
 

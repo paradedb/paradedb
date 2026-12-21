@@ -1,0 +1,10 @@
+---
+title: "0.28.3"
+description: "ParadeDB release notes for 0.28.3"
+---
+
+See GitHub release: [v0.28.3](https://github.com/paradedb/paradedb/releases/tag/v0.28.3)
+
+## Stability Improvements 💪 {#stability-improvements}
+
+- A vector `ORDER BY ... LIMIT` that falls back to a PostgreSQL sort raises one warning that names the cause, with a HINT that gives the fix, in both single-table queries and joins. For a shape that is not supported yet, the HINT gives the query that works today and links to a feature request. Two shapes that returned wrong results now fall back to a PostgreSQL sort: `pdb.score()` selected beside a vector `ORDER BY`, which returned the vector similarity as the BM25 score, and `NULLS FIRST` on the distance in a join, which dropped the rows with a `NULL` vector.

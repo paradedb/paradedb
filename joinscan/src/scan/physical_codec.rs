@@ -38,6 +38,7 @@ use crate::index::mvcc::SegmentView;
 use crate::postgres::ParallelScanState;
 use crate::postgres::customscan::datafusion::udaf_by_name;
 use crate::postgres::customscan::joinscan::visibility_filter::VisibilityFilterExec;
+use crate::postgres::heap::TopKRetryState;
 use crate::scan::CtidResolver;
 use crate::scan::execution_plan::PgSearchScanPlan;
 use crate::scan::rank_join_exec::RankJoinExec;
@@ -45,6 +46,7 @@ use crate::scan::segmented_topk_exec::SegmentedTopKExec;
 use crate::scan::tantivy_decode_exec::TantivyDecodeExec;
 use crate::scan::tantivy_fetch_exec::TantivyFetchExec;
 use crate::scan::udf_codec::{try_decode_pg_search_udf, try_encode_pg_search_udf};
+use crate::scan::vector_distinct::DistinctKeyLimitExec;
 
 /// Byte tags identifying each custom exec in the extension payload. The composed codec already
 /// records which codec decoded a node; the tag picks the exec within this codec.
@@ -54,6 +56,7 @@ const TAG_TANTIVY_FETCH: u8 = 5;
 const TAG_SEGMENTED_TOPK: u8 = 6;
 const TAG_TANTIVY_DECODE: u8 = 7;
 const TAG_RANK_JOIN: u8 = 8;
+const TAG_DISTINCT_KEY_LIMIT: u8 = 9;
 
 #[derive(Debug, Default)]
 struct WorkerDecodeContext {
@@ -181,6 +184,13 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
                 TAG_RANK_JOIN => {
                     RankJoinExec::decode_for_dispatch(payload, inputs, ctx, self, proto_converter)
                 }
+                TAG_DISTINCT_KEY_LIMIT => DistinctKeyLimitExec::decode_for_dispatch(
+                    payload,
+                    single_input(inputs)?,
+                    ctx,
+                    self,
+                    proto_converter,
+                ),
                 other => Err(DataFusionError::NotImplemented(format!(
                     "PgSearchPhysicalExtensionCodec: unknown physical node tag {other}"
                 ))),
@@ -223,6 +233,11 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
             if let Some(rank_join) = node.downcast_ref::<RankJoinExec>() {
                 buf.push(TAG_RANK_JOIN);
                 buf.extend_from_slice(&rank_join.encode_for_dispatch(self, proto_converter)?);
+                return Ok(());
+            }
+            if let Some(limit) = node.downcast_ref::<DistinctKeyLimitExec>() {
+                buf.push(TAG_DISTINCT_KEY_LIMIT);
+                buf.extend_from_slice(&limit.encode_for_dispatch(self, proto_converter)?);
                 return Ok(());
             }
             Err(DataFusionError::NotImplemented(format!(
@@ -281,6 +296,7 @@ struct ScanRuntime {
     indexrelid: u32,
     ffhelper: Option<Arc<FFHelper>>,
     ctid_plan_position: Option<usize>,
+    topk_retry_state: Option<TopKRetryState>,
 }
 
 /// Walk a decoded subtree collecting each `PgSearchScanPlan`'s runtime handles. Nested stages
@@ -294,6 +310,7 @@ fn collect_scan_runtime(plan: &Arc<dyn ExecutionPlan>, out: &mut Vec<ScanRuntime
             indexrelid: scan.indexrelid,
             ffhelper: scan.ffhelper(),
             ctid_plan_position: scan.deferred_ctid_plan_position(),
+            topk_retry_state: scan.topk_retry_state(),
         });
     }
     for child in plan.children() {
@@ -319,7 +336,9 @@ fn collect_ctid_resolvers(input: &Arc<dyn ExecutionPlan>) -> Vec<(usize, CtidRes
     scans
         .into_iter()
         .filter_map(|s| match (s.ctid_plan_position, s.ffhelper) {
-            (Some(pos), Some(ff)) => Some((pos, CtidResolver::new(s.indexrelid, ff))),
+            (Some(pos), Some(ff)) => {
+                Some((pos, CtidResolver::new(s.indexrelid, ff, s.topk_retry_state)))
+            }
             _ => None,
         })
         .collect()

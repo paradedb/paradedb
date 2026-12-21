@@ -17,9 +17,9 @@
 
 //! Shared projection utilities for custom scans.
 //!
-//! This module contains functions for handling wrapped expressions where
+//! This module contains functions for handling wrapped `BaseScan` expressions where
 //! placeholder functions are nested inside other functions
-//! (e.g., `jsonb_pretty(pdb.agg(...))`).
+//! (e.g., `pdb.score()`, `pdb.snippet()`, or `jsonb_pretty(pdb.agg(...) OVER ())`).
 #![allow(clippy::unnecessary_cast)]
 #![allow(
     clippy::missing_safety_doc,
@@ -30,7 +30,6 @@
 use crate::api::FieldName;
 use crate::api::HashMap;
 use crate::api::Varno;
-use crate::api::agg_fn_oid;
 use crate::api::operator::ReturnedNodePointer;
 use crate::nodecast;
 use crate::postgres::customscan::basescan::projections::snippet::{
@@ -44,186 +43,6 @@ use crate::postgres::var::VarContext;
 use crate::postgres::var::find_one_fieldname;
 use crate::postgres::var::find_one_var;
 use pgrx::{Internal, PgList, pg_extern, pg_sys};
-use tantivy::snippet::SnippetGenerator;
-
-/// Get the Oid of a placeholder function to use in the target list of aggregate custom scans.
-pub fn placeholder_procid() -> pg_sys::Oid {
-    let agg_fn_oid = agg_fn_oid();
-    if agg_fn_oid != pg_sys::InvalidOid {
-        agg_fn_oid
-    } else {
-        // Fallback to now() if pdb.agg_fn doesn't exist yet (e.g., during extension creation)
-        pg_sys::F_NOW.into()
-    }
-}
-
-/// True for expressions with no column references, such as a `Const` or a `Param`.
-fn has_no_vars(expr: *mut pg_sys::Expr) -> bool {
-    unsafe { !pg_sys::contain_var_clause(expr.cast()) }
-}
-
-/// Create a placeholder target list for aggregate custom scans.
-///
-/// This is called AFTER `replace_aggrefs_in_target_list` has replaced Aggrefs with FuncExprs.
-/// It performs three main tasks:
-/// 1. Replaces `pdb.agg_fn` FuncExprs with placeholder Vars that read the aggregate values of
-///    the current row from the slot of a [`PlaceholderProjection`].
-/// 2. Replaces grouping column expressions with `INDEX_VAR` nodes. Because `AggregateScan`
-///    groups by columns directly in Tantivy, it yields a virtual scan slot with only the
-///    grouping column and aggregate results (unlike `BaseScan` which yields the heap relation).
-///    By converting the original base relation Vars into `INDEX_VAR`s, `ExecProject` knows to
-///    fetch the value from the virtual slot's attributes instead of attempting to evaluate
-///    the original expressions (which would otherwise fail due to missing base columns).
-/// 3. In mixed expressions like `COUNT(*)::text || category`, replaces each sub-expression
-///    that equals a whole grouping expression with an `INDEX_VAR` at that grouping column's
-///    slot attribute, so `ExecProject` reads the value from the virtual slot. Only whole
-///    expressions are matched: for `GROUP BY reverse(category)`, the slot already holds
-///    `reverse(category)`, so the `Var` inside it must not be rewritten on its own.
-///
-/// Returns: (placeholder_targetlist, placeholders, needs_projection)
-/// - placeholder_targetlist: target list with FuncExprs replaced by placeholder Vars and grouping columns converted to `INDEX_VAR`s.
-/// - placeholders: the column of `columns` and its type for each placeholder, indexed by target entry position.
-/// - needs_projection: true if projection is needed (e.g., wrapped expressions exist).
-pub fn create_placeholder_targetlist(
-    targetlist: *mut pg_sys::List,
-    columns: &mut PlaceholderColumns,
-) -> (
-    *mut pg_sys::List,
-    Vec<Option<(PlaceholderColumn, pg_sys::Oid)>>,
-    bool,
-) {
-    if targetlist.is_null() {
-        return (std::ptr::null_mut(), Default::default(), false);
-    }
-
-    let placeholder_funcid = placeholder_procid();
-    let targetlist_pg = unsafe { PgList::<pg_sys::TargetEntry>::from_pg(targetlist) };
-
-    // Check if any target entries have wrapped placeholder FuncExprs (not top-level)
-    let needs_projection = targetlist_pg.iter_ptr().any(|te| {
-        if te.is_null() || unsafe { (*te).expr.is_null() } {
-            return false;
-        }
-        let te = unsafe { &*te };
-        // Check if the expression is NOT a direct FuncExpr placeholder but CONTAINS one
-        let is_top_level_placeholder = unsafe { (*te.expr).type_ } == pg_sys::NodeTag::T_FuncExpr
-            && unsafe { (*(te.expr as *mut pg_sys::FuncExpr)).funcid } == placeholder_funcid;
-
-        // A wrapped placeholder, or an expression without columns (e.g. a Const or Param) that
-        // the projection evaluates.
-        !is_top_level_placeholder
-            && (te.expr.contains_functions(&[placeholder_funcid]) || has_no_vars(te.expr))
-    });
-
-    if !needs_projection {
-        return (std::ptr::null_mut(), Default::default(), false);
-    }
-
-    // Grouping expressions and their slot attrs, used to rewrite them inside mixed expressions.
-    let mut grouping_slots: Vec<(*mut pg_sys::Node, pg_sys::AttrNumber)> = Vec::new();
-    for (i, te) in targetlist_pg.iter_ptr().enumerate() {
-        if te.is_null() || unsafe { (*te).expr.is_null() } {
-            continue;
-        }
-        let te = unsafe { &*te };
-        let is_top_level_placeholder = unsafe { (*te.expr).type_ } == pg_sys::NodeTag::T_FuncExpr
-            && unsafe { (*(te.expr as *mut pg_sys::FuncExpr)).funcid } == placeholder_funcid;
-        let contains_placeholder =
-            is_top_level_placeholder || te.expr.contains_functions(&[placeholder_funcid]);
-        if contains_placeholder || te.expr.collect_nodes::<pg_sys::Var>().is_empty() {
-            continue;
-        }
-        grouping_slots.push((te.expr.cast(), (i + 1) as pg_sys::AttrNumber));
-    }
-
-    let mut placeholders = vec![None; targetlist_pg.len()];
-
-    // Build a new target list with ALL FuncExpr placeholders replaced by placeholder Vars.
-    // This is critical for mixed wrapped/unwrapped cases like:
-    //   SELECT pdb.agg(...), (pdb.agg(...))->'avg' FROM ...
-    // If we only replace wrapped ones, ExecProject will try to execute the unwrapped
-    // pdb.agg_fn() FuncExpr and fail with "placeholder should not be executed".
-    let mut new_targetlist: *mut pg_sys::List = std::ptr::null_mut();
-    for (i, te) in targetlist_pg.iter_ptr().enumerate() {
-        let new_te = unsafe { pg_sys::flatCopyTargetEntry(te) };
-        let te = unsafe { &*te };
-
-        // The plan target list may end with resjunk entries (e.g. a GROUP BY key that is not
-        // selected); they come after all real columns, so resnos stay contiguous.
-        debug_assert!(
-            te.resno as usize == i + 1,
-            "AggregateScan expects contiguous resno values (1, 2, 3, ...)"
-        );
-
-        // Check if this expression contains any placeholder FuncExpr (wrapped or top-level)
-        let is_top_level_placeholder = unsafe { (*te.expr).type_ } == pg_sys::NodeTag::T_FuncExpr
-            && unsafe { (*(te.expr as *mut pg_sys::FuncExpr)).funcid } == placeholder_funcid;
-
-        let contains_placeholder =
-            is_top_level_placeholder || te.expr.contains_functions(&[placeholder_funcid]);
-
-        if contains_placeholder {
-            unsafe {
-                (*new_te).expr = te
-                    .expr
-                    .mutate(|node| {
-                        if let Some(func) = nodecast!(FuncExpr, node)
-                            && (*func).funcid == placeholder_funcid
-                        {
-                            let result_type = (*func).funcresulttype;
-                            let (column, var) = columns.add(result_type, (*func).funccollid);
-                            debug_assert!(
-                                placeholders[i].is_none(),
-                                "AggregateScan supports only one aggregate per target entry"
-                            );
-                            placeholders[i] = Some((column, result_type));
-                            return MutateControl::Replace(var.cast());
-                        }
-                        if let Some(&(expr, slot_attr)) = grouping_slots
-                            .iter()
-                            .find(|&&(expr, _)| pg_sys::equal(node.cast(), expr.cast()))
-                        {
-                            let var = pg_sys::makeVar(
-                                pg_sys::INDEX_VAR,
-                                slot_attr,
-                                pg_sys::exprType(expr),
-                                pg_sys::exprTypmod(expr),
-                                pg_sys::exprCollation(expr),
-                                0,
-                            );
-                            return MutateControl::Replace(var.cast());
-                        }
-                        MutateControl::Continue
-                    })
-                    .cast();
-            }
-        } else if has_no_vars(te.expr) {
-            // No Vars and no placeholders: keep the expression so ExecProject evaluates it
-            // (resolving Params at execution time).
-        } else {
-            // It's a grouping column!
-            // The value for this column will be placed directly in the scan_slot at attribute (i + 1).
-            // We must replace the original expression with an INDEX_VAR that reads from the virtual scan_slot,
-            // otherwise ExecProject will try to evaluate the original expression (which usually refers
-            // to the base relation tuple) against our virtual scan_slot and fail with "attribute number exceeds number of columns".
-            let var = unsafe {
-                pg_sys::makeVar(
-                    pg_sys::INDEX_VAR,
-                    (i + 1) as pg_sys::AttrNumber,
-                    pg_sys::exprType(te.expr as *mut pg_sys::Node),
-                    pg_sys::exprTypmod(te.expr as *mut pg_sys::Node),
-                    pg_sys::exprCollation(te.expr as *mut pg_sys::Node),
-                    0,
-                )
-            };
-            unsafe { (*new_te).expr = var as *mut pg_sys::Expr };
-        }
-
-        new_targetlist = unsafe { pg_sys::lappend(new_targetlist, new_te.cast()) };
-    }
-
-    (new_targetlist, placeholders, true)
-}
 
 // Anchored in `_SUBCRATE_PGRX_ANCHORS` in `pg_search/src/lib.rs` so the `cdylib` linker retains
 // this C-ABI symbol.
@@ -473,7 +292,7 @@ pub unsafe fn inject_placeholders(
     snippets_funcoids: [pg_sys::Oid; 2],
     snippet_positions_funcoids: [pg_sys::Oid; 2],
     attname_lookup: &HashMap<(Varno, pg_sys::AttrNumber), FieldName>,
-    snippet_generators: &HashMap<SnippetType, Option<SnippetGenerator>>,
+    snippet_generators: &HashMap<SnippetType, impl Sized>,
     columns: &mut PlaceholderColumns,
 ) -> (
     *mut pg_sys::List,

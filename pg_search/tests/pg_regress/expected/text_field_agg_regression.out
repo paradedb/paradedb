@@ -133,7 +133,7 @@ WHERE id @@@ pdb.all();
                                                                                                                                   QUERY PLAN                                                                                                                                  
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.test_text_agg
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"aggs": {"name_count": {"value_count": {"field": "name"}}}, "histogram": {"field": "score", "interval": 25}}'::jsonb))
    Index: test_text_agg_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: CUSTOM_AGG({"aggs":{"name_count":{"value_count":{"field":"name"}}},"histogram":{"field":"score","interval":25}})
@@ -169,7 +169,7 @@ WHERE id @@@ pdb.all();
                                                                                       QUERY PLAN                                                                                      
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.test_text_agg
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"aggs": {"name_count": {"value_count": {"field": "name"}}}, "range": {"field": "score", "ranges": [{"to": 50}, {"from": 50}]}}'::jsonb))
    Index: test_text_agg_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: CUSTOM_AGG({"aggs":{"name_count":{"value_count":{"field":"name"}}},"range":{"field":"score","ranges":[{"to":50},{"from":50}]}})
@@ -200,7 +200,7 @@ WHERE id @@@ pdb.all();
                                    QUERY PLAN                                    
 ---------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.test_text_agg
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"value_count": {"field": "name"}}'::jsonb))
    Index: test_text_agg_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: CUSTOM_AGG({"value_count":{"field":"name"}})

@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
-"""Run the documented setup, migration, first index and query in fresh databases.
-
-The individual snippet harnesses supply working connections, models, tables and
-indexes. They can pass even when the documented installation, configuration or
-migrations are broken. This runner covers that gap by executing each tutorial's
-actual setup instructions before checking its first index and query results.
-
-File contents and commands come from the docs, not the shared snippet models.
-Interactive REPL launch commands run headlessly; only connection placeholders,
-settings ellipses and the indicated migration insertion points are substituted.
-"""
+"""Run each client's documented setup and first query in fresh databases."""
 
 import json
 import os
@@ -25,14 +15,22 @@ from extract_code_snippets import (
     COVERAGE_PATH,
     DOCS_ROOT,
     FENCE_PATTERN,
+    SETUP_PAGES,
     classify,
+    efcore_program,
     fence_digest,
     inventory,
     resolve_coverage,
 )
 
-TEXT = (DOCS_ROOT / "start/configure-your-environment.mdx").read_text()
-TABS = dict(re.findall(r'<Tab title="([^"\n]+)">(.*?)</Tab>', TEXT, re.DOTALL))
+TABS = {}
+for setup_page in SETUP_PAGES:
+    for title, content in re.findall(
+        r'<Tab title="([^"\n]+)">(.*?)</Tab>',
+        (DOCS_ROOT / setup_page).read_text(),
+        re.DOTALL,
+    ):
+        TABS.setdefault(title, []).extend(FENCE_PATTERN.findall(content))
 ENV = os.environ.copy()
 CONSUMED_FENCES = set()
 LABELS = {
@@ -43,6 +41,12 @@ LABELS = {
     "rails": "Rails",
     "efcore": "EF Core",
 }
+
+EXPECTED_PREVIEW = [
+    ["Ergonomic metal keyboard", 4, "Electronics"],
+    ["Plastic Keyboard", 4, "Electronics"],
+    ["Sleek running shoes", 5, "Footwear"],
+]
 
 EXPECTED_DESCRIPTIONS = [
     "White jogging shoes",
@@ -58,7 +62,7 @@ def run(command, cwd, env, source=None):
 
 def block(target, info=None, index=0, *, command=None):
     """Read a fence from a getting-started language tab."""
-    fences = FENCE_PATTERN.findall(TABS[LABELS[target]])
+    fences = TABS[LABELS[target]]
     if info is not None:
         fences = [(label, body) for label, body in fences if label == info]
     if command is not None:
@@ -124,131 +128,117 @@ def python_env(cwd, env):
     return env
 
 
-def verify(cwd, env):
-    """Assert that the documented setup produced demo data and a valid index."""
-    query = """DO $$ BEGIN
-    IF (SELECT count(*) FROM mock_items) = 0 THEN RAISE EXCEPTION 'Demo table is empty'; END IF;
-    IF NOT EXISTS (SELECT 1 FROM mock_items
-      WHERE description = 'Sleek running shoes' AND rating = 5 AND category = 'Footwear')
-      THEN RAISE EXCEPTION 'Expected demo row missing'; END IF;
-    IF NOT EXISTS (SELECT 1 FROM pg_index
-      WHERE indexrelid = to_regclass('search_idx') AND indisvalid AND indisready)
-      THEN RAISE EXCEPTION 'First index missing or invalid'; END IF;
-    END $$;"""
-    run(["psql", "-v", "ON_ERROR_STOP=1", "-c", query], cwd, env)
+def verify_index(cwd, env):
+    """Compare the actual index with the SQL tutorial in the disposable database."""
+    index = next(
+        body
+        for info, body in TABS["SQL"]
+        if info == "sql" and body.startswith("CREATE INDEX ")
+    )
+    definition = """SELECT pg_get_indexdef(indexrelid) FROM pg_index
+        WHERE indexrelid = 'search_idx'::regclass AND indisvalid AND indisready;"""
+    output = subprocess.check_output(
+        ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"],
+        input=f"{definition} DROP INDEX search_idx; {index} {definition}",
+        cwd=cwd,
+        env=env,
+        text=True,
+    )
+    actual, expected = output.splitlines()
+    if actual != expected:
+        raise ValueError(f"Tutorial index differs from SQL: {actual} != {expected}")
+
+
+def commands(target, language):
+    """Each shell ends with the sample rows query followed by the index definition."""
+    blocks = [body for info, body in TABS[LABELS[target]] if info == language]
+    CONSUMED_FENCES.update(fence_digest(language, body) for body in blocks)
+    *setup, preview, index = blocks
+    return "\n".join(setup), preview, index
 
 
 def setup_sql(cwd, env):
-    """Execute the SQL tutorial against a fresh database."""
-    for source in [
-        block("sql", "sql", 0),
-        block("sql", "sql", 1),
-        example("start/create-your-first-index.mdx", "sql"),
-    ]:
-        run(["psql", "-v", "ON_ERROR_STOP=1"], cwd, env, source)
-
-    result = subprocess.run(
-        ["psql", "-v", "ON_ERROR_STOP=1", "-At"],
+    """Create the table and index in SQL and check the first query."""
+    setup, preview, index = commands("sql", "sql")
+    query = example("start/run-queries.mdx", "sql")
+    output = subprocess.check_output(
+        ["psql", "-v", "ON_ERROR_STOP=1", "-qAt"],
         cwd=cwd,
         env=env,
-        input=example("start/run-queries.mdx", "sql"),
+        input=setup + preview + index + query,
         text=True,
-        capture_output=True,
-        check=True,
-    )
-    assert [
-        line.split("|")[0] for line in result.stdout.splitlines()
-    ] == EXPECTED_DESCRIPTIONS
+    ).splitlines()
+    count = len(EXPECTED_PREVIEW)
+    assert output[:count] == ["|".join(map(str, row)) for row in EXPECTED_PREVIEW]
+    assert [line.split("|")[0] for line in output[count:]] == EXPECTED_DESCRIPTIONS
 
 
 def setup_drizzle(cwd, env):
     """Execute the Drizzle tutorial and assert the expected first query rows."""
     shell(block("drizzle", "bash", 0), cwd, env)
     (cwd / "db.ts").write_text(connection_text(block("drizzle", "ts db.ts"), env))
-    source = block("drizzle", "ts", 0) + "\n" + block("drizzle", "ts", 1)
-    for page in ("start/create-your-first-index.mdx", "start/run-queries.mdx"):
-        # Static imports are already present as the documented dynamic REPL bindings.
-        body = re.sub(
-            r"^import .*?;\n",
-            "",
-            example(page, "drizzle"),
-            flags=re.MULTILINE | re.DOTALL,
-        )
-        if page == "start/run-queries.mdx":
-            body = body.replace("await db", "const queryRows = await db", 1)
-        source += "\n" + body
-    source += (
-        "\nif (JSON.stringify(queryRows.map(row => row.description)) !== "
-        f"JSON.stringify({json.dumps(EXPECTED_DESCRIPTIONS)})) "
-        'throw new Error("Unexpected tutorial query rows");\nawait client.end();\n'
-    )
-    (cwd / "setup.ts").write_text(source)
-    run(["npx", "tsx", "setup.ts"], cwd, env)
+    setup, preview, index = commands("drizzle", "ts")
+    source = f"""
+import assert from "node:assert/strict";
+{block("drizzle", "ts REPL")}
+{setup}
+const preview = {preview}
+assert.deepEqual(
+  preview.map(row => [row.description, row.rating, row.category]),
+  {json.dumps(EXPECTED_PREVIEW)}
+);
+{index}
+const rows = {example("start/run-queries.mdx", "drizzle")}
+assert.deepEqual(rows.map(row => row.description), {json.dumps(EXPECTED_DESCRIPTIONS)});
+await client.end();
+"""
+    (cwd / "query.mjs").write_text(source)
+    shell(block("drizzle", "bash", 1).strip() + " query.mjs", cwd, env)
+
+
+def python_queries(target):
+    """Capture the final expression as an interactive Python shell would."""
+    setup, preview, index = commands(target, "python")
+    query = example("start/run-queries.mdx", target)
+    return f"""
+{setup}
+preview = {preview}
+assert [list(row) for row in preview] == {EXPECTED_PREVIEW!r}
+{index}
+
+import ast, sys
+rows = []
+sys.displayhook = lambda result: rows.extend(result)
+tree = ast.parse({query!r})
+exec(compile(ast.Interactive(tree.body), "<tutorial>", "single"))
+descriptions = [row["description"] if isinstance(row, dict) else row.description for row in rows]
+assert descriptions == {EXPECTED_DESCRIPTIONS!r}
+"""
 
 
 def setup_django(cwd, env):
-    """Execute the Django migrations and tutorial query."""
+    """Execute the Django setup and tutorial query."""
     shell(block("django", "bash", 0), cwd, env)
     env = python_env(cwd, env)
-    # Merge the settings snippet's indicated existing INSTALLED_APPS, rather than
-    # treating the literal ellipsis as a Python app entry.
     settings = connection_text(block("django", "python myproject/settings.py"), env)
-    settings = settings.replace("INSTALLED_APPS = [\n    ...,", "INSTALLED_APPS += [")
     with (cwd / "myproject/settings.py").open("a") as file:
         file.write("\n" + settings)
-    (cwd / "myapp/models.py").write_text(block("django", "python models.py"))
-    shell(block("django", "bash", 1), cwd, env)
-    source = (
-        block("django", "python")
-        + "\nfrom myapp.models import MockItem\nfrom paradedb import MatchAny, ParadeDB\n"
-        + example("start/create-your-first-index.mdx", "django")
-        + "\n"
-        + "tutorial_rows = "
-        + example("start/run-queries.mdx", "django").split("\n\n", 1)[1]
-        + f"\nassert [row['description'] for row in tutorial_rows] == {EXPECTED_DESCRIPTIONS!r}\n"
-    )
-    run(["python3", "manage.py", "shell", "-c", source], cwd, env)
+    (cwd / "myapp/models.py").write_text(block("django", "python myapp/models.py"))
+    source = python_queries("django")
+    run([*block("django", "bash", 1).split(), "-c", source], cwd, env)
 
 
 def setup_sqlalchemy(cwd, env):
-    """Execute the Alembic migration and SQLAlchemy tutorial query."""
-    shell(block("sqlalchemy", "bash", 0), cwd, env)
+    """Run the documented SQLAlchemy session and query."""
+    shell(block("sqlalchemy", "bash"), cwd, env)
     env = python_env(cwd, env)
-    shell(block("sqlalchemy", "bash", 1), cwd, env)
-    ini = cwd / "alembic.ini"
-    ini.write_text(
-        re.sub(
-            r"^sqlalchemy.url = .*",
-            connection_text(block("sqlalchemy", "ini alembic.ini"), env).strip(),
-            ini.read_text(),
-            flags=re.MULTILINE,
-        )
-    )
-    (cwd / "models.py").write_text(block("sqlalchemy", "python", 0))
-    (cwd / "migrations/env.py").write_text(
-        block("sqlalchemy", "python migrations/env.py")
-    )
-    shell(block("sqlalchemy", "bash", 2), cwd, env)
-    migration = next((cwd / "migrations/versions").glob("0001_*.py"))
-    source = migration.read_text()
-    source = source[: source.index("def upgrade()")] + block("sqlalchemy", "python", 1)
-    migration.write_text(source)
-    shell(block("sqlalchemy", "bash", 3), cwd, env)
-    source = (
-        connection_text(block("sqlalchemy", "python", 2), env)
-        + "\n"
-        + example("start/create-your-first-index.mdx", "sqlalchemy")
-        + "\n"
-        + example("start/run-queries.mdx", "sqlalchemy").replace(
-            "session.execute(stmt).all()", "tutorial_rows = session.execute(stmt).all()"
-        )
-        + f"\nassert [row.description for row in tutorial_rows] == {EXPECTED_DESCRIPTIONS!r}\n"
-    )
-    run(["python3", "-c", source], cwd, env)
+    (cwd / "models.py").write_text(block("sqlalchemy", "python models.py"))
+    source = connection_text(python_queries("sqlalchemy"), env)
+    run(["python3", "-"], cwd, env, source)
 
 
 def setup_rails(cwd, env):
-    """Generate a Rails app and execute its documented migration and query."""
+    """Generate a Rails app and execute its documented model and query."""
     env = env.copy()
     env["GEM_HOME"] = str(cwd / "gems")
     env["GEM_PATH"] = env["GEM_HOME"]
@@ -256,7 +246,6 @@ def setup_rails(cwd, env):
     # A fresh GEM_HOME needs its own bundle executable, even when Ruby ships
     # Bundler as a default gem without a launcher on the runner PATH.
     run(["gem", "install", "bundler", "--no-document"], cwd, env)
-    run(["gem", "install", "rails", "--version", "~> 8.1", "--no-document"], cwd, env)
     shell(block("rails", "bash", 0), cwd, env)
     app = cwd / "paradedb"
     with (app / "Gemfile").open("a") as file:
@@ -272,86 +261,63 @@ def setup_rails(cwd, env):
     ):
         config = re.sub(rf"  {key}: .*", f"  {key}: {value}", config)
     (app / "config/database.yml").write_text(config)
-    shell(block("rails", "bash", 2), app, env)
-    migration = next((app / "db/migrate").glob("*_create_mock_items_table.rb"))
-    source = migration.read_text()
-    migration.write_text(
-        source[: source.index("  def change")]
-        + block("rails", "ruby db/migrate/*_create_mock_items_table.rb")
-        + "\nend\n"
-    )
     (app / "app/models/mock_item.rb").write_text(
         block("rails", "ruby app/models/mock_item.rb")
     )
-    shell(block("rails", "bash", 3), app, env)
-    source = (
-        example("start/create-your-first-index.mdx", "rails")
-        + "\n"
-        + "tutorial_rows = "
-        + example("start/run-queries.mdx", "rails")
-        + (
-            '\nraise "Unexpected tutorial rows" unless '
-            f"tutorial_rows.map(&:description) == {json.dumps(EXPECTED_DESCRIPTIONS)}\n"
-        )
-    )
-    run(["bundle", "exec", "rails", "runner", source], app, env)
+    setup, preview, index = commands("rails", "ruby")
+    source = f"""
+{setup}
+preview = {preview}
+raise 'Unexpected sample rows' unless preview == {json.dumps(EXPECTED_PREVIEW)}
+{index}
+rows = {example("start/run-queries.mdx", "rails")}
+raise 'Unexpected rows' unless rows.map(&:description) == {json.dumps(EXPECTED_DESCRIPTIONS)}
+"""
+    run(["bin/rails", "runner", "-"], app, env, source)
 
 
 def setup_efcore(cwd, env):
-    """Execute EF Core migration creation, seed insertion and tutorial query."""
-    shell(block("efcore", "bash", command="dotnet new tool-manifest"), cwd, env)
-    shell(
-        block("efcore", "bash", command="dotnet add package ParadeDB.VectorData"),
-        cwd,
-        env,
-    )
-    (cwd / "Program.cs").write_text(
-        connection_text(block("efcore", "cs Program.cs"), env)
-    )
-    shell(
-        block("efcore", "bash", command="dotnet ef migrations add CreateMockItems"),
-        cwd,
-        env,
-    )
-    migration = next((cwd / "Migrations").glob("*_CreateMockItems.cs"))
-    source = migration.read_text()
-    # Insert exactly where the prose requests: at the end of Up, before Down.
-    up = re.search(r"^([ \t]*)protected override void Up\(", source, re.MULTILINE)
-    if up is None:
-        raise ValueError(f"Missing Up method in {migration}")
-    closing_brace = re.compile(rf"^{re.escape(up[1])}}}$", re.MULTILINE)
-    closing = closing_brace.search(source, up.end())
-    if closing is None:
-        raise ValueError(f"Missing closing brace for Up in {migration}")
-    end = closing.start()
-    source = source[:end] + block("efcore", "cs", 1) + "\n" + source[end:]
-    migration.write_text(source)
-    shell(block("efcore", "bash", command="dotnet ef database update"), cwd, env)
+    """Run the documented console app."""
+    shell(block("efcore", "bash", 0), cwd, env)
     program = cwd / "Program.cs"
-    source = program.read_text().replace(
-        "// Replace this with the query you want to run.",
-        example("start/create-your-first-index.mdx", "efcore"),
+    source = connection_text(block("efcore", "cs Program.cs"), env)
+    command = block("efcore", "bash", command="dotnet run")
+
+    def run_query(code):
+        program.write_text(code)
+        return json.loads(
+            subprocess.check_output(command.split(), cwd=cwd, env=env, text=True)
+        )
+
+    rows = run_query(source)
+    assert [
+        [row["Description"], row["Rating"], row["Category"]] for row in rows
+    ] == EXPECTED_PREVIEW
+    index = block(
+        "efcore",
+        "cs",
+        command="await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(",
     )
-    source = source.replace(
-        "PrintResults(results);",
-        (
-            "if (!results.Select(row => row.Description).SequenceEqual(new[] {"
-            f" {json.dumps(EXPECTED_DESCRIPTIONS)[1:-1]} "
-            '})) throw new InvalidOperationException("Unexpected tutorial '
-            'rows");\nPrintResults(results);'
-        ),
-    )
-    program.write_text(source)
-    shell(block("efcore", "bash", command="dotnet run"), cwd, env)
+    program.write_text(efcore_program(index, source))
+    shell(command, cwd, env)
+    query = example("start/run-queries.mdx", "efcore")
+    rows = run_query(efcore_program(query, source))
+    assert [row["Description"] for row in rows] == EXPECTED_DESCRIPTIONS
 
 
 def validate_setup_coverage(target):
-    """Reject setup inventory entries that the scenario did not actually consume."""
+    """Reject unexecuted setup blocks and SQL that differs across clients."""
     _, outside = inventory()
-    tab_digests = {
-        fence_digest(info, body)
-        for info, body in FENCE_PATTERN.findall(TABS[LABELS[target]])
-    }
+    fences = TABS[LABELS[target]]
+    client = " ".join(" ".join(body.split()) for _, body in fences)
+    for info, body in TABS["SQL"]:
+        if (
+            info == "sql"
+            and body.startswith("CALL ")
+            and " ".join(body.split()) not in client
+        ):
+            raise ValueError(f"{target} setup differs from the SQL tutorial: {body}")
+    tab_digests = {fence_digest(info, body) for info, body in fences}
     missing = [
         key
         for key, entry in resolve_coverage(
@@ -408,10 +374,7 @@ def main():
                         "-v",
                         "ON_ERROR_STOP=1",
                         "-c",
-                        (
-                            "CREATE EXTENSION pg_search; "
-                            f"ALTER DATABASE {database} SET search_path = public, pdb;"
-                        ),
+                        "CREATE EXTENSION pg_search",
                     ],
                     cwd,
                     env,
@@ -422,9 +385,9 @@ def main():
                 )
                 globals()["setup_" + target](cwd, env)
                 validate_setup_coverage(target)
-                verify(cwd, env)
+                verify_index(cwd, env)
                 print(
-                    f"PASS: {LABELS[target]} setup, migrations, first index and first query",
+                    f"PASS: {LABELS[target]} setup, first index and first query",
                     flush=True,
                 )
             finally:

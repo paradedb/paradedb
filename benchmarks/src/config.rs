@@ -17,7 +17,7 @@
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::path::Path;
 
@@ -78,6 +78,9 @@ pub struct IndexConfig {
     /// recorded at the timeout, so one slow plan cannot use up the time of the benchmark job.
     #[serde(default)]
     pub statement_timeout_ms: Option<u64>,
+    /// Settings set on the session that builds this index variant.
+    #[serde(default)]
+    pub build_settings: BTreeMap<String, String>,
 }
 
 fn default_query_sets() -> Vec<String> {
@@ -89,6 +92,7 @@ impl Default for IndexConfig {
         Self {
             query_sets: default_query_sets(),
             statement_timeout_ms: None,
+            build_settings: BTreeMap::new(),
         }
     }
 }
@@ -261,6 +265,9 @@ mod tests {
             [indexes.vector]
             query_sets = ["vector"]
             statement_timeout_ms = 60000
+
+            [indexes.vector.build_settings]
+            "paradedb.vector_allow_scalar_partition" = "on"
             "#,
         )
         .unwrap();
@@ -270,6 +277,10 @@ mod tests {
             IndexConfig {
                 query_sets: vec!["vector".to_owned()],
                 statement_timeout_ms: Some(60000),
+                build_settings: BTreeMap::from([(
+                    "paradedb.vector_allow_scalar_partition".to_owned(),
+                    "on".to_owned()
+                )]),
             }
         );
         assert_eq!(
@@ -277,6 +288,7 @@ mod tests {
             IndexConfig {
                 query_sets: vec![DEFAULT_QUERY_SET.to_owned()],
                 statement_timeout_ms: None,
+                build_settings: BTreeMap::new(),
             }
         );
     }

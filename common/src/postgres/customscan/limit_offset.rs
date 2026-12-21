@@ -221,8 +221,11 @@ impl LimitOffset {
     /// the now-static sum.
     pub fn resolve_mut(&mut self, estate: *mut pg_sys::EState) -> Option<&mut Self> {
         self.limit.resolve_mut(estate)?;
-        if let Some(ref mut o) = self.offset {
-            o.resolve_mut(estate);
+        // OFFSET NULL is equivalent to OFFSET 0, as in resolve().
+        if let Some(offset) = &mut self.offset
+            && offset.resolve_mut(estate).is_none()
+        {
+            *offset = ParameterizedValue::Static(0);
         }
         Some(self)
     }

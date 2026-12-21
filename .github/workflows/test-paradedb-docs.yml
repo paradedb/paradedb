@@ -218,6 +218,7 @@ jobs:
         with:
           pg_version: ${{ matrix.pg_version }}
           pg_impl: pgrx
+          install_pgvector: "true" # The docs also exercise indexing existing pgvector columns.
           pgrx_cache_hit: ${{ steps.cache-pgrx-pg.outputs.cache-hit == 'true' }}
 
       - name: Compile & install pg_search extension (pgrx)
@@ -238,4 +239,6 @@ jobs:
         run: RUST_BACKTRACE=1 cargo pgrx start pg${{ matrix.pg_version }}
 
       - name: Smoke Test Code Snippets
+        env:
+          PGOPTIONS: "-c pdb.enable_connect_banner=off"
         run: ./.github/scripts/smoke_test_code_snippets.sh

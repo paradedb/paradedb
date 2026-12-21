@@ -45,7 +45,7 @@ This rename reflects the fact that the index drives much more than BM25 scoring 
   still use the `bm25` naming. They will be updated shortly.
 </Note>
 
-### Native Vector Search (Beta)
+### Initial Native Vector Search Support
 
 The ParadeDB index can now index the `vector` type. This index is completely separate from `pgvector`'s HNSW/IVF indexes:
 
@@ -60,8 +60,7 @@ USING paradedb (id, description, category, embedding vector_cosine_ops)
 WITH (key_field = id);
 ```
 
-Please note that we will be shipping performance improvements in the coming minor releases. While vector search is marked as beta, future releases may change the vector storage format
-and require a reindex.
+Upgrading indexes created with this initial release may require a reindex if a later release changes the vector storage format.
 
 ### MPP Partitioning
 

@@ -156,13 +156,14 @@ mod tests {
     /// them at commit, so the surviving segment's statistics come from the merge path.
     #[pg_test]
     fn merge_recomputes_empirical_stats() {
+        // The rows need more than two times the 16 MB budget, so the commit merges three segments.
         Spi::run(
             r#"
             CREATE TABLE stats_merge (id BIGSERIAL PRIMARY KEY, tenant_id BIGINT, name TEXT);
             INSERT INTO stats_merge (tenant_id, name)
             SELECT (i * 7919) % 4,
                    (SELECT string_agg(md5((i * 32 + j)::text), ' ') FROM generate_series(1, 32) j)
-            FROM generate_series(1, 24000) i;
+            FROM generate_series(1, 8000) i;
             SET max_parallel_maintenance_workers = 0;
             SET maintenance_work_mem = '16MB';
             CREATE INDEX stats_merge_idx ON stats_merge USING paradedb (id, tenant_id, name)
@@ -176,7 +177,7 @@ mod tests {
         let id = stats[0].empirical(field).unwrap().unwrap();
         assert_eq!(
             (id.min, id.max),
-            (PdbOwnedValue::I64(1), PdbOwnedValue::I64(24000))
+            (PdbOwnedValue::I64(1), PdbOwnedValue::I64(8000))
         );
     }
 
@@ -311,13 +312,14 @@ mod tests {
     /// `finish_partition` merges them: the merged segment must keep the partition's box.
     #[pg_test]
     fn partition_merge_keeps_logical_bounds() {
+        // Each partition gets half of the rows. They need more than two times the writer budget.
         Spi::run(
             r#"
             CREATE TABLE stats_partition_merge (id BIGSERIAL PRIMARY KEY, tenant_id BIGINT, name TEXT);
             INSERT INTO stats_partition_merge (tenant_id, name)
             SELECT (i * 7919) % 4,
                    (SELECT string_agg(md5((i * 32 + j)::text), ' ') FROM generate_series(1, 32) j)
-            FROM generate_series(1, 24000) i;
+            FROM generate_series(1, 12000) i;
             SET max_parallel_maintenance_workers = 0;
             SET maintenance_work_mem = '16MB';
             CREATE INDEX stats_partition_merge_idx ON stats_partition_merge USING paradedb (id, tenant_id, name)

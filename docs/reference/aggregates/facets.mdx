@@ -25,9 +25,6 @@ LIMIT 3;
 ```
 
 ```ts Drizzle
-import { and, desc } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     id: mockItems.id,
@@ -36,12 +33,7 @@ await db
     agg: search.agg({ filter: "*" }).over(),
   })
   .from(mockItems)
-  .where(
-    and(
-      search.all(mockItems.id),
-      search.term(mockItems.category, "electronics"),
-    ),
-  )
+  .where(search.term(mockItems.category, "electronics"))
   .orderBy(desc(mockItems.rating))
   .limit(3);
 ```
@@ -61,41 +53,31 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, search
 
 base = (
     select(MockItem.id, MockItem.description, MockItem.rating)
-    .where(
-        search.all(MockItem.id),
-        search.term(MockItem.category, "electronics"),
-    )
+    .where(search.term(MockItem.category, "electronics"))
     .order_by(MockItem.rating.desc())
     .limit(3)
 )
 
 stmt = facets.with_rows(base, agg={"filter": "*"}, field=MockItem.id)
 
-with Session(engine) as session:
-    rows = session.execute(stmt).all()
-    facets.extract(rows)
-
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
-relation = MockItem.search(:category)
-                   .term("electronics")
-                   .with_agg(agg: { filter: "*" })
-                   .select(:id, :description, :rating)
-                   .order(rating: :desc)
-                   .limit(3)
-
-rows = relation.to_a
-aggregates = relation.aggregates
+MockItem.search(:category)
+        .term("electronics")
+        .select(:id, :description, :rating)
+        .with_agg(agg: { filter: "*" })
+        .order(rating: :desc)
+        .limit(3)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Term(item.Category, "electronics"))
     .OrderByDescending(item => item.Rating)
     .Select(item => new
@@ -106,7 +88,7 @@ await dbContext
         Agg = EF.Functions.AggOver(new { filter = "*" })
     })
     .Take(3)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -145,13 +127,10 @@ ORDER BY in_stock;
 ```
 
 ```ts Drizzle
-import { sql } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-
 await db
   .select({
     inStock: mockItems.inStock,
-    groupRows: sql<number>`count(*)::int`,
+    groupRows: sql`count(*)::int`,
     total: search.combineAgg({ value_count: { field: "id" } }),
   })
   .from(mockItems)
@@ -177,7 +156,6 @@ list(
 
 ```python SQLAlchemy
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, pdb, search
 
 stmt = (
@@ -191,8 +169,7 @@ stmt = (
     .order_by(MockItem.in_stock)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -207,7 +184,7 @@ scope.select(:in_stock, Arel.sql("COUNT(*) AS group_rows"), total)
 ```
 
 ```cs EF Core
-await dbContext.MockItems
+PrintResults(await dbContext.MockItems
     .Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
     .GroupBy(item => item.InStock)
     .Select(group => new
@@ -217,7 +194,7 @@ await dbContext.MockItems
         Total = EF.Functions.CombineAggOver(new { value_count = new { field = "id" } })
     })
     .OrderBy(row => row.InStock)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

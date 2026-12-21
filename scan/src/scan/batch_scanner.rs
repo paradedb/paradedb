@@ -17,8 +17,7 @@
 #![allow(rustdoc::private_intra_doc_links)]
 
 use crate::index::fast_fields_helper::{
-    FFHelper, FFType, FieldCardinality, FieldDelivery, WhichFastField, ords_to_bytes_array,
-    ords_to_string_array,
+    FFHelper, FFType, FieldCardinality, FieldDelivery, TermKind, WhichFastField,
 };
 use crate::index::reader::index::MultiSegmentSearchResults;
 use crate::postgres::heap::{VisibilityChecker, VisibilityCtids, VisibilityMask};
@@ -181,7 +180,8 @@ pub struct Scanner {
     pub pre_filter_rows_scanned: usize,
     /// Rows removed by pre-materialization filters.
     pub pre_filter_rows_pruned: usize,
-    pub score_threshold_pushed: bool,
+    /// The highest score threshold pushed into a segment scorer, if any was.
+    pub max_pushed_score_threshold: Option<Score>,
     score_threshold: Option<Score>,
     tagged_queries: Vec<TaggedMatchQuery>,
     current_segment_ord: Option<SegmentOrdinal>,
@@ -331,7 +331,7 @@ impl Scanner {
             fetch_ordinals_in_scan,
             pre_filter_rows_scanned: 0,
             pre_filter_rows_pruned: 0,
-            score_threshold_pushed: false,
+            max_pushed_score_threshold: None,
             score_threshold: None,
             tagged_queries: Vec::new(),
             current_segment_ord: None,
@@ -440,7 +440,10 @@ impl Scanner {
             let segment_ord = scorer_iter.segment_ord();
             if can_pushdown && let Some(threshold) = self.score_threshold {
                 scorer_iter.set_threshold(threshold);
-                self.score_threshold_pushed = true;
+                self.max_pushed_score_threshold = Some(
+                    self.max_pushed_score_threshold
+                        .map_or(threshold, |max| max.max(threshold)),
+                );
             }
 
             let Some((first_score, first_id)) = scorer_iter.next() else {
@@ -761,6 +764,7 @@ impl Scanner {
                 WhichFastField::Named {
                     delivery: FieldDelivery::Eager,
                     cardinality: FieldCardinality::Scalar,
+                    field_type,
                     ..
                 } => {
                     let col_array = memoized_columns[ff_index].clone().unwrap();
@@ -768,23 +772,14 @@ impl Scanner {
                     match ffhelper.column(segment_ord, ff_index) {
                         // No column in this segment: `to_record_batch` fills typed NULLs.
                         FFType::Junk => None,
-                        FFType::Text(str_column) => {
+                        column @ (FFType::Text(_) | FFType::Bytes(_)) => {
                             let ords_array = col_array
                                 .as_any()
                                 .downcast_ref::<UInt64Array>()
-                                .expect("Expected UInt64Array for Text ordinals");
+                                .expect("Expected UInt64Array for term ordinals");
                             Some(
-                                ords_to_string_array(str_column.clone(), ords_array)
-                                    .expect("Failed to lookup ordinals"),
-                            )
-                        }
-                        FFType::Bytes(bytes_column) => {
-                            let ords_array = col_array
-                                .as_any()
-                                .downcast_ref::<UInt64Array>()
-                                .expect("Expected UInt64Array for Bytes ordinals");
-                            Some(
-                                ords_to_bytes_array(bytes_column.clone(), ords_array)
+                                TermKind::of(field_type)
+                                    .decode(column, ords_array)
                                     .expect("Failed to lookup ordinals"),
                             )
                         }
@@ -794,6 +789,7 @@ impl Scanner {
                 WhichFastField::Named {
                     delivery: FieldDelivery::Eager,
                     cardinality: FieldCardinality::List,
+                    field_type,
                     ..
                 } => {
                     let col_array = memoized_columns[ff_index].clone().unwrap();
@@ -802,7 +798,7 @@ impl Scanner {
                         FFType::Junk => None,
                         column => Some(
                             column
-                                .decode_list_ords(col_array)
+                                .decode_list_ords(col_array, TermKind::of(field_type))
                                 .expect("Failed to lookup ordinals"),
                         ),
                     }

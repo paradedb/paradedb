@@ -64,9 +64,9 @@ impl SpillShape {
     /// rows to these three.
     fn work_mem(self, mode: ExecutionMode) -> &'static str {
         match (mode, self) {
-            (ExecutionMode::Serial, Self::MultiType) => "16MB",
-            (ExecutionMode::Serial, Self::DependentRowValue) => "12MB",
-            (ExecutionMode::Serial, Self::SmallBuildJoin) => "10MB",
+            (ExecutionMode::Serial, Self::MultiType) => "12MB",
+            (ExecutionMode::Serial, Self::DependentRowValue) => "10MB",
+            (ExecutionMode::Serial, Self::SmallBuildJoin) => "8MB",
             (ExecutionMode::Mpp, _) => MPP_SPILL_WORK_MEM,
         }
     }

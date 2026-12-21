@@ -27,17 +27,20 @@ pub mod join_targetlist;
 pub mod pdb_agg;
 pub mod privdat;
 pub mod scan_state;
+mod vector_distinct;
 
 use crate::api::MvccVisibilityExt;
 use crate::gucs::WorkMem;
 use crate::postgres::customscan::orderby::validate_topk_compatibility;
-use crate::postgres::node::{MutateControl, NodeExt};
+use crate::postgres::node::NodeExt;
 use crate::postgres::search_operator_relations;
+use crate::scan::info::ScanMode;
 pub use planner::postgres::customscan::aggregatescan::{
-    AggIndexInfo, AggregateType, CustomScanBuildError, CustomScanClause, GroupByClause,
-    GroupingColumn, GroupingPushdownDeclineReason, TargetListEntry, aggregate_type, build, exec,
-    explain, filterquery, groupby, json_rewrite, limit_offset, orderby, searchquery, targetlist,
+    AggIndexInfo, AggregateType, CustomScanBuildError, GroupByClause, GroupingColumn,
+    GroupingPushdownDeclineReason, aggregate_type, build, exec, explain, filterquery, groupby,
+    json_rewrite, limit_offset, orderby, searchquery, targetlist,
 };
+use planner::postgres::customscan::vector_cost::VectorParallelInputs;
 
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -63,9 +66,10 @@ use crate::postgres::customscan::mpp::worker::{
 };
 
 use crate::PARAMETERIZED_SELECTIVITY;
-use crate::api::{MvccVisibility, SortDirection, agg_funcoid};
+use crate::api::{MvccVisibility, SortDirection};
 use crate::gucs;
 use crate::postgres::customscan::joinscan::build::{JoinLevelExpr, RelNode};
+use crate::postgres::customscan::joinscan::vector_explain;
 
 use crate::aggregate::{AggregateRequest, NULL_SENTINEL_MAX, NULL_SENTINEL_MIN, execute_aggregate};
 use crate::customscan::aggregatescan::build::AggregateCSClause;
@@ -91,9 +95,7 @@ use crate::postgres::customscan::aggregatescan::join_targetlist::{
 };
 use crate::postgres::customscan::aggregatescan::pdb_agg::assemble_pdb_agg_rows;
 use crate::postgres::customscan::aggregatescan::privdat::PrivateData;
-use crate::postgres::customscan::aggregatescan::scan_state::{
-    AggregateScanState, ExecutionState, WrappedAggregateProjection,
-};
+use crate::postgres::customscan::aggregatescan::scan_state::{AggregateScanState, ExecutionState};
 use crate::postgres::customscan::bitmap_intersection::{self, BitmapPlanner};
 use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;
 use crate::postgres::customscan::builders::custom_scan::CustomScanBuilder;
@@ -110,9 +112,7 @@ use crate::postgres::customscan::exec::{
 use crate::postgres::customscan::explainer::{ExplainSegmentPruning, Explainer};
 use crate::postgres::customscan::joinscan::scan_state::{
     build_physical_plan, build_task_context, clone_task_context_with_config,
-};
-use crate::postgres::customscan::projections::{
-    PlaceholderColumns, create_placeholder_targetlist, placeholder_procid,
+    create_serial_execution_context,
 };
 use crate::postgres::customscan::solve_expr::SolvePostgresExpressions;
 use crate::postgres::customscan::{
@@ -123,9 +123,7 @@ use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::pgstat::count_index_scan;
 use crate::postgres::serializable::predicate_lock_read_oid;
 use crate::postgres::types::{TantivyValue, is_datetime_type};
-use crate::postgres::utils::{
-    ExprContextGuard, add_vars_to_tlist, is_unnest_func, make_text_const,
-};
+use crate::postgres::utils::{ExprContextGuard, add_vars_to_tlist};
 use crate::postgres::{lookup_paradedb_index, rel_get_paradedb_index};
 use crate::query::SearchQueryInput;
 use arrow_array::cast::AsArray;
@@ -827,7 +825,6 @@ impl CustomScan for AggregateScan {
         enum PlanShape {
             Tantivy {
                 heap_rti: pg_sys::Index,
-                replace_aggrefs: bool,
             },
             DataFusion {
                 clause_count: usize,
@@ -835,13 +832,8 @@ impl CustomScan for AggregateScan {
             },
         }
         let shape = match builder.custom_private() {
-            PrivateData::Tantivy {
-                heap_rti,
-                aggregate_clause,
-                ..
-            } => PlanShape::Tantivy {
+            PrivateData::Tantivy { heap_rti, .. } => PlanShape::Tantivy {
                 heap_rti: *heap_rti,
-                replace_aggrefs: aggregate_clause.planner_should_replace_aggrefs(),
             },
             PrivateData::DataFusion {
                 multi_table_clause_count,
@@ -854,20 +846,19 @@ impl CustomScan for AggregateScan {
         };
 
         match shape {
-            PlanShape::Tantivy {
-                heap_rti,
-                replace_aggrefs,
-            } => {
+            PlanShape::Tantivy { heap_rti } => {
+                // Keep `scanrelid = heap_rti` so EXPLAIN shows `on <table>` and
+                // `execution_rti` tracks `rtoffset`, while setting `custom_scan_tlist`
+                // so `set_customscan_references` and `ExecInitCustomScan` build
+                // `ss_ScanTupleSlot` from the raw `[group_exprs..., aggrefs...]` tuple
+                // and project `plan.targetlist` via PostgreSQL's native `ExecProject`.
                 builder.set_scanrelid(heap_rti);
-                if replace_aggrefs {
-                    unsafe {
-                        let mut cscan = builder.build();
-                        let plan = &mut cscan.scan.plan;
-                        replace_aggrefs_in_target_list(plan);
-                        cscan
-                    }
-                } else {
-                    builder.build()
+                let best_path = builder.args().best_path;
+                unsafe {
+                    let mut cscan = builder.build();
+                    let scan_tlist = copy_raw_scan_tlist(best_path, 2);
+                    cscan.custom_scan_tlist = scan_tlist.into_pg();
+                    cscan
                 }
             }
             PlanShape::DataFusion {
@@ -880,6 +871,20 @@ impl CustomScan for AggregateScan {
                 let best_path = builder.args().best_path;
                 let root = builder.args().root;
 
+                if let PrivateData::DataFusion {
+                    plan,
+                    vector_parallel_inputs,
+                    ..
+                } = builder.custom_private_mut()
+                    && parallel_mode_ok
+                    && plan.is_standalone_vector_distinct()
+                    && let RelNode::Scan(source) = plan
+                    && let ScanMode::Standard { query } = &source.scan_info.mode
+                {
+                    *vector_parallel_inputs =
+                        VectorParallelInputs::for_scan(&source.scan_info, query).map(Box::new);
+                }
+
                 unsafe {
                     if parallel_mode_ok && !(*root).glob.is_null() {
                         (*(*root).glob).parallelModeNeeded = true;
@@ -888,26 +893,9 @@ impl CustomScan for AggregateScan {
 
                     // The plan target list keeps its Aggrefs: setrefs rewrites them
                     // against the raw tuple described by custom_scan_tlist.
+                    let mut scan_tlist = copy_raw_scan_tlist(best_path, 2 + clause_count);
                     let path_private_full =
                         PgList::<pg_sys::Node>::from_pg((*best_path).custom_private);
-                    assert_eq!(
-                        path_private_full.len(),
-                        2 + clause_count,
-                        "DataFusion aggregate CustomPath private layout must be [JSON, raw TargetEntry List, predicate Exprs]"
-                    );
-                    let raw_entries = path_private_full
-                        .get_ptr(1)
-                        .expect("raw TargetEntry List must be present");
-                    assert_eq!((*raw_entries).type_, pg_sys::NodeTag::T_List);
-                    let mut scan_tlist = PgList::<pg_sys::TargetEntry>::new();
-                    for target_entry in
-                        PgList::<pg_sys::TargetEntry>::from_pg(raw_entries.cast()).iter_ptr()
-                    {
-                        scan_tlist.push(
-                            pg_sys::copyObjectImpl(target_entry.cast())
-                                .cast::<pg_sys::TargetEntry>(),
-                        );
-                    }
 
                     // Move raw PG Expr pointers from custom_private to custom_exprs
                     // so setrefs transforms their Var nodes to INDEX_VAR references.
@@ -964,13 +952,6 @@ impl CustomScan for AggregateScan {
                 aggregate_clause,
                 ..
             } => {
-                if !aggregate_clause.planner_should_replace_aggrefs() {
-                    unsafe {
-                        let cscan = builder.args().cscan;
-                        let plan = &mut (*cscan).scan.plan;
-                        replace_aggrefs_in_target_list(plan);
-                    }
-                }
                 builder.custom_state().indexrelid = indexrelid;
                 builder.custom_state().execution_rti =
                     unsafe { (*builder.args().cscan).scan.scanrelid as pg_sys::Index };
@@ -984,6 +965,7 @@ impl CustomScan for AggregateScan {
                 topk,
                 having_filter,
                 parallel_mode_ok,
+                vector_parallel_inputs,
                 ..
             } => {
                 let (custom_exprs, custom_scan_tlist) = unsafe {
@@ -1001,6 +983,7 @@ impl CustomScan for AggregateScan {
                     runtime_context: None,
                     runtime: None,
                     physical_plan: None,
+                    physical_task_ctx: None,
                     stream: None,
                     current_batch: None,
                     batch_row_idx: 0,
@@ -1010,6 +993,7 @@ impl CustomScan for AggregateScan {
                     pdb_root_having: None,
                     pdb_agg_json: None,
                     mpp: MppLifecycle::from_plan(parallel_mode_ok),
+                    vector_parallel_inputs,
                     launch_timing: None,
                     spilled: Arc::new(AtomicBool::new(false)),
                 };
@@ -1252,7 +1236,6 @@ impl CustomScan for AggregateScan {
             let rte = pg_sys::exec_rt_fetch(state.custom_state().execution_rti, estate);
             assert!(!rte.is_null());
             let lockmode = (*rte).rellockmode as pg_sys::LOCKMODE;
-            let planstate = state.planstate();
             // TODO: Opening of the index could be deduped between custom scans: see
             // `BaseScanState::open_relations`.
             state.custom_state_mut().open_relations(lockmode);
@@ -1270,45 +1253,6 @@ impl CustomScan for AggregateScan {
 
             let custom_state = state.custom_state_mut();
             custom_state.runtime_context = custom_state.init_expr_context(estate);
-
-            // Create a reusable tuple slot for aggregate results
-            // This avoids per-row MakeTupleTableSlot calls which leak memory
-            let scan_slot = crate::postgres::utils::make_tuple_table_slot(
-                (*planstate).ps_ResultTupleDesc,
-                &pg_sys::TTSOpsVirtual,
-            );
-            state.custom_state_mut().scan_slot = Some(scan_slot);
-
-            // Set up the projection for wrapped aggregate expressions.
-            let plan_targetlist = (*(*planstate).plan).targetlist;
-            // This creates a copy of the plan's targetlist with FuncExpr placeholders replaced
-            // by Vars. They read the aggregate values that exec_custom_scan writes into the
-            // placeholder columns for each row.
-            let mut columns = PlaceholderColumns::default();
-            let (placeholder_tlist, placeholders, needs_projection) =
-                create_placeholder_targetlist(plan_targetlist, &mut columns);
-            // Constant entries are evaluated by the projection (via ExecProject) so that
-            // Params and other row-independent expressions are resolved at execution time.
-            assert!(
-                needs_projection
-                    || !state
-                        .custom_state()
-                        .aggregate_clause
-                        .entries()
-                        .any(|e| matches!(e, TargetListEntry::Constant)),
-                "constant output columns require the wrapped projection"
-            );
-            if needs_projection && !placeholder_tlist.is_null() {
-                let projection = columns.build_projection(
-                    placeholder_tlist,
-                    planstate,
-                    (*planstate).ps_ResultTupleDesc,
-                );
-                state.custom_state_mut().wrapped_projection = Some(WrappedAggregateProjection {
-                    projection,
-                    placeholders,
-                });
-            }
         }
     }
 
@@ -1365,13 +1309,6 @@ impl CustomScan for AggregateScan {
             unsafe { bitmap_exec.shutdown() };
         }
 
-        // Clean up the reusable scan slot
-        if let Some(slot) = state.custom_state_mut().scan_slot.take() {
-            unsafe {
-                pg_sys::ExecDropSingleTupleTableSlot(slot);
-            }
-        }
-
         drop(std::mem::take(
             &mut state.custom_state_mut().source_manifests,
         ));
@@ -1398,6 +1335,7 @@ impl AggregateScan {
             &mut df_state.stream,
             &mut df_state.current_batch,
             &mut df_state.physical_plan,
+            &mut df_state.physical_task_ctx,
             &mut df_state.runtime,
             &mut df_state.mpp,
             &df_state.spilled,
@@ -1556,6 +1494,7 @@ impl AggregateScan {
             };
             get_plan_with_merged_metrics(
                 &plan,
+                df_state.physical_task_ctx.as_ref(),
                 df_state.mpp.is_active(),
                 df_state.runtime.is_some(),
                 explainer,
@@ -1591,21 +1530,22 @@ impl AggregateScan {
                     build_physical_plan(ctx, built.logical).await
                 })
             };
-            let plan_result =
-                if let Some(budget) = mpp_budget(df_state.mpp.is_eligible(), &df_state.plan) {
-                    // EXPLAIN-time: skip the DSM gRPC channel resolver install (no execution).
-                    // Plan against the cap first; fall back to serial when launch would not run (#5784).
-                    match build_with(&Self::build_mpp_plan_context(
-                        budget,
-                        MppMetricsCollection::Disabled,
-                    )) {
-                        Ok(mpp_plan) if mpp_plan_has_data_parallelism(&mpp_plan) => Ok(mpp_plan),
-                        Ok(_) => build_with(&create_aggregate_session_context()),
-                        Err(e) => Err(e),
-                    }
-                } else {
-                    build_with(&create_aggregate_session_context())
-                };
+            let budget = mpp_budget(df_state.mpp.is_eligible(), &df_state.plan)
+                .filter(|budget| df_state.vector_allows_mpp(budget));
+            let plan_result = if let Some(budget) = budget {
+                // EXPLAIN-time: skip the DSM gRPC channel resolver install (no execution).
+                // Plan against the cap first; fall back to serial when launch would not run (#5784).
+                match build_with(&Self::build_mpp_plan_context(
+                    budget,
+                    MppMetricsCollection::Disabled,
+                )) {
+                    Ok(mpp_plan) if mpp_plan_has_data_parallelism(&mpp_plan) => Ok(mpp_plan),
+                    Ok(_) => build_with(&create_aggregate_session_context()),
+                    Err(e) => Err(e),
+                }
+            } else {
+                build_with(&create_aggregate_session_context())
+            };
             match plan_result {
                 Ok(p) => p,
                 Err(e) => {
@@ -1618,6 +1558,9 @@ impl AggregateScan {
             }
         };
 
+        if explainer.is_analyze() {
+            vector_explain::explain_vector_tables(&plan, explainer);
+        }
         explain_physical_plan(&plan, explainer);
     }
 
@@ -1676,8 +1619,8 @@ impl AggregateScan {
             Some(index),
             None,
         );
-        match AggregateCSClause::build(builder, &source_context) {
-            Ok((builder, mut aggregate_clause)) => {
+        match AggregateCSClause::build_with_scan_tlist(builder, &source_context) {
+            Ok((builder, mut aggregate_clause, raw_scan_tlist)) => {
                 Self::mark_contexts_successful(unsafe { rte_alias_or_unknown(heap_rte) });
 
                 let builder = unsafe {
@@ -1689,11 +1632,21 @@ impl AggregateScan {
                     )
                 };
 
-                vec![builder.build(PrivateData::Tantivy {
+                let mut custom_path = builder.build(PrivateData::Tantivy {
                     heap_rti,
                     indexrelid: index_oid,
                     aggregate_clause: Box::new(aggregate_clause),
-                })]
+                });
+                // Sidecar layout, checked by plan_custom_path:
+                // [PrivateData JSON, raw TargetEntry List].
+                unsafe {
+                    let mut private_list =
+                        PgList::<pg_sys::Node>::from_pg(custom_path.custom_private);
+                    private_list.push(raw_scan_tlist.into_pg().cast());
+                    custom_path.custom_private = private_list.into_pg();
+                }
+
+                vec![custom_path]
             }
             Err(CustomScanBuildError::Incompatible(e)) => {
                 if ungrouped_pdb_agg {
@@ -1958,11 +1911,38 @@ impl AggregateScan {
         rewrite_and_validate_join_keys(&mut plan, root)
             .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
 
-        // Extract aggregate target list (GROUP BY + aggregates)
-        let extracted_target = unsafe {
-            extract_aggregate_targetlist(builder.args(), &sources, &plan, shape, pdb_route)
-        }
-        .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
+        // Extract aggregate target list (GROUP BY + aggregates). The distinct vector pushdown takes
+        // one query shape; every other query is extracted without it.
+        let pushed = if pdb_route.is_none() {
+            unsafe {
+                vector_distinct::plan_pushdown(
+                    builder.args(),
+                    &sources,
+                    &plan,
+                    shape,
+                    &multi_table_clauses,
+                )
+            }
+        } else {
+            None
+        };
+        let (extracted_target, distinct_key) = match pushed {
+            Some((extracted_target, key)) => (extracted_target, Some(key)),
+            None => {
+                let extracted_target = unsafe {
+                    extract_aggregate_targetlist(
+                        builder.args(),
+                        &sources,
+                        &plan,
+                        shape,
+                        pdb_route,
+                        false,
+                    )
+                }
+                .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
+                (extracted_target, None)
+            }
+        };
         let targetlist = extracted_target.targetlist();
 
         let mut predicates = plan.search_predicates();
@@ -2044,6 +2024,10 @@ impl AggregateScan {
             }
         };
 
+        if let Some(key) = distinct_key {
+            vector_distinct::attach_distinct_key(&mut plan, &extracted_target, key);
+        }
+
         // MPP launches its own background workers from `exec_custom_scan` through the builder, so the
         // path stays serial to PG. Marking it parallel-aware would make PG plan a Gather over it and
         // spawn a redundant second worker set whose serial aggregates duplicate the result.
@@ -2084,6 +2068,7 @@ impl AggregateScan {
             multi_table_clause_count,
             having_filter,
             parallel_mode_ok,
+            vector_parallel_inputs: None,
         });
         // The scan returns its rows in ORDER BY order, so Postgres can put its
         // Limit straight on top instead of sorting the K rows again.
@@ -2105,9 +2090,10 @@ impl AggregateScan {
         Ok(custom_path)
     }
 
-    /// Execute the Tantivy aggregate path: drive the existing
-    /// `aggregation_results_iter` one row at a time, fill the scan slot, and
-    /// optionally project wrapped aggregates on top.
+    /// Execute the Tantivy aggregate path: drive `aggregation_results_iter`
+    /// one row at a time, fill `ss_ScanTupleSlot` (the raw `[groups..., aggregates...]`
+    /// slot from `custom_scan_tlist`) in per-tuple memory, and project via
+    /// PostgreSQL's `ExecProject` when `ps_ProjInfo` is present.
     fn exec_tantivy_aggregate(
         state: &mut CustomScanStateWrapper<Self>,
     ) -> *mut pg_sys::TupleTableSlot {
@@ -2115,27 +2101,54 @@ impl AggregateScan {
             return std::ptr::null_mut();
         };
 
+        let scan_slot = state.scanslot();
+        assert!(
+            !scan_slot.is_null(),
+            "aggregate scan slot must be initialized"
+        );
+        let projection_info = state.projection_info();
+        let expr_context = state.csstate.ss.ps.ps_ExprContext;
+        assert!(
+            !expr_context.is_null(),
+            "aggregate expression context must be initialized"
+        );
+        assert!(
+            projection_info.is_null()
+                || unsafe { (*projection_info).pi_exprContext == expr_context },
+            "aggregate projection must use the CustomScan expression context"
+        );
+
         unsafe {
-            let tupdesc = PgTupleDesc::from_pg_unchecked((*state.planstate()).ps_ResultTupleDesc);
-            // Use the reusable slot created in begin_custom_scan to avoid per-row memory leaks
-            let slot = state
-                .custom_state()
-                .scan_slot
-                .expect("scan_slot should be initialized in begin_custom_scan");
-            pg_sys::ExecClearTuple(slot);
+            // Clear before resetting per-tuple memory so the slot doesn't point at freed memory.
+            pg_sys::ExecClearTuple(scan_slot);
+            // CustomScan callbacks bypass ExecScan, which normally resets this context
+            // once per emitted row.
+            let mut per_tuple_context =
+                PgMemoryContexts::For((*expr_context).ecxt_per_tuple_memory);
+            per_tuple_context.reset();
 
-            fill_slot_from_row(
-                slot,
-                &tupdesc,
-                &row,
-                &state.custom_state().aggregate_clause,
-                state
-                    .custom_state()
-                    .precomputed_index_info()
-                    .expect("should be initialized by now"),
-            );
+            let tupdesc = PgTupleDesc::from_pg_unchecked((*scan_slot).tts_tupleDescriptor);
+            let custom_state = state.custom_state();
+            let index_info = custom_state
+                .precomputed_index_info()
+                .expect("should be initialized by now");
+            // By-reference Datums (strings, jsonb, numeric) must land in per-tuple memory,
+            // not the per-query context.
+            per_tuple_context.switch_to(|_| {
+                fill_slot_from_row(
+                    scan_slot,
+                    &tupdesc,
+                    &row,
+                    &custom_state.aggregate_clause,
+                    index_info,
+                );
+            });
 
-            Self::project_wrapped_aggregates(state, slot, &row)
+            if projection_info.is_null() {
+                return scan_slot;
+            }
+            (*expr_context).ecxt_scantuple = scan_slot;
+            pg_sys::ExecProject(projection_info)
         }
     }
 
@@ -2162,108 +2175,6 @@ impl AggregateScan {
             state.custom_state_mut().state = ExecutionState::Completed;
         }
         row
-    }
-
-    /// If `wrapped_projection` is set on the scan state, write the row's
-    /// native aggregate values into the placeholder columns, switch
-    /// into the per-tuple memory context, and `ExecProject` to materialize
-    /// the wrapped expressions. Returns the projected slot. When no wrapped
-    /// projection is configured, returns the input slot unchanged.
-    unsafe fn project_wrapped_aggregates(
-        state: &mut CustomScanStateWrapper<Self>,
-        slot: *mut pg_sys::TupleTableSlot,
-        row: &AggregationResultsRow,
-    ) -> *mut pg_sys::TupleTableSlot {
-        // Snapshot the projection state into locals so the immutable borrow
-        // on `state.custom_state()` ends before the mutable `state.planstate()`
-        // call below. The projection is Copy and the placeholder vec is small
-        // (one entry per output column).
-        let projection_snapshot = state
-            .custom_state()
-            .wrapped_projection
-            .as_ref()
-            .map(|w| (w.projection, w.placeholders.clone()));
-        let Some((projection, placeholders)) = projection_snapshot else {
-            return slot;
-        };
-
-        let planstate = state.planstate();
-        let expr_context = (*planstate).ps_ExprContext;
-
-        // Switch to per-tuple memory context and reset it to avoid memory leaks
-        // from the wrapper functions
-        let mut per_tuple_context = PgMemoryContexts::For((*expr_context).ecxt_per_tuple_memory);
-        per_tuple_context.reset();
-
-        // Read the slot's already-filled datums for the GroupingColumn fallback
-        // arm in the loop below.
-        let natts = (*(*slot).tts_tupleDescriptor).natts as usize;
-        let datums = std::slice::from_raw_parts((*slot).tts_values, natts);
-        let isnull = std::slice::from_raw_parts((*slot).tts_isnull, natts);
-
-        // Set the placeholder columns with values directly from the row results.
-        // We DON'T use the slot's datums for aggregates because those were converted
-        // using the output tuple descriptor's types (e.g., TEXT for jsonb_pretty output),
-        // but we need the native aggregate type (e.g., JSONB for pdb.agg).
-        let mut agg_iter = row.aggregates.iter();
-        let aggregate_clause = &state.custom_state().aggregate_clause;
-        for (i, entry) in aggregate_clause.entries().enumerate() {
-            let Some((column, typoid)) = placeholders.get(i).copied().flatten() else {
-                // No placeholder for this entry, skip the aggregate iterator if
-                // it's an aggregate that occupies a slot in `row.aggregates`
-                // (doc-count aggregates do not — see `uses_doc_count_path`).
-                if let TargetListEntry::Aggregate(agg_type) = entry
-                    && !uses_doc_count_path(agg_type, aggregate_clause)
-                {
-                    agg_iter.next();
-                }
-                continue;
-            };
-
-            let (datum, is_null) = match entry {
-                TargetListEntry::Aggregate(agg_type) => {
-                    // Use the native aggregate result type (from the placeholder),
-                    // not the output tuple descriptor's type — those would have
-                    // been converted to e.g. TEXT for jsonb_pretty output, but
-                    // the wrapped projection wants the raw JSONB / numeric.
-                    //
-                    // Only advance the aggregate iterator for entries that
-                    // actually occupy a slot in `row.aggregates` (see
-                    // `uses_doc_count_path`).
-                    let next_aggregate =
-                        if row.is_empty() || uses_doc_count_path(agg_type, aggregate_clause) {
-                            None
-                        } else {
-                            agg_iter.next().and_then(|v| v.clone())
-                        };
-                    match aggregate_value_to_datum(
-                        agg_type,
-                        row,
-                        typoid,
-                        aggregate_clause,
-                        next_aggregate,
-                        state
-                            .custom_state()
-                            .precomputed_index_info()
-                            .expect("should be initialized by now"),
-                    ) {
-                        Some(datum) => (datum, false),
-                        None => (pg_sys::Datum::null(), true),
-                    }
-                }
-                TargetListEntry::GroupingColumn(_) | TargetListEntry::Constant => {
-                    debug_assert!(
-                        i < natts,
-                        "aggregate clause entry index out of bounds for tuple descriptor"
-                    );
-                    (datums[i], isnull[i])
-                }
-            };
-
-            projection.set(column, (!is_null).then_some(datum));
-        }
-
-        per_tuple_context.switch_to(|_| projection.project(slot))
     }
 
     /// Execute the DataFusion aggregate path: build plan, consume Arrow batches,
@@ -2299,6 +2210,7 @@ impl AggregateScan {
             // entering `PgTokioRuntime::block_on` (#7593): `block_on` holds `HeldInterrupts`
             // (breaking parallel InitPlan DSM allocation) and installs a Tokio runtime context
             // (panicking if an InitPlan itself calls `block_on`).
+            let estate = state.csstate.ss.ps.state;
             let df_state = state
                 .custom_state_mut()
                 .datafusion_state
@@ -2306,6 +2218,15 @@ impl AggregateScan {
                 .expect("DataFusion state must be initialized");
             let runtime_context = df_state.runtime_context;
             df_state.prepare_query_for_execution(ps, runtime_context);
+            let mut vector_ordered = false;
+            for source in df_state.plan.sources_mut() {
+                if let Some(order_by) = &mut source.scan_info.vector_order_by {
+                    vector_ordered = true;
+                    // SAFETY: `estate` and `ps` are this scan's live executor state, and the
+                    // query vector's `Param` or expression was planned against them.
+                    unsafe { order_by.resolve_query_vector(estate, ps) };
+                }
+            }
 
             let runtime = PgTokioRuntime::new()
                 .unwrap_or_else(|e| pgrx::error!("Failed to create tokio runtime: {}", e));
@@ -2313,7 +2234,6 @@ impl AggregateScan {
             // Evaluate MPP eligibility once here on first tuple pull (`ExecutePlan` has now set
             // `estate->es_use_parallel_mode`, which is still `false` during `ExecutorStart` and
             // remains `false` for partial portal fetches, cursors, and PL/pgSQL `FOR` loops).
-            let estate = state.csstate.ss.ps.state;
             let mpp_budget = {
                 let df_state = state
                     .custom_state()
@@ -2321,6 +2241,7 @@ impl AggregateScan {
                     .as_ref()
                     .expect("DataFusion state must be initialized");
                 unsafe { exec_mpp_budget(estate, df_state.mpp.is_eligible(), &df_state.plan) }
+                    .filter(|budget| df_state.vector_allows_mpp(budget))
             };
 
             // On an MPP attempt, layer the distributed planner over the aggregate
@@ -2330,10 +2251,12 @@ impl AggregateScan {
             // are committed.
             let is_mpp = mpp_budget.is_some();
             let mpp_metrics = MppMetricsCollection::from_instrument(state.csstate.ss.ps.instrument);
+            // EXPLAIN ANALYZE of a vector-ordered source reports its scan's vector search counters.
+            let collect_vector_metrics = vector_ordered && mpp_metrics.is_enabled();
             let plan_ctx = if let Some(budget) = mpp_budget {
                 Self::build_mpp_plan_context(budget, mpp_metrics)
             } else {
-                create_aggregate_session_context()
+                create_serial_execution_context(collect_vector_metrics)
             };
 
             // Lock before pinning the manifests.
@@ -2411,7 +2334,7 @@ impl AggregateScan {
                     }
                     None => {
                         df_state.mpp = MppLifecycle::Disabled;
-                        let serial_ctx = create_aggregate_session_context();
+                        let serial_ctx = create_serial_execution_context(collect_vector_metrics);
                         let plan = Self::build_agg_physical_plan(
                             df_state,
                             &runtime,
@@ -2449,6 +2372,7 @@ impl AggregateScan {
                 ));
                 Arc::new(clone_task_context_with_config(&task_ctx, cfg))
             };
+            df_state.physical_task_ctx = Some(Arc::clone(&task_ctx));
             let stream = {
                 let _guard = runtime.enter();
                 match physical_plan.execute(0, task_ctx) {
@@ -2705,22 +2629,21 @@ fn uses_doc_count_path(agg_type: &AggregateType, aggregate_clause: &AggregateCSC
     aggregate_clause.can_use_doc_count(agg_type)
 }
 
-/// Convert one aggregate target-list entry to a Postgres datum.
+/// Convert one aggregate entry to a Postgres datum of its native `target_typoid`
+/// (from `custom_scan_tlist`).
 ///
 /// Handles three branches in order:
-/// 1. **Empty result row** → use the agg type's `nullish` fallback (always F64).
-/// 2. **`can_use_doc_count` fast path** → forward `row.doc_count()` directly,
+/// 1. Empty result row: use the agg type's `nullish` fallback (always F64).
+/// 2. `can_use_doc_count` fast path: forward `row.doc_count()` directly,
 ///    bypassing the aggregate iterator. Requires no FILTER and a GROUP BY.
-/// 3. **Otherwise** → call into [`exec::aggregate_result_to_datum`] with the
+/// 3. Otherwise: call into [`exec::aggregate_result_to_datum`] with the
 ///    `next_aggregate` value the caller supplies from its iterator.
 ///
 /// The caller is responsible for advancing its aggregate iterator exactly when
-/// branch 3 fires — see [`uses_doc_count_path`]. Doc-count aggregates have no
+/// branch 3 fires (see [`uses_doc_count_path`]). Doc-count aggregates have no
 /// slot in `row.aggregates`, so advancing past them would shift subsequent
 /// aggregate results by one.
 ///
-/// Used by both `fill_slot_from_row` (which targets the tupdesc type) and
-/// `project_wrapped_aggregates` (which targets the placeholder's native type).
 /// Returns `None` when the result should be NULL.
 unsafe fn aggregate_value_to_datum(
     agg_type: &AggregateType,
@@ -2749,22 +2672,19 @@ unsafe fn aggregate_value_to_datum(
         };
         return count
             .try_into_datum(pgrx::PgOid::from(target_typoid))
-            .ok()
-            .flatten();
+            .expect("should be able to convert doc_count to aggregate datum");
     }
     exec::aggregate_result_to_datum(next_aggregate, agg_type, target_typoid, index_info)
 }
 
-/// Fill the scan slot's `tts_values` / `tts_isnull` arrays from a single
-/// `AggregationResultsRow`. Walks the aggregate clause's target list once and
-/// dispatches to one of four shapes:
+/// Fill the raw scan slot (`ss_ScanTupleSlot`, described by `custom_scan_tlist`)
+/// from a single `AggregationResultsRow`.
 ///
-/// 1. `GroupingColumn` with a non-empty row → decode the group key (handles
-///    NULL sentinels and ISO-8601 datetime parsing) via [`group_key_to_datum`].
-/// 2. `GroupingColumn` with an empty row → NULL.
-/// 3. `Aggregate` (any row) → delegate to [`aggregate_value_to_datum`].
-/// 4. `Constant` (any row) → NULL placeholder; the real value is computed by the
-///    wrapped projection (see `create_placeholder_targetlist`).
+/// The raw tuple layout is `[grouping_columns..., deduplicated aggregates...]`:
+/// 1. Grouping columns (`0 .. num_groups`): decode each group key via
+///    [`group_key_to_datum`] (or NULL on an empty row).
+/// 2. Aggregates (`num_groups .. num_groups + num_aggs`): decode each aggregate
+///    at its native `Aggref` return type via [`aggregate_value_to_datum`].
 ///
 /// Finalizes by setting `tts_flags` and `tts_nvalid` so the slot is in the
 /// "virtual tuple stored" state.
@@ -2779,63 +2699,61 @@ unsafe fn fill_slot_from_row(
     let datums = std::slice::from_raw_parts_mut((*slot).tts_values, natts);
     let isnull = std::slice::from_raw_parts_mut((*slot).tts_isnull, natts);
 
-    let mut aggregates = row.aggregates.clone().into_iter();
-    let mut natts_processed = 0;
+    let mut write = |slot_idx: usize, datum: Option<pg_sys::Datum>| {
+        if let Some(datum) = datum {
+            datums[slot_idx] = datum;
+            isnull[slot_idx] = false;
+        } else {
+            datums[slot_idx] = pg_sys::Datum::null();
+            isnull[slot_idx] = true;
+        }
+    };
 
     let grouping_columns = aggregate_clause.grouping_columns();
+    let mut slot_idx = 0;
 
-    // Fill in values according to the target list
-    for (i, entry) in aggregate_clause.entries().enumerate() {
-        let attr = tupdesc.get(i).expect("missing attribute");
+    for (gc_idx, gc) in grouping_columns.iter().enumerate() {
+        let attr = tupdesc.get(slot_idx).expect("missing group attribute");
         let expected_typoid = attr.type_oid().value();
-
-        let datum = match entry {
-            TargetListEntry::GroupingColumn(gc_idx) => {
-                if row.is_empty() {
-                    None
-                } else {
-                    group_key_to_datum(
-                        row.group_keys[*gc_idx].clone(),
-                        expected_typoid,
-                        grouping_columns[*gc_idx].original_type_oid,
-                    )
-                }
-            }
-            TargetListEntry::Aggregate(agg_type) => {
-                // Doc-count aggregates don't occupy a slot in `row.aggregates`
-                // (see `uses_doc_count_path` and the matching filter in
-                // `CollectFlat<..., MetricsWithGroupBy>` in build.rs), so the
-                // iterator must only be advanced for aggregates that do.
-                let next_aggregate =
-                    if row.is_empty() || uses_doc_count_path(agg_type, aggregate_clause) {
-                        None
-                    } else {
-                        aggregates.next().and_then(|v| v)
-                    };
-                aggregate_value_to_datum(
-                    agg_type,
-                    row,
-                    expected_typoid,
-                    aggregate_clause,
-                    next_aggregate,
-                    index_info,
-                )
-            }
-            TargetListEntry::Constant => None,
-        };
-
-        if let Some(datum) = datum {
-            datums[i] = datum;
-            isnull[i] = false;
+        let datum = if row.is_empty() {
+            None
         } else {
-            datums[i] = pg_sys::Datum::null();
-            isnull[i] = true;
-        }
-
-        natts_processed += 1;
+            group_key_to_datum(
+                row.group_keys[gc_idx].clone(),
+                expected_typoid,
+                gc.original_type_oid,
+            )
+        };
+        write(slot_idx, datum);
+        slot_idx += 1;
     }
 
-    assert_eq!(natts, natts_processed, "target list length mismatch",);
+    let mut aggregates = row.aggregates.iter();
+    for agg_type in aggregate_clause.aggregates() {
+        let attr = tupdesc.get(slot_idx).expect("missing aggregate attribute");
+        let expected_typoid = attr.type_oid().value();
+        // Doc-count aggregates don't occupy a slot in `row.aggregates`
+        // (see `uses_doc_count_path` and the matching filter in
+        // `CollectFlat<..., MetricsWithGroupBy>` in build.rs), so the
+        // iterator must only be advanced for aggregates that do.
+        let next_aggregate = if row.is_empty() || uses_doc_count_path(agg_type, aggregate_clause) {
+            None
+        } else {
+            aggregates.next().and_then(|v| v.clone())
+        };
+        let datum = aggregate_value_to_datum(
+            agg_type,
+            row,
+            expected_typoid,
+            aggregate_clause,
+            next_aggregate,
+            index_info,
+        );
+        write(slot_idx, datum);
+        slot_idx += 1;
+    }
+
+    assert_eq!(natts, slot_idx, "raw scan target list length mismatch");
 
     // Simple finalization - just set the flags and return the slot (no
     // ExecStoreVirtualTuple needed). Note: we don't set TTS_FLAG_SHOULDFREE
@@ -2844,12 +2762,13 @@ unsafe fn fill_slot_from_row(
     (*slot).tts_nvalid = natts as i16;
 }
 
-/// Decodes internal binary fast-field representations for known-safe type casts.
+/// Decodes internal binary fast-field representations for known-safe `GROUP BY` casts.
 ///
-/// Because `AggregateScan` maps grouping columns directly to `INDEX_VAR`s pointing at
-/// the final scan slot, Postgres expects the slot to contain the Datum of the
-/// *cast* type (e.g., `TEXTOID`), not the base column type. `try_into_datum` will
-/// use this cast type to decode the `TantivyValue`.
+/// When a `GROUP BY` clause itself contains a safe I/O cast (e.g. `GROUP BY path::text`),
+/// `custom_scan_tlist` holds that cast expression so `ss_ScanTupleSlot` expects the cast
+/// type (`TEXTOID`). Target-list casts over a plain grouping key (`SELECT d::text ... GROUP BY d`)
+/// do not pass through here: `ss_ScanTupleSlot` holds the base type and PostgreSQL's `ExecProject`
+/// evaluates the cast.
 ///
 /// For types that use an internal binary encoding in Tantivy (like `ltree` using `\0`
 /// separators), casting directly to `TEXTOID` would expose the binary encoding.
@@ -3135,118 +3054,30 @@ unsafe fn detect_join_aggregate_topk(
     }))
 }
 
-unsafe fn replace_aggrefs_in_target_list(plan: *mut pg_sys::Plan) {
-    if (*plan).targetlist.is_null() {
-        return;
-    }
-
-    let replace_aggregate = |node: *mut pg_sys::Node| {
-        if let Some(aggref) = crate::nodecast!(Aggref, node) {
-            return MutateControl::Replace(make_placeholder_func_expr(aggref).cast());
-        }
-        if let Some(func_expr) = crate::nodecast!(FuncExpr, node)
-            && is_unnest_func((*func_expr).funcid)
-        {
-            let placeholder = make_placeholder_func_expr_internal(
-                (*func_expr).funcresulttype,
-                (*func_expr).inputcollid,
-                (*func_expr).location,
-                "UNNEST",
-            );
-            return MutateControl::Replace(placeholder.cast());
-        }
-        MutateControl::Continue
-    };
-
-    let targetlist = PgList::<pg_sys::TargetEntry>::from_pg((*plan).targetlist);
-
-    // Check if there are any Aggref or UNNEST nodes anywhere in the target list
-    let has_unpushable = targetlist.iter_ptr().any(|te| {
-        !te.is_null()
-            && !(*te).expr.is_null()
-            && ((*te).expr.contains_aggref() || (*te).expr.contains_unnest())
-    });
-
-    if !has_unpushable {
-        return;
-    }
-
-    // A cached plan can execute again after the executor's memory context is gone.
-    let mut plan_context = PgMemoryContexts::of((*plan).targetlist.cast())
-        .expect("the target list should be in a memory context");
-    (*plan).targetlist = plan_context.switch_to(|_| {
-        let mut new_targetlist: *mut pg_sys::List = std::ptr::null_mut();
-        for te in targetlist.iter_ptr() {
-            let new_te = pg_sys::flatCopyTargetEntry(te);
-
-            (*new_te).expr = (*te).expr.mutate(replace_aggregate).cast();
-
-            new_targetlist = pg_sys::lappend(new_targetlist, new_te.cast());
-        }
-        new_targetlist
-    });
-}
-
-/// Creates a placeholder `FuncExpr` for a PostgreSQL `Aggref`.
+/// Deep-copy the raw `TargetEntry` list stored at index 1 of `best_path.custom_private`.
 ///
-/// The placeholder is used during execution to avoid "Aggref found in non-Agg plan node" errors.
-unsafe fn make_placeholder_func_expr(aggref: *mut pg_sys::Aggref) -> *mut pg_sys::FuncExpr {
-    let agg_name = get_aggregate_name(aggref);
-    make_placeholder_func_expr_internal(
-        (*aggref).aggtype,
-        (*aggref).inputcollid,
-        (*aggref).location,
-        &agg_name,
-    )
-}
-
-/// Creates a placeholder `FuncExpr` with the specified result type and label.
-///
-/// This is used both for `Aggref` nodes and for `UNNEST` calls which are handled
-/// internally by the custom aggregate scan.
-unsafe fn make_placeholder_func_expr_internal(
-    result_type: pg_sys::Oid,
-    input_collid: pg_sys::Oid,
-    location: i32,
-    label: &str,
-) -> *mut pg_sys::FuncExpr {
-    let paradedb_funcexpr: *mut pg_sys::FuncExpr =
-        pg_sys::palloc0(size_of::<pg_sys::FuncExpr>()).cast();
-    (*paradedb_funcexpr).xpr.type_ = pg_sys::NodeTag::T_FuncExpr;
-    (*paradedb_funcexpr).funcid = placeholder_procid();
-    (*paradedb_funcexpr).funcresulttype = result_type;
-    (*paradedb_funcexpr).funcretset = false;
-    (*paradedb_funcexpr).funcvariadic = false;
-    (*paradedb_funcexpr).funcformat = pg_sys::CoercionForm::COERCE_EXPLICIT_CALL;
-    (*paradedb_funcexpr).funccollid = pg_sys::InvalidOid;
-    (*paradedb_funcexpr).inputcollid = input_collid;
-    (*paradedb_funcexpr).location = location;
-
-    // Create a string argument with the label for better EXPLAIN output
-    let label_const = make_text_const(label);
-    let mut args = PgList::<pg_sys::Node>::new();
-    args.push(label_const.cast());
-    (*paradedb_funcexpr).args = args.into_pg();
-
-    paradedb_funcexpr
-}
-
-/// Get a human-readable name for the aggregate function
-unsafe fn get_aggregate_name(aggref: *mut pg_sys::Aggref) -> String {
-    let funcid = (*aggref).aggfnoid;
-    if funcid == agg_funcoid() {
-        return "pdb.agg".to_string();
+/// Both Tantivy (`[PrivateData JSON, raw TargetEntry List]`) and DataFusion
+/// (`[PrivateData JSON, raw TargetEntry List, predicate Exprs...]`) share this sidecar
+/// prefix so `plan_custom_path` can install `CustomScan.custom_scan_tlist`.
+unsafe fn copy_raw_scan_tlist(
+    best_path: *mut pg_sys::CustomPath,
+    expected_len: usize,
+) -> PgList<pg_sys::TargetEntry> {
+    let path_private_full = PgList::<pg_sys::Node>::from_pg((*best_path).custom_private);
+    assert_eq!(
+        path_private_full.len(),
+        expected_len,
+        "AggregateScan CustomPath private layout must be [JSON, raw TargetEntry List, ...]"
+    );
+    let raw_entries = path_private_full
+        .get_ptr(1)
+        .expect("raw TargetEntry List must be present");
+    assert_eq!((*raw_entries).type_, pg_sys::NodeTag::T_List);
+    let mut scan_tlist = PgList::<pg_sys::TargetEntry>::new();
+    for target_entry in PgList::<pg_sys::TargetEntry>::from_pg(raw_entries.cast()).iter_ptr() {
+        scan_tlist.push(pg_sys::copyObjectImpl(target_entry.cast()).cast::<pg_sys::TargetEntry>());
     }
-
-    let name_str =
-        crate::postgres::catalog::lookup_func_name(funcid).unwrap_or_else(|| "UNKNOWN".to_string());
-
-    // Add (*) for COUNT(*) or star aggregates
-    if (*aggref).aggstar {
-        format!("{}(*)", name_str.to_uppercase())
-    } else {
-        name_str.to_uppercase()
-    }
+    scan_tlist
 }
 
 /// Check if the query (or any subquery/CTE within it) will trigger TopK pushdown.
@@ -3303,4 +3134,164 @@ fn query_will_use_topk(parse: *mut pgrx::pg_sys::Query) -> bool {
     // but since they are in rtable as RTE_SUBQUERY, iterating rtable is sufficient.
 
     false
+}
+
+/// Rewrite internal sequential-scan search helpers (`search_with_query_input_ctid*`)
+/// and dynamic index/synonym OIDs out of `Aggref.aggfilter` in `AggregateScan`'s
+/// `custom_scan_tlist` once planning (`set_plan_references`) has finished.
+///
+/// `custom_scan_tlist` is never executed; PostgreSQL only reads its `TargetEntry`
+/// result types (via `ExecTypeFromTL`) and deparses it for `EXPLAIN (VERBOSE)`.
+/// Simplifying `aggfilter` back to `lhs @@@ query` without embedded index OIDs
+/// keeps `EXPLAIN (VERBOSE)` readable and deterministic across databases.
+///
+/// # Safety
+/// `stmt` must be either null or a valid, freshly planned `PlannedStmt` owned by the
+/// current planner memory context (before plan caching or execution).
+pub unsafe fn clean_explain_filters(stmt: *mut pg_sys::PlannedStmt) {
+    if stmt.is_null() {
+        return;
+    }
+    clean_plan_explain_filters((*stmt).planTree);
+    for subplan in PgList::<pg_sys::Plan>::from_pg((*stmt).subplans).iter_ptr() {
+        clean_plan_explain_filters(subplan);
+    }
+}
+
+unsafe fn clean_plan_explain_filters(plan: *mut pg_sys::Plan) {
+    if plan.is_null() {
+        return;
+    }
+    pg_sys::check_stack_depth();
+
+    clean_plan_explain_filters((*plan).lefttree);
+    clean_plan_explain_filters((*plan).righttree);
+
+    match (*plan).type_ {
+        pg_sys::NodeTag::T_Append => {
+            for child in
+                PgList::<pg_sys::Plan>::from_pg((*plan.cast::<pg_sys::Append>()).appendplans)
+                    .iter_ptr()
+            {
+                clean_plan_explain_filters(child);
+            }
+        }
+        pg_sys::NodeTag::T_MergeAppend => {
+            for child in
+                PgList::<pg_sys::Plan>::from_pg((*plan.cast::<pg_sys::MergeAppend>()).mergeplans)
+                    .iter_ptr()
+            {
+                clean_plan_explain_filters(child);
+            }
+        }
+        pg_sys::NodeTag::T_BitmapAnd => {
+            for child in
+                PgList::<pg_sys::Plan>::from_pg((*plan.cast::<pg_sys::BitmapAnd>()).bitmapplans)
+                    .iter_ptr()
+            {
+                clean_plan_explain_filters(child);
+            }
+        }
+        pg_sys::NodeTag::T_BitmapOr => {
+            for child in
+                PgList::<pg_sys::Plan>::from_pg((*plan.cast::<pg_sys::BitmapOr>()).bitmapplans)
+                    .iter_ptr()
+            {
+                clean_plan_explain_filters(child);
+            }
+        }
+        pg_sys::NodeTag::T_SubqueryScan => {
+            clean_plan_explain_filters((*plan.cast::<pg_sys::SubqueryScan>()).subplan);
+        }
+        pg_sys::NodeTag::T_CustomScan => {
+            let cscan = plan.cast::<pg_sys::CustomScan>();
+            for child in PgList::<pg_sys::Plan>::from_pg((*cscan).custom_plans).iter_ptr() {
+                clean_plan_explain_filters(child);
+            }
+            if !(*cscan).methods.is_null()
+                && !(*(*cscan).methods).CustomName.is_null()
+                && std::ffi::CStr::from_ptr((*(*cscan).methods).CustomName) == AggregateScan::NAME
+            {
+                clean_custom_scan_tlist_filters((*cscan).custom_scan_tlist);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ExplainFilterOids {
+    query_input: pg_sys::Oid,
+    with_index: pg_sys::Oid,
+}
+
+unsafe fn clean_custom_scan_tlist_filters(custom_scan_tlist: *mut pg_sys::List) {
+    let mut oids: Option<ExplainFilterOids> = None;
+
+    for te in PgList::<pg_sys::TargetEntry>::from_pg(custom_scan_tlist).iter_ptr() {
+        let Some(aggref) = crate::nodecast!(Aggref, (*te).expr.cast::<pg_sys::Node>()) else {
+            continue;
+        };
+        if (*aggref).aggfilter.is_null() {
+            continue;
+        }
+        let oids = *oids.get_or_insert_with(|| ExplainFilterOids {
+            query_input: crate::api::operator::searchqueryinput_typoid(),
+            with_index: crate::api::operator::with_index_procoid(),
+        });
+        (*aggref).aggfilter = (*aggref)
+            .aggfilter
+            .cast::<pg_sys::Node>()
+            .mutate(|node| {
+                let Some(predicate) = crate::api::operator::SearchPredicate::from_node(node) else {
+                    return crate::postgres::node::MutateControl::Continue;
+                };
+                let lhs = crate::api::operator::SearchPredicate::original_lhs(node)
+                    .unwrap_or(predicate.lhs);
+                let lhs = pg_sys::copyObjectImpl(lhs.cast()).cast::<pg_sys::Node>();
+                let rhs = clean_search_query_rhs(predicate.rhs, oids);
+                let opexpr = crate::api::operator::SearchPredicate {
+                    lhs,
+                    rhs,
+                    location: predicate.location,
+                }
+                .into_opexpr();
+                crate::postgres::node::MutateControl::Replace(opexpr.cast())
+            })
+            .cast();
+    }
+}
+
+unsafe fn clean_search_query_rhs(
+    rhs: *mut pg_sys::Node,
+    oids: ExplainFilterOids,
+) -> *mut pg_sys::Node {
+    rhs.mutate(|node| {
+        if let Some(const_node) = crate::nodecast!(Const, node)
+            && (*const_node).consttype == oids.query_input
+            && !(*const_node).constisnull
+            && let Some(mut query) =
+                <crate::query::SearchQueryInput as pgrx::FromDatum>::from_datum(
+                    (*const_node).constvalue,
+                    false,
+                )
+        {
+            query.strip_explain_oids();
+            let cleaned: *mut pg_sys::Const = query.into();
+            return crate::postgres::node::MutateControl::Replace(cleaned.cast());
+        }
+        if let Some(func) = crate::nodecast!(FuncExpr, node)
+            && (*func).funcid == oids.with_index
+        {
+            let args = PgList::<pg_sys::Node>::from_pg((*func).args);
+            if let Some(index_arg) = args.get_ptr(0)
+                && crate::nodecast!(Const, index_arg).is_some()
+                && let Some(inner) = args.get_ptr(1)
+            {
+                let cleaned = clean_search_query_rhs(inner, oids);
+                return crate::postgres::node::MutateControl::Replace(cleaned);
+            }
+        }
+        crate::postgres::node::MutateControl::Continue
+    })
 }

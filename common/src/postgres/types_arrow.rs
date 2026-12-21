@@ -18,6 +18,7 @@
 
 use crate::postgres::catalog::{facet_encoded_str_to_ltree_text, is_citext_oid, is_ltree_oid};
 use crate::postgres::datetime::{PG_EPOCH_DIFF_FROM_UNIX_EPOCH_DAYS, PostgresDateTime};
+use crate::schema::UUID_BYTE_WIDTH;
 
 use anyhow::{Context, anyhow};
 use arrow_array::Array;
@@ -114,6 +115,16 @@ pub fn arrow_array_to_datum(
             match &oid {
                 PgOid::BuiltIn(PgBuiltInOids::TEXTOID)
                 | PgOid::BuiltIn(PgBuiltInOids::VARCHAROID) => s.into_datum(),
+                PgOid::BuiltIn(PgBuiltInOids::NAMEOID) => {
+                    // Like `namein`: at most NAMEDATALEN - 1 bytes, cut on a character
+                    // boundary, zero-padded to NAMEDATALEN.
+                    let len = s.floor_char_boundary(pg_sys::NAMEDATALEN as usize - 1);
+                    unsafe {
+                        let name = pg_sys::palloc0(pg_sys::NAMEDATALEN as usize).cast::<u8>();
+                        name.copy_from_nonoverlapping(s.as_ptr(), len);
+                        Some(pg_sys::Datum::from(name))
+                    }
+                }
                 PgOid::BuiltIn(PgBuiltInOids::JSONOID) => {
                     pgrx::Json(serde_json::Value::String(s.to_string())).into_datum()
                 }
@@ -492,20 +503,25 @@ fn arrow_array_to_datum_list(
     use arrow_schema::DataType;
 
     macro_rules! collect_list {
-        ($inner:expr, $ArrayType:ty, $RustType:ty) => {{
+        ($inner:expr, $ArrayType:ty, $RustType:ty) => {
+            collect_list!($inner, $ArrayType, $RustType, |v| anyhow::Ok(
+                <$RustType>::from(v)
+            ))
+        };
+        ($inner:expr, $ArrayType:ty, $RustType:ty, $convert:expr) => {{
             let arr = $inner
                 .as_any()
                 .downcast_ref::<$ArrayType>()
                 .context("Failed to downcast inner list array")?;
-            let vals: Vec<Option<$RustType>> = (0..arr.len())
+            let vals = (0..arr.len())
                 .map(|i| {
                     if arr.is_null(i) {
-                        None
+                        Ok(None)
                     } else {
-                        Some(arr.value(i).into())
+                        $convert(arr.value(i)).map(Some)
                     }
                 })
-                .collect();
+                .collect::<anyhow::Result<Vec<Option<$RustType>>>>()?;
             Ok(vals.into_datum())
         }};
     }
@@ -525,6 +541,11 @@ fn arrow_array_to_datum_list(
         DataType::Int32 => collect_list!(inner, Int32Array, i32),
         DataType::Float64 => collect_list!(inner, Float64Array, f64),
         DataType::Boolean => collect_list!(inner, BooleanArray, bool),
+        DataType::FixedSizeBinary(UUID_BYTE_WIDTH) => {
+            collect_list!(inner, FixedSizeBinaryArray, pgrx::Uuid, |v| {
+                pgrx::Uuid::from_slice(v).map_err(|e| anyhow!("Invalid UUID bytes: {e}"))
+            })
+        }
         _ => Err(anyhow!(
             "Unsupported Arrow List element type {inner_type:?} for ARRAY_AGG projection"
         )),

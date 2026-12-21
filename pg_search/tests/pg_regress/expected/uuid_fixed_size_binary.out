@@ -1,0 +1,252 @@
+-- A `uuid` column reads into Arrow as `FixedSizeBinary(16)`, while the index
+-- stores its text. Each query below converts between the two in a different
+-- place.
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan TO OFF;
+CREATE EXTENSION IF NOT EXISTS pg_search;
+SET paradedb.enable_join_custom_scan = on;
+SET paradedb.enable_aggregate_custom_scan = on;
+DROP TABLE IF EXISTS fsb_child CASCADE;
+DROP TABLE IF EXISTS fsb_parent CASCADE;
+DROP TABLE IF EXISTS fsb_literal CASCADE;
+CREATE TABLE fsb_parent (
+    id   uuid PRIMARY KEY,
+    name text,
+    tags uuid[]
+);
+CREATE TABLE fsb_child (
+    id        serial PRIMARY KEY,
+    parent_id uuid,
+    body      text,
+    n         int
+);
+INSERT INTO fsb_parent
+SELECT md5('p' || i)::uuid, 'name ' || i,
+       ARRAY[md5('t' || (i % 3))::uuid, md5('t' || (i % 5))::uuid]
+FROM generate_series(1, 200) i;
+INSERT INTO fsb_parent VALUES ('00000000-0000-0000-0000-000000000000', 'zero', NULL);
+INSERT INTO fsb_parent VALUES ('ffffffff-ffff-ffff-ffff-ffffffffffff', 'max', ARRAY[NULL::uuid]);
+INSERT INTO fsb_child (parent_id, body, n)
+SELECT CASE WHEN i % 17 = 0 THEN NULL ELSE md5('p' || (i % 200 + 1))::uuid END,
+       'body ' || (i % 7), i
+FROM generate_series(1, 2000) i;
+CREATE INDEX fsb_parent_idx ON fsb_parent USING paradedb (id, name, tags);
+CREATE INDEX fsb_child_idx ON fsb_child USING paradedb (id, parent_id, body, n);
+-- Columnar scan output, with NULLs.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT parent_id, n FROM fsb_child WHERE body @@@ 'body' AND n IN (1, 2, 17, 34) ORDER BY n;
+                                                                                                      QUERY PLAN                                                                                                      
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: n
+   ->  Custom Scan (ParadeDB Base Scan) on fsb_child
+         Table: fsb_child
+         Index: fsb_child_idx
+         Exec Method: ColumnarExecState
+         Columnar: n, parent_id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}},{"term_set":{"termset":{"n":[1,2,17,34]}}}]}}
+(9 rows)
+
+SELECT parent_id, n FROM fsb_child WHERE body @@@ 'body' AND n IN (1, 2, 17, 34) ORDER BY n;
+              parent_id               | n  
+--------------------------------------+----
+ 1d665b9b-1467-944c-128a-5575119d1cfd |  1
+ 7bc3ca68-7694-37ce-9864-55407dab2a1f |  2
+                                      | 17
+                                      | 34
+(4 rows)
+
+-- A late-materialized `uuid` group key, decoded after a partial aggregate.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT parent_id, count(*) FROM fsb_child WHERE body @@@ 'body'
+GROUP BY parent_id ORDER BY count(*) DESC, parent_id LIMIT 5;
+                                                                                                       QUERY PLAN                                                                                                       
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Aggregate Scan)
+         Backend: DataFusion
+         Indexes: fsb_child_idx (fsb_child)
+         Group By: parent_id
+         Aggregates: COUNT(*)
+         DataFusion Physical Plan: 
+           : SortExec: TopK(fetch=5), expr=[agg_0@1 DESC, parent_id@0 ASC NULLS LAST], preserve_partitioning=[false]
+           :   AggregateExec: mode=Final, gby=[parent_id@0 as parent_id], aggr=[count(1) as agg_0]
+           :     TantivyDecodeExec: decode=[parent_id]
+           :       AggregateExec: mode=Partial, gby=[parent_id@0 as parent_id], aggr=[count(1) as agg_0]
+           :         TantivyFetchExec: fetch=[parent_id]
+           :           CooperativeExec
+           :             PgSearchScan: table=fsb_child, segments=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(14 rows)
+
+SELECT parent_id, count(*) FROM fsb_child WHERE body @@@ 'body'
+GROUP BY parent_id ORDER BY count(*) DESC, parent_id LIMIT 5;
+              parent_id               | count 
+--------------------------------------+-------
+                                      |   117
+ 053cc8c3-12cb-ed43-29a1-42e6865970f2 |    10
+ 06621403-39a8-3867-ba6e-406dc20c88af |    10
+ 0a2e2855-7262-de7b-8d29-d5b04dd0fc24 |    10
+ 0f7064a8-464b-d5d9-db29-305843822dd4 |    10
+(5 rows)
+
+-- `uuid` join keys, with an IN list on the build side.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT c.n, p.name
+FROM fsb_child c JOIN fsb_parent p ON c.parent_id = p.id
+WHERE c.body @@@ 'body' AND p.id IN (md5('p3')::uuid, md5('p4')::uuid)
+ORDER BY c.n LIMIT 6;
+                                                                                               QUERY PLAN                                                                                                
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: c INNER p
+   Join Cond: c.parent_id = p.id
+   Limit: 6
+   Order By: c.n asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[n@1 as col_1, NULL as col_2, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1]
+     :   SortExec: TopK(fetch=6), expr=[n@1 ASC NULLS LAST], preserve_partitioning=[false]
+     :     VisibilityFilterExec: tables=[c, p]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, parent_id@1)], projection=[ctid_0@2, n@4, ctid_1@0]
+     :         CooperativeExec
+     :           PgSearchScan: table=p, segments=1, query={"term_set":{"termset":{"id":["7bc3ca68-7694-37ce-9864-55407dab2a1f","13207e3d-5722-030f-6c97-d69b4904d39d"]}}}
+     :         CooperativeExec
+     :           PgSearchScan: table=c, segments=1, dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(14 rows)
+
+SELECT c.n, p.name
+FROM fsb_child c JOIN fsb_parent p ON c.parent_id = p.id
+WHERE c.body @@@ 'body' AND p.id IN (md5('p3')::uuid, md5('p4')::uuid)
+ORDER BY c.n LIMIT 6;
+  n  |  name  
+-----+--------
+   2 | name 3
+   3 | name 4
+ 202 | name 3
+ 203 | name 4
+ 402 | name 3
+ 403 | name 4
+(6 rows)
+
+-- `ARRAY_AGG` returns a `uuid[]` built from the 16 bytes.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT c.n, ARRAY_AGG(p.id)
+FROM fsb_child c JOIN fsb_parent p ON c.parent_id = p.id
+WHERE c.body @@@ 'body' AND p.name @@@ 'name'
+GROUP BY c.n ORDER BY c.n LIMIT 3;
+                                                                                                          QUERY PLAN                                                                                                           
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Aggregate Scan)
+         Backend: DataFusion
+         Indexes: fsb_child_idx (c), fsb_parent_idx (p)
+         Group By: n
+         Aggregates: ARRAY_AGG(id)
+         DataFusion Physical Plan: 
+           : SortExec: TopK(fetch=3), expr=[n@0 ASC NULLS LAST], preserve_partitioning=[false]
+           :   AggregateExec: mode=Single, gby=[n@0 as n], aggr=[array_agg(p_1.id) as agg_0]
+           :     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, parent_id@1)], projection=[n@1, id@0]
+           :       CooperativeExec
+           :         PgSearchScan: table=p, segments=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"name","lenient":null,"conjunction_mode":null}}}}
+           :       CooperativeExec
+           :         PgSearchScan: table=c, segments=1, dynamic_filters=2, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(14 rows)
+
+SELECT c.n, ARRAY_AGG(p.id)
+FROM fsb_child c JOIN fsb_parent p ON c.parent_id = p.id
+WHERE c.body @@@ 'body' AND p.name @@@ 'name'
+GROUP BY c.n ORDER BY c.n LIMIT 3;
+ n |               array_agg                
+---+----------------------------------------
+ 1 | {1d665b9b-1467-944c-128a-5575119d1cfd}
+ 2 | {7bc3ca68-7694-37ce-9864-55407dab2a1f}
+ 3 | {13207e3d-5722-030f-6c97-d69b4904d39d}
+(3 rows)
+
+-- `pdb.agg` over a join reads the `uuid` key in DataFusion. The cardinality
+-- sketch must hash the same text Tantivy does.
+SELECT pdb.agg('{"terms": {"field": "parent_id", "size": 2, "order": {"_key": "asc"}}}'),
+       pdb.agg('{"cardinality": {"field": "parent_id"}}')
+FROM fsb_child c JOIN fsb_parent p ON c.parent_id = p.id
+WHERE c.body @@@ 'body' AND p.name @@@ 'name';
+                                                                                     agg                                                                                      |       agg        
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------------------
+ {"buckets": [{"key": "02166a30-18d1-0366-de11-448d48bbf4fe", "doc_count": 9}, {"key": "02c76661-49d5-1f4c-0e25-3ce76f25e87c", "doc_count": 9}], "sum_other_doc_count": 1865} | {"value": 199.0}
+(1 row)
+
+SELECT pdb.agg('{"terms": {"field": "tags", "size": 3, "missing": "00000000-0000-0000-0000-000000000001"}}')
+FROM fsb_parent p JOIN fsb_child c ON c.parent_id = p.id
+WHERE c.body @@@ 'body' AND p.name @@@ 'name';
+                                                                                                                                          agg                                                                                                                                           
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": "0f826a89-cf68-c399-c5f4-cf320c1a5842", "doc_count": 1008}, {"key": "83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7", "doc_count": 1008}, {"key": "809d4580-aaed-4156-5abc-38d58f77f840", "doc_count": 997}], "sum_other_doc_count": 753, "doc_count_error_upper_bound": 0}
+(1 row)
+
+SELECT pdb.agg('{"terms": {"field": "tags", "size": 3, "missing": "none"}}')
+FROM fsb_parent p JOIN fsb_child c ON c.parent_id = p.id
+WHERE c.body @@@ 'body' AND p.name @@@ 'name';
+                                                                                                                                          agg                                                                                                                                           
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": "0f826a89-cf68-c399-c5f4-cf320c1a5842", "doc_count": 1008}, {"key": "83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7", "doc_count": 1008}, {"key": "809d4580-aaed-4156-5abc-38d58f77f840", "doc_count": 997}], "sum_other_doc_count": 753, "doc_count_error_upper_bound": 0}
+(1 row)
+
+-- A `missing` that is not a `uuid` groups the key as text, as Tantivy does.
+SELECT pdb.agg('{"terms": {"field": "c.parent_id", "size": 2, "missing": "none"}}'),
+       pdb.agg('{"cardinality": {"field": "c.parent_id", "missing": "none"}}')
+FROM fsb_child c JOIN fsb_child d ON c.n = d.n
+WHERE c.body @@@ 'body' AND d.body @@@ 'body';
+                                                                                        agg                                                                                        |       agg        
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+------------------
+ {"buckets": [{"key": "none", "doc_count": 117}, {"key": "053cc8c3-12cb-ed43-29a1-42e6865970f2", "doc_count": 10}], "sum_other_doc_count": 1873, "doc_count_error_upper_bound": 0} | {"value": 200.0}
+(1 row)
+
+-- A tokenizer cast of a `uuid` column also reads as 16 bytes, so it compares
+-- with a native `uuid` in a join key and in a join filter.
+CREATE TABLE fsb_literal (id serial PRIMARY KEY, parent_id uuid, note text);
+INSERT INTO fsb_literal (parent_id, note)
+SELECT md5('p' || (i % 50 + 1))::uuid, 'note' FROM generate_series(1, 300) i;
+CREATE INDEX fsb_literal_idx ON fsb_literal USING paradedb (id, note, (parent_id::pdb.literal));
+SELECT count(*)
+FROM fsb_parent p
+WHERE p.name @@@ 'name'
+  AND NOT EXISTS (SELECT 1 FROM fsb_literal l WHERE l.parent_id = p.id AND l.note @@@ 'note');
+ count 
+-------
+   150
+(1 row)
+
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT l.id, p.name
+FROM fsb_literal l JOIN fsb_parent p ON p.id = l.parent_id
+WHERE l.note @@@ 'note' AND p.name @@@ 'name' AND (l.parent_id < p.id OR l.id < 3)
+ORDER BY l.id LIMIT 5;
+                                                                                               QUERY PLAN                                                                                                
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: l INNER p
+   Join Cond: p.id = l.parent_id
+   Join Predicate: heap:((l.parent_id < p.id) OR (l.id < 3))
+   Limit: 5
+   Order By: l.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1]
+     :   SortExec: TopK(fetch=5), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
+     :     VisibilityFilterExec: tables=[l, p]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, parent_id@1)], filter=id@2 > parent_id@0 OR id@1 < 3, projection=[ctid_0@2, id@4, ctid_1@0]
+     :         CooperativeExec
+     :           PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"name","lenient":null,"conjunction_mode":null}}}}
+     :         CooperativeExec
+     :           PgSearchScan: table=l, segments=1, dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"note","query_string":"note","lenient":null,"conjunction_mode":null}}}}
+(15 rows)
+
+SELECT l.id, p.name
+FROM fsb_literal l JOIN fsb_parent p ON p.id = l.parent_id
+WHERE l.note @@@ 'note' AND p.name @@@ 'name' AND (l.parent_id < p.id OR l.id < 3)
+ORDER BY l.id LIMIT 5;
+ id |  name  
+----+--------
+  1 | name 2
+  2 | name 3
+(2 rows)
+
+DROP TABLE fsb_child, fsb_parent, fsb_literal CASCADE;

@@ -30,6 +30,18 @@ ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
 LIMIT 5;
 ```
 
+```ts Prisma
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+
+await db.query(
+  items
+    .select("id", "description")
+    .orderBy((f) => search.cosineDistance(f.embedding, queryEmbedding))
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 
@@ -114,6 +126,19 @@ FROM mock_items
 WHERE category === 'footwear'
 ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
 LIMIT 5;
+```
+
+```ts Prisma
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+
+await db.query(
+  items
+    .select("id", "description")
+    .where((f) => search.term(f.category, "footwear"))
+    .orderBy((f) => search.cosineDistance(f.embedding, queryEmbedding))
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -209,6 +234,19 @@ SELECT id, description
 FROM mock_items
 ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]', id
 LIMIT 5;
+```
+
+```ts Prisma
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+
+await db.query(
+  items
+    .select("id", "description")
+    .orderBy((f) => search.cosineDistance(f.embedding, queryEmbedding))
+    .orderBy("id")
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle

@@ -15,6 +15,15 @@ SELECT pdb.agg('{"filter": "*"}') FROM mock_items
 WHERE id @@@ pdb.all();
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select(() => ({ agg: facets.count() }))
+    .where((f) => search.all(f.id))
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -76,6 +85,15 @@ This adds a performance cost compared to `{"filter": "*"}` because it needs to c
 ```sql SQL
 SELECT pdb.agg('{"value_count": {"field": "rating"}}') FROM mock_items
 WHERE id @@@ pdb.all();
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select(() => ({ agg: facets.valueCount("rating") }))
+    .where((f) => search.all(f.id))
+    .build(),
+);
 ```
 
 ```ts Drizzle

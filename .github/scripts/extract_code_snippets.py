@@ -19,10 +19,11 @@ CODEGROUP_PATTERN = re.compile(r"<CodeGroup[ >].*?</CodeGroup>", re.DOTALL)
 FENCE_PATTERN = re.compile(r"^```([^\n]*)\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
 TARGET_SUFFIXES = {
     "sql": "sql",
-    "django": "py",
-    "rails": "rb",
-    "sqlalchemy": "py",
+    "prisma": "ts",
     "drizzle": "ts",
+    "django": "py",
+    "sqlalchemy": "py",
+    "rails": "rb",
     "efcore": "cs",
 }
 EXECUTABLE_LANGUAGES = {
@@ -104,10 +105,11 @@ def classify(info):
     if info.lower().startswith("sql"):
         return "sql"
     for target, language in (
+        ("prisma", "ts"),
+        ("drizzle", "ts"),
         ("django", "python"),
         ("sqlalchemy", "python"),
         ("rails", "ruby"),
-        ("drizzle", "ts"),
         ("efcore", "cs"),
     ):
         if info.lower().startswith(language) and target in parts:
@@ -358,17 +360,28 @@ def write_tutorial_fixtures():
     )
     config = (DOCS_ROOT / ENVIRONMENT_PAGE).read_text()
     setup = dict(FENCE_PATTERN.findall(config))
+    for title in ("Prisma", "Drizzle"):
+        tab = config.split(f'<Tab title="{title}">', 1)[1].split("</Tab>", 1)[0]
+        fences = FENCE_PATTERN.findall(tab)
+        project = fixtures / title.lower()
+        project.mkdir()
+        install = next(body for info, body in fences if info == "bash")
+        (project / "install.sh").write_text(install)
+        for info, body in fences:
+            if info == "ts REPL":
+                (project / "bindings.ts").write_text(body)
+            elif info == "ts db.ts":
+                source = body.replace(
+                    '"postgres://postgres:<PASSWORD>@localhost:5432/paradedb"',
+                    "process.env.DATABASE_URL!",
+                )
+                (project / "db.ts").write_text(source)
+
     (fixtures / "models.py").write_text(setup["python models.py"])
     (fixtures / "mock_item.rb").write_text(setup["ruby app/models/mock_item.rb"])
     (fixtures / "myapp").mkdir()
     (fixtures / "myapp/__init__.py").touch()
     (fixtures / "myapp/models.py").write_text(setup["python myapp/models.py"])
-    db = setup["ts db.ts"].replace(
-        '"postgres://postgres:<PASSWORD>@localhost:5432/paradedb"',
-        "process.env.DATABASE_URL!",
-    )
-    (fixtures / "db.ts").write_text(db)
-    (fixtures / "bindings.ts").write_text(setup["ts REPL"])
     return setup["cs Program.cs"].replace(
         '"Host=localhost;Port=5432;Database=paradedb;Username=postgres;Password=<PASSWORD>"',
         'Environment.GetEnvironmentVariable("DOCS_CONNECTION_STRING")!',
@@ -400,7 +413,9 @@ def setup_examples(groups):
                 raise ValueError(f"Duplicate {title} tab in {name}")
             (_, command), *mapping = FENCE_PATTERN.findall(content)
             commands[target] = command
-            if target == "sql" or (model == "ArrayDemo" and target == "rails"):
+            if target == "sql" or (
+                model == "ArrayDemo" and target in {"rails", "prisma"}
+            ):
                 if mapping:
                     raise ValueError(f"Unexpected mapping in {name} ({title})")
                 continue
@@ -417,7 +432,7 @@ def setup_examples(groups):
     return setups, models
 
 
-DRIZZLE_TABLES = {
+TYPESCRIPT_TABLES = {
     "ArrayDemo": "arrayDemo",
     "Order": "orders",
     "MockItemGeo": "mockItemsGeo",
@@ -430,7 +445,9 @@ DRIZZLE_TABLES = {
 def with_models(target, body, models):
     """Load only the declarations referenced by this example."""
     for model, definitions in models.items():
-        variable = DRIZZLE_TABLES.get(model) if target == "drizzle" else model
+        variable = (
+            TYPESCRIPT_TABLES.get(model) if target in {"prisma", "drizzle"} else model
+        )
         if target in definitions and variable and re.search(rf"\b{variable}\b", body):
             body = definitions[target] + "\n" + body
     return body
@@ -450,7 +467,8 @@ def extract():
     groups, outside = inventory()
     if not groups:
         raise ValueError("No documentation CodeGroups found")
-    coverage = resolve_coverage(outside, json.loads(COVERAGE_PATH.read_text()))
+    exceptions = json.loads(COVERAGE_PATH.read_text())
+    coverage = resolve_coverage(outside, exceptions)
     outputs = prepare_outputs()
     program = write_tutorial_fixtures()
     setups, models = setup_examples(groups)
@@ -479,6 +497,10 @@ def extract():
                 body = efcore_program(body, program)
             (outputs[target] / f"{name}.{TARGET_SUFFIXES[target]}").write_text(body)
             counts[target] += 1
+    for name, warning in exceptions["group_warnings"].items():
+        if not (outputs["sql"] / f"{name}.sql").is_file():
+            raise ValueError(f"Unknown SQL CodeGroup: {name}")
+        (outputs["sql"] / f"{name}.warning").write_text(warning + "\n")
     counts["sql"] += write_standalone_snippets(outputs, outside, coverage, sources)
     for target in TARGET_SUFFIXES:
         if not counts[target]:

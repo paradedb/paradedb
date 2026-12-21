@@ -28,6 +28,16 @@ WHERE description ||| 'shoes'
 LIMIT 5;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({ id: f.id, snippet: search.snippet(f.description) }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -65,8 +75,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
-        .with_snippet(:description)
         .select(:id)
+        .with_snippet(:description)
         .limit(5)
 ```
 
@@ -99,6 +109,22 @@ SELECT id, pdb.snippet(description, start_tag => '<i>', end_tag => '</i>')
 FROM mock_items
 WHERE description ||| 'shoes'
 LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippet: search.snippet(f.description, {
+        startTag: "<i>",
+        endTag: "</i>",
+      }),
+    }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -148,8 +174,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
-        .with_snippet(:description, start_tag: "<i>", end_tag: "</i>")
         .select(:id)
+        .with_snippet(:description, start_tag: "<i>", end_tag: "</i>")
         .limit(5)
 ```
 
@@ -179,6 +205,19 @@ SELECT id, pdb.snippets(description, max_num_chars => 15)
 FROM mock_items
 WHERE description ||| 'artistic vase'
 LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippets: search.snippets(f.description, { maxNumChars: 15 }),
+    }))
+    .where((f) => search.matchAny(f.description, "artistic vase"))
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -218,8 +257,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("artistic vase")
-        .with_snippets(:description, max_chars: 15)
         .select(:id)
+        .with_snippets(:description, max_chars: 15)
         .limit(5)
 ```
 
@@ -283,6 +322,19 @@ WHERE description ||| 'running'
 LIMIT 5;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippets: search.snippets(f.description, { maxNumChars: 15, limit: 1 }),
+    }))
+    .where((f) => search.matchAny(f.description, "running"))
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -323,8 +375,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("running")
-        .with_snippets(:description, max_chars: 15, limit: 1)
         .select(:id)
+        .with_snippets(:description, max_chars: 15, limit: 1)
         .limit(5)
 ```
 
@@ -352,6 +404,23 @@ SELECT id, pdb.snippets(description, max_num_chars => 15, "limit" => 1, "offset"
 FROM mock_items
 WHERE description ||| 'running'
 LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippets: search.snippets(f.description, {
+        maxNumChars: 15,
+        limit: 1,
+        offset: 1,
+      }),
+    }))
+    .where((f) => search.matchAny(f.description, "running"))
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -398,8 +467,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("running")
-        .with_snippets(:description, max_chars: 15, limit: 1, offset: 1)
         .select(:id)
+        .with_snippets(:description, max_chars: 15, limit: 1, offset: 1)
         .limit(5)
 ```
 
@@ -431,6 +500,22 @@ SELECT id, pdb.snippets(description, max_num_chars => 15, sort_by => 'position')
 FROM mock_items
 WHERE description ||| 'artistic vase'
 LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippets: search.snippets(f.description, {
+        maxNumChars: 15,
+        sortBy: "position",
+      }),
+    }))
+    .where((f) => search.matchAny(f.description, "artistic vase"))
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -476,8 +561,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("artistic vase")
-        .with_snippets(:description, max_chars: 15, sort_by: :position)
         .select(:id)
+        .with_snippets(:description, max_chars: 15, sort_by: :position)
         .limit(5)
 ```
 
@@ -509,6 +594,23 @@ SELECT id, pdb.snippet(description), pdb.snippet_positions(description, "limit" 
 FROM mock_items
 WHERE description ||| 'shoes'
 LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippet: search.snippet(f.description),
+      snippetPositions: search.snippetPositions(f.description, {
+        limit: 1,
+        offset: 0,
+      }),
+    }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -557,9 +659,9 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
+        .select(:id)
         .with_snippet(:description)
         .with_snippet_positions(:description, limit: 1, offset: 0)
-        .select(:id)
         .limit(5)
 ```
 

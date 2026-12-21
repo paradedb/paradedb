@@ -36,6 +36,16 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.chinese_compatible('chinese_convert=t2s')));
 ```
 
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField(
+    "description",
+    tokenizer.chineseCompatible({ chinese_convert: "t2s" }),
+  ),
+]);
+```
+
 ```ts Drizzle
 await indexing.createIndex(db, mockItems, (table) =>
   indexing

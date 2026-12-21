@@ -22,6 +22,27 @@ ORDER BY score DESC
 LIMIT 5;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      score: search.score(f.id),
+      description: f.description,
+      category: f.category,
+    }))
+    .where((f, fn) =>
+      fn.or(
+        search.matchAny(f.description, search.boost("shoes", 2)),
+        search.matchAny(f.category, "footwear"),
+      ),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -81,8 +102,8 @@ session.execute(stmt).all()
 MockItem.search(:description)
         .match_any(ParadeDB.boost("shoes", 2))
         .or(MockItem.search(:category).match_any("footwear"))
-        .with_score
         .select(:id, :description, :category)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
@@ -118,6 +139,22 @@ FROM mock_items
 WHERE description @@@ pdb.regex('key.*')::pdb.boost(2)
 ORDER BY score DESC
 LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      description: f.description,
+      category: f.category,
+      score: search.score(f.id),
+    }))
+    .where((f) => search.regex(f.description, "key.*", { boost: 2 }))
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -166,8 +203,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .regex("key.*", boost: 2)
-        .with_score
         .select(:id, :description, :category)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
@@ -200,6 +237,24 @@ FROM mock_items
 WHERE description ||| 'shose'::pdb.fuzzy(2)::pdb.boost(2)
 ORDER BY score DESC
 LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      description: f.description,
+      category: f.category,
+      score: search.score(f.id),
+    }))
+    .where((f) =>
+      search.matchAny(f.description, search.boost(search.fuzzy("shose", 2), 2)),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -253,8 +308,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any(ParadeDB.boost(ParadeDB.fuzzy("shose", 2), 2))
-        .with_score
         .select(:id, :description, :category)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
@@ -292,6 +347,22 @@ FROM mock_items
 WHERE description ||| 'shoes'::pdb.const(1)
 ORDER BY score DESC
 LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      score: search.score(f.id),
+      description: f.description,
+      category: f.category,
+    }))
+    .where((f) => search.matchAny(f.description, search.constant("shoes", 1)))
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -340,8 +411,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any(ParadeDB.constant("shoes", 1))
-        .with_score
         .select(:id, :description, :category)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```

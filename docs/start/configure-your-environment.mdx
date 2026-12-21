@@ -40,6 +40,118 @@ LIMIT 3;
 
 </Tab>
 
+<Tab title="Prisma">
+To get started, create a TypeScript project with [Prisma](https://www.prisma.io/) and [@paradedb/prisma-paradedb](https://www.npmjs.com/package/@paradedb/prisma-paradedb) installed. The ParadeDB integration for Prisma requires Node.js 22.18+ (22.x), 24.11+ (24.x), or 26 or later.
+
+```bash
+npm init -y
+npm pkg set type=module
+npm install pg @prisma/orm-postgres@8.0.0-rc.29 @paradedb/prisma-paradedb@0.6.0
+npm install -D @prisma/orm-family-sql@8.0.0-rc.29 typescript@7.0.2 @types/node @types/pg
+```
+
+Create `db.ts` to connect to ParadeDB and map `mock_items`. Since the tutorial creates the table outside Prisma, disable contract signature verification for this connection.
+
+```ts db.ts
+import pg from "pg";
+import type { ModelLike } from "@prisma/orm-family-sql/contract-ts/contract-builder";
+import postgres from "@prisma/orm-postgres/runtime";
+import runtime from "@paradedb/prisma-paradedb/runtime";
+import * as columns from "@prisma/orm-postgres/adapter/column-types";
+import {
+  defineContract,
+  field,
+  model,
+  postgres15,
+  postgresDriver,
+  sql,
+} from "@prisma/orm-postgres/contract-builder";
+import { indexing } from "@paradedb/prisma-paradedb";
+import paradedb from "@paradedb/prisma-paradedb/pack";
+
+export const pool = new pg.Pool({
+  connectionString: "postgres://postgres:<PASSWORD>@localhost:5432/paradedb",
+});
+
+export function withModels<const M extends Record<string, ModelLike>>(
+  models: M,
+) {
+  return {
+    pg: pool,
+    extensions: [runtime],
+    verifyContractSignature: false,
+    contract: defineContract({
+      requiredCapabilities: [...postgres15, ...postgresDriver],
+      extensions: { paradedb },
+      models,
+    }),
+  } as const;
+}
+
+export const Item = model("Item", {
+  fields: {
+    id: field.column(columns.int4Column).id(),
+    description: field.column(columns.textColumn).optional(),
+    rating: field.column(columns.int4Column).optional(),
+    category: field.column(columns.varcharColumn(255)).optional(),
+    in_stock: field.column(columns.boolColumn).optional(),
+    metadata: field.column(columns.jsonbColumn).optional(),
+    created_at: field.column(columns.timestampStringColumn).optional(),
+    weight_range: field.column(columns.rawColumn(sql`int4range`)).optional(),
+    embedding: field.column(indexing.vector({ dimensions: 8 })).optional(),
+  },
+}).sql({ table: "mock_items" });
+
+export const db = postgres(withModels({ Item }));
+export const items = db.sql.public.mock_items;
+
+export { postgres, field, model, sql, columns };
+```
+
+Start the Node.js REPL:
+
+```bash
+node
+```
+
+Before pasting a multiline code block, enter `.editor` in the REPL. Paste the entire block and press `Ctrl+D` to run it. Repeat `.editor` for each multiline block.
+
+Load the connection, table, and query helpers once in the REPL:
+
+```ts REPL
+const prisma = await import("./db.ts");
+const { db, items, pool, Item, withModels, postgres, field, model, sql } =
+  prisma;
+const { int4Column, int8BigIntColumn, rawColumn, textColumn } = prisma.columns;
+const { diagnostics, facets, indexing, search, tokenizer } =
+  await import("@paradedb/prisma-paradedb");
+```
+
+Create and populate the sample table:
+
+```ts
+await db.execute(
+  db.raw
+    .sql`CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');`
+    .affectedCount()
+    .build(),
+);
+```
+
+Finally, check the first three rows:
+
+```ts
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .orderBy("id")
+    .limit(3)
+    .build(),
+);
+```
+
+</Tab>
+
 <Tab title="Drizzle">
 To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.team/), [postgres.js](https://github.com/porsager/postgres), and [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) installed. The ParadeDB integration for Drizzle requires Node.js 22.12+.
 
@@ -308,7 +420,7 @@ cd paradedb
 Add the [rails-paradedb](https://rubygems.org/gems/rails-paradedb) gem to your `Gemfile`:
 
 ```ruby Gemfile
-gem "rails-paradedb", "0.21.0", require: "parade_db"
+gem "rails-paradedb", "0.22.0", require: "parade_db"
 ```
 
 Then install it:
@@ -364,7 +476,7 @@ To get started, create a console app with [EF Core](https://learn.microsoft.com/
 ```bash
 dotnet new console --framework net11.0
 dotnet add package Npgsql.EntityFrameworkCore.PostgreSQL --version 11.0.0
-dotnet add package ParadeDB.EntityFrameworkCore --version 0.12.0
+dotnet add package ParadeDB.EntityFrameworkCore --version 0.13.0
 ```
 
 If you use Microsoft's `IVectorSearchable<TRecord>` interface, install the optional [ParadeDB.VectorData](https://www.nuget.org/packages/ParadeDB.VectorData) NuGet package.

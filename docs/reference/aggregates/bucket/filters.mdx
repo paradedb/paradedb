@@ -18,6 +18,21 @@ SELECT
 FROM mock_items;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      electronicsCount: search
+        .agg({ filter: "*" })
+        .filter(search.term(f.category, "electronics")),
+      footwearCount: search
+        .agg({ filter: "*" })
+        .filter(search.term(f.category, "footwear")),
+    }))
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({

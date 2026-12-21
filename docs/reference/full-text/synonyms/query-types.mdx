@@ -22,6 +22,20 @@ SELECT description FROM mock_items
 WHERE description &&& (SELECT pdb.expand('leather couch', rule) FROM shop_synonyms);
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.matchAll(
+        f.description,
+        search.expand("leather couch", shopSynonyms, "rule"),
+      ),
+    )
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({ description: mockItems.description })
@@ -92,6 +106,20 @@ SELECT description FROM mock_items
 WHERE description &&& (SELECT pdb.expand('leather couch', rule) FROM shop_synonyms);
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.matchAll(
+        f.description,
+        search.expand("leather couch", shopSynonyms, "rule"),
+      ),
+    )
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({ description: mockItems.description })
@@ -155,6 +183,20 @@ A match for **any** alternative in any group is enough.
 ```sql SQL
 SELECT description FROM mock_items
 WHERE description ||| (SELECT pdb.expand('leather couch', rule) FROM shop_synonyms);
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.matchAny(
+        f.description,
+        search.expand("leather couch", shopSynonyms, "rule"),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -222,6 +264,20 @@ SELECT description FROM mock_items
 WHERE description ### (SELECT pdb.expand('sleek sneakers', rule) FROM shop_synonyms);
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.phrase(
+        f.description,
+        search.expand("sleek sneakers", shopSynonyms, "rule"),
+      ),
+    )
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({ description: mockItems.description })
@@ -282,6 +338,20 @@ Like normal phrase queries, the subquery can be cast to [`::pdb.slop(...)`](/ref
 ```sql SQL
 SELECT description FROM mock_items
 WHERE description ### (SELECT pdb.expand('sleek sneakers', rule) FROM shop_synonyms)::pdb.slop(1);
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.phrase(
+        f.description,
+        search.slop(search.expand("sleek sneakers", shopSynonyms, "rule"), 1),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -349,6 +419,20 @@ SELECT description FROM mock_items
 WHERE description ||| (SELECT pdb.expand('sofa', rule) FROM shop_synonyms)::pdb.fuzzy(1);
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.matchAny(
+        f.description,
+        search.fuzzy(search.expand("sofa", shopSynonyms, "rule"), 1),
+      ),
+    )
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({ description: mockItems.description })
@@ -413,6 +497,20 @@ Use quotes around multi-word synonym keys so the parser treats them as a phrase.
 ```sql SQL
 SELECT description FROM mock_items
 WHERE description @@@ (SELECT pdb.expand('sofa OR couch', rule) FROM shop_synonyms);
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.parse(
+        f.description,
+        search.expand("sofa OR couch", shopSynonyms, "rule"),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle

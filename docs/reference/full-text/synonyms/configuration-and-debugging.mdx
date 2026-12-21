@@ -20,6 +20,19 @@ SELECT id FROM mock_items
 WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
 ```
 
+```ts Prisma
+var query = items
+  .select("id")
+  .where((f) =>
+    search.matchAny(
+      f.description,
+      search.expand("couch", shopSynonyms, "rule"),
+    ),
+  );
+
+console.log(await diagnostics.explain(db, query));
+```
+
 ```ts Drizzle
 var query = db
   .select({ id: mockItems.id })
@@ -95,6 +108,10 @@ To see what a synonym index turns a text into, call `pdb.synonym_expansion`:
 <CodeGroup>
 ```sql SQL
 SELECT * FROM pdb.synonym_expansion('shop_synonyms_idx', 'red sofa');
+```
+
+```ts Prisma
+await diagnostics.synonymExpansion(db, "shop_synonyms_idx", "red sofa");
 ```
 
 ```ts Drizzle

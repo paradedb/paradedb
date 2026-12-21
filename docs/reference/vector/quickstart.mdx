@@ -71,6 +71,27 @@ ORDER BY embedding <=> '[-0.01708,0.467566,-0.757486,0.134082,0.33933,0.04403,0.
 LIMIT 5;
 ```
 
+```ts Prisma
+var source = await db
+  .query(
+    items
+      .select("embedding")
+      .where((f, fn) => fn.eq(f.id, 3))
+      .build(),
+  )
+  .firstOrThrow();
+if (!source.embedding) throw new Error("Missing source embedding");
+var queryEmbedding = source.embedding;
+
+await db.query(
+  items
+    .select("id", "description")
+    .orderBy((f) => search.cosineDistance(f.embedding, queryEmbedding))
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 var [source] = await db
   .select({ embedding: mockItems.embedding })
@@ -159,6 +180,28 @@ FROM mock_items
 WHERE category === 'footwear'
 ORDER BY embedding <=> '[-0.01708,0.467566,-0.757486,0.134082,0.33933,0.04403,0.185394,-0.194613]'
 LIMIT 5;
+```
+
+```ts Prisma
+var source = await db
+  .query(
+    items
+      .select("embedding")
+      .where((f, fn) => fn.eq(f.id, 3))
+      .build(),
+  )
+  .firstOrThrow();
+if (!source.embedding) throw new Error("Missing source embedding");
+var queryEmbedding = source.embedding;
+
+await db.query(
+  items
+    .select("id", "description")
+    .where((f) => search.term(f.category, "footwear"))
+    .orderBy((f) => search.cosineDistance(f.embedding, queryEmbedding))
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle

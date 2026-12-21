@@ -22,6 +22,24 @@ WHERE rating = 5
 AND id @@@ pdb.all();
 ```
 
+```ts Prisma
+// Not pushed down — no ParadeDB operator
+await db.query(
+  items
+    .select((f, fn) => ({ count: fn.count() }))
+    .where((f, fn) => fn.eq(f.rating, 5))
+    .build(),
+);
+
+// Pushed down — ParadeDB operator triggers aggregate pushdown
+await db.query(
+  items
+    .select((f, fn) => ({ count: fn.count() }))
+    .where((f, fn) => fn.and(fn.eq(f.rating, 5), search.all(f.id)))
+    .build(),
+);
+```
+
 ```ts Drizzle
 // Not pushed down — no ParadeDB operator
 await db

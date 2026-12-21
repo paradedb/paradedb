@@ -39,6 +39,61 @@ USING paradedb (id, description, category);
 
 </Tab>
 
+<Tab title="Prisma">
+
+```ts
+await db.execute(
+  db.raw.sql`
+    DROP TABLE IF EXISTS mock_items_geo;
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    CREATE TABLE mock_items_geo AS
+    SELECT
+      row_number() OVER (ORDER BY mock_items.id, sample_id) AS id,
+      mock_items.description || ' ' || sample_id AS description,
+      mock_items.rating,
+      mock_items.category,
+      point(mod(sample_id, 100), sample_id / 100) AS location
+    FROM mock_items
+    CROSS JOIN generate_series(1, 2500) AS sample_id;
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    CREATE INDEX geo_search_idx ON mock_items_geo
+    USING paradedb (id, description, category);
+  `
+    .affectedCount()
+    .build(),
+);
+```
+
+Map the table in the same REPL:
+
+```ts
+var mockItemsGeo = postgres(
+  withModels({
+    GeoItem: model("GeoItem", {
+      fields: {
+        id: field.column(int8BigIntColumn),
+        description: field.column(textColumn),
+        location: field.column(rawColumn(sql`point`)),
+      },
+    }).sql({ table: "mock_items_geo" }),
+  }),
+);
+```
+
+</Tab>
+
 <Tab title="Drizzle">
 
 ```ts
@@ -239,13 +294,28 @@ Next, run a query that combines a ParadeDB text search with a geometric filter:
 
 <CodeGroup>
 ```sql SQL
-SET paradedb.planner_warnings = 'off';
 SELECT id, description
 FROM mock_items_geo
 WHERE description ||| 'running shoes'
   AND location <@ circle(point(50, 20), 4)
 ORDER BY id
 LIMIT 10;
+```
+
+```ts Prisma
+await mockItemsGeo.query(
+  mockItemsGeo.sql.public.mock_items_geo
+    .select("id", "description")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.raw`${f.location} <@ circle(point(50, 20), 4)`.returns("pg/bool@1"),
+      ),
+    )
+    .orderBy("id")
+    .limit(10)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -322,7 +392,9 @@ PrintResults(await dbContext
 
 </CodeGroup>
 
-To inspect the plan before adding a separate index on `location`, run:
+You may see a warning that the index doesn't cover the `location` filter. Without a separate index on `location`, ParadeDB finds the text matches first and then checks the filter row by row.
+
+To inspect the plan, run:
 
 ```sql
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF)
@@ -333,7 +405,6 @@ WHERE description ||| 'running shoes'
 ORDER BY id LIMIT 10;
 ```
 
-Without a separate index on `location`, ParadeDB finds the text matches first and then checks the `location` filter row by row. The `EXPLAIN` warns that this `location` predicate is not covered by the index.
 Now add an index on `location` that can answer this kind of containment filter.
 
 ```sql
@@ -391,6 +462,76 @@ USING paradedb (id, description);
 
 CREATE INDEX paths_path_idx ON mock_items_paths
 USING gist (path);
+```
+
+</Tab>
+
+<Tab title="Prisma">
+
+```ts
+await db.execute(
+  db.raw.sql`
+    CREATE EXTENSION IF NOT EXISTS ltree;
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    DROP TABLE IF EXISTS mock_items_paths;
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    CREATE TABLE mock_items_paths AS
+    SELECT id, description,
+      CASE WHEN category = 'Footwear'
+        THEN 'Products.Footwear'::ltree
+        ELSE 'Products.Other'::ltree
+      END AS path
+    FROM mock_items;
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    CREATE INDEX paths_search_idx ON mock_items_paths
+    USING paradedb (id, description);
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    CREATE INDEX paths_path_idx ON mock_items_paths
+    USING gist (path);
+  `
+    .affectedCount()
+    .build(),
+);
+```
+
+Map the table in the same REPL:
+
+```ts
+var mockItemsPaths = postgres(
+  withModels({
+    PathItem: model("PathItem", {
+      fields: {
+        id: field.column(int4Column),
+        description: field.column(textColumn),
+        path: field.column(rawColumn(sql`ltree`)),
+      },
+    }).sql({ table: "mock_items_paths" }),
+  }),
+);
 ```
 
 </Tab>
@@ -614,13 +755,29 @@ Combine text search with a descendant filter using `AND`:
 
 <CodeGroup>
 ```sql SQL
-SET paradedb.planner_warnings = 'off';
 SELECT id, description
 FROM mock_items_paths
 WHERE description ||| 'running shoes'
   AND path <@ 'Products.Footwear'::ltree
 ORDER BY id
 LIMIT 10;
+```
+
+```ts Prisma
+var path = "Products.Footwear";
+await mockItemsPaths.query(
+  mockItemsPaths.sql.public.mock_items_paths
+    .select("id", "description")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.raw`${f.path} <@ ${path}::ltree`.returns("pg/bool@1"),
+      ),
+    )
+    .orderBy("id")
+    .limit(10)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -700,6 +857,9 @@ PrintResults(await dbContext
 </CodeGroup>
 
 As with geometric filters, ParadeDB can combine the GiST index candidates with its text search matches when the path filter is selective enough.
+On this small table, you may see a warning that the index doesn't cover the `path` filter.
+That means ParadeDB checked the path row by row instead of using the GiST index.
+
 The GiST index also supports ancestor filters (`@>`), path patterns (`~`, `?`), and text queries over paths (`@`). See the [PostgreSQL `ltree` reference](https://www.postgresql.org/docs/current/ltree.html#LTREE-INDEXES).
 
 ## Limitations

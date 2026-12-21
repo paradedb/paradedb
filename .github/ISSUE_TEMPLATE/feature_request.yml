@@ -9,6 +9,7 @@ body:
         ParadeDB components live across several repositories. Please file your request in the most relevant issue tracker:
 
           * [ParadeDB issue tracker](https://github.com/paradedb/paradedb/issues/new/choose) - Requests for ParadeDB core and the pg_search extension
+          * [Prisma](https://github.com/paradedb/prisma-paradedb) - ParadeDB integration for Prisma
           * [Drizzle](https://github.com/paradedb/drizzle-paradedb) - ParadeDB integration for Drizzle
           * [Django](https://github.com/paradedb/django-paradedb) - ParadeDB integration for Django
           * [SQLAlchemy](https://github.com/paradedb/sqlalchemy-paradedb) - ParadeDB integration for SQLAlchemy

@@ -61,6 +61,15 @@ FROM mock_items
 WHERE category === 'electronics';
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select(() => ({ agg: facets.count() }))
+    .where((f) => search.term(f.category, "electronics"))
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -123,6 +132,18 @@ WHERE category === 'electronics'
 GROUP BY rating
 ORDER BY rating
 LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({ rating: f.rating, agg: facets.count() }))
+    .where((f) => search.term(f.category, "electronics"))
+    .groupBy("rating")
+    .orderBy("rating")
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -212,6 +233,18 @@ FROM mock_items
 WHERE category === 'electronics';
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select(() => ({
+      avgRating: facets.avg("rating"),
+      count: facets.count(),
+    }))
+    .where((f) => search.term(f.category, "electronics"))
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -298,6 +331,15 @@ FROM mock_items
 WHERE description ||| 'running shoes';
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select(() => ({ agg: search.agg({ filter: "*" }, false) }))
+    .where((f) => search.matchAny(f.description, "running shoes"))
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -355,6 +397,15 @@ An unvacuumed dead tuple skews a small result visibly and a large one barely at 
 SELECT pdb.agg('{"filter": "*"}', 'threshold')
 FROM mock_items
 WHERE description ||| 'running shoes';
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select(() => ({ agg: search.agg({ filter: "*" }, "threshold") }))
+    .where((f) => search.matchAny(f.description, "running shoes"))
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -435,6 +486,15 @@ and use `metadata.color` to aggregate on the `color` key.
 SELECT pdb.agg('{"terms": {"field": "metadata.color"}}')
 FROM mock_items
 WHERE id @@@ pdb.all();
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select(() => ({ agg: facets.terms("metadata.color") }))
+    .where((f) => search.all(f.id))
+    .build(),
+);
 ```
 
 ```ts Drizzle

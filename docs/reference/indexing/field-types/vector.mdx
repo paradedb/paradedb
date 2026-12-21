@@ -19,6 +19,14 @@ ParadeDB provides `pdb.vector(N)` for single-precision float vectors.
 SELECT '[1,2,3]'::pdb.vector;
 ```
 
+```ts Prisma
+await db.query(
+  db.raw.sql`SELECT '[1,2,3]'::pdb.vector::text AS embedding`
+    .returnsRow({ embedding: "pg/text@1" })
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db.execute(sql`SELECT '[1,2,3]'::pdb.vector`);
 ```
@@ -55,6 +63,15 @@ To index vectors, simply add them to the ParadeDB index alongside other fields.
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
+```
+
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  "description",
+  "category",
+  indexing.vectorField("embedding", "cosine"),
+]);
 ```
 
 ```ts Drizzle
@@ -141,6 +158,12 @@ embedding pdb.vector_cosine_ops  -- cosine
 embedding pdb.vector_ip_ops      -- inner product
 ```
 
+```ts Prisma
+indexing.vectorField("embedding", "l2"); // L2 (default)
+indexing.vectorField("embedding", "cosine"); // cosine
+indexing.vectorField("embedding", "ip"); // inner product
+```
+
 ```ts Drizzle
 // Inside the pgTable callback:
 indexing.vectorField(table.embedding, "l2"); // L2 (default)
@@ -207,6 +230,13 @@ USING paradedb (id, embedding vector_cosine_ops);
 ```
 
 </Tab>
+<Tab title="Prisma">
+
+Use `indexing.pgvector({ dimensions: 3 })` for an existing pgvector column and
+`indexing.vector({ dimensions: 3 })` for a native `pdb.vector` column.
+
+</Tab>
+
 <Tab title="Drizzle">
 
 Use `indexing.pgvector` for an existing pgvector column. Use `indexing.vector`
@@ -273,6 +303,21 @@ The defaults work well for most workloads. These options trade build time and in
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, description, category, embedding pdb.vector_cosine_ops)
 WITH (target_leaf_size=200);
+```
+
+```ts Prisma
+await indexing.createIndex(
+  db,
+  "mock_items",
+  "search_idx",
+  [
+    "id",
+    "description",
+    "category",
+    indexing.vectorField("embedding", "cosine"),
+  ],
+  { targetLeafSize: 200 },
+);
 ```
 
 ```ts Drizzle

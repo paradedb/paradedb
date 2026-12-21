@@ -20,6 +20,17 @@ GROUP BY rating
 LIMIT 10;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({ rating: f.rating, agg: facets.count() }))
+    .where((f) => search.all(f.id))
+    .groupBy("rating")
+    .limit(10)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -101,6 +112,18 @@ WHERE id @@@ pdb.all()
 GROUP BY rating
 ORDER BY rating
 LIMIT 10;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({ rating: f.rating, agg: facets.count() }))
+    .where((f) => search.all(f.id))
+    .groupBy("rating")
+    .orderBy("rating")
+    .limit(10)
+    .build(),
+);
 ```
 
 ```ts Drizzle

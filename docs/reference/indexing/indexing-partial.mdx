@@ -17,6 +17,18 @@ USING paradedb (id, description, category)
 WHERE description IS NOT NULL;
 ```
 
+```ts Prisma
+await indexing.createIndex(
+  db,
+  "mock_items",
+  "search_idx",
+  ["id", "description", "category"],
+  {
+    where: sql`description IS NOT NULL`,
+  },
+);
+```
+
 ```ts Drizzle
 await indexing.createIndex(db, mockItems, (table) =>
   indexing

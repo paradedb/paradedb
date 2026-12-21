@@ -21,6 +21,19 @@ USING paradedb (id, description, rating)
 WITH (partition_by = 'rating', target_segment_count = 16);
 ```
 
+```ts Prisma
+await indexing.createIndex(
+  db,
+  "mock_items",
+  "search_idx",
+  ["id", "description", "rating"],
+  {
+    partitionBy: ["rating"],
+    targetSegmentCount: 16,
+  },
+);
+```
+
 ```ts Drizzle
 await indexing.createIndex(db, mockItems, (table) =>
   indexing

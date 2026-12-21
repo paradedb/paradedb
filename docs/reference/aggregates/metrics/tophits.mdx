@@ -18,6 +18,22 @@ WHERE id @@@ pdb.all()
 GROUP BY rating;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select(() => ({
+      agg: facets.topHits({
+        size: 3,
+        sort: [{ created_at: "desc" }],
+        docvalueFields: ["id", "created_at"],
+      }),
+    }))
+    .where((f) => search.all(f.id))
+    .groupBy("rating")
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -71,6 +87,7 @@ MockItem.search(:id)
         .match_all
         .aggregate_by(
           :rating,
+          select_group_fields: false,
           agg: ParadeDB::Aggregations.top_hits(
             size: 3,
             sort: [{ created_at: "desc" }],
@@ -128,6 +145,23 @@ WHERE id @@@ pdb.all()
 GROUP BY rating;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select(() => ({
+      agg: facets.topHits({
+        size: 3,
+        from: 1,
+        sort: [{ created_at: "desc" }],
+        docvalueFields: ["id", "created_at"],
+      }),
+    }))
+    .where((f) => search.all(f.id))
+    .groupBy("rating")
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -183,6 +217,7 @@ MockItem.search(:id)
         .match_all
         .aggregate_by(
           :rating,
+          select_group_fields: false,
           agg: ParadeDB::Aggregations.top_hits(
             size: 3,
             from: 1,
@@ -223,6 +258,22 @@ SELECT pdb.agg('{"top_hits": {"size": 3, "sort": [{"created_at": "desc"}, {"id":
 FROM mock_items
 WHERE id @@@ pdb.all()
 GROUP BY rating;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select(() => ({
+      agg: facets.topHits({
+        size: 3,
+        sort: [{ created_at: "desc" }, { id: "asc" }],
+        docvalueFields: ["id", "created_at"],
+      }),
+    }))
+    .where((f) => search.all(f.id))
+    .groupBy("rating")
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -278,6 +329,7 @@ MockItem.search(:id)
         .match_all
         .aggregate_by(
           :rating,
+          select_group_fields: false,
           agg: ParadeDB::Aggregations.top_hits(
             size: 3,
             sort: [{ created_at: "desc" }, { id: "asc" }],

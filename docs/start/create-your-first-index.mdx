@@ -30,6 +30,35 @@ USING paradedb (
 
 </Tab>
 
+<Tab title="Prisma">
+
+```ts
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  "description",
+  indexing.vectorField("embedding", "cosine"),
+  "category",
+  "rating",
+  "in_stock",
+  "created_at",
+  indexing.paradedbField(
+    "metadata",
+    tokenizer.unicodeWords({ columnar: true }),
+  ),
+  "weight_range",
+  indexing.paradedbField(
+    "description",
+    tokenizer.simple({ alias: "description_simple" }),
+  ),
+  indexing.paradedbField(
+    sql`lower(description)`,
+    tokenizer.literal({ alias: "literal_description" }),
+  ),
+]);
+```
+
+</Tab>
+
 <Tab title="Drizzle">
 
 ```ts

@@ -18,6 +18,20 @@ FROM mock_items
 WHERE description ||| 'running shoes' AND rating > 2;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.gt(f.rating, 2),
+      ),
+    )
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -158,10 +172,23 @@ Suppose we have a text filter that looks for an exact string match like `categor
 
 <CodeGroup>
 ```sql SQL
-SET paradedb.planner_warnings = 'off';
 SELECT description, rating, category
 FROM mock_items
 WHERE description === 'shoes' AND category = 'Footwear';
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f, fn) =>
+      fn.and(
+        search.term(f.description, "shoes"),
+        fn.eq(f.category, "Footwear"),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -219,6 +246,9 @@ PrintResults(await dbContext
 
 </CodeGroup>
 
+With the tutorial index, you may see a warning that the index doesn't cover the `category` filter.
+This applies to both `=` and `IN`. ParadeDB checks the full category string on each matching row.
+
 To push down the `category = 'Footwear'` filter, `category` must be indexed using the [literal](/reference/tokenizers/available-tokenizers/literal) tokenizer:
 
 ```sql
@@ -230,10 +260,23 @@ Pushdown of set filters over text columns also requires the literal tokenizer:
 
 <CodeGroup>
 ```sql SQL
-SET paradedb.planner_warnings = 'off';
 SELECT description, rating, category
 FROM mock_items
 WHERE description === 'shoes' AND category IN ('Footwear', 'Apparel');
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f, fn) =>
+      fn.and(
+        search.term(f.description, "shoes"),
+        fn.in(f.category, ["Footwear", "Apparel"]),
+      ),
+    )
+    .build(),
+);
 ```
 
 ```ts Drizzle

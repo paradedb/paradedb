@@ -65,6 +65,52 @@ ORDER BY f.score DESC, m.id
 LIMIT 5;
 ```
 
+```ts Prisma
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+
+var text = items
+  .select((f) => ({ id: f.id, score: search.score(f.id) }))
+  .where((f) => search.matchAny(f.description, "running shoes"))
+  .orderBy("score", { direction: "desc" })
+  .orderBy("id")
+  .limit(20);
+
+var vector = items
+  .select((f) => ({
+    id: f.id,
+    distance: search.cosineDistance(f.embedding, queryEmbedding),
+  }))
+  .where((f) => search.all(f.id))
+  .orderBy("distance")
+  .orderBy("id")
+  .limit(20);
+
+await db.query(
+  db.raw.sql`
+    WITH text AS (${text}), vector AS (${vector}), fused AS (
+      SELECT id, sum(weight) AS score
+      FROM (
+        SELECT id, 1.0 / (60 + rank() OVER (ORDER BY score DESC, id)) AS weight FROM text
+        UNION ALL
+        SELECT id, 0.7 / (60 + rank() OVER (ORDER BY distance, id)) AS weight FROM vector
+      ) u
+      GROUP BY id
+    )
+    SELECT m.id, m.description, f.score::float8
+    FROM fused f
+    JOIN mock_items m USING (id)
+    ORDER BY f.score DESC, m.id
+    LIMIT 5
+  `
+    .returnsRow({
+      id: "pg/int4@1",
+      description: "pg/text@1",
+      score: "pg/float8@1",
+    })
+    .build(),
+);
+```
+
 ```ts Drizzle
 var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 var score = search.score(mockItems.id);
@@ -117,7 +163,7 @@ var fused = db.$with("fused").as(
   db
     .select({
       id: weighted.id,
-      score: sql`sum(${weighted.weight})`.as("score"),
+      score: sql`sum(${weighted.weight})`.mapWith(Number).as("score"),
     })
     .from(weighted)
     .groupBy(weighted.id),
@@ -192,6 +238,7 @@ with_cte(
     fused,
     select=fused.join(MockItem, id=fused.col.id)
     .annotate(score=fused.col.score)
+    .values('id', 'description', 'score')
     .order_by('-score', 'id')[:5],
 )
 ```
@@ -300,6 +347,7 @@ var vector = await dbContext
     .Take(20)
     .ToListAsync();
 
+// EF Core runs the two searches in PostgreSQL and combines their ranks in memory.
 var results = text
     .Select((item, index) => (item.Id, item.Description, Weight: 1.0 / (60 + index + 1)))
     .Concat(

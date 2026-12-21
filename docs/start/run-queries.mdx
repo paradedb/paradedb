@@ -20,6 +20,22 @@ ORDER BY rating
 LIMIT 5;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.gt(f.rating, 2),
+      ),
+    )
+    .orderBy("rating")
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -105,6 +121,22 @@ ORDER BY rating
 LIMIT 5;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAll(f.description, "running shoes"),
+        fn.gt(f.rating, 2),
+      ),
+    )
+    .orderBy("rating")
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -188,6 +220,22 @@ ORDER BY score DESC
 LIMIT 5;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({ description: f.description, score: search.score(f.id) }))
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.gt(f.rating, 2),
+      ),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -234,8 +282,8 @@ session.execute(stmt).all()
 MockItem.search(:description)
         .match_any("running shoes")
         .where(rating: 3..)
-        .with_score
         .select(:description)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
@@ -280,6 +328,24 @@ FROM mock_items
 WHERE description ||| 'running shoes' AND rating > 2
 ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
 LIMIT 5;
+```
+
+```ts Prisma
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+
+await db.query(
+  items
+    .select("description", "embedding")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.gt(f.rating, 2),
+      ),
+    )
+    .orderBy((f) => search.cosineDistance(f.embedding, queryEmbedding))
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -382,6 +448,17 @@ ORDER BY rating
 LIMIT 5;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) => search.matchAny(f.description, "running shoes"))
+    .orderBy("rating")
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -463,6 +540,26 @@ ORDER BY score DESC
 LIMIT 5;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      description: f.description,
+      snippet: search.snippet(f.description),
+      score: search.score(f.id),
+    }))
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.gt(f.rating, 2),
+      ),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -515,9 +612,9 @@ session.execute(stmt).all()
 MockItem.search(:description)
         .match_any("running shoes")
         .where(rating: 3..)
+        .select(:description)
         .with_snippet(:description)
         .with_score
-        .select(:description)
         .order(search_score: :desc)
         .limit(5)
 ```
@@ -567,6 +664,22 @@ ORDER BY rating
 LIMIT 2;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      description: f.description,
+      rating: f.rating,
+      category: f.category,
+      agg: facets.count().over(),
+    }))
+    .where((f) => search.matchAny(f.description, "running shoes"))
+    .orderBy("rating")
+    .limit(2)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -582,15 +695,16 @@ await db
 ```
 
 ```python Django
-from paradedb import MatchAny, ParadeDB
+from django.db.models import Window
+from paradedb import Agg, MatchAny, ParadeDB
 
-(
-    MockItem.objects
-    .filter(description=ParadeDB(MatchAny('running shoes')))
-    .order_by('rating')
-    .values('description', 'rating', 'category')[:2]
-    .facets(agg='{"filter": "*"}')
-)
+MockItem.objects.filter(
+    description=ParadeDB(MatchAny('running shoes'))
+).values(
+    'description', 'rating', 'category'
+).annotate(
+    agg=Window(expression=Agg('{"filter": "*"}'))
+).order_by('rating')[:2]
 ```
 
 ```python SQLAlchemy

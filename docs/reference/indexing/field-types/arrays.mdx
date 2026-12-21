@@ -21,6 +21,31 @@ INSERT INTO array_demo (categories) VALUES
 
 </Tab>
 
+<Tab title="Prisma">
+
+```ts
+await db.execute(
+  db.raw.sql`
+    CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    INSERT INTO array_demo (categories) VALUES
+        (ARRAY['food', 'groceries and produce']),
+        (ARRAY['electronics', 'computers']),
+        (ARRAY['books', 'fiction', 'mystery']);
+  `
+    .affectedCount()
+    .build(),
+);
+```
+
+</Tab>
+
 <Tab title="Drizzle">
 
 ```ts
@@ -35,6 +60,8 @@ await db.execute(sql`
       (ARRAY['books', 'fiction', 'mystery']);
 `);
 ```
+
+Map the table in the same REPL:
 
 ```ts
 var arrayDemo = pgTable("array_demo", {
@@ -166,6 +193,13 @@ CREATE INDEX array_search_idx ON array_demo
 USING paradedb (id, categories);
 ```
 
+```ts Prisma
+await indexing.createIndex(db, "array_demo", "array_search_idx", [
+  "id",
+  "categories",
+]);
+```
+
 ```ts Drizzle
 await indexing.createIndex(db, arrayDemo, (table) =>
   indexing.paradedbIndex("array_search_idx").on(table.id, table.categories),
@@ -247,6 +281,13 @@ Text arrays can be [tokenized](/reference/tokenizers/overview) and [filtered](/r
 ```sql SQL
 CREATE INDEX array_search_idx ON array_demo
 USING paradedb (id, (categories::pdb.literal));
+```
+
+```ts Prisma
+await indexing.createIndex(db, "array_demo", "array_search_idx", [
+  "id",
+  indexing.paradedbField("categories", tokenizer.literal()),
+]);
 ```
 
 ```ts Drizzle

@@ -31,6 +31,17 @@ ORDER BY pdb.score(id) DESC
 LIMIT 5;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({ id: f.id, score: search.score(f.id) }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -70,8 +81,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
-        .with_score
         .select(:id)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
@@ -104,6 +115,19 @@ FROM mock_items
 WHERE description ||| 'keyboard' OR rating < 2
 ORDER BY pdb.score(id) DESC
 LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({ id: f.id, score: search.score(f.id) }))
+    .where((f, fn) =>
+      fn.or(search.matchAny(f.description, "keyboard"), fn.lt(f.rating, 2)),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
 ```
 
 ```ts Drizzle
@@ -152,8 +176,8 @@ session.execute(stmt).all()
 MockItem.search(:description)
         .match_any("keyboard")
         .or(MockItem.where(rating: ...2))
-        .with_score
         .select(:id)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
@@ -197,6 +221,61 @@ ALTER TABLE orders
 ADD CONSTRAINT foreign_key_product_id
 FOREIGN KEY (product_id)
 REFERENCES mock_items(id);
+```
+
+</Tab>
+
+<Tab title="Prisma">
+
+```ts
+await db.execute(
+  db.raw.sql`
+    CALL pdb.create_paradedb_test_table(
+      schema_name => 'public',
+      table_name => 'orders',
+      table_type => 'Orders'
+    );
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    CREATE INDEX orders_idx ON orders
+    USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    ALTER TABLE orders
+    ADD CONSTRAINT foreign_key_product_id
+    FOREIGN KEY (product_id)
+    REFERENCES mock_items(id);
+  `
+    .affectedCount()
+    .build(),
+);
+```
+
+Map the table in the same REPL:
+
+```ts
+var orders = postgres(
+  withModels({
+    Item,
+    Order: model("Order", {
+      fields: {
+        order_id: field.column(int4Column),
+        product_id: field.column(int4Column),
+        customer_name: field.column(textColumn),
+      },
+    }).sql({ table: "orders" }),
+  }),
+);
 ```
 
 </Tab>
@@ -414,6 +493,31 @@ ORDER BY score DESC, o.order_id
 LIMIT 5;
 ```
 
+```ts Prisma
+await orders.query(
+  orders.sql.public.orders
+    .innerJoin(orders.sql.public.mock_items, (f, fn) =>
+      fn.eq(f.product_id, f.id),
+    )
+    .select((f, fn) => ({
+      order_id: f.order_id,
+      customer_name: f.customer_name,
+      description: f.description,
+      score: fn.add(search.score(f.order_id), search.score(f.id)),
+    }))
+    .where((f, fn) =>
+      fn.or(
+        search.matchAny(f.customer_name, "Johnson"),
+        search.matchAny(f.description, "running shoes"),
+      ),
+    )
+    .orderBy("score", { direction: "desc" })
+    .orderBy("order_id")
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 var score =
   sql`${search.score(orders.orderId)} + ${search.score(mockItems.id)}`.as(
@@ -539,6 +643,18 @@ ORDER BY pdb.score(id) DESC, id ASC
 LIMIT 5;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({ id: f.id, score: search.score(f.id) }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .orderBy("score", { direction: "desc" })
+    .orderBy("id")
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 await db
   .select({
@@ -578,8 +694,8 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
-        .with_score
         .select(:id)
+        .with_score
         .order(search_score: :desc, id: :asc)
         .limit(5)
 ```
@@ -610,6 +726,22 @@ FROM mock_items
 WHERE description ||| 'shoes'
 ORDER BY pdb.score(id) DESC, id ASC
 LIMIT 1;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      score: search.score(f.id),
+      explanation: search.explainScore(f.id),
+    }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .orderBy("score", { direction: "desc" })
+    .orderBy("id")
+    .limit(1)
+    .build(),
+);
 ```
 
 ```ts Drizzle

@@ -13,6 +13,16 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, ((description || ' ' || category)::pdb.simple('alias=description_concat')));
 ```
 
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField(
+    sql`description || ' ' || category`,
+    tokenizer.simple({ alias: "description_concat" }),
+  ),
+]);
+```
+
 ```ts Drizzle
 await indexing.createIndex(db, mockItems, (table) =>
   indexing
@@ -134,6 +144,14 @@ the expression `rating + 1`, which returns an integer:
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, description, ((rating + 1)::pdb.alias('rating')));
+```
+
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  "description",
+  sql`((rating + 1)::pdb.alias('rating'))`,
+]);
 ```
 
 ```ts Drizzle

@@ -31,6 +31,28 @@ ORDER BY rating
 LIMIT 5;
 ```
 
+```ts Prisma
+// Top K executed by standard Postgres
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f, fn) => fn.ne(f.rating, null))
+    .orderBy("rating")
+    .limit(5)
+    .build(),
+);
+
+// Top K executed by ParadeDB
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f, fn) => fn.and(fn.ne(f.rating, null), search.all(f.id)))
+    .orderBy("rating")
+    .limit(5)
+    .build(),
+);
+```
+
 ```ts Drizzle
 // Top K executed by standard Postgres
 await db

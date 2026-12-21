@@ -18,6 +18,14 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.icu), category);
 ```
 
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField("description", tokenizer.icu()),
+  "category",
+]);
+```
+
 ```ts Drizzle
 await indexing.createIndex(db, mockItems, (table) =>
   indexing
@@ -101,6 +109,17 @@ For example, the following code block adds English stemming to `description`:
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.simple('stemmer=english')), category);
+```
+
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField(
+    "description",
+    tokenizer.simple({ stemmer: "english" }),
+  ),
+  "category",
+]);
 ```
 
 ```ts Drizzle
@@ -210,6 +229,14 @@ USING paradedb (
 );
 ```
 
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField("description", tokenizer.simple({ k1: 0.9, b: 0.3 })),
+  indexing.paradedbField("category", tokenizer.simple({ k1: 1.5, b: 0.75 })),
+]);
+```
+
 ```ts Drizzle
 await indexing.createIndex(db, mockItems, (table) =>
   indexing
@@ -313,6 +340,17 @@ enables it for `description`:
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.unicode_words('pnorms=true')), category);
+```
+
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField(
+    "description",
+    tokenizer.unicodeWords({ pnorms: true }),
+  ),
+  "category",
+]);
 ```
 
 ```ts Drizzle

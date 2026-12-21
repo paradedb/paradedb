@@ -37,6 +37,62 @@ USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
 
 </Tab>
 
+<Tab title="Prisma">
+
+```ts
+await db.execute(
+  db.raw.sql`
+    CREATE TABLE document_chunks (
+      id bigint PRIMARY KEY,
+      document_id bigint,
+      embedding pdb.vector(3) NOT NULL
+    );
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    INSERT INTO document_chunks (id, document_id, embedding) VALUES
+      (1, 101, '[1, 0, 0]'),
+      (2, 101, '[0.98, 0.1, 0]'),
+      (3, 102, '[0.8, 0.6, 0]'),
+      (4, 103, '[0, 1, 0]'),
+      (5, NULL, '[0.95, 0.1, 0]');
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    CREATE INDEX document_chunks_search_idx ON document_chunks
+    USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
+  `
+    .affectedCount()
+    .build(),
+);
+```
+
+Map the table in the same REPL:
+
+```ts
+var documentChunks = postgres(
+  withModels({
+    DocumentChunk: model("DocumentChunk", {
+      fields: {
+        id: field.column(int8BigIntColumn).id(),
+        document_id: field.column(int8BigIntColumn).optional(),
+        embedding: field.column(indexing.vector({ dimensions: 3 })),
+      },
+    }).sql({ table: "document_chunks" }),
+  }),
+);
+```
+
+</Tab>
+
 <Tab title="Drizzle">
 
 ```ts
@@ -258,6 +314,21 @@ ORDER BY distance, document_id
 LIMIT 2;
 ```
 
+```ts Prisma
+await documentChunks.query(
+  documentChunks.sql.public.document_chunks
+    .select((f, fn) => ({
+      document_id: f.document_id,
+      distance: fn.min(search.cosineDistance(f.embedding, [1, 0, 0])),
+    }))
+    .groupBy("document_id")
+    .orderBy("distance")
+    .orderBy("document_id")
+    .limit(2)
+    .build(),
+);
+```
+
 ```ts Drizzle
 var distance = min(search.cosineDistance(documentChunks.embedding, [1, 0, 0]));
 
@@ -333,6 +404,22 @@ WHERE document_id IS NOT NULL
 GROUP BY document_id
 ORDER BY distance, document_id
 LIMIT 2;
+```
+
+```ts Prisma
+await documentChunks.query(
+  documentChunks.sql.public.document_chunks
+    .select((f, fn) => ({
+      document_id: f.document_id,
+      distance: fn.min(search.cosineDistance(f.embedding, [1, 0, 0])),
+    }))
+    .where((f, fn) => fn.ne(f.document_id, null))
+    .groupBy("document_id")
+    .orderBy("distance")
+    .orderBy("document_id")
+    .limit(2)
+    .build(),
+);
 ```
 
 ```ts Drizzle

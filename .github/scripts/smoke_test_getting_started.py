@@ -35,6 +35,7 @@ ENV = os.environ.copy()
 CONSUMED_FENCES = set()
 LABELS = {
     "sql": "SQL",
+    "prisma": "Prisma",
     "drizzle": "Drizzle",
     "django": "Django",
     "sqlalchemy": "SQLAlchemy",
@@ -173,14 +174,29 @@ def setup_sql(cwd, env):
     assert [line.split("|")[0] for line in output[count:]] == EXPECTED_DESCRIPTIONS
 
 
+def setup_typescript(target, cwd, env, close):
+    """Install the documented dependencies and run the tutorial in a fresh project."""
+    shell(block(target, "bash", 0), cwd, env)
+    (cwd / "db.ts").write_text(connection_text(block(target, "ts db.ts"), env))
+    run_typescript_tutorial(target, cwd, env, close)
+
+
+def setup_prisma(cwd, env):
+    """Run the Prisma tutorial."""
+    setup_typescript("prisma", cwd, env, "pool.end()")
+
+
 def setup_drizzle(cwd, env):
-    """Execute the Drizzle tutorial and assert the expected first query rows."""
-    shell(block("drizzle", "bash", 0), cwd, env)
-    (cwd / "db.ts").write_text(connection_text(block("drizzle", "ts db.ts"), env))
-    setup, preview, index = commands("drizzle", "ts")
+    """Run the Drizzle tutorial."""
+    setup_typescript("drizzle", cwd, env, "client.end()")
+
+
+def run_typescript_tutorial(target, cwd, env, close):
+    """Check the sample rows and first query with the documented REPL bindings."""
+    setup, preview, index = commands(target, "ts")
     source = f"""
 import assert from "node:assert/strict";
-{block("drizzle", "ts REPL")}
+{block(target, "ts REPL")}
 {setup}
 const preview = {preview}
 assert.deepEqual(
@@ -188,12 +204,12 @@ assert.deepEqual(
   {json.dumps(EXPECTED_PREVIEW)}
 );
 {index}
-const rows = {example("start/run-queries.mdx", "drizzle")}
+const rows = {example("start/run-queries.mdx", target)}
 assert.deepEqual(rows.map(row => row.description), {json.dumps(EXPECTED_DESCRIPTIONS)});
-await client.end();
+await {close};
 """
     (cwd / "query.mjs").write_text(source)
-    shell(block("drizzle", "bash", 1).strip() + " query.mjs", cwd, env)
+    shell(block(target, "bash", command="node").strip() + " query.mjs", cwd, env)
 
 
 def python_queries(target):
@@ -344,8 +360,6 @@ def main():
         env.setdefault("PGPORT", "28819")
         env.setdefault("PGUSER", os.environ.get("USER", "postgres"))
         env.setdefault("PGDATABASE", "postgres")
-        # Dependencies follow the docs' commands; optional unused npm peers are ignored.
-        env["npm_config_legacy_peer_deps"] = "true"
         with tempfile.TemporaryDirectory(prefix=f"docs-setup-{target}-") as directory:
             cwd = Path(directory)
             run(

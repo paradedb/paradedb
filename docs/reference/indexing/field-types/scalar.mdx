@@ -19,6 +19,14 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, description, rating);
 ```
 
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  "description",
+  "rating",
+]);
+```
+
 ```ts Drizzle
 await indexing.createIndex(db, mockItems, (table) =>
   indexing
@@ -101,6 +109,17 @@ To enable columnar indexing for other text and JSON columns, cast the column to 
 ```sql SQL
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.unicode_words('columnar=true')), rating);
+```
+
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField(
+    "description",
+    tokenizer.unicodeWords({ columnar: true }),
+  ),
+  "rating",
+]);
 ```
 
 ```ts Drizzle

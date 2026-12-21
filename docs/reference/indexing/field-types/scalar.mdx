@@ -97,25 +97,22 @@ await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
 
 By default, `CREATE INDEX` and `REINDEX` store each `uuid` in 16 bytes.
 Existing indexes keep the text layout until `REINDEX`.
-
 In a query string, use a complete `uuid` for each range bound.
-[Regex](/reference/full-text/regex) and [more like this](/reference/full-text/more-like-this) need text.
-
-To keep both formats, index `customer_id` and `(customer_id::pdb.literal('alias=customer_id_text'))`.
-Use `customer_id::pdb.alias('customer_id_text')` for text queries.
-Use `customer_id_text` in [window aggregates](/reference/aggregates/facets), and in any other `pdb.agg` request that returns an error for the `uuid` field.
-
-For a `uuid[]` column, cast the array to `text[]` first, in the index and in the query.
-Index `(tags::text[]::pdb.literal('alias=tags_text'))` and query `tags::text[]::pdb.alias('tags_text')`.
-
-`GROUP BY customer_id` with a `pdb.agg` such as `filter` needs the text as the grouping key.
-Index `(customer_id::pdb.literal)` in place of `customer_id` for it, because PostgreSQL cannot group by `pdb.alias`.
-With that index, a filter such as `customer_id = '...'` reads the table rows, and `customer_id @@@` returns an error.
 
 <Note>
   For joins on a `uuid` [`partition_by`](/reference/indexing/partition-by) key,
   run `REINDEX` on both indexes to match their partition formats.
 </Note>
+
+A text query on a 16-byte `uuid` field, such as [regex](/reference/full-text/regex) or [more like this](/reference/full-text/more-like-this), returns an error.
+It's unusual to need one, because a `uuid` is an identifier.
+First, check that an equality, `IN` or range filter on the column isn't enough.
+
+If you do need the text of the `uuid`, add a text field for the column:
+
+- Index `(customer_id::pdb.literal('alias=customer_id_text'))` next to `customer_id`. Use `customer_id::pdb.alias('customer_id_text')` in text queries. Use `customer_id_text` in [window aggregates](/reference/aggregates/facets), and in any other `pdb.agg` request that returns an error for the `uuid` field.
+- For a `uuid[]` column, cast the array to `text[]` first, in the index and in the query. Index `(tags::text[]::pdb.literal('alias=tags_text'))` and query `tags::text[]::pdb.alias('tags_text')`.
+- For `GROUP BY customer_id` with a `pdb.agg` such as `filter`, index `(customer_id::pdb.literal)` in place of `customer_id`, because PostgreSQL cannot group by `pdb.alias`. With that index, a filter such as `customer_id = '...'` reads the table rows, and `customer_id @@@` returns an error.
 
 ## Text and JSON Values
 

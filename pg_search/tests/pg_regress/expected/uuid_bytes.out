@@ -236,7 +236,7 @@ SELECT u, count(*) FROM bytes_uuid WHERE body @@@ 'body' GROUP BY u ORDER BY u L
  105f6040-608a-f9a4-5223-776467560ad5 |    11
 (3 rows)
 
--- Neither backend groups by a cast of the bytes, so PostgreSQL runs the aggregate.
+-- Neither backend reads a cast of the bytes, so PostgreSQL runs the aggregate.
 SELECT u::text, count(*) FROM bytes_uuid WHERE body @@@ 'body' GROUP BY u::text ORDER BY 1 LIMIT 2;
 WARNING:  Aggregate Scan not used: grouping field u is a uuid stored as bytes, which this aggregate cannot group. To disable this warning: SET paradedb.planner_warnings = 'off' (table: bytes_uuid)
                   u                   | count 
@@ -244,6 +244,13 @@ WARNING:  Aggregate Scan not used: grouping field u is a uuid stored as bytes, w
  07739385-2be2-0e37-026d-6281827662f2 |    12
  0d716c72-20ab-3b52-1fb5-6b6a4c8afa2b |    12
 (2 rows)
+
+SELECT count(u::text) FROM bytes_uuid WHERE body @@@ 'body';
+WARNING:  Aggregate Scan not used: field 'u' is a uuid stored as bytes, which this aggregate cannot read. To disable this warning: SET paradedb.planner_warnings = 'off' (table: bytes_uuid)
+ count 
+-------
+   462
+(1 row)
 
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT count(u), count(DISTINCT u), count(*) FROM bytes_uuid WHERE body @@@ 'body';

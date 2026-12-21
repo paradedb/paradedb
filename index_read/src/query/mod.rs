@@ -2304,7 +2304,7 @@ impl QueryError {
         let data = schema.search_field_with_data(field).map(|(_, data)| data);
         let is_array = data.as_ref().is_some_and(|data| data.is_array);
         let cast = if is_array { "::text[]" } else { "" };
-        // An aliased field does not have the name of its column, so no cast can be suggested.
+        // Only a plain column field has a column name to put in the index expression.
         let advice = if data.is_some_and(|data| matches!(data.source, FieldSource::Heap { .. })) {
             format!(
                 "Add `({field}{cast}::pdb.literal('alias={field}_text'))` to the index, then use \

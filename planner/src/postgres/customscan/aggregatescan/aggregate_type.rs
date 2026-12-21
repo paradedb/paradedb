@@ -253,7 +253,7 @@ impl AggregateType {
         // aggregates over them route to the DataFusion backend at path
         // creation time and never reach this classifier.
         if !index.supports_tantivy_aggregate(&field).unwrap_or(false) {
-            bail!(uuid_aggregate_error(&schema, &field).unwrap_or_else(|| {
+            bail!(uuid_argument_error(&schema, &field).unwrap_or_else(|| {
                 format!("field '{}' does not support aggregate pushdown", field)
             }));
         }
@@ -502,7 +502,7 @@ impl AggregateType {
         if let Some(field) = self.field_name()
             && !schema.supports_tantivy_aggregate(&field)
         {
-            return Err(uuid_aggregate_error(schema, &field).unwrap_or_else(|| {
+            return Err(uuid_argument_error(schema, &field).unwrap_or_else(|| {
                 format!(
                     "Aggregate on NUMERIC field '{}' cannot be pushed down. \
                      NUMERIC columns do not support aggregate pushdown.",
@@ -527,11 +527,21 @@ impl AggregateType {
     }
 }
 
-fn uuid_aggregate_error(schema: &SearchIndexSchema, field: &str) -> Option<String> {
+fn is_uuid_bytes(schema: &SearchIndexSchema, field: &str) -> bool {
     schema
         .search_field(field)
         .is_some_and(|search_field| search_field.is_uuid_bytes())
-        .then(|| QueryError::uuid_has_no_text(schema, field).to_string())
+}
+
+fn uuid_aggregate_error(schema: &SearchIndexSchema, field: &str) -> Option<String> {
+    is_uuid_bytes(schema, field).then(|| QueryError::uuid_has_no_text(schema, field).to_string())
+}
+
+// A standard aggregate cannot take the text field of the column, so this error gives no advice.
+fn uuid_argument_error(schema: &SearchIndexSchema, field: &str) -> Option<String> {
+    is_uuid_bytes(schema, field).then(|| {
+        format!("field '{field}' is a uuid stored as bytes, which this aggregate cannot read")
+    })
 }
 
 /// Validate that all fields referenced in a JSON aggregation request exist in the

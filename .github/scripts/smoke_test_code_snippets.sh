@@ -158,7 +158,7 @@ if has_target rails; then
   echo "Installing rails-paradedb from RubyGems..."
   GEM_HOME="$RUBY_GEM_HOME" GEM_PATH="$RUBY_GEM_HOME" \
     gem install --silent --no-document --install-dir "$RUBY_GEM_HOME" \
-    "rails-paradedb:0.19.0" \
+    "rails-paradedb:0.20.0" \
     "pg" \
     "json:<3"
 

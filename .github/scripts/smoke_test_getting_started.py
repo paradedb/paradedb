@@ -129,13 +129,24 @@ def python_env(cwd, env):
 
 
 def verify_index(cwd, env):
-    """Check that the tutorial created a usable index."""
-    query = """DO $$ BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_index
-      WHERE indexrelid = to_regclass('search_idx') AND indisvalid AND indisready)
-      THEN RAISE EXCEPTION 'First index missing or invalid'; END IF;
-    END $$;"""
-    run(["psql", "-v", "ON_ERROR_STOP=1", "-c", query], cwd, env)
+    """Compare the actual index with the SQL tutorial in the disposable database."""
+    index = next(
+        body
+        for info, body in TABS["SQL"]
+        if info == "sql" and body.startswith("CREATE INDEX ")
+    )
+    definition = """SELECT pg_get_indexdef(indexrelid) FROM pg_index
+        WHERE indexrelid = 'search_idx'::regclass AND indisvalid AND indisready;"""
+    output = subprocess.check_output(
+        ["psql", "-XqAt", "-v", "ON_ERROR_STOP=1"],
+        input=f"{definition} DROP INDEX search_idx; {index} {definition}",
+        cwd=cwd,
+        env=env,
+        text=True,
+    )
+    actual, expected = output.splitlines()
+    if actual != expected:
+        raise ValueError(f"Tutorial index differs from SQL: {actual} != {expected}")
 
 
 def commands(target, language):
@@ -283,7 +294,9 @@ def setup_efcore(cwd, env):
         [row["Description"], row["Rating"], row["Category"]] for row in rows
     ] == EXPECTED_PREVIEW
     index = block(
-        "efcore", "cs", command="await dbContext.Database.ExecuteSqlRawAsync("
+        "efcore",
+        "cs",
+        command="await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(",
     )
     program.write_text(efcore_program(index, source))
     shell(command, cwd, env)
@@ -300,7 +313,7 @@ def validate_setup_coverage(target):
     for info, body in TABS["SQL"]:
         if (
             info == "sql"
-            and body.startswith(("CALL ", "CREATE INDEX "))
+            and body.startswith("CALL ")
             and " ".join(body.split()) not in client
         ):
             raise ValueError(f"{target} setup differs from the SQL tutorial: {body}")

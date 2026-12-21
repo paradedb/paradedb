@@ -20,12 +20,11 @@ USING paradedb (id, description, rating);
 ```
 
 ```ts Drizzle
-// Replace the mockItems declaration in db.ts, then generate and apply a migration.
-export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
+await indexing.createIndex(db, mockItems, (table) =>
   indexing
     .paradedbIndex("search_idx")
     .on(table.id, table.description, table.rating),
-]);
+);
 ```
 
 ```python Django
@@ -75,11 +74,13 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-// Add this to OnModelCreating for a table managed by EF Core migrations.
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Rating);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField(e => e.Rating)
+);
 ```
 
 </CodeGroup>
@@ -103,7 +104,7 @@ USING paradedb (id, (description::pdb.unicode_words('columnar=true')), rating);
 ```
 
 ```ts Drizzle
-export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
+await indexing.createIndex(db, mockItems, (table) =>
   indexing
     .paradedbIndex("search_idx")
     .on(
@@ -114,7 +115,7 @@ export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
       ),
       table.rating,
     ),
-]);
+);
 ```
 
 ```python Django
@@ -174,10 +175,13 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description, Tokenizer.Unicode(new() { ["columnar"] = true }))
-    .HasField(e => e.Rating);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description, Tokenizer.Unicode(new() { ["columnar"] = true }))
+        .HasField(e => e.Rating)
+);
 ```
 
 </CodeGroup>

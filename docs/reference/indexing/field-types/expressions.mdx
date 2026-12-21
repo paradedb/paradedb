@@ -14,8 +14,7 @@ USING paradedb (id, ((description || ' ' || category)::pdb.simple('alias=descrip
 ```
 
 ```ts Drizzle
-// Replace the mockItems declaration in db.ts, then generate and apply a migration.
-export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
+await indexing.createIndex(db, mockItems, (table) =>
   indexing
     .paradedbIndex("search_idx")
     .on(
@@ -25,7 +24,7 @@ export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
         tokenizer.simple({ alias: "description_concat" }),
       ),
     ),
-]);
+);
 ```
 
 ```python Django
@@ -92,13 +91,15 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-// Add this to OnModelCreating for a table managed by EF Core migrations.
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(
-        "description || ' ' || category",
-        Tokenizer.Simple(new() { ["alias"] = "description_concat" })
-    );
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(
+            "description || ' ' || category",
+            Tokenizer.Simple(new() { ["alias"] = "description_concat" })
+        )
+);
 ```
 
 </CodeGroup>
@@ -136,7 +137,7 @@ USING paradedb (id, description, ((rating + 1)::pdb.alias('rating')));
 ```
 
 ```ts Drizzle
-export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
+await indexing.createIndex(db, mockItems, (table) =>
   indexing
     .paradedbIndex("search_idx")
     .on(
@@ -144,7 +145,7 @@ export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
       table.description,
       search.alias(sql`${table.rating} + 1`, "rating"),
     ),
-]);
+);
 ```
 
 ```python Django
@@ -199,10 +200,13 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField("rating + 1", new FieldAlias("rating"));
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField("rating + 1", new FieldAlias("rating"))
+);
 ```
 
 </CodeGroup>

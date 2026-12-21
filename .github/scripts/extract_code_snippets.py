@@ -342,10 +342,7 @@ def main():
 
 
 def efcore_program(example, program):
-    """Replace the tutorial query, or use the migration driver for index examples."""
-    if "modelBuilder." in example:
-        driver = (SCRIPT_DIR / "efcore_snippet_harness.cs").read_text()
-        return driver.replace("// __PARADEDB_MODEL_SNIPPET__", example)
+    """Replace the query block in the tutorial program."""
     before, query = program.split("// Start of query block")
     _, after = query.split("// End of query block")
     return before + example + after
@@ -371,10 +368,6 @@ def write_tutorial_fixtures():
         "process.env.DATABASE_URL!",
     )
     (fixtures / "db.ts").write_text(db)
-    schema, separator, _ = db.partition("export const mockItems =")
-    if not separator:
-        raise ValueError("Missing mockItems declaration in db.ts")
-    (fixtures / "schema.ts").write_text(schema)
     (fixtures / "bindings.ts").write_text(setup["ts REPL"])
     return setup["cs Program.cs"].replace(
         '"Host=localhost;Port=5432;Database=paradedb;Username=postgres;Password=<PASSWORD>"',
@@ -407,9 +400,7 @@ def setup_examples(groups):
                 raise ValueError(f"Duplicate {title} tab in {name}")
             (_, command), *mapping = FENCE_PATTERN.findall(content)
             commands[target] = command
-            if target == "sql" or (
-                model == "ArrayDemo" and target in {"drizzle", "rails"}
-            ):
+            if target == "sql" or (model == "ArrayDemo" and target == "rails"):
                 if mapping:
                     raise ValueError(f"Unexpected mapping in {name} ({title})")
                 continue
@@ -427,6 +418,7 @@ def setup_examples(groups):
 
 
 DRIZZLE_TABLES = {
+    "ArrayDemo": "arrayDemo",
     "Order": "orders",
     "MockItemGeo": "mockItemsGeo",
     "MockItemPath": "mockItemsPaths",

@@ -81,11 +81,14 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx_v2", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Category)
-    .IsCreatedConcurrently();
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx_v2",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField(e => e.Category)
+        .IsCreatedConcurrently()
+);
 ```
 
 </CodeGroup>

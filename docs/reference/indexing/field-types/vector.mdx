@@ -58,8 +58,7 @@ USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
 ```
 
 ```ts Drizzle
-// Replace the mockItems declaration in db.ts, then generate and apply a migration.
-export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
+await indexing.createIndex(db, mockItems, (table) =>
   indexing
     .paradedbIndex("search_idx")
     .on(
@@ -68,7 +67,7 @@ export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
       table.category,
       indexing.vectorField(table.embedding, "cosine"),
     ),
-]);
+);
 ```
 
 ```python Django
@@ -121,12 +120,14 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-// Add this to OnModelCreating for a table managed by EF Core migrations.
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Category)
-    .HasField(e => e.Embedding, VectorMetric.Cosine);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField(e => e.Category)
+        .HasField(e => e.Embedding, VectorMetric.Cosine)
+);
 ```
 
 </CodeGroup>
@@ -275,7 +276,7 @@ WITH (target_leaf_size=200);
 ```
 
 ```ts Drizzle
-export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
+await indexing.createIndex(db, mockItems, (table) =>
   indexing
     .paradedbIndex("search_idx", {
       targetLeafSize: 200,
@@ -286,7 +287,7 @@ export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
       table.category,
       indexing.vectorField(table.embedding, "cosine"),
     ),
-]);
+);
 ```
 
 ```python Django
@@ -337,12 +338,15 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Category)
-    .HasField(e => e.Embedding, VectorMetric.Cosine)
-    .HasTargetLeafSize(200);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField(e => e.Category)
+        .HasField(e => e.Embedding, VectorMetric.Cosine)
+        .HasTargetLeafSize(200)
+);
 ```
 
 </CodeGroup>

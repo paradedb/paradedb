@@ -69,8 +69,7 @@ USING paradedb (id, (description::pdb.jieba('chinese_convert=t2s')));
 ```
 
 ```ts Drizzle
-// Replace the mockItems declaration in db.ts, then generate and apply a migration.
-export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
+await indexing.createIndex(db, mockItems, (table) =>
   indexing
     .paradedbIndex("search_idx")
     .on(
@@ -80,7 +79,7 @@ export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
         tokenizer.jieba({ chinese_convert: "t2s" }),
       ),
     ),
-]);
+);
 ```
 
 ```python Django
@@ -126,10 +125,11 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-// Add this to OnModelCreating for a table managed by EF Core migrations.
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description, Tokenizer.Jieba(new() { ["chinese_convert"] = "t2s" }));
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index.HasField(e => e.Description, Tokenizer.Jieba(new() { ["chinese_convert"] = "t2s" }))
+);
 ```
 
 </CodeGroup>

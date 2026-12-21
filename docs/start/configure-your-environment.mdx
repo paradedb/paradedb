@@ -46,7 +46,7 @@ To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.t
 ```bash
 npm init -y
 npm pkg set type=module
-npm install postgres tsx drizzle-orm@1.0.0-rc.6 @paradedb/drizzle-paradedb@0.12.0
+npm install postgres tsx drizzle-orm@1.0.0-rc.6 drizzle-kit@1.0.0-rc.6 @paradedb/drizzle-paradedb@0.13.0
 ```
 
 Map the sample table in `db.ts`:
@@ -54,8 +54,7 @@ Map the sample table in `db.ts`:
 ```ts db.ts
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { isNotNull, sql } from "drizzle-orm";
-import { indexing, search, tokenizer } from "@paradedb/drizzle-paradedb";
+import { indexing } from "@paradedb/drizzle-paradedb";
 import {
   boolean,
   customType,
@@ -64,6 +63,7 @@ import {
   pgTable,
   serial,
   text,
+  timestamp,
   varchar,
 } from "drizzle-orm/pg-core";
 
@@ -72,20 +72,19 @@ export const client = postgres(
 );
 export const db = drizzle({ client });
 
-const mockItemColumns = {
+export const mockItems = pgTable("mock_items", {
   id: serial("id").primaryKey(),
   description: text("description"),
   rating: integer("rating"),
   category: varchar("category", { length: 255 }),
   inStock: boolean("in_stock"),
+  createdAt: timestamp("created_at"),
   metadata: jsonb("metadata"),
   weightRange: customType<{ data: string }>({
     dataType: () => "int4range",
   })("weight_range"),
   embedding: indexing.vector("embedding", { dimensions: 8 }),
-};
-
-export const mockItems = pgTable("mock_items", mockItemColumns);
+});
 ```
 
 Start the Node.js REPL with TypeScript support for `db.ts`:
@@ -362,7 +361,7 @@ To get started, create a console app with [EF Core](https://learn.microsoft.com/
 ```bash
 dotnet new console --framework net11.0
 dotnet add package Npgsql.EntityFrameworkCore.PostgreSQL --version 11.0.0
-dotnet add package ParadeDB.EntityFrameworkCore --version 0.10.0
+dotnet add package ParadeDB.EntityFrameworkCore --version 0.11.0
 ```
 
 If you use Microsoft's `IVectorSearchable<TRecord>` interface, install the optional [ParadeDB.VectorData](https://www.nuget.org/packages/ParadeDB.VectorData) NuGet package.
@@ -414,6 +413,7 @@ public sealed partial class AppDbContext : DbContext
             entity.Property(item => item.Rating).HasColumnName("rating");
             entity.Property(item => item.Category).HasColumnName("category").HasColumnType("varchar(255)");
             entity.Property(item => item.InStock).HasColumnName("in_stock");
+            entity.Property(item => item.CreatedAt).HasColumnName("created_at");
             entity.Property(item => item.Metadata).HasColumnName("metadata").HasColumnType("jsonb");
             entity.Property(item => item.WeightRange).HasColumnName("weight_range").HasColumnType("int4range");
             entity.Property(item => item.Embedding).HasColumnName("embedding").HasColumnType("pdb.vector(8)");
@@ -428,6 +428,7 @@ public sealed class MockItem
     public int? Rating { get; set; }
     public string? Category { get; set; }
     public bool? InStock { get; set; }
+    public DateTime? CreatedAt { get; set; }
     public JsonDocument? Metadata { get; set; }
     public NpgsqlRange<int>? WeightRange { get; set; }
     public float[]? Embedding { get; set; }

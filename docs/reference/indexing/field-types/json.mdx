@@ -14,10 +14,9 @@ USING paradedb (id, metadata);
 ```
 
 ```ts Drizzle
-// Replace the mockItems declaration in db.ts, then generate and apply a migration.
-export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
+await indexing.createIndex(db, mockItems, (table) =>
   indexing.paradedbIndex("search_idx").on(table.id, table.metadata),
-]);
+);
 ```
 
 ```python Django
@@ -64,10 +63,11 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-// Add this to OnModelCreating for a table managed by EF Core migrations.
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Metadata);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index.HasField(e => e.Metadata)
+);
 ```
 
 </CodeGroup>
@@ -89,14 +89,14 @@ USING paradedb (id, (metadata::pdb.ngram(2,3)));
 ```
 
 ```ts Drizzle
-export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
+await indexing.createIndex(db, mockItems, (table) =>
   indexing
     .paradedbIndex("search_idx")
     .on(
       table.id,
       indexing.paradedbField(table.metadata, tokenizer.ngram(2, 3)),
     ),
-]);
+);
 ```
 
 ```python Django
@@ -149,9 +149,11 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Metadata, Tokenizer.Ngram(2, 3));
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index.HasField(e => e.Metadata, Tokenizer.Ngram(2, 3))
+);
 ```
 
 </CodeGroup>
@@ -166,7 +168,7 @@ USING paradedb (id, ((metadata->>'color')::pdb.ngram(2,3)));
 ```
 
 ```ts Drizzle
-export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
+await indexing.createIndex(db, mockItems, (table) =>
   indexing
     .paradedbIndex("search_idx")
     .on(
@@ -176,7 +178,7 @@ export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
         tokenizer.ngram(2, 3),
       ),
     ),
-]);
+);
 ```
 
 ```python Django
@@ -233,9 +235,11 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField("metadata->>'color'", Tokenizer.Ngram(2, 3));
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index.HasField("metadata->>'color'", Tokenizer.Ngram(2, 3))
+);
 ```
 
 </CodeGroup>

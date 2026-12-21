@@ -33,22 +33,32 @@ USING paradedb (
 <Tab title="Drizzle">
 
 ```ts
-await db.execute(sql`
-  CREATE INDEX search_idx ON mock_items
-  USING paradedb (
-    id,
-    description,
-    embedding pdb.vector_cosine_ops,
-    category,
-    rating,
-    in_stock,
-    created_at,
-    (metadata::pdb.unicode_words('columnar=true')),
-    weight_range,
-    (description::pdb.simple('alias=description_simple')),
-    (lower(description)::pdb.literal('alias=literal_description'))
-  );
-`);
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      table.description,
+      indexing.vectorField(table.embedding, "cosine"),
+      table.category,
+      table.rating,
+      table.inStock,
+      table.createdAt,
+      indexing.paradedbField(
+        table.metadata,
+        tokenizer.unicodeWords({ columnar: true }),
+      ),
+      table.weightRange,
+      indexing.paradedbField(
+        table.description,
+        tokenizer.simple({ alias: "description_simple" }),
+      ),
+      indexing.paradedbField(
+        sql`lower(${table.description})`,
+        tokenizer.literal({ alias: "literal_description" }),
+      ),
+    ),
+);
 ```
 
 </Tab>
@@ -130,23 +140,20 @@ SQL
 Replace the query block in `Program.cs` with the following code and run `dotnet run`.
 
 ```cs
-await dbContext.Database.ExecuteSqlRawAsync(
-    """
-    CREATE INDEX search_idx ON mock_items
-    USING paradedb (
-      id,
-      description,
-      embedding pdb.vector_cosine_ops,
-      category,
-      rating,
-      in_stock,
-      created_at,
-      (metadata::pdb.unicode_words('columnar=true')),
-      weight_range,
-      (description::pdb.simple('alias=description_simple')),
-      (lower(description)::pdb.literal('alias=literal_description'))
-    );
-    """
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField(e => e.Embedding, VectorMetric.Cosine)
+        .HasField(e => e.Category)
+        .HasField(e => e.Rating)
+        .HasField(e => e.InStock)
+        .HasField(e => e.CreatedAt)
+        .HasField(e => e.Metadata, Tokenizer.Unicode(new() { ["columnar"] = true }))
+        .HasField(e => e.WeightRange)
+        .HasField(e => e.Description, Tokenizer.Simple(new() { ["alias"] = "description_simple" }))
+        .HasField("lower(description)", Tokenizer.Literal(new() { ["alias"] = "literal_description" }))
 );
 ```
 

@@ -36,7 +36,12 @@ await db.execute(sql`
 `);
 ```
 
-Add the table definition from the next example to `db.ts`.
+```ts
+var arrayDemo = pgTable("array_demo", {
+  id: serial("id").primaryKey(),
+  categories: text("categories").array(),
+});
+```
 
 </Tab>
 
@@ -132,6 +137,12 @@ Save the mapping in `ArrayDemo.cs` next to `Program.cs`:
 
 ```cs ArrayDemo.cs
 using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+
+public sealed partial class AppDbContext
+{
+    public DbSet<ArrayDemo> ArrayDemos => Set<ArrayDemo>();
+}
 
 [Table("array_demo")]
 public sealed class ArrayDemo
@@ -153,12 +164,8 @@ USING paradedb (id, categories);
 ```
 
 ```ts Drizzle
-export const arrayDemo = pgTable(
-  "array_demo",
-  { id: serial("id").primaryKey(), categories: text("categories").array() },
-  (table) => [
-    indexing.paradedbIndex("array_search_idx").on(table.id, table.categories),
-  ],
+await indexing.createIndex(db, arrayDemo, (table) =>
+  indexing.paradedbIndex("array_search_idx").on(table.id, table.categories),
 );
 ```
 
@@ -206,9 +213,11 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<ArrayDemo>()
-    .HasParadeDbIndex("array_search_idx", e => e.Id)
-    .HasField(e => e.Categories);
+await dbContext.Database.CreateParadeDbIndexAsync<ArrayDemo>(
+    "array_search_idx",
+    e => e.Id,
+    index => index.HasField(e => e.Categories)
+);
 ```
 
 </CodeGroup>
@@ -238,17 +247,13 @@ USING paradedb (id, (categories::pdb.literal));
 ```
 
 ```ts Drizzle
-export const arrayDemo = pgTable(
-  "array_demo",
-  { id: serial("id").primaryKey(), categories: text("categories").array() },
-  (table) => [
-    indexing
-      .paradedbIndex("array_search_idx")
-      .on(
-        table.id,
-        indexing.paradedbField(table.categories, tokenizer.literal()),
-      ),
-  ],
+await indexing.createIndex(db, arrayDemo, (table) =>
+  indexing
+    .paradedbIndex("array_search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(table.categories, tokenizer.literal()),
+    ),
 );
 ```
 
@@ -297,9 +302,11 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<ArrayDemo>()
-    .HasParadeDbIndex("array_search_idx", e => e.Id)
-    .HasField(e => e.Categories, Tokenizer.Literal());
+await dbContext.Database.CreateParadeDbIndexAsync<ArrayDemo>(
+    "array_search_idx",
+    e => e.Id,
+    index => index.HasField(e => e.Categories, Tokenizer.Literal())
+);
 ```
 
 </CodeGroup>

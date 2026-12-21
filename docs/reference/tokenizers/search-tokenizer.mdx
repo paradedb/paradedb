@@ -26,15 +26,14 @@ WITH (search_tokenizer = 'unicode_words');
 ```
 
 ```ts Drizzle
-// Replace the mockItems declaration in db.ts, then generate and apply a migration.
-export const mockItems = pgTable("mock_items", mockItemColumns, (table) => [
+await indexing.createIndex(db, mockItems, (table) =>
   indexing
     .paradedbIndex("search_idx", { searchTokenizer: tokenizer.unicodeWords() })
     .on(
       table.id,
       indexing.paradedbField(table.description, tokenizer.edgeNgram(1, 10)),
     ),
-]);
+);
 ```
 
 ```python Django
@@ -83,11 +82,13 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-// Add this to OnModelCreating for a table managed by EF Core migrations.
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description, Tokenizer.EdgeNgram(1, 10))
-    .HasSearchTokenizer(Tokenizer.Unicode());
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description, Tokenizer.EdgeNgram(1, 10))
+        .HasSearchTokenizer(Tokenizer.Unicode())
+);
 ```
 
 </CodeGroup>

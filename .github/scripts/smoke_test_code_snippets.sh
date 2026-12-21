@@ -214,7 +214,7 @@ if has_target drizzle; then
   # Skip peer resolution for Drizzle's unused optional integrations (e.g. effect).
   echo '{"type":"module"}' >"$JAVASCRIPT_ENV_DIR/package.json"
   npm --prefix "$JAVASCRIPT_ENV_DIR" install --legacy-peer-deps \
-    "@paradedb/drizzle-paradedb@0.12.0" \
+    "@paradedb/drizzle-paradedb@0.13.0" \
     "drizzle-orm@1.0.0-rc.6" \
     "drizzle-kit@1.0.0-rc.6" \
     "postgres" \
@@ -224,19 +224,9 @@ if has_target drizzle; then
   # Compile complete modules together, then run each in its own process and database fixture.
   for snippet_file in "$VERIFY_DIR"/drizzle/*.ts; do
     {
-      if grep -Fq 'paradedbIndex(' "$snippet_file"; then
-        cat "$VERIFY_DIR/fixtures/schema.ts" "$snippet_file"
-        if grep -Fq 'export const arrayDemo' "$snippet_file"; then
-          echo 'const docsTable = arrayDemo, tableName = "array_demo";'
-        else
-          echo 'const docsTable = mockItems, tableName = "mock_items";'
-        fi
-        cat "$SCRIPT_DIR/drizzle_snippet_harness.ts"
-      else
-        # Node's interactive shell needs JavaScript syntax, even with tsx loading db.ts.
-        node --input-type=module --check <"$snippet_file"
-        cat "$VERIFY_DIR/fixtures/bindings.ts" "$snippet_file"
-      fi
+      # Node's interactive shell needs JavaScript syntax, even with tsx loading db.ts.
+      node --input-type=module --check <"$snippet_file"
+      cat "$VERIFY_DIR/fixtures/bindings.ts" "$snippet_file"
       echo "await client.end();"
     } >"$JAVASCRIPT_ENV_DIR/${snippet_file##*/}"
   done
@@ -266,7 +256,7 @@ if has_target efcore; then
   export DOCS_CONNECTION_STRING="Host=$PGHOST;Port=$PGPORT;Database=$PGDATABASE;Username=$PGUSER;Password=$PGPASSWORD"
   cp "$VERIFY_DIR"/fixtures/*.cs "$CSHARP_ENV_DIR/"
   dotnet add "$CSHARP_ENV_DIR" package ParadeDB.EntityFrameworkCore \
-    --version 0.10.0 \
+    --version 0.11.0 \
     >/dev/null
   dotnet restore "$CSHARP_ENV_DIR" -p:NuGetAudit=false >/dev/null
 

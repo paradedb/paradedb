@@ -674,15 +674,23 @@ impl JoinScan {
         }
 
         // Require LIMIT for top-level queries (without it, JoinScan's TopK
-        // optimization has no bound). Subqueries are exempt because the parent
-        // plan provides the cardinality constraint. Either a static or
-        // parameterized LIMIT is sufficient — the latter is resolved at
-        // execution time from EState::es_param_list_info.
+        // optimization has no bound). Either a static or parameterized LIMIT
+        // is sufficient — the latter is resolved at execution time from
+        // EState::es_param_list_info. A subquery without its own LIMIT is
+        // exempt only when the parent bounds it: PostgreSQL passes that bound
+        // down as a nonzero `tuple_fraction` (an outer LIMIT, EXISTS), and
+        // plans a subquery whose rows are all consumed (a UNION leg or a
+        // FROM-subquery under an aggregate) with `tuple_fraction = 0`.
         let limit_offset = LimitOffset::from_root(root);
         let is_subquery = !(*root).parent_root.is_null();
         if limit_offset.is_none() && !is_subquery {
             return Err(JoinDeclineReason::new(
                 "JoinScan not used: LIMIT is required for top-level queries",
+            ));
+        }
+        if limit_offset.is_none() && (*root).tuple_fraction <= 0.0 {
+            return Err(JoinDeclineReason::new(
+                "JoinScan not used: LIMIT is required for subqueries the enclosing query does not bound",
             ));
         }
 

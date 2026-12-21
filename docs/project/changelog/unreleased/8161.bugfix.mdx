@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Join Scan no longer runs inside a subquery that has no `LIMIT` and that the enclosing query does not bound, such as a leg of a `UNION` under `COUNT(*)`. These joins used to run in full inside the `work_mem` pool and could fail with `Resources exhausted`.

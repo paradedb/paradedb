@@ -2635,27 +2635,35 @@ SELECT * FROM (
 ) s
 ORDER BY score DESC
 LIMIT 5;
-                                                                                                                       QUERY PLAN                                                                                                                       
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+WARNING:  JoinScan not used: LIMIT is required for subqueries the enclosing query does not bound (tables: p, r)
+                                                                                                            QUERY PLAN                                                                                                            
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: p.id, r.score, (pdb.window_agg('count(*) FILTER (WHERE (r.score > 80)) OVER ()'::text))
+   Output: p.id, r.score, (count(*) FILTER (WHERE (r.score > 80)) OVER w1)
    ->  Sort
-         Output: p.id, r.score, (pdb.window_agg('count(*) FILTER (WHERE (r.score > 80)) OVER ()'::text))
+         Output: p.id, r.score, (count(*) FILTER (WHERE (r.score > 80)) OVER w1)
          Sort Key: r.score DESC
-         ->  Custom Scan (ParadeDB Join Scan)
-               Output: p.id, r.score, (pdb.window_agg('count(*) FILTER (WHERE (r.score > 80)) OVER ()'::text))
-               Relation Tree: p INNER r
-               Join Cond: p.id = r.product_id
-               DataFusion Physical Plan: 
-                 : ProjectionExec: expr=[id@1 as col_1, score@3 as col_2, window_agg_1@4 as col_3, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1]
-                 :   WindowAggExec: wdw=[window_agg_1: Ok(Field { name: "window_agg_1", data_type: Int64 }), frame: WindowFrame { units: Rows, start_bound: Preceding(UInt64(NULL)), end_bound: Following(UInt64(NULL)), is_causal: false }]
-                 :     VisibilityFilterExec: tables=[p, r]
-                 :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, product_id@1)], projection=[ctid_0@0, id@1, ctid_1@2, score@4]
-                 :         CooperativeExec
-                 :           PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-                 :         CooperativeExec
-                 :           PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
-(18 rows)
+         ->  WindowAgg
+               Output: p.id, r.score, count(*) FILTER (WHERE (r.score > 80)) OVER w1
+               Window: w1 AS ()
+               ->  Hash Join
+                     Output: p.id, r.score
+                     Inner Unique: true
+                     Hash Cond: (r.product_id = p.id)
+                     ->  Seq Scan on public.product_reviews r
+                           Output: r.id, r.product_id, r.content, r.score
+                     ->  Hash
+                           Output: p.id
+                           ->  Custom Scan (ParadeDB Base Scan) on public.products p
+                                 Output: p.id
+                                 Table: products
+                                 Index: products_idx
+                                 Worker Selection: Cost model
+                                 Exec Method: ColumnarExecState
+                                 Columnar: id
+                                 Scores: false
+                                 Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(25 rows)
 
 SELECT * FROM (
     SELECT
@@ -2668,6 +2676,7 @@ SELECT * FROM (
 ) s
 ORDER BY score DESC
 LIMIT 5;
+WARNING:  JoinScan not used: LIMIT is required for subqueries the enclosing query does not bound (tables: p, r)
  id | score | high_count 
 ----+-------+------------
   1 |    95 |          2

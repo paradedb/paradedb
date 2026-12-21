@@ -1,0 +1,177 @@
+-- Join Scan must not run an unbounded join inside a subquery.
+--
+-- Join Scan requires a LIMIT at the top level. A subquery used to be exempt
+-- because "the parent plan provides the cardinality constraint", but a parent
+-- that consumes every row (COUNT(*) over a UNION of joins, or over a
+-- FROM-subquery join) provides no bound, so Join Scan ran the whole join inside
+-- the work_mem pool and failed with "Resources exhausted". A subquery without a
+-- LIMIT now uses Join Scan only when the enclosing query bounds it.
+CREATE EXTENSION IF NOT EXISTS pg_search;
+SET max_parallel_workers_per_gather = 0;
+SET paradedb.enable_join_custom_scan = on;
+DROP TABLE IF EXISTS jus_pages CASCADE;
+DROP TABLE IF EXISTS jus_heads CASCADE;
+DROP TABLE IF EXISTS jus_files CASCADE;
+CREATE TABLE jus_files (id INTEGER PRIMARY KEY, group_id INTEGER, name TEXT);
+CREATE TABLE jus_heads (id INTEGER PRIMARY KEY, file_id INTEGER, title TEXT);
+CREATE TABLE jus_pages (id INTEGER PRIMARY KEY, file_id INTEGER, body TEXT);
+INSERT INTO jus_files SELECT i, 1, 'doc ' || i FROM generate_series(1, 2000) i;
+INSERT INTO jus_heads SELECT i, i, 'ledger ' || i FROM generate_series(1, 2000) i;
+INSERT INTO jus_pages SELECT i, (i % 2000) + 1, 'ledger page ' || i FROM generate_series(1, 20000) i;
+CREATE INDEX jus_files_bm25 ON jus_files USING paradedb (id, group_id, name);
+CREATE INDEX jus_heads_bm25 ON jus_heads USING paradedb (id, file_id, title);
+CREATE INDEX jus_pages_bm25 ON jus_pages USING paradedb (id, file_id, body);
+ANALYZE jus_files, jus_heads, jus_pages;
+-- =============================================================================
+-- Unbounded: COUNT(*) over a UNION of two joins. Neither leg may use Join Scan.
+-- =============================================================================
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM (
+    SELECT h.file_id FROM jus_heads h JOIN jus_files f ON h.file_id = f.id
+    WHERE h.title @@@ 'ledger' AND f.group_id @@@ '1'
+    UNION
+    SELECT p.file_id FROM jus_pages p JOIN jus_files f ON p.file_id = f.id
+    WHERE p.body @@@ 'ledger' AND f.group_id @@@ '1'
+) s;
+WARNING:  JoinScan not used: LIMIT is required for subqueries the enclosing query does not bound (tables: f, h, p)
+                                                                                 QUERY PLAN                                                                                  
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate
+   ->  HashAggregate
+         Group Key: h.file_id
+         ->  Append
+               ->  Hash Join
+                     Hash Cond: (h.file_id = f.id)
+                     ->  Custom Scan (ParadeDB Base Scan) on jus_heads h
+                           Table: jus_heads
+                           Index: jus_heads_bm25
+                           Exec Method: ColumnarExecState
+                           Columnar: file_id
+                           Scores: false
+                           Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"ledger","lenient":null,"conjunction_mode":null}}}}
+                     ->  Hash
+                           ->  Custom Scan (ParadeDB Base Scan) on jus_files f
+                                 Table: jus_files
+                                 Index: jus_files_bm25
+                                 Exec Method: ColumnarExecState
+                                 Columnar: id
+                                 Scores: false
+                                 Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"group_id","query_string":"1","lenient":null,"conjunction_mode":null}}}}
+               ->  Hash Join
+                     Hash Cond: (p.file_id = f_1.id)
+                     ->  Custom Scan (ParadeDB Base Scan) on jus_pages p
+                           Table: jus_pages
+                           Index: jus_pages_bm25
+                           Exec Method: ColumnarExecState
+                           Columnar: file_id
+                           Scores: false
+                           Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ledger","lenient":null,"conjunction_mode":null}}}}
+                     ->  Hash
+                           ->  Custom Scan (ParadeDB Base Scan) on jus_files f_1
+                                 Table: jus_files
+                                 Index: jus_files_bm25
+                                 Exec Method: ColumnarExecState
+                                 Columnar: id
+                                 Scores: false
+                                 Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"group_id","query_string":"1","lenient":null,"conjunction_mode":null}}}}
+(38 rows)
+
+-- With a small work_mem this used to fail with "Resources exhausted".
+SET work_mem = '64kB';
+SELECT count(*) FROM (
+    SELECT h.file_id FROM jus_heads h JOIN jus_files f ON h.file_id = f.id
+    WHERE h.title @@@ 'ledger' AND f.group_id @@@ '1'
+    UNION
+    SELECT p.file_id FROM jus_pages p JOIN jus_files f ON p.file_id = f.id
+    WHERE p.body @@@ 'ledger' AND f.group_id @@@ '1'
+) s;
+WARNING:  JoinScan not used: LIMIT is required for subqueries the enclosing query does not bound (tables: f, h, p)
+ count 
+-------
+  2000
+(1 row)
+
+RESET work_mem;
+-- =============================================================================
+-- Bounded: a subquery with its own LIMIT still uses Join Scan.
+-- =============================================================================
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM (
+    SELECT p.id FROM jus_pages p JOIN jus_files f ON p.file_id = f.id
+    WHERE p.body @@@ 'ledger' AND f.group_id @@@ '1'
+    ORDER BY p.id LIMIT 10
+) s;
+                                                                                                         QUERY PLAN                                                                                                          
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate
+   ->  Custom Scan (ParadeDB Join Scan)
+         Relation Tree: p INNER f
+         Join Cond: p.file_id = f.id
+         Limit: 10
+         Order By: p.id asc
+         DataFusion Physical Plan: 
+           : ProjectionExec: expr=[id@1 as col_1, ctid_0@0 as ctid_0]
+           :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, file_id@1)], projection=[ctid_0@2, id@4], fetch=10
+           :     VisibilityFilterExec: tables=[f]
+           :       CooperativeExec
+           :         PgSearchScan: table=f, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"group_id","query_string":"1","lenient":null,"conjunction_mode":null}}}}
+           :     VisibilityFilterExec: tables=[p]
+           :       CooperativeExec
+           :         PgSearchScan: table=p, segments=1, lazy_sort=20, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ledger","lenient":null,"conjunction_mode":null}}}}
+(15 rows)
+
+SELECT count(*) FROM (
+    SELECT p.id FROM jus_pages p JOIN jus_files f ON p.file_id = f.id
+    WHERE p.body @@@ 'ledger' AND f.group_id @@@ '1'
+    ORDER BY p.id LIMIT 10
+) s;
+ count 
+-------
+    10
+(1 row)
+
+-- =============================================================================
+-- Bounded: EXISTS needs only the first row, so Join Scan is still allowed.
+-- =============================================================================
+EXPLAIN (COSTS OFF)
+SELECT count(*) FROM jus_files
+WHERE EXISTS (
+    SELECT 1 FROM jus_pages p JOIN jus_heads h ON p.file_id = h.file_id
+    WHERE p.body @@@ 'ledger' AND h.title @@@ 'ledger'
+);
+WARNING:  Aggregate Scan not used: could not extract search query from quals. To disable this warning: SET paradedb.planner_warnings = 'off' (table: jus_files)
+                                                                                                  QUERY PLAN                                                                                                   
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate
+   InitPlan exists_1
+     ->  Custom Scan (ParadeDB Join Scan)
+           Relation Tree: p INNER h
+           Join Cond: p.file_id = h.file_id
+           DataFusion Physical Plan: 
+             : VisibilityFilterExec: tables=[p, h], pruned=[p, h]
+             :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(file_id@0, file_id@0)], projection=[file_id@2, ctid_0@3, file_id@0, ctid_1@1]
+             :     CooperativeExec
+             :       PgSearchScan: table=h, segments=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"ledger","lenient":null,"conjunction_mode":null}}}}
+             :     CooperativeExec
+             :       PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ledger","lenient":null,"conjunction_mode":null}}}}
+   ->  Result
+         One-Time Filter: (InitPlan exists_1).col1
+         ->  Seq Scan on jus_files
+(15 rows)
+
+SELECT count(*) FROM jus_files
+WHERE EXISTS (
+    SELECT 1 FROM jus_pages p JOIN jus_heads h ON p.file_id = h.file_id
+    WHERE p.body @@@ 'ledger' AND h.title @@@ 'ledger'
+);
+WARNING:  Aggregate Scan not used: could not extract search query from quals. To disable this warning: SET paradedb.planner_warnings = 'off' (table: jus_files)
+ count 
+-------
+  2000
+(1 row)
+
+DROP TABLE jus_pages;
+DROP TABLE jus_heads;
+DROP TABLE jus_files;
+RESET paradedb.enable_join_custom_scan;
+RESET max_parallel_workers_per_gather;

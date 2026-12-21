@@ -356,8 +356,9 @@ var lines = createInterface({
   crlfDelay: Infinity,
 });
 
-for await (const rule of lines) {
-  await db.insert(shopSynonyms).values({ rule });
+var rules = await Array.fromAsync(lines, (rule) => ({ rule }));
+if (rules.length) {
+  await db.insert(shopSynonyms).values(rules);
 }
 ```
 

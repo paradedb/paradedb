@@ -47,17 +47,23 @@ USING paradedb (rule);`
 );
 ```
 
-Add this entry to `models` in `mock-items.ts`.
+Map the table in the same REPL.
 
-```ts mock-items.ts
-ShopSynonym: model("ShopSynonym", {
-  fields: {
-    rule: field.column(rawColumn(sql`pdb.synonym_rule`)),
-  },
-}).sql({ table: "shop_synonyms" }),
+```ts
+var shopSynonyms = postgres({
+  ...clientOptions,
+  contract: defineContract({
+    ...contractOptions,
+    models: {
+      ShopSynonym: model("ShopSynonym", {
+        fields: {
+          rule: field.column(rawColumn(sql`pdb.synonym_rule`)),
+        },
+      }).sql({ table: "shop_synonyms" }),
+    },
+  }),
+});
 ```
-
-Exit the REPL, run `npx prisma contract emit`, then restart the REPL and reload the [tutorial helpers](/start/configure-your-environment).
 
 </Tab>
 
@@ -339,7 +345,9 @@ var lines = createInterface({
 });
 var rules = await Array.fromAsync(lines, (rule) => ({ rule }));
 if (rules.length) {
-  await db.execute(db.sql.public.shop_synonyms.insert(rules).build());
+  await shopSynonyms.execute(
+    shopSynonyms.sql.public.shop_synonyms.insert(rules).build(),
+  );
 }
 ```
 

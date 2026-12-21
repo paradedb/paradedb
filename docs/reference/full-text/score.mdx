@@ -253,19 +253,26 @@ REFERENCES mock_items(id);`
 );
 ```
 
-Add this entry to `models` in `mock-items.ts`.
+Map the table in the same REPL.
 
-```ts mock-items.ts
-Order: model("Order", {
-  fields: {
-    order_id: field.column(int4Column),
-    product_id: field.column(int4Column),
-    customer_name: field.column(textColumn),
-  },
-}).sql({ table: "orders" }),
+```ts
+var orders = postgres({
+  ...clientOptions,
+  contract: defineContract({
+    ...contractOptions,
+    models: {
+      Item,
+      Order: model("Order", {
+        fields: {
+          order_id: field.column(int4Column),
+          product_id: field.column(int4Column),
+          customer_name: field.column(textColumn),
+        },
+      }).sql({ table: "orders" }),
+    },
+  }),
+});
 ```
-
-Exit the REPL, run `npx prisma contract emit`, then restart the REPL and reload the [tutorial helpers](/start/configure-your-environment).
 
 </Tab>
 
@@ -483,9 +490,11 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-await db.query(
-  db.sql.public.orders
-    .innerJoin(items, (f, fn) => fn.eq(f.product_id, f.id))
+await orders.query(
+  orders.sql.public.orders
+    .innerJoin(orders.sql.public.mock_items, (f, fn) =>
+      fn.eq(f.product_id, f.id),
+    )
     .select((f, fn) => ({
       order_id: f.order_id,
       customer_name: f.customer_name,

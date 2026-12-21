@@ -67,19 +67,25 @@ USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);`
 );
 ```
 
-Add this entry to `models` in `mock-items.ts`.
+Map the table in the same REPL.
 
-```ts mock-items.ts
-DocumentChunk: model("DocumentChunk", {
-  fields: {
-    id: field.column(int8BigIntColumn).id(),
-    document_id: field.column(int8BigIntColumn).optional(),
-    embedding: field.column(indexing.vector({ dimensions: 3 })),
-  },
-}).sql({ table: "document_chunks" }),
+```ts
+var documentChunks = postgres({
+  ...clientOptions,
+  contract: defineContract({
+    ...contractOptions,
+    models: {
+      DocumentChunk: model("DocumentChunk", {
+        fields: {
+          id: field.column(int8BigIntColumn).id(),
+          document_id: field.column(int8BigIntColumn).optional(),
+          embedding: field.column(indexing.vector({ dimensions: 3 })),
+        },
+      }).sql({ table: "document_chunks" }),
+    },
+  }),
+});
 ```
-
-Exit the REPL, run `npx prisma contract emit`, then restart the REPL and reload the [tutorial helpers](/start/configure-your-environment).
 
 </Tab>
 
@@ -305,8 +311,8 @@ LIMIT 2;
 ```
 
 ```ts Prisma
-await db.query(
-  db.sql.public.document_chunks
+await documentChunks.query(
+  documentChunks.sql.public.document_chunks
     .select((f, fn) => ({
       document_id: f.document_id,
       distance: fn.min(search.cosineDistance(f.embedding, [1, 0, 0])),
@@ -397,8 +403,8 @@ LIMIT 2;
 ```
 
 ```ts Prisma
-await db.query(
-  db.sql.public.document_chunks
+await documentChunks.query(
+  documentChunks.sql.public.document_chunks
     .select((f, fn) => ({
       document_id: f.document_id,
       distance: fn.min(search.cosineDistance(f.embedding, [1, 0, 0])),

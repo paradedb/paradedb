@@ -126,7 +126,7 @@ install_typescript_project() {
   local target="$1"
   local project="$JAVASCRIPT_ENV_DIR/$target"
   cp -R "$VERIFY_DIR/fixtures/$target" "$project"
-  (cd "$project" && npm_config_legacy_peer_deps=true bash -e install.sh)
+  (cd "$project" && bash -e install.sh)
 }
 
 # Compile each client's examples together, then run each with a fresh SQL fixture.
@@ -165,8 +165,7 @@ prisma_pass_count=0
 prisma_fail_count=0
 if has_target prisma; then
   install_typescript_project prisma
-  (cd "$JAVASCRIPT_ENV_DIR/prisma" && npx prisma contract emit)
-  run_typescript_snippets prisma 'db.close()' node
+  run_typescript_snippets prisma 'pool.end()' node
   prisma_pass_count=$ts_pass_count
   prisma_fail_count=$ts_fail_count
 fi
@@ -174,7 +173,7 @@ fi
 drizzle_pass_count=0
 drizzle_fail_count=0
 if has_target drizzle; then
-  install_typescript_project drizzle
+  npm_config_legacy_peer_deps=true install_typescript_project drizzle
   run_typescript_snippets drizzle 'client.end()' ./node_modules/.bin/tsx
   drizzle_pass_count=$ts_pass_count
   drizzle_fail_count=$ts_fail_count

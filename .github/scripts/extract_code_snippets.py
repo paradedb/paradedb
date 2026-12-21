@@ -370,12 +370,12 @@ def write_tutorial_fixtures():
         for info, body in fences:
             if info == "ts REPL":
                 (project / "bindings.ts").write_text(body)
-            elif info in {"ts db.ts", "ts mock-items.ts", "ts prisma.config.ts"}:
+            elif info == "ts db.ts":
                 source = body.replace(
                     '"postgres://postgres:<PASSWORD>@localhost:5432/paradedb"',
                     "process.env.DATABASE_URL!",
                 )
-                (project / info.removeprefix("ts ")).write_text(source)
+                (project / "db.ts").write_text(source)
 
     (fixtures / "models.py").write_text(setup["python models.py"])
     (fixtures / "mock_item.rb").write_text(setup["ruby app/models/mock_item.rb"])
@@ -404,7 +404,6 @@ def validate_setup(name, commands):
 def setup_examples(groups):
     """Run each client setup independently and reuse its mapping in query examples."""
     setups, models = {}, {}
-    prisma_models = []
     for name, (model, _) in MODEL_GROUPS.items():
         tabs = re.findall(r'<Tab title="([^"]+)">(.*?)</Tab>', groups[name], re.DOTALL)
         commands, mappings = {}, {}
@@ -421,11 +420,7 @@ def setup_examples(groups):
                     raise ValueError(f"Unexpected mapping in {name} ({title})")
                 continue
             ((info, body),) = mapping
-            if target == "prisma":
-                if info != "ts mock-items.ts":
-                    raise ValueError(f"Expected a Prisma model in {name}")
-                prisma_models.append(body)
-            elif target == "efcore":
+            if target == "efcore":
                 if info != f"cs {model}.cs":
                     raise ValueError(f"Expected {model}.cs in {name}")
                 (OUTPUT_ROOT / "fixtures" / f"{model}.cs").write_text(body)
@@ -434,16 +429,10 @@ def setup_examples(groups):
                 commands[target] += "\n" + body
         validate_setup(name, commands)
         setups[name], models[model] = commands, mappings
-    contract = OUTPUT_ROOT / "fixtures/prisma/mock-items.ts"
-    contract.write_text(
-        contract.read_text().replace(
-            "models: {", "models: {" + "".join(prisma_models), 1
-        )
-    )
     return setups, models
 
 
-DRIZZLE_TABLES = {
+TYPESCRIPT_TABLES = {
     "ArrayDemo": "arrayDemo",
     "Order": "orders",
     "MockItemGeo": "mockItemsGeo",
@@ -456,7 +445,9 @@ DRIZZLE_TABLES = {
 def with_models(target, body, models):
     """Load only the declarations referenced by this example."""
     for model, definitions in models.items():
-        variable = DRIZZLE_TABLES.get(model) if target == "drizzle" else model
+        variable = (
+            TYPESCRIPT_TABLES.get(model) if target in {"prisma", "drizzle"} else model
+        )
         if target in definitions and variable and re.search(rf"\b{variable}\b", body):
             body = definitions[target] + "\n" + body
     return body

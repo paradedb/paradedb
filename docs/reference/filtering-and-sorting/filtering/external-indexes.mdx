@@ -66,19 +66,25 @@ USING paradedb (id, description, category);`
 );
 ```
 
-Add this entry to `models` in `mock-items.ts`.
+Map the table in the same REPL.
 
-```ts mock-items.ts
-GeoItem: model("GeoItem", {
-  fields: {
-    id: field.column(int8BigIntColumn),
-    description: field.column(textColumn),
-    location: field.column(rawColumn(sql`point`)),
-  },
-}).sql({ table: "mock_items_geo" }),
+```ts
+var mockItemsGeo = postgres({
+  ...clientOptions,
+  contract: defineContract({
+    ...contractOptions,
+    models: {
+      GeoItem: model("GeoItem", {
+        fields: {
+          id: field.column(int8BigIntColumn),
+          description: field.column(textColumn),
+          location: field.column(rawColumn(sql`point`)),
+        },
+      }).sql({ table: "mock_items_geo" }),
+    },
+  }),
+});
 ```
-
-Exit the REPL, run `npx prisma contract emit`, then restart the REPL and reload the [tutorial helpers](/start/configure-your-environment).
 
 </Tab>
 
@@ -292,8 +298,8 @@ LIMIT 10;
 ```
 
 ```ts Prisma
-await db.query(
-  db.sql.public.mock_items_geo
+await mockItemsGeo.query(
+  mockItemsGeo.sql.public.mock_items_geo
     .select("id", "description")
     .where((f, fn) =>
       fn.and(
@@ -488,19 +494,25 @@ USING gist (path);`
 );
 ```
 
-Add this entry to `models` in `mock-items.ts`.
+Map the table in the same REPL.
 
-```ts mock-items.ts
-PathItem: model("PathItem", {
-  fields: {
-    id: field.column(int4Column),
-    description: field.column(textColumn),
-    path: field.column(rawColumn(sql`ltree`)),
-  },
-}).sql({ table: "mock_items_paths" }),
+```ts
+var mockItemsPaths = postgres({
+  ...clientOptions,
+  contract: defineContract({
+    ...contractOptions,
+    models: {
+      PathItem: model("PathItem", {
+        fields: {
+          id: field.column(int4Column),
+          description: field.column(textColumn),
+          path: field.column(rawColumn(sql`ltree`)),
+        },
+      }).sql({ table: "mock_items_paths" }),
+    },
+  }),
+});
 ```
-
-Exit the REPL, run `npx prisma contract emit`, then restart the REPL and reload the [tutorial helpers](/start/configure-your-environment).
 
 </Tab>
 
@@ -734,8 +746,8 @@ LIMIT 10;
 
 ```ts Prisma
 var path = "Products.Footwear";
-await db.query(
-  db.sql.public.mock_items_paths
+await mockItemsPaths.query(
+  mockItemsPaths.sql.public.mock_items_paths
     .select("id", "description")
     .where((f, fn) =>
       fn.and(

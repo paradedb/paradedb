@@ -174,20 +174,22 @@ def setup_sql(cwd, env):
     assert [line.split("|")[0] for line in output[count:]] == EXPECTED_DESCRIPTIONS
 
 
+def setup_typescript(target, cwd, env, close):
+    """Install the documented dependencies and run the tutorial in a fresh project."""
+    shell(block(target, "bash", 0), cwd, env)
+    (cwd / "db.ts").write_text(connection_text(block(target, "ts db.ts"), env))
+    run_typescript_tutorial(target, cwd, env, close)
+
+
 def setup_prisma(cwd, env):
-    """Run the tutorial with the documented REPL bindings and contract."""
-    shell(block("prisma", "bash", 0), cwd, env)
-    for name in ("mock-items.ts", "prisma.config.ts", "db.ts"):
-        (cwd / name).write_text(block("prisma", f"ts {name}"))
-    shell(connection_text(block("prisma", "bash", 1), env), cwd, env)
-    run_typescript_tutorial("prisma", cwd, env, "db.close()")
+    """Run the Prisma tutorial."""
+    setup_typescript("prisma", cwd, env, "pool.end()")
 
 
 def setup_drizzle(cwd, env):
-    """Execute the Drizzle tutorial and assert the expected first query rows."""
-    shell(block("drizzle", "bash", 0), cwd, env)
-    (cwd / "db.ts").write_text(connection_text(block("drizzle", "ts db.ts"), env))
-    run_typescript_tutorial("drizzle", cwd, env, "client.end()")
+    """Run the Drizzle tutorial."""
+    env["npm_config_legacy_peer_deps"] = "true"
+    setup_typescript("drizzle", cwd, env, "client.end()")
 
 
 def run_typescript_tutorial(target, cwd, env, close):
@@ -359,8 +361,6 @@ def main():
         env.setdefault("PGPORT", "28819")
         env.setdefault("PGUSER", os.environ.get("USER", "postgres"))
         env.setdefault("PGDATABASE", "postgres")
-        # Dependencies follow the docs' commands; optional unused npm peers are ignored.
-        env["npm_config_legacy_peer_deps"] = "true"
         with tempfile.TemporaryDirectory(prefix=f"docs-setup-{target}-") as directory:
             cwd = Path(directory)
             run(

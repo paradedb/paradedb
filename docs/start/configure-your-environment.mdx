@@ -46,17 +46,19 @@ To get started, create a TypeScript project with [Prisma](https://www.prisma.io/
 ```bash
 npm init -y
 npm pkg set type=module
-npm install pg temporal-polyfill @paradedb/prisma-paradedb@0.5.0
-npm install -D prisma@8.0.0-rc.45 @prisma/cli-engine@0.12.2 typescript@7.0.2 @types/node
+npm install pg @prisma/orm-postgres@8.0.0-rc.29 @paradedb/prisma-paradedb@0.5.0
+npm install -D typescript@7.0.2 @types/node @types/pg
 ```
 
-Map `mock_items` in your Prisma contract. The tutorial creates the table directly, so you don't need to run migrations.
+Create `db.ts` to connect to ParadeDB and map `mock_items`. Since the tutorial creates the table outside Prisma, disable contract signature verification for this connection.
 
-```ts mock-items.ts
+```ts db.ts
+import pg from "pg";
+import postgres from "@prisma/orm-postgres/runtime";
+import runtime from "@paradedb/prisma-paradedb/runtime";
 import {
   boolColumn,
   int4Column,
-  int8BigIntColumn,
   jsonbColumn,
   rawColumn,
   textColumn,
@@ -65,6 +67,8 @@ import {
 } from "@prisma/orm-postgres/adapter/column-types";
 import {
   defineContract,
+  field,
+  model,
   postgres15,
   postgresDriver,
   sql,
@@ -72,73 +76,37 @@ import {
 import { indexing } from "@paradedb/prisma-paradedb";
 import paradedb from "@paradedb/prisma-paradedb/pack";
 
-export const contract = defineContract(
-  {
-    requiredCapabilities: [...postgres15, ...postgresDriver],
-    extensions: { paradedb },
-  },
-  ({ field, model }) => {
-    const Item = model("Item", {
-      fields: {
-        id: field.column(int4Column).id(),
-        description: field.column(textColumn),
-        rating: field.column(int4Column),
-        category: field.column(varcharColumn(255)),
-        in_stock: field.column(boolColumn),
-        metadata: field.column(jsonbColumn),
-        created_at: field.column(timestampStringColumn),
-        weight_range: field.column(rawColumn(sql`int4range`)),
-        embedding: field.column(indexing.vector({ dimensions: 8 })),
-      },
-    });
-    return {
-      models: {
-        Item: Item.sql({ table: "mock_items" }),
-      },
-    };
-  },
-);
-```
-
-Register ParadeDB with the Prisma CLI.
-
-```ts prisma.config.ts
-import { definePrismaConfig } from "@prisma/cli-engine";
-import { defineConfig } from "@prisma/orm-postgres/config";
-import paradedb from "@paradedb/prisma-paradedb/control";
-
-export default definePrismaConfig({
-  orm: defineConfig({
-    contract: "./mock-items.ts",
-    output: "./generated",
-    extensions: [paradedb],
-    db: { connection: process.env.DATABASE_URL ?? "" },
-  }),
+export const pool = new pg.Pool({
+  connectionString: "postgres://postgres:<PASSWORD>@localhost:5432/paradedb",
 });
-```
+export const clientOptions = {
+  pg: pool,
+  extensions: [runtime],
+  verifyContractSignature: false,
+} as const;
+export const contractOptions = {
+  requiredCapabilities: [...postgres15, ...postgresDriver],
+  extensions: { paradedb },
+} as const;
 
-Generate the contract and keep this terminal open for the rest of the tutorial.
-
-```bash
-export DATABASE_URL='postgres://postgres:<PASSWORD>@localhost:5432/paradedb'
-npx prisma contract emit
-```
-
-Create `db.ts`. Since the sample table is managed outside Prisma, disable contract signature verification for this connection.
-
-```ts db.ts
-import postgres from "@prisma/orm-postgres/runtime";
-import { contractFromJson } from "@prisma/orm-postgres/static";
-import paradedb from "@paradedb/prisma-paradedb/runtime";
-import type { Contract } from "./generated/contract.d.ts";
-import json from "./generated/contract.json" with { type: "json" };
+export const Item = model("Item", {
+  fields: {
+    id: field.column(int4Column).id(),
+    description: field.column(textColumn),
+    rating: field.column(int4Column),
+    category: field.column(varcharColumn(255)),
+    in_stock: field.column(boolColumn),
+    metadata: field.column(jsonbColumn),
+    created_at: field.column(timestampStringColumn),
+    weight_range: field.column(rawColumn(sql`int4range`)),
+    embedding: field.column(indexing.vector({ dimensions: 8 })),
+  },
+}).sql({ table: "mock_items" });
 
 export const db = postgres({
-  contract: contractFromJson<Contract>(json),
-  extensions: [paradedb],
-  verifyContractSignature: false,
+  ...clientOptions,
+  contract: defineContract({ ...contractOptions, models: { Item } }),
 });
-await db.connect({ url: process.env.DATABASE_URL! });
 export const items = db.sql.public.mock_items;
 ```
 
@@ -151,10 +119,15 @@ node
 Load the connection and helpers once. For multiline examples, enter `.editor`, paste the code and press Ctrl+D to run it.
 
 ```ts REPL
-const { db, items } = await import("./db.ts");
+const { db, items, pool, Item, clientOptions, contractOptions } =
+  await import("./db.ts");
 const { indexing, search, diagnostics, facets, tokenizer } =
   await import("@paradedb/prisma-paradedb");
-const { sql } = await import("@prisma/orm-postgres/contract-builder");
+const { default: postgres } = await import("@prisma/orm-postgres/runtime");
+const { defineContract, field, model, sql } =
+  await import("@prisma/orm-postgres/contract-builder");
+const { int4Column, int8BigIntColumn, rawColumn, textColumn } =
+  await import("@prisma/orm-postgres/adapter/column-types");
 ```
 
 Create and populate the sample table.

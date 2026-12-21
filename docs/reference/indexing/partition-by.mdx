@@ -4,6 +4,8 @@ description: Partition ParadeDB indexes to accelerate filter and JOIN queries
 canonical: https://www.paradedb.com/docs/reference/indexing/partition-by
 ---
 
+import AlternativeIndex from "/snippets/alternative-index.mdx";
+
 <Warning>
   `partition_by` is currently a Beta feature under active development. Syntax
   and internal planner behaviors may change in future releases.
@@ -13,6 +15,8 @@ By default, a ParadeDB index does not partition rows across segments. By using t
 option in `CREATE INDEX`, you can partition the index space along one or more columns:
 
 The following example uses the demo table’s `rating` field as a partition key. In your application, use the tenant or organization identifier that appears in your filters.
+
+<AlternativeIndex />
 
 <CodeGroup>
 ```sql SQL

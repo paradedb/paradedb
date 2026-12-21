@@ -4,8 +4,12 @@ description: Add Postgres expressions to the index
 canonical: https://www.paradedb.com/docs/reference/indexing/field-types/expressions
 ---
 
+import AlternativeIndex from "/snippets/alternative-index.mdx";
+
 In addition to indexing columns, Postgres expressions can also be indexed.
 The following statement indexes an expression which concatenates `description` and `category`, which are both text fields:
+
+<AlternativeIndex />
 
 <CodeGroup>
 ```sql SQL

@@ -1,5 +1,18 @@
 ---
 header: breaking
+title: UUID fields in new and rebuilt indexes
 ---
 
-- On an index created or reindexed with this version, a `uuid` field stores 16 bytes and no text. Text queries on it return an error: `pdb.match`, `pdb.phrase`, `pdb.phrase_prefix`, `pdb.regex`, `pdb.regex_phrase`, `pdb.fuzzy_term` and a `pdb.expand` synonym expansion. So do `pdb.more_like_this` with the field in `fields` and a window `pdb.agg(...) OVER ()` that reads it. In a query string, a range bound must be a full `uuid`. Index the text as a second field, for example `(id::pdb.literal('alias=id_text'))`, and use that field for them. An existing index keeps its text until `REINDEX`. A join on a `uuid` `partition_by` key is co-partitioned only when both indexes store the key the same way, so reindex both.
+`CREATE INDEX` and `REINDEX` store each `uuid` in 16 bytes by default.
+`pdb.schema` reports `Other` for these fields.
+
+Existing indexes keep the text layout until `REINDEX`.
+For joins on a `uuid` partition key, run `REINDEX` on both indexes to match their partition formats.
+
+Query string ranges need complete `uuid` bounds.
+Synonyms, `pdb.match`, `pdb.phrase`, `pdb.phrase_prefix`, `pdb.regex`, `pdb.regex_phrase`, `pdb.fuzzy_term` and the fields in `pdb.more_like_this` need text.
+
+For text queries and window aggregates, add `(id::pdb.literal('alias=id_text'))` to the index.
+Use `id::pdb.alias('id_text')` in text queries and `id_text` in `pdb.agg(...) OVER ()`.
+
+For `GROUP BY id` with a Tantivy aggregate such as `filter`, index `(id::pdb.literal)` in place of `id`.

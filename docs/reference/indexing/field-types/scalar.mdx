@@ -95,18 +95,24 @@ await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
 
 ## UUID Values
 
-A `uuid` column is indexed as its 16 bytes. Filters, sorting, aggregates, and join keys read these bytes.
-A `uuid` column that is cast to a tokenizer, such as `(id::pdb.literal)`, is indexed as text.
+By default, `CREATE INDEX` and `REINDEX` store each `uuid` in 16 bytes.
+Existing indexes keep the text layout until `REINDEX`.
 
-Text queries such as [regex](/reference/full-text/regex), [more like this](/reference/full-text/more-like-this), and `pdb.agg` as a [window function](/reference/aggregates/facets), need the text of the value.
-To use them, also index the text as an [aliased field](/reference/tokenizers/multiple-per-field) with the [literal](/reference/tokenizers/available-tokenizers/literal) tokenizer, for example `(customer_id::pdb.literal('alias=customer_id_text'))`.
-Then query `customer_id::pdb.alias('customer_id_text')`, or aggregate the field `customer_id_text`.
+In a query string, use a complete `uuid` for each range bound.
+[Regex](/reference/full-text/regex) and [more like this](/reference/full-text/more-like-this) need text.
+
+To keep both formats, index `customer_id` and `(customer_id::pdb.literal('alias=customer_id_text'))`.
+For a `uuid[]` column, cast the array to `text[]` before applying [`pdb.literal`](/reference/tokenizers/available-tokenizers/literal).
+
+Use `customer_id::pdb.alias('customer_id_text')` for text queries.
+Use `customer_id_text` in [window aggregates](/reference/aggregates/facets) and other `pdb.agg` requests that require Tantivy.
+
+For `GROUP BY customer_id` with a Tantivy aggregate such as `filter`, index `(customer_id::pdb.literal)` in place of `customer_id`.
+Keep the original column in `GROUP BY` because `pdb.alias` has no equality operator.
 
 <Note>
-  An index created by an earlier version stores the text of a `uuid` column
-  until `REINDEX` rebuilds it. A join on a `uuid`
-  [`partition_by`](/reference/indexing/partition-by) key is co-partitioned only
-  when both indexes store the key the same way, so reindex both.
+  For joins on a `uuid` [`partition_by`](/reference/indexing/partition-by) key,
+  run `REINDEX` on both indexes to match their partition formats.
 </Note>
 
 ## Text and JSON Values

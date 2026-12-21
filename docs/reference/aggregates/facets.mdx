@@ -125,9 +125,8 @@ PrintResults(await dbContext
 </Note>
 
 <Note>
-  A facet cannot read a `uuid` field. Aggregate an [aliased literal
-  field](/reference/indexing/field-types/scalar#uuid-values) of the column
-  instead.
+  To count or group `uuid` values in `pdb.agg(...) OVER ()`, Tantivy needs a
+  [text field](/reference/indexing/field-types/scalar#uuid-values).
 </Note>
 
 ## Facets with `GROUP BY`

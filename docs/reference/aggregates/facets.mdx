@@ -125,8 +125,9 @@ PrintResults(await dbContext
 </Note>
 
 <Note>
-  To count or group `uuid` values in `pdb.agg(...) OVER ()`, Tantivy needs a
-  [text field](/reference/indexing/field-types/scalar#uuid-values).
+  `pdb.agg(...) OVER ()` cannot aggregate the values of a `uuid` field.
+  Aggregate a [text field](/reference/indexing/field-types/scalar#uuid-values)
+  of the column instead.
 </Note>
 
 ## Facets with `GROUP BY`

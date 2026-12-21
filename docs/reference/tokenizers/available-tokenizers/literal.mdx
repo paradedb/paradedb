@@ -17,7 +17,7 @@ canonical: https://www.paradedb.com/docs/reference/tokenizers/available-tokenize
   tokenizer.
 </Note>
 
-The literal tokenizer keeps the entire value as one token for exact matches.
+The literal tokenizer applies no tokenization to the text, preserving it as-is. It is useful for doing exact string matching over text fields.
 
 Text fields used as a sort field in a [Top K](/reference/filtering-and-sorting/top-k) query, or as part of an [aggregate](/reference/aggregates/overview),
 must use either this tokenizer or [`literal_normalized`](/reference/tokenizers/available-tokenizers/literal-normalized).

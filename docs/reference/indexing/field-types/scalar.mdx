@@ -102,13 +102,15 @@ In a query string, use a complete `uuid` for each range bound.
 [Regex](/reference/full-text/regex) and [more like this](/reference/full-text/more-like-this) need text.
 
 To keep both formats, index `customer_id` and `(customer_id::pdb.literal('alias=customer_id_text'))`.
-For a `uuid[]` column, cast the array to `text[]` before applying [`pdb.literal`](/reference/tokenizers/available-tokenizers/literal).
-
 Use `customer_id::pdb.alias('customer_id_text')` for text queries.
-Use `customer_id_text` in [window aggregates](/reference/aggregates/facets) and other `pdb.agg` requests that require Tantivy.
+Use `customer_id_text` in [window aggregates](/reference/aggregates/facets), and in any other `pdb.agg` request that returns an error for the `uuid` field.
 
-For `GROUP BY customer_id` with a Tantivy aggregate such as `filter`, index `(customer_id::pdb.literal)` in place of `customer_id`.
-Keep the original column in `GROUP BY` because `pdb.alias` has no equality operator.
+For a `uuid[]` column, cast the array to `text[]` first, in the index and in the query.
+Index `(tags::text[]::pdb.literal('alias=tags_text'))` and query `tags::text[]::pdb.alias('tags_text')`.
+
+`GROUP BY customer_id` with a `pdb.agg` such as `filter` needs the text as the grouping key.
+Index `(customer_id::pdb.literal)` in place of `customer_id` for it, because PostgreSQL cannot group by `pdb.alias`.
+With that index, a filter such as `customer_id = '...'` reads the table rows, and `customer_id @@@` returns an error.
 
 <Note>
   For joins on a `uuid` [`partition_by`](/reference/indexing/partition-by) key,

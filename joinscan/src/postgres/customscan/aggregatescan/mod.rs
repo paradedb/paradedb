@@ -307,26 +307,51 @@ unsafe fn validate_and_detect_combine_agg(parse: *mut pg_sys::Query) -> bool {
     found_combine_agg
 }
 
+unsafe fn is_uuid_bytes_var(
+    var: *mut pg_sys::Var,
+    args: &CreateUpperPathsHookArgs,
+    input_rel: &pg_sys::RelOptInfo,
+    sources: &std::cell::OnceCell<Vec<SourceContext>>,
+) -> bool {
+    if !matches!(
+        pg_sys::getBaseType((*var).vartype),
+        pg_sys::UUIDOID | pg_sys::UUIDARRAYOID
+    ) {
+        return false;
+    }
+    sources
+        .get_or_init(|| collect_join_agg_sources(args.root, input_rel))
+        .iter()
+        .find(|source| source.heap_rti == (*var).varno as pg_sys::Index)
+        .and_then(SourceContext::schema)
+        .and_then(|schema| schema.search_field_with_data_by_attno((*var).varattno))
+        .is_some_and(|(field, _)| field.is_uuid_bytes())
+}
+
 unsafe fn reads_uuid_bytes(
     args: &CreateUpperPathsHookArgs,
     input_rel: &pg_sys::RelOptInfo,
 ) -> bool {
     let sources = std::cell::OnceCell::new();
-    args.has_aggregate_or_group_var(|var| {
-        if !matches!(
-            pg_sys::getBaseType((*var).vartype),
-            pg_sys::UUIDOID | pg_sys::UUIDARRAYOID
-        ) {
-            return false;
-        }
-        sources
-            .get_or_init(|| collect_join_agg_sources(args.root, input_rel))
-            .iter()
-            .find(|source| source.heap_rti == (*var).varno as pg_sys::Index)
-            .and_then(SourceContext::schema)
-            .and_then(|schema| schema.search_field_with_data_by_attno((*var).varattno))
-            .is_some_and(|(field, _)| field.is_uuid_bytes())
-    })
+    args.has_aggregate_or_group_var(|var| is_uuid_bytes_var(var, args, input_rel, &sources))
+}
+
+/// Like [`reads_uuid_bytes`], but it also finds the column under a cast or a function call.
+unsafe fn mentions_uuid_bytes(
+    args: &CreateUpperPathsHookArgs,
+    input_rel: &pg_sys::RelOptInfo,
+) -> bool {
+    let parse = args.root().parse;
+    if parse.is_null() {
+        return false;
+    }
+    let sources = std::cell::OnceCell::new();
+    let is_match = |node: *mut pg_sys::Node| {
+        crate::nodecast!(Var, node)
+            .is_some_and(|var| is_uuid_bytes_var(var, args, input_rel, &sources))
+    };
+    (!(*parse).targetList.is_null() && (*parse).targetList.any(is_match))
+        || (!(*parse).havingQual.is_null() && (*parse).havingQual.any(is_match))
 }
 
 /// Validates that AggregateScan can preserve PostgreSQL's GROUP BY semantics,
@@ -744,18 +769,16 @@ impl CustomScan for AggregateScan {
                     .as_ref()
                     .is_some_and(PdbAggRoute::references_uuid_bytes)
                     || unsafe { reads_uuid_bytes(builder.args(), input_rel) };
-                if uuid_bytes
-                    && !has_paradedb_agg_recursive
-                    && !gucs::enable_custom_scan_without_operator()
-                    && !unsafe {
-                        search_operator_relations::applies_to(builder.args().root, input_rel.relid)
-                    }
-                {
-                    return Vec::new();
-                }
                 // Tantivy can aggregate arrays unless the query also needs UUID bytes.
                 let pdb_route = pdb_route.filter(|route| uuid_bytes || !route.references_array());
-                let use_datafusion = uuid_bytes
+                // Tantivy aggregations cannot read UUID bytes. Only take queries the Tantivy
+                // backend would have taken.
+                let tantivy_candidate = has_paradedb_agg
+                    || gucs::enable_custom_scan_without_operator()
+                    || unsafe {
+                        search_operator_relations::applies_to(builder.args().root, input_rel.relid)
+                    };
+                let use_datafusion = (uuid_bytes && tantivy_candidate)
                     || shape.is_distinct()
                     || unsafe {
                         // If the estimated number of groups exceeds Tantivy's bucket
@@ -815,6 +838,10 @@ impl CustomScan for AggregateScan {
                         shape,
                         pdb_route,
                     );
+                }
+                // The Tantivy backend declines this query, but its field check would warn first.
+                if !tantivy_candidate && unsafe { mentions_uuid_bytes(builder.args(), input_rel) } {
+                    return Vec::new();
                 }
                 Self::build_tantivy_aggregate_path(builder, has_paradedb_agg, shape)
             }

@@ -1,4 +1,8 @@
--- A join filter must restrict the probe scan even when the key uses a tokenizer cast.
+-- Hash-join InList dynamic filters on `uuid` and tokenizer-cast text join keys.
+--
+-- The `dynamic_filter_pushdown_*` token plus a small `rows_scanned` on the probe
+-- scan is what proves the term set reached tantivy. A `uuid` foreign key is the
+-- common shape here, so it gets the widest coverage.
 -- Disable parallel workers to avoid differences in plans
 SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan to OFF;
@@ -158,7 +162,10 @@ LIMIT 10;
 (10 rows)
 
 RESET paradedb.hash_join_inlist_max_distinct_values;
--- This density exceeds the threshold for a numeric pre-filter.
+-- =============================================================================
+-- TEST 4: dense uuid InList
+-- =============================================================================
+-- A numeric key of this density stays a pre-filter. A `uuid` key is pushed into the index.
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
 SELECT b.ordinal
 FROM strkey_build b

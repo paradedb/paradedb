@@ -3396,7 +3396,7 @@ fn rewrite_leaf(
                                 // Tantivy drops a bound it cannot parse in lenient mode.
                                 None if lenient => *bound = UserInputBound::Unbounded,
                                 None => anyhow::bail!(
-                                    "Range bounds for `{name}` must be complete `uuid` values."
+                                    "invalid uuid value '{phrase}' for field '{name}'"
                                 ),
                             }
                         }
@@ -3561,6 +3561,7 @@ fn invalid_numeric_value(phrase: &str, field_name: &str) -> String {
 fn numeric_value_to_phrase(value: PdbOwnedValue) -> String {
     match value {
         PdbOwnedValue::I64(value) => value.to_string(),
+        // Tantivy's QueryParser decodes Bytes terms and boundaries as standard Base64.
         PdbOwnedValue::Bytes(value) => STANDARD.encode(value),
         _ => unreachable!("NUMERIC fields store only I64 or Bytes values"),
     }

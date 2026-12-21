@@ -344,7 +344,7 @@ impl ExtractedGroupBy {
 }
 
 fn uuid_grouping_unsupported(name: &str) -> String {
-    format!("This aggregate requires a text field for `GROUP BY` on `{name}`.")
+    format!("grouping field {name} is a uuid stored as bytes, which this aggregate cannot group")
 }
 
 /// Why `name` did not resolve as a grouping column. `Err` declines outright,

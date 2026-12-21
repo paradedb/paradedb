@@ -44,7 +44,7 @@ pub use crate::query::more_like_this::MoreLikeThisOptions;
 use crate::query::more_like_this::MoreLikeThisQueryBuilder;
 use crate::query::pdb_query::{expands_with_synonyms, pdb};
 use crate::query::score::ScoreFilter;
-use crate::schema::SearchIndexSchema;
+use crate::schema::{FieldSource, SearchIndexSchema};
 use anyhow::Result;
 use core::panic;
 use pgrx::pg_sys::panic::ErrorReport;
@@ -1958,6 +1958,9 @@ impl SearchQueryInput {
                             == tantivy::query::ExactFastField::Available;
                     }
                     for value in values {
+                        // The tantivy `FieldType` can't tell a scaled `Numeric64` or an encoded
+                        // `NumericBytes` column from a plain `I64` or `Bytes` one, so the term has
+                        // to be converted from the schema-level type, same as a single `Term`.
                         let Some(value) = numeric::convert_term_for_field(
                             value.clone(),
                             &search_field.field_type(),
@@ -2273,9 +2276,9 @@ pub enum QueryError {
     #[error("field '{0}' is not part of the pg_search index")]
     NonIndexedField(FieldName),
     #[error(
-        "Field `{field}` stores `uuid` values as bytes. Add `({field}{cast}::pdb.literal('alias={field}_text'))` to the index. Use `{field}_text` for this query."
+        "field `{field}` stores `uuid` values as bytes, which this query cannot read. {advice}"
     )]
-    UuidHasNoText { field: String, cast: &'static str },
+    UuidHasNoText { field: String, advice: String },
     #[error("wrong type given for field")]
     FieldTypeMismatch,
     #[error("could not build regex with pattern '{1}': {0}")]
@@ -2298,12 +2301,24 @@ pub enum QueryError {
 
 impl QueryError {
     pub fn uuid_has_no_text(schema: &SearchIndexSchema, field: &str) -> Self {
-        let is_array = schema
-            .search_field_with_data(field)
-            .is_some_and(|(_, data)| data.is_array);
+        let data = schema.search_field_with_data(field).map(|(_, data)| data);
+        let is_array = data.as_ref().is_some_and(|data| data.is_array);
+        let cast = if is_array { "::text[]" } else { "" };
+        // An aliased field does not have the name of its column, so no cast can be suggested.
+        let advice = if data.is_some_and(|data| matches!(data.source, FieldSource::Heap { .. })) {
+            format!(
+                "Add `({field}{cast}::pdb.literal('alias={field}_text'))` to the index, then use \
+                 `{field}{cast}::pdb.alias('{field}_text')` in a text query or the field \
+                 `{field}_text` in `pdb.agg` and `pdb.more_like_this`"
+            )
+        } else {
+            "Add a `pdb.literal` field with an alias for the same column to the index, then \
+             use that field"
+                .to_string()
+        };
         Self::UuidHasNoText {
             field: field.to_owned(),
-            cast: if is_array { "::text[]" } else { "" },
+            advice,
         }
     }
 }

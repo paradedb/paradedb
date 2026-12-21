@@ -282,7 +282,14 @@ impl SearchIndexSchema {
         }
     }
 
-    /// Tantivy aggregates lose precision for `NUMERIC` and cannot read bytes columns.
+    /// Check if a field supports aggregate pushdown on the Tantivy backend.
+    ///
+    /// Returns `false` for NUMERIC fields: Tantivy aggregations compute in f64
+    /// (losing precision and mishandling NaN/Infinity sentinels) and cannot read
+    /// the decimal-bytes storage at all. Standard SQL aggregates over NUMERIC
+    /// route to the DataFusion backend instead; `pdb.agg()` has no such backend
+    /// and declines. Returns `false` for a `uuid` stored as bytes too, because Tantivy
+    /// aggregations do not read bytes columns. Returns `false` if the field doesn't exist.
     pub fn supports_tantivy_aggregate(&self, name: impl AsRef<str>) -> bool {
         self.search_field(name)
             .is_some_and(|f| !f.field_type().is_numeric() && !f.is_uuid_bytes())

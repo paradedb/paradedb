@@ -175,13 +175,13 @@ SELECT count(*) FROM bytes_uuid WHERE u @@@ pdb.term_set(ARRAY['shoes', md5('u7'
 (1 row)
 
 SELECT count(*) FROM bytes_uuid WHERE id @@@ pdb.parse('u:[a TO b]');
-ERROR:  Range bounds for `u` must be complete `uuid` values.
+ERROR:  invalid uuid value 'a' for field 'u'
 SELECT count(*) FROM bytes_uuid WHERE u @@@ pdb.regex('1.*');
-ERROR:  Field `u` stores `uuid` values as bytes. Add `(u::pdb.literal('alias=u_text'))` to the index. Use `u_text` for this query.
+ERROR:  field `u` stores `uuid` values as bytes, which this query cannot read. Add `(u::pdb.literal('alias=u_text'))` to the index, then use `u::pdb.alias('u_text')` in a text query or the field `u_text` in `pdb.agg` and `pdb.more_like_this`
 SELECT count(*) FROM bytes_uuid WHERE tags @@@ pdb.match(md5('t1')::uuid::text);
-ERROR:  Field `tags` stores `uuid` values as bytes. Add `(tags::text[]::pdb.literal('alias=tags_text'))` to the index. Use `tags_text` for this query.
+ERROR:  field `tags` stores `uuid` values as bytes, which this query cannot read. Add `(tags::text[]::pdb.literal('alias=tags_text'))` to the index, then use `tags::text[]::pdb.alias('tags_text')` in a text query or the field `tags_text` in `pdb.agg` and `pdb.more_like_this`
 SELECT count(*) FROM bytes_uuid WHERE id @@@ pdb.more_like_this(1, ARRAY['u']);
-ERROR:  Field `u` stores `uuid` values as bytes. Add `(u::pdb.literal('alias=u_text'))` to the index. Use `u_text` for this query.
+ERROR:  field `u` stores `uuid` values as bytes, which this query cannot read. Add `(u::pdb.literal('alias=u_text'))` to the index, then use `u::pdb.alias('u_text')` in a text query or the field `u_text` in `pdb.agg` and `pdb.more_like_this`
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT id, u FROM bytes_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 5;
                                                                      QUERY PLAN                                                                     
@@ -235,6 +235,15 @@ SELECT u, count(*) FROM bytes_uuid WHERE body @@@ 'body' GROUP BY u ORDER BY u L
  0d716c72-20ab-3b52-1fb5-6b6a4c8afa2b |    12
  105f6040-608a-f9a4-5223-776467560ad5 |    11
 (3 rows)
+
+-- Neither backend groups by a cast of the bytes, so PostgreSQL runs the aggregate.
+SELECT u::text, count(*) FROM bytes_uuid WHERE body @@@ 'body' GROUP BY u::text ORDER BY 1 LIMIT 2;
+WARNING:  Aggregate Scan not used: grouping field u is a uuid stored as bytes, which this aggregate cannot group. To disable this warning: SET paradedb.planner_warnings = 'off' (table: bytes_uuid)
+                  u                   | count 
+--------------------------------------+-------
+ 07739385-2be2-0e37-026d-6281827662f2 |    12
+ 0d716c72-20ab-3b52-1fb5-6b6a4c8afa2b |    12
+(2 rows)
 
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT count(u), count(DISTINCT u), count(*) FROM bytes_uuid WHERE body @@@ 'body';
@@ -346,9 +355,16 @@ SELECT id, count(u) OVER () FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LI
   2 |   462
 (2 rows)
 
+SELECT id, count(u::text) OVER () FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 2;
+ id | count 
+----+-------
+  1 |   462
+  2 |   462
+(2 rows)
+
 SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER ()
 FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
-ERROR:  Field `u` stores `uuid` values as bytes. Add `(u::pdb.literal('alias=u_text'))` to the index. Use `u_text` for this query.
+ERROR:  field `u` stores `uuid` values as bytes, which this query cannot read. Add `(u::pdb.literal('alias=u_text'))` to the index, then use `u::pdb.alias('u_text')` in a text query or the field `u_text` in `pdb.agg` and `pdb.more_like_this`
 SELECT id, pdb.agg('{"filter":"u:e4774cdd-a079-3f86-414e-8b9140bb6db4"}') OVER ()
 FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
  id |        agg        
@@ -366,6 +382,12 @@ SELECT count(u) FROM bytes_uuid;
 (2 rows)
 
 SELECT count(u) FROM bytes_uuid;
+ count 
+-------
+   462
+(1 row)
+
+SELECT count(u::text) FROM bytes_uuid;
  count 
 -------
    462

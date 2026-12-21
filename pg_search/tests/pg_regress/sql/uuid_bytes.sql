@@ -73,6 +73,8 @@ SELECT id, u FROM bytes_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, i
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT u, count(*) FROM bytes_uuid WHERE body @@@ 'body' GROUP BY u ORDER BY u LIMIT 3;
 SELECT u, count(*) FROM bytes_uuid WHERE body @@@ 'body' GROUP BY u ORDER BY u LIMIT 3;
+-- Neither backend groups by a cast of the bytes, so PostgreSQL runs the aggregate.
+SELECT u::text, count(*) FROM bytes_uuid WHERE body @@@ 'body' GROUP BY u::text ORDER BY 1 LIMIT 2;
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT count(u), count(DISTINCT u), count(*) FROM bytes_uuid WHERE body @@@ 'body';
 SELECT count(u), count(DISTINCT u), count(*) FROM bytes_uuid WHERE body @@@ 'body';
@@ -105,6 +107,7 @@ FROM bytes_uuid WHERE body @@@ 'body';
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT id, count(u) OVER () FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 2;
 SELECT id, count(u) OVER () FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 2;
+SELECT id, count(u::text) OVER () FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 2;
 SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER ()
 FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
 
@@ -115,6 +118,7 @@ SET paradedb.enable_custom_scan_without_operator = off;
 EXPLAIN (COSTS OFF)
 SELECT count(u) FROM bytes_uuid;
 SELECT count(u) FROM bytes_uuid;
+SELECT count(u::text) FROM bytes_uuid;
 RESET paradedb.enable_custom_scan_without_operator;
 
 DROP INDEX bytes_uuid_idx;

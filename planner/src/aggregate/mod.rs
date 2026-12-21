@@ -663,7 +663,10 @@ pub fn execute_aggregate(
         predicate_lock_read_oid(heaprelid, unsafe { pg_sys::GetActiveSnapshot() });
     }
 
-    // The executor needs the original date histogram to format the result.
+    // We need to rewrite date_histogram requests to regular histogram requests because we are
+    // no longer storing dates in tantivy's DateTime.
+    // We rewrite these here instead of at AggregateRequest construction time because we need
+    // the unmodified json later to decide how to rewrite the results.
     let rewrite_dates = index.created_by_version().stores_datetimes_in_i64();
     match &mut agg_req {
         AggregateRequest::Json(aggregations) if rewrite_dates => {

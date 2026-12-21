@@ -9,10 +9,12 @@ title: UUID fields in new and rebuilt indexes
 Existing indexes keep the text layout until `REINDEX`.
 For joins on a `uuid` partition key, run `REINDEX` on both indexes to match their partition formats.
 
-Query string ranges need complete `uuid` bounds.
-Synonyms, `pdb.match`, `pdb.phrase`, `pdb.phrase_prefix`, `pdb.regex`, `pdb.regex_phrase`, `pdb.fuzzy_term` and the fields in `pdb.more_like_this` need text.
+On these fields, a range bound in a query string must be a complete `uuid`.
+Synonyms, `pdb.match`, `pdb.phrase`, `pdb.phrase_prefix`, `pdb.regex`, `pdb.regex_phrase`, `pdb.fuzzy_term` and the fields in `pdb.more_like_this` return an error.
+So do `pdb.agg(...) OVER ()` requests that aggregate these fields, and `value_count` or `cardinality` on a `uuid[]` field.
 
-For text queries and window aggregates, add `(id::pdb.literal('alias=id_text'))` to the index.
-Use `id::pdb.alias('id_text')` in text queries and `id_text` in `pdb.agg(...) OVER ()`.
+To run them, add `(id::pdb.literal('alias=id_text'))` to the index.
+Use `id::pdb.alias('id_text')` in text queries and `id_text` in `pdb.agg`.
 
-For `GROUP BY id` with a Tantivy aggregate such as `filter`, index `(id::pdb.literal)` in place of `id`.
+`GROUP BY id` with a `pdb.agg` such as `filter` also returns an error.
+Index `(id::pdb.literal)` in place of `id` for it. A filter on `id` then reads the table rows.

@@ -68,12 +68,14 @@ pub enum SearchFieldType {
 /// DataFusion needs the same join key type for both UUID layouts.
 pub const UUID_BYTE_WIDTH: i32 = 16;
 
+/// The 16 bytes of a `uuid` term, or `None` if the term is not a `uuid`.
 pub fn uuid_term_to_bytes(term: &[u8]) -> Option<uuid::Bytes> {
     uuid::Uuid::try_parse_ascii(term)
         .ok()
         .map(uuid::Uuid::into_bytes)
 }
 
+/// The term a text `uuid` field stores, or `None` if `bytes` is not 16 bytes long.
 pub fn uuid_bytes_to_term(bytes: &[u8]) -> Option<String> {
     uuid::Uuid::from_slice(bytes)
         .ok()

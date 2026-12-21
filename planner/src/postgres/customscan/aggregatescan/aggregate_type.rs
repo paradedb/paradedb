@@ -199,9 +199,13 @@ impl AggregateType {
                 strip_relation_qualifier(&mut json_value, &alias, &schema);
             }
 
+            // Check if any existing fields in the custom aggregate are NUMERIC
+            // NUMERIC fields do not support aggregate pushdown
+            // Note: Non-existent fields are caught by validate_fields() with proper error
             let mut fields = HashSet::default();
             extract_fields_from_agg_json(&json_value, &mut fields);
             for field_name in &fields {
+                // Only check NUMERIC support if field exists in schema
                 if schema.search_field(field_name).is_some()
                     && !schema.supports_tantivy_aggregate(field_name)
                 {
@@ -249,7 +253,9 @@ impl AggregateType {
         // aggregates over them route to the DataFusion backend at path
         // creation time and never reach this classifier.
         if !index.supports_tantivy_aggregate(&field).unwrap_or(false) {
-            bail!("field '{}' does not support aggregate pushdown", field);
+            bail!(uuid_aggregate_error(&schema, &field).unwrap_or_else(|| {
+                format!("field '{}' does not support aggregate pushdown", field)
+            }));
         }
 
         let agg_type = Self::from_oid(aggfnoid, field, missing, filter_query, index.oid())
@@ -482,9 +488,17 @@ impl AggregateType {
         }
     }
 
+    /// Validate that fields referenced by this aggregate exist in the schema
+    /// and are supported for aggregate pushdown.
+    ///
+    /// Returns an error if:
+    /// - Any referenced field doesn't exist in the index
+    /// - Any referenced field is a NUMERIC type (not supported for aggregation)
+    ///
     /// TODO: remove field existence check once Tantivy aggregation validation is fixed.
     /// <https://github.com/quickwit-oss/tantivy/issues/2767>
     pub fn validate_fields(&self, schema: &SearchIndexSchema) -> Result<(), String> {
+        // Check NUMERIC field support for standard aggregates
         if let Some(field) = self.field_name()
             && !schema.supports_tantivy_aggregate(&field)
         {
@@ -497,6 +511,7 @@ impl AggregateType {
             }));
         }
 
+        // For Custom aggregates, validate field existence and NUMERIC support
         if let AggregateType::Custom { agg_json, .. } = self {
             validate_agg_json_fields(agg_json, schema)?;
         }
@@ -519,13 +534,24 @@ fn uuid_aggregate_error(schema: &SearchIndexSchema, field: &str) -> Option<Strin
         .then(|| QueryError::uuid_has_no_text(schema, field).to_string())
 }
 
+/// Validate that all fields referenced in a JSON aggregation request exist in the
+/// index schema and are supported for aggregate pushdown.
+///
+/// Returns an error if:
+/// - Any referenced field doesn't exist in the index
+/// - Any referenced field is a NUMERIC type (not supported for aggregation)
+/// - Any `top_hits.sort` key has a type Tantivy's sort accessor does not support
+///   (only `I64` / `U64` / `F64` / `Date` / `Numeric64` are accepted)
 pub fn validate_agg_json_fields(
     agg_json: &serde_json::Value,
     schema: &SearchIndexSchema,
 ) -> Result<(), String> {
     let mut fields = HashSet::default();
     extract_fields_from_agg_json(agg_json, &mut fields);
-    // A `top_hits` sort names each key outside the `field` property.
+    // top_hits.sort keys are object keys inside the sort array rather than values under a
+    // "field" key, so extract_fields_from_agg_json will not see them. Collect them here so
+    // the existence check below covers them and validate_top_hits_sort_fields can rely on
+    // schema.get_field_type() returning Some.
     collect_top_hits_sort_field_names(agg_json, &mut fields);
     let indexed_fields: HashSet<String> = schema
         .fields()
@@ -549,8 +575,11 @@ pub fn validate_agg_json_fields(
         }
     }
 
+    // A `uuid` sort key must get the sort error, because its text field cannot be a sort
+    // key either.
     validate_top_hits_sort_fields(agg_json, schema)?;
     for field in &fields {
+        // Check NUMERIC support
         if !schema.supports_tantivy_aggregate(field) {
             return Err(uuid_aggregate_error(schema, field).unwrap_or_else(|| {
                 format!(

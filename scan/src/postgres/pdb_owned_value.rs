@@ -346,6 +346,8 @@ mod tests {
         );
     }
 
+    /// Split points and `pdb.agg` keys hold the term the index stores. A text field stores the
+    /// `uuid` text, and a bytes field stores the 16 bytes.
     #[test]
     fn uuid_round_trips_through_fixed_size_binary() {
         let field = SearchFieldType::Uuid(pg_sys::UUIDOID);
@@ -367,6 +369,10 @@ mod tests {
         );
 
         let bytes_field = SearchFieldType::UuidBytes(pg_sys::UUIDOID);
+        assert_eq!(
+            PdbOwnedValue::from_scalar(&scalar, &bytes_field),
+            Some(PdbOwnedValue::Str(term.into()))
+        );
         let split_point = PdbOwnedValue::from_execution_scalar(&scalar, &bytes_field).unwrap();
         assert!(matches!(split_point, PdbOwnedValue::Bytes(_)));
         assert_eq!(

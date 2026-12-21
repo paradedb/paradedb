@@ -346,12 +346,11 @@ unsafe fn convert_window_func_to_aggregate_type(
 
     let context = VarContext::from_query(parse);
     let aggregate_field = ParsedAggregateField::from_query(first_arg, context).ok()?;
-    if matches!(getBaseType(exprType(first_arg)), UUIDOID | UUIDARRAYOID)
-        && is_uuid_bytes_field(
-            aggregate_field.heaprelid(context),
-            aggregate_field.field_name(),
-        )
-    {
+    // Tantivy aggregations do not read a `uuid` stored as bytes, so PostgreSQL runs the window.
+    if is_uuid_bytes_field(
+        aggregate_field.heaprelid(context),
+        aggregate_field.field_name(),
+    ) {
         return None;
     }
     let missing = aggregate_field

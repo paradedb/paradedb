@@ -329,7 +329,8 @@ INSERT INTO cast_ints VALUES
     (2, 10, 10, 'b0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'),
     (3, -5, -5000000000, 'a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11'),
     (4, NULL, NULL, NULL);
-CREATE INDEX cast_ints_idx ON cast_ints USING paradedb (id, i, n, u);
+-- `::pdb.literal` indexes the text of `u`, which a Tantivy group key reads.
+CREATE INDEX cast_ints_idx ON cast_ints USING paradedb (id, i, n, (u::pdb.literal));
 EXPLAIN (COSTS OFF, VERBOSE)
 SELECT i::text AS i, COUNT(*) FROM cast_ints
 WHERE id @@@ pdb.all() GROUP BY i::text ORDER BY 1;

@@ -190,13 +190,13 @@ CALL pdb.create_paradedb_test_table(
   table_type => 'Orders'
 );
 
-CREATE INDEX orders_idx ON orders
-USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
-
 ALTER TABLE orders
 ADD CONSTRAINT foreign_key_product_id
 FOREIGN KEY (product_id)
 REFERENCES mock_items(id);
+
+CREATE INDEX orders_idx ON orders
+USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
 ```
 
 </Tab>
@@ -213,15 +213,15 @@ await db.execute(sql`
 `);
 
 await db.execute(sql`
-  CREATE INDEX orders_idx ON orders
-  USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
-`);
-
-await db.execute(sql`
   ALTER TABLE orders
   ADD CONSTRAINT foreign_key_product_id
   FOREIGN KEY (product_id)
   REFERENCES mock_items(id);
+`);
+
+await db.execute(sql`
+  CREATE INDEX orders_idx ON orders
+  USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
 `);
 ```
 
@@ -250,13 +250,13 @@ with connection.cursor() as cursor:
           table_type => 'Orders'
         );
 
-        CREATE INDEX orders_idx ON orders
-        USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
-
         ALTER TABLE orders
         ADD CONSTRAINT foreign_key_product_id
         FOREIGN KEY (product_id)
         REFERENCES mock_items(id);
+
+        CREATE INDEX orders_idx ON orders
+        USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
     """)
 ```
 
@@ -289,13 +289,13 @@ with engine.begin() as conn:
           table_type => 'Orders'
         );
 
-        CREATE INDEX orders_idx ON orders
-        USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
-
         ALTER TABLE orders
         ADD CONSTRAINT foreign_key_product_id
         FOREIGN KEY (product_id)
         REFERENCES mock_items(id);
+
+        CREATE INDEX orders_idx ON orders
+        USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
     """)
 ```
 
@@ -324,13 +324,13 @@ ActiveRecord::Base.connection.execute(<<~SQL)
     table_type => 'Orders'
   );
 
-  CREATE INDEX orders_idx ON orders
-  USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
-
   ALTER TABLE orders
   ADD CONSTRAINT foreign_key_product_id
   FOREIGN KEY (product_id)
   REFERENCES mock_items(id);
+
+  CREATE INDEX orders_idx ON orders
+  USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
 SQL
 ```
 
@@ -359,13 +359,13 @@ await dbContext.Database.ExecuteSqlRawAsync(
       table_type => 'Orders'
     );
 
-    CREATE INDEX orders_idx ON orders
-    USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
-
     ALTER TABLE orders
     ADD CONSTRAINT foreign_key_product_id
     FOREIGN KEY (product_id)
     REFERENCES mock_items(id);
+
+    CREATE INDEX orders_idx ON orders
+    USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
     """
 );
 ```

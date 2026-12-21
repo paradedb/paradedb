@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Fixed plan-time crashes in Join Scan (and invalid pushdowns in Aggregate Scan) when target-list expressions or join predicates reference system columns (`ctid`, `tableoid`, `xmin`) or whole-row references, by declining UDF wrapping and pushdown for `varattno <= 0` `Var`s (#6923).

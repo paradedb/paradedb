@@ -648,7 +648,7 @@ WHERE o.cid NOT IN (
     WHERE b.x IS NULL
 ) AND o.txt ||| 'fine';
 WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (table: join)
-WARNING:  JoinScan cannot be used: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found
+WARNING:  join cannot be pushed down: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found
                                                                                                  QUERY PLAN                                                                                                 
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -695,7 +695,7 @@ WHERE o.cid NOT IN (
     WHERE b.x IS NULL
 ) AND o.txt ||| 'fine';
 WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (table: join)
-WARNING:  JoinScan cannot be used: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found
+WARNING:  join cannot be pushed down: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found
  count 
 -------
      0
@@ -711,8 +711,8 @@ WHERE o.cid NOT IN (
     WHERE b.x IS NULL
 ) AND o.txt ||| 'fine'
 ORDER BY o.id LIMIT 10;
-WARNING:  JoinScan cannot be used: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found
 WARNING:  JoinScan not used: subquery cannot be pushed into the scan (tables: o, t)
+WARNING:  join cannot be pushed down: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found
                                                                                                     QUERY PLAN                                                                                                    
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -763,8 +763,8 @@ WHERE o.cid NOT IN (
     WHERE b.x IS NULL
 ) AND o.txt ||| 'fine'
 ORDER BY o.id LIMIT 10;
-WARNING:  JoinScan cannot be used: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found
 WARNING:  JoinScan not used: subquery cannot be pushed into the scan (tables: o, t)
+WARNING:  join cannot be pushed down: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found
  id | name 
 ----+------
 (0 rows)

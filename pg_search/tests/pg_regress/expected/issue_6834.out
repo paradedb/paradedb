@@ -401,7 +401,7 @@ WHERE i.amt NOT IN (
 ) AND i.txt @@@ 'match'
 $$);
 WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (table: join)
-WARNING:  JoinScan cannot be used: join key NUMERIC columns use incompatible scales
+WARNING:  join cannot be pushed down: join key NUMERIC columns use incompatible scales
                                                                        explain_redact_oid                                                                       
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -429,7 +429,7 @@ WHERE i.amt NOT IN (
     SELECT s2.amt FROM i6834_scale2 s2 JOIN i6834_scale3 s3 ON s2.amt = s3.amt
 ) AND i.txt @@@ 'match';
 WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (table: join)
-WARNING:  JoinScan cannot be used: join key NUMERIC columns use incompatible scales
+WARNING:  join cannot be pushed down: join key NUMERIC columns use incompatible scales
  count 
 -------
      1

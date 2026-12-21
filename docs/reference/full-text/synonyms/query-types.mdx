@@ -23,9 +23,6 @@ WHERE description &&& (SELECT pdb.expand('leather couch', rule) FROM shop_synony
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description")
@@ -110,9 +107,6 @@ WHERE description &&& (SELECT pdb.expand('leather couch', rule) FROM shop_synony
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description")
@@ -192,9 +186,6 @@ WHERE description ||| (SELECT pdb.expand('leather couch', rule) FROM shop_synony
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description")
@@ -274,9 +265,6 @@ WHERE description ### (SELECT pdb.expand('sleek sneakers', rule) FROM shop_synon
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description")
@@ -353,9 +341,6 @@ WHERE description ### (SELECT pdb.expand('sleek sneakers', rule) FROM shop_synon
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description")
@@ -438,9 +423,6 @@ WHERE description ||| (SELECT pdb.expand('sofa', rule) FROM shop_synonyms)::pdb.
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description")
@@ -521,9 +503,6 @@ WHERE description @@@ (SELECT pdb.expand('sofa OR couch', rule) FROM shop_synony
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description")

@@ -19,9 +19,6 @@ FROM mock_items;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({

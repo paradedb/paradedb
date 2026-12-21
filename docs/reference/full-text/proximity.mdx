@@ -18,9 +18,6 @@ WHERE description @@@ ('sleek' ## 1 ## 'shoes');
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -102,9 +99,6 @@ WHERE description @@@ ('sleek' ##> 1 ##> 'shoes');
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -189,9 +183,6 @@ WHERE description @@@ (pdb.prox_regex('sl.*') ## 1 ## 'shoes');
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -270,9 +261,6 @@ WHERE description @@@ (pdb.prox_regex('sl.*', 100) ## 1 ## 'shoes');
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -352,9 +340,6 @@ WHERE description @@@ (pdb.prox_array('sleek', 'white') ## 1 ## 'shoes');
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -434,9 +419,6 @@ WHERE description @@@ (pdb.prox_array(pdb.prox_regex('sl.*'), 'white') ## 1 ## '
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -518,9 +500,6 @@ WHERE description @@@ ('sleek' ## 1 ## 'running' ## 2 ## pdb.prox_array('sneaker
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -617,9 +596,6 @@ WHERE description @@@ pdb.prox_not('shoes', 'running', pre_distance => 0);
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")

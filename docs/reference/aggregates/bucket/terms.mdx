@@ -21,12 +21,9 @@ LIMIT 10;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
-    .select((f) => ({ rating: f.rating, agg: search.agg({ filter: "*" }) }))
+    .select((f) => ({ rating: f.rating, agg: facets.count() }))
     .where((f) => search.all(f.id))
     .groupBy("rating")
     .limit(10)
@@ -118,12 +115,9 @@ LIMIT 10;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
-    .select((f) => ({ rating: f.rating, agg: search.agg({ filter: "*" }) }))
+    .select((f) => ({ rating: f.rating, agg: facets.count() }))
     .where((f) => search.all(f.id))
     .groupBy("rating")
     .orderBy("rating")

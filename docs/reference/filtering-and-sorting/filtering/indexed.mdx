@@ -19,9 +19,6 @@ WHERE description ||| 'running shoes' AND rating > 2;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -182,9 +179,6 @@ WHERE description === 'shoes' AND category = 'Footwear';
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -271,9 +265,6 @@ WHERE description === 'shoes' AND category IN ('Footwear', 'Apparel');
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")

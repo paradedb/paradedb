@@ -93,7 +93,7 @@
         ["operate/performance-tuning/writes.mdx::fence-004", "0a0bdda59477dce2d6e07b70dbf9013f225a4ca394d3902049cb7ec337bc5d83"],
         ["operate/performance-tuning/writes.mdx::fence-005", "f01c97b3c06d1d89f83b5336834067834e48f5561e369c88b88653d551f2509a"],
         ["operate/performance-tuning/writes.mdx::fence-006", "e98dc0ca2479f7e7afa1a33c71903dfddfb24a5dfc05682bfff481333359e27f"],
-        ["reference/indexing/field-types/vector.mdx::fence-016", "4bd84afaa14b34aa4aafc0e378e4c1587386111cde5c6228114eb23f7f1de7dd"],
+        ["reference/indexing/field-types/vector.mdx::fence-016", "e4d9c6f52a2e6b0810b2f929a35fce027e1a81e3a64a0ebe4f4ebf0d6ff32b73"],
         ["reference/indexing/field-types/vector.mdx::fence-017", "1bd15f0c47446eeec86c8e04ae704d0e9769612d7b69531fc9448bdec1bf757a"],
         ["reference/indexing/field-types/vector.mdx::fence-018", "5cd12e0e3103036a15e5f806df800a652683cfa595225851fc377e200e9472f2"],
         ["reference/indexing/field-types/vector.mdx::fence-019", "eed74cfb4dc23a8d63364bbf14902c4ca6e704536971f4f3ff1ac03b5ea9da01"],
@@ -118,7 +118,7 @@
         ["reference/configuration.mdx::fence-003", "197c5d83b3e3dd540271730e5c88ebfc3d0033f6bf027cf22279085b62b6fda1"],
         ["reference/full-text/match.mdx::fence-017", "4bf45207ccc14db6c92d7907b1d0aee1c83ee4b011cd5ca2a1fc71d4b4bbed23"],
         ["reference/full-text/phrase.mdx::fence-001", "8d7db0ba81964840f29ec21781a090d662d531b080c6ac77d5628a12d083f745"],
-        ["reference/full-text/score.mdx::fence-049", "af827f5c3ba0f9b9679eb99ae37e1f98838db75d0f8e83f813a1838be7e8428d"],
+        ["reference/full-text/score.mdx::fence-050", "af827f5c3ba0f9b9679eb99ae37e1f98838db75d0f8e83f813a1838be7e8428d"],
         ["reference/filtering-and-sorting/top-k.mdx::fence-008", "58e614668b82d4bc3419a73563a6a246d43f82d7004be0984065ca2f6f5ad053"],
         ["reference/hybrid/rrf.mdx::fence-011", "925fd4cf677e4beb9b3a8e8e552cc0d702adeeba765e54d58a1544eace8d0a98"],
         ["reference/indexing/create-index.mdx::fence-008", "4e633b3ed3fabffbfc6b1714d556404f9d7e8b89373a835b68584eee19a5e0cf"],
@@ -171,9 +171,9 @@
       "reason": "Docker connection command, interactive REPL launcher or alternative ASP.NET host fragment; console setup and inner commands run headlessly in the getting-started scenario.",
       "fences": [
         ["start/configure-your-environment.mdx::fence-001", "7e59ecbfe7fe278d1650202991162456a9d85874269a86681fb642408dc7d801"],
-        ["start/configure-your-environment.mdx::fence-014", "f298ed44f67b43039c9f6a403f0caf46156824dc593c1a64c41eedef67ca49b3"],
-        ["start/configure-your-environment.mdx::fence-035", "34432fbe99ec1f8216d501a12691976a6524dcf76e5729df4fc452997640c989"],
-        ["start/configure-your-environment.mdx::fence-041", "b0a512c838bec9edc67969cdb6a5ec60f1c9c58115766b945e675ae18c85c2a9"]
+        ["start/configure-your-environment.mdx::fence-015", "f298ed44f67b43039c9f6a403f0caf46156824dc593c1a64c41eedef67ca49b3"],
+        ["start/configure-your-environment.mdx::fence-036", "34432fbe99ec1f8216d501a12691976a6524dcf76e5729df4fc452997640c989"],
+        ["start/configure-your-environment.mdx::fence-042", "b0a512c838bec9edc67969cdb6a5ec60f1c9c58115766b945e675ae18c85c2a9"]
       ]
     },
     {
@@ -187,12 +187,12 @@
     "reference/indexing/field-types/vector.mdx::fence-022": {
       "extensions": ["vector"]
     },
-    "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-020": {
+    "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-021": {
       "warning": "table \"mock_items_geo\" has predicate not covered by the index"
     },
-    "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-022": {
+    "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-023": {
       "setup": [
-        "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-021"
+        "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-022"
       ]
     },
     "reference/filtering-and-sorting/top-k.mdx::fence-025": {

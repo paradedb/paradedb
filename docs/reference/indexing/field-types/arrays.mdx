@@ -24,8 +24,6 @@ INSERT INTO array_demo (categories) VALUES
 <Tab title="Prisma">
 
 ```ts
-import { db } from "./db.ts";
-
 await db.execute(
   db.raw
     .sql`CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);`
@@ -190,17 +188,10 @@ USING paradedb (id, categories);
 ```
 
 ```ts Prisma
-ArrayDemo.sql(({ cols, constraints }) => ({
-  table: "array_demo",
-  indexes: [
-    constraints.index({
-      name: "array_search_idx",
-      type: "paradedb",
-      options: {},
-      expression: indexing.indexExpression(cols.id, cols.categories),
-    }),
-  ],
-}));
+await indexing.createIndex(db, "array_demo", "array_search_idx", [
+  "id",
+  "categories",
+]);
 ```
 
 ```ts Drizzle
@@ -287,22 +278,10 @@ USING paradedb (id, (categories::pdb.literal));
 ```
 
 ```ts Prisma
-import { tokenizer } from "@paradedb/prisma-paradedb";
-
-ArrayDemo.sql(({ cols, constraints }) => ({
-  table: "array_demo",
-  indexes: [
-    constraints.index({
-      name: "array_search_idx",
-      type: "paradedb",
-      options: {},
-      expression: indexing.indexExpression(
-        cols.id,
-        indexing.paradedbField(cols.categories, tokenizer.literal()),
-      ),
-    }),
-  ],
-}));
+await indexing.createIndex(db, "array_demo", "array_search_idx", [
+  "id",
+  indexing.paradedbField("categories", tokenizer.literal()),
+]);
 ```
 
 ```ts Drizzle

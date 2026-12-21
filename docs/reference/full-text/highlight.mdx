@@ -29,9 +29,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({ id: f.id, snippet: search.snippet(f.description) }))
@@ -115,9 +112,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({
@@ -214,9 +208,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({
@@ -332,9 +323,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({
@@ -419,9 +407,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({
@@ -518,9 +503,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({
@@ -615,9 +597,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({

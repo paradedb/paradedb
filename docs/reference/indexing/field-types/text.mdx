@@ -19,23 +19,11 @@ USING paradedb (id, (description::pdb.icu), category);
 ```
 
 ```ts Prisma
-import { tokenizer } from "@paradedb/prisma-paradedb";
-
-Item.sql(({ cols, constraints }) => ({
-  table: "mock_items",
-  indexes: [
-    constraints.index({
-      name: "search_idx",
-      type: "paradedb",
-      options: {},
-      expression: indexing.indexExpression(
-        cols.id,
-        indexing.paradedbField(cols.description, tokenizer.icu()),
-        cols.category,
-      ),
-    }),
-  ],
-}));
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField("description", tokenizer.icu()),
+  "category",
+]);
 ```
 
 ```ts Drizzle
@@ -124,26 +112,14 @@ USING paradedb (id, (description::pdb.simple('stemmer=english')), category);
 ```
 
 ```ts Prisma
-import { tokenizer } from "@paradedb/prisma-paradedb";
-
-Item.sql(({ cols, constraints }) => ({
-  table: "mock_items",
-  indexes: [
-    constraints.index({
-      name: "search_idx",
-      type: "paradedb",
-      options: {},
-      expression: indexing.indexExpression(
-        cols.id,
-        indexing.paradedbField(
-          cols.description,
-          tokenizer.simple({ stemmer: "english" }),
-        ),
-        cols.category,
-      ),
-    }),
-  ],
-}));
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField(
+    "description",
+    tokenizer.simple({ stemmer: "english" }),
+  ),
+  "category",
+]);
 ```
 
 ```ts Drizzle
@@ -254,29 +230,11 @@ USING paradedb (
 ```
 
 ```ts Prisma
-import { tokenizer } from "@paradedb/prisma-paradedb";
-
-Item.sql(({ cols, constraints }) => ({
-  table: "mock_items",
-  indexes: [
-    constraints.index({
-      name: "search_idx",
-      type: "paradedb",
-      options: {},
-      expression: indexing.indexExpression(
-        cols.id,
-        indexing.paradedbField(
-          cols.description,
-          tokenizer.simple({ k1: 0.9, b: 0.3 }),
-        ),
-        indexing.paradedbField(
-          cols.category,
-          tokenizer.simple({ k1: 1.5, b: 0.75 }),
-        ),
-      ),
-    }),
-  ],
-}));
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField("description", tokenizer.simple({ k1: 0.9, b: 0.3 })),
+  indexing.paradedbField("category", tokenizer.simple({ k1: 1.5, b: 0.75 })),
+]);
 ```
 
 ```ts Drizzle
@@ -385,26 +343,14 @@ USING paradedb (id, (description::pdb.unicode_words('pnorms=true')), category);
 ```
 
 ```ts Prisma
-import { tokenizer } from "@paradedb/prisma-paradedb";
-
-Item.sql(({ cols, constraints }) => ({
-  table: "mock_items",
-  indexes: [
-    constraints.index({
-      name: "search_idx",
-      type: "paradedb",
-      options: {},
-      expression: indexing.indexExpression(
-        cols.id,
-        indexing.paradedbField(
-          cols.description,
-          tokenizer.unicodeWords({ pnorms: true }),
-        ),
-        cols.category,
-      ),
-    }),
-  ],
-}));
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField(
+    "description",
+    tokenizer.unicodeWords({ pnorms: true }),
+  ),
+  "category",
+]);
 ```
 
 ```ts Drizzle

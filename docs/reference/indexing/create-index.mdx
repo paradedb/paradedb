@@ -16,22 +16,12 @@ USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
 ```
 
 ```ts Prisma
-Item.sql(({ cols, constraints }) => ({
-  table: "mock_items",
-  indexes: [
-    constraints.index({
-      name: "search_idx",
-      type: "paradedb",
-      options: {},
-      expression: indexing.indexExpression(
-        cols.id,
-        cols.description,
-        cols.category,
-        indexing.vectorField(cols.embedding, "cosine"),
-      ),
-    }),
-  ],
-}));
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  "description",
+  "category",
+  indexing.vectorField("embedding", "cosine"),
+]);
 ```
 
 ```ts Drizzle
@@ -154,24 +144,16 @@ WITH (partition_by = 'rating', target_segment_count = 16);
 ```
 
 ```ts Prisma
-Item.sql(({ cols, constraints }) => ({
-  table: "mock_items",
-  indexes: [
-    constraints.index({
-      name: "search_idx",
-      type: "paradedb",
-      options: indexing.indexOptions({
-        partitionBy: ["rating"],
-        targetSegmentCount: 16,
-      }),
-      expression: indexing.indexExpression(
-        cols.id,
-        cols.description,
-        cols.rating,
-      ),
-    }),
-  ],
-}));
+await indexing.createIndex(
+  db,
+  "mock_items",
+  "search_idx",
+  ["id", "description", "rating"],
+  {
+    partitionBy: ["rating"],
+    targetSegmentCount: 16,
+  },
+);
 ```
 
 ```ts Drizzle

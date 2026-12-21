@@ -14,15 +14,10 @@ WHERE id @@@ pdb.all();
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select(() => ({
-      agg: search.agg({
-        date_histogram: { field: "created_at", fixed_interval: "30d" },
-      }),
+      agg: facets.dateHistogram("created_at", "30d"),
     }))
     .where((f) => search.all(f.id))
     .build(),

@@ -7,7 +7,8 @@ canonical: https://www.paradedb.com/docs/start/configure-your-environment
 
 Choose your preferred SQL client or ORM below to connect to ParadeDB and
 populate the `mock_items` table with sample data. This table is used throughout
-the tutorial and the rest of the documentation.
+the tutorial and the rest of the documentation. If you're using an ORM,
+there's no need to run migrations or open a separate SQL client.
 
 The examples use the connection settings from the [Docker installation](/start/install).
 Replace `<PASSWORD>` with your database password. If you used a different host,
@@ -45,17 +46,18 @@ To get started, create a TypeScript project with [Prisma](https://www.prisma.io/
 ```bash
 npm init -y
 npm pkg set type=module
-npm install pg temporal-polyfill @paradedb/prisma-paradedb@0.4.0
+npm install pg temporal-polyfill @paradedb/prisma-paradedb@0.5.0
 npm install -D prisma@8.0.0-rc.45 @prisma/cli-engine@0.12.2 typescript@7.0.2 @types/node
 ```
 
-Define the demo table in your Prisma contract.
+Map `mock_items` in your Prisma contract. The tutorial creates the table directly, so you don't need to run migrations.
 
 ```ts mock-items.ts
 import {
   boolColumn,
   dateStringColumn,
   int4Column,
+  int8BigIntColumn,
   jsonbColumn,
   rawColumn,
   textColumn,
@@ -93,7 +95,11 @@ export const contract = defineContract(
         embedding: field.column(indexing.vector({ dimensions: 8 })),
       },
     });
-    return { models: { Item: Item.sql({ table: "mock_items" }) } };
+    return {
+      models: {
+        Item: Item.sql({ table: "mock_items" }),
+      },
+    };
   },
 );
 ```
@@ -115,72 +121,67 @@ export default definePrismaConfig({
 });
 ```
 
-Replace `<PASSWORD>` and run the first migration in a fresh ParadeDB database.
-Keep this shell open so the next migration uses the same connection.
+Generate the contract and keep this terminal open for the rest of the tutorial.
 
 ```bash
 export DATABASE_URL='postgres://postgres:<PASSWORD>@localhost:5432/paradedb'
 npx prisma contract emit
-npx prisma migration plan --from @empty --name create-items
-npx prisma db migrate --yes --advance-ref db
 ```
 
-Use `psql` to copy ParadeDB’s sample rows into the table Prisma created.
-
-```bash
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
-BEGIN;
-CREATE SCHEMA demo_seed;
-CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'demo_seed');
-INSERT INTO mock_items (
-  id, description, rating, category, in_stock, metadata, created_at,
-  last_updated_date, latest_available_time, weight_range, embedding
-)
-SELECT * FROM demo_seed.mock_items;
-DROP TABLE demo_seed.mock_items;
-DROP SCHEMA demo_seed;
-COMMIT;
-SQL
-```
-
-Save the connection and query helpers in `db.ts`. After you [create your first
-index](/start/create-your-first-index), `indexing.indexName` resolves its physical
-name from the generated contract for diagnostics.
+Create `db.ts`. Since the sample table is managed outside Prisma, disable contract signature verification for this connection.
 
 ```ts db.ts
-import { indexing } from "@paradedb/prisma-paradedb";
 import postgres from "@prisma/orm-postgres/runtime";
 import { contractFromJson } from "@prisma/orm-postgres/static";
 import paradedb from "@paradedb/prisma-paradedb/runtime";
 import type { Contract } from "./generated/contract.d.ts";
 import json from "./generated/contract.json" with { type: "json" };
 
-export function indexName(table = "mock_items", name = "search_idx") {
-  return indexing.indexName(json, table, name);
-}
-
 export const db = postgres({
   contract: contractFromJson<Contract>(json),
   extensions: [paradedb],
+  verifyContractSignature: false,
 });
 await db.connect({ url: process.env.DATABASE_URL! });
 export const items = db.sql.public.mock_items;
 ```
 
-After applying the index migration on the next page, start the Node.js REPL.
+Start the Node.js REPL.
 
 ```bash
 node
 ```
 
-Load the connection and helpers once. When pasting subsequent examples, skip
-the static imports and use `.editor` for multiline queries. Press Ctrl+D to run them.
+Load the connection and helpers once. For multiline examples, enter `.editor`, paste the code and press Ctrl+D to run it.
 
-```ts
-const { db, items, indexName } = await import("./db.ts");
-const { indexing, search, diagnostics, tokenizer } =
+```ts REPL
+const { db, items } = await import("./db.ts");
+const { indexing, search, diagnostics, facets, tokenizer } =
   await import("@paradedb/prisma-paradedb");
 const { sql } = await import("@prisma/orm-postgres/contract-builder");
+```
+
+Create and populate the sample table.
+
+```ts
+await db.execute(
+  db.raw
+    .sql`CALL pdb.create_paradedb_test_table(table_name => 'mock_items', schema_name => 'public');`
+    .affectedCount()
+    .build(),
+);
+```
+
+Finally, check the first three rows.
+
+```ts
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .orderBy("id")
+    .limit(3)
+    .build(),
+);
 ```
 
 </Tab>

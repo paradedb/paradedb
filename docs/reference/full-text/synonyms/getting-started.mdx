@@ -26,8 +26,6 @@ USING paradedb (rule);
 <Tab title="Prisma">
 
 ```ts
-import { db } from "./db.ts";
-
 await db.execute(
   db.raw
     .sql`CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);`
@@ -48,6 +46,18 @@ USING paradedb (rule);`
     .build(),
 );
 ```
+
+Add this entry to `models` in `mock-items.ts`.
+
+```ts mock-items.ts
+ShopSynonym: model("ShopSynonym", {
+  fields: {
+    rule: field.column(rawColumn(sql`pdb.synonym_rule`)),
+  },
+}).sql({ table: "shop_synonyms" }),
+```
+
+Exit the REPL, run `npx prisma contract emit`, then restart the REPL and reload the [tutorial helpers](/start/configure-your-environment).
 
 </Tab>
 
@@ -219,9 +229,6 @@ WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description")
@@ -324,21 +331,16 @@ Load each line as a separate rule. The examples preserve backslashes, blank line
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
-
-const { createReadStream } = await import("node:fs");
-const { createInterface } = await import("node:readline");
-const lines = createInterface({
+var { createReadStream } = await import("node:fs");
+var { createInterface } = await import("node:readline");
+var lines = createInterface({
   input: createReadStream("synonyms.txt"),
   crlfDelay: Infinity,
 });
-for await (const rule of lines) {
-  await db.execute(
-    db.raw
-      .sql`INSERT INTO shop_synonyms (rule) VALUES (${rule}::pdb.synonym_rule)`
-      .affectedCount()
-      .build(),
-  );
+var rules = [];
+for await (const rule of lines) rules.push({ rule });
+if (rules.length) {
+  await db.execute(db.sql.public.shop_synonyms.insert(rules).build());
 }
 ```
 

@@ -23,9 +23,6 @@ AND id @@@ pdb.all();
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 // Not pushed down — no ParadeDB operator
 await db.query(
   items

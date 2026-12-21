@@ -40,8 +40,6 @@ USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);
 <Tab title="Prisma">
 
 ```ts
-import { db } from "./db.ts";
-
 await db.execute(
   db.raw.sql`CREATE TABLE document_chunks (
   id bigint PRIMARY KEY,
@@ -68,6 +66,20 @@ USING paradedb (id, document_id, embedding pdb.vector_cosine_ops);`
     .build(),
 );
 ```
+
+Add this entry to `models` in `mock-items.ts`.
+
+```ts mock-items.ts
+DocumentChunk: model("DocumentChunk", {
+  fields: {
+    id: field.column(int8BigIntColumn).id(),
+    document_id: field.column(int8BigIntColumn).optional(),
+    embedding: field.column(indexing.vector({ dimensions: 3 })),
+  },
+}).sql({ table: "document_chunks" }),
+```
+
+Exit the REPL, run `npx prisma contract emit`, then restart the REPL and reload the [tutorial helpers](/start/configure-your-environment).
 
 </Tab>
 
@@ -293,10 +305,6 @@ LIMIT 2;
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
-// Map document_chunks in your Prisma contract with a nullable document_id.
 await db.query(
   db.sql.public.document_chunks
     .select((f, fn) => ({
@@ -389,9 +397,6 @@ LIMIT 2;
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   db.sql.public.document_chunks
     .select((f, fn) => ({

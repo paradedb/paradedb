@@ -14,17 +14,7 @@ USING paradedb (id, metadata);
 ```
 
 ```ts Prisma
-Item.sql(({ cols, constraints }) => ({
-  table: "mock_items",
-  indexes: [
-    constraints.index({
-      name: "search_idx",
-      type: "paradedb",
-      options: {},
-      expression: indexing.indexExpression(cols.id, cols.metadata),
-    }),
-  ],
-}));
+await indexing.createIndex(db, "mock_items", "search_idx", ["id", "metadata"]);
 ```
 
 ```ts Drizzle
@@ -103,22 +93,10 @@ USING paradedb (id, (metadata::pdb.ngram(2,3)));
 ```
 
 ```ts Prisma
-import { tokenizer } from "@paradedb/prisma-paradedb";
-
-Item.sql(({ cols, constraints }) => ({
-  table: "mock_items",
-  indexes: [
-    constraints.index({
-      name: "search_idx",
-      type: "paradedb",
-      options: {},
-      expression: indexing.indexExpression(
-        cols.id,
-        indexing.paradedbField(cols.metadata, tokenizer.ngram(2, 3)),
-      ),
-    }),
-  ],
-}));
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField("metadata", tokenizer.ngram(2, 3)),
+]);
 ```
 
 ```ts Drizzle
@@ -201,25 +179,13 @@ USING paradedb (id, ((metadata->>'color')::pdb.ngram(2,3)));
 ```
 
 ```ts Prisma
-import { tokenizer } from "@paradedb/prisma-paradedb";
-
-Item.sql(({ cols, constraints }) => ({
-  table: "mock_items",
-  indexes: [
-    constraints.index({
-      name: "search_idx",
-      type: "paradedb",
-      options: {},
-      expression: indexing.indexExpression(
-        cols.id,
-        indexing.paradedbField(
-          indexing.jsonText(cols.metadata, "color"),
-          tokenizer.ngram(2, 3),
-        ),
-      ),
-    }),
-  ],
-}));
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField(
+    indexing.jsonText("metadata", "color"),
+    tokenizer.ngram(2, 3),
+  ),
+]);
 ```
 
 ```ts Drizzle

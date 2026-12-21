@@ -45,9 +45,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 // Fuzzy match disjunction
 await db.query(
   items
@@ -245,9 +242,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("id", "description")
@@ -322,9 +316,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("id", "description")
@@ -403,9 +394,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("id", "description")

@@ -16,12 +16,9 @@ WHERE id @@@ pdb.all();
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
-    .select(() => ({ agg: search.agg({ filter: "*" }) }))
+    .select(() => ({ agg: facets.count() }))
     .where((f) => search.all(f.id))
     .build(),
 );
@@ -91,12 +88,9 @@ WHERE id @@@ pdb.all();
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
-    .select(() => ({ agg: search.agg({ value_count: { field: "rating" } }) }))
+    .select(() => ({ agg: facets.valueCount("rating") }))
     .where((f) => search.all(f.id))
     .build(),
 );

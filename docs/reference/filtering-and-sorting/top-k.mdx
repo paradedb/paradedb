@@ -21,9 +21,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -143,9 +140,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -237,9 +231,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")

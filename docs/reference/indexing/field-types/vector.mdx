@@ -20,8 +20,6 @@ SELECT '[1,2,3]'::pdb.vector;
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
-
 await db.query(
   db.raw.sql`SELECT '[1,2,3]'::pdb.vector::text AS embedding`
     .returnsRow({ embedding: "pg/text@1" })
@@ -68,22 +66,12 @@ USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
 ```
 
 ```ts Prisma
-Item.sql(({ cols, constraints }) => ({
-  table: "mock_items",
-  indexes: [
-    constraints.index({
-      name: "search_idx",
-      type: "paradedb",
-      options: {},
-      expression: indexing.indexExpression(
-        cols.id,
-        cols.description,
-        cols.category,
-        indexing.vectorField(cols.embedding, "cosine"),
-      ),
-    }),
-  ],
-}));
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  "description",
+  "category",
+  indexing.vectorField("embedding", "cosine"),
+]);
 ```
 
 ```ts Drizzle
@@ -171,9 +159,9 @@ embedding pdb.vector_ip_ops      -- inner product
 ```
 
 ```ts Prisma
-indexing.vectorField(cols.embedding, "l2"); // L2 (default)
-indexing.vectorField(cols.embedding, "cosine"); // cosine
-indexing.vectorField(cols.embedding, "ip"); // inner product
+indexing.vectorField("embedding", "l2"); // L2 (default)
+indexing.vectorField("embedding", "cosine"); // cosine
+indexing.vectorField("embedding", "ip"); // inner product
 ```
 
 ```ts Drizzle
@@ -246,7 +234,6 @@ USING paradedb (id, embedding vector_cosine_ops);
 
 Use `indexing.vector({ dimensions: 8 })` for a native `pdb.vector` column and
 `indexing.pgvector({ dimensions: 8 })` for an existing pgvector column.
-Define the column in your Prisma contract and apply the migration.
 
 </Tab>
 
@@ -319,22 +306,18 @@ WITH (target_leaf_size=200);
 ```
 
 ```ts Prisma
-Item.sql(({ cols, constraints }) => ({
-  table: "mock_items",
-  indexes: [
-    constraints.index({
-      name: "search_idx",
-      type: "paradedb",
-      options: indexing.indexOptions({ targetLeafSize: 200 }),
-      expression: indexing.indexExpression(
-        cols.id,
-        cols.description,
-        cols.category,
-        indexing.vectorField(cols.embedding, "cosine"),
-      ),
-    }),
+await indexing.createIndex(
+  db,
+  "mock_items",
+  "search_idx",
+  [
+    "id",
+    "description",
+    "category",
+    indexing.vectorField("embedding", "cosine"),
   ],
-}));
+  { targetLeafSize: 200 },
+);
 ```
 
 ```ts Drizzle

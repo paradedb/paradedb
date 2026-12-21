@@ -14,13 +14,10 @@ WHERE id @@@ pdb.all();
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select(() => ({
-      agg: search.agg({ percentiles: { field: "rating", percents: [50, 95] } }),
+      agg: facets.percentiles("rating", [50, 95]),
     }))
     .where((f) => search.all(f.id))
     .build(),

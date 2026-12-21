@@ -360,17 +360,19 @@ def write_tutorial_fixtures():
     )
     config = (DOCS_ROOT / ENVIRONMENT_PAGE).read_text()
     setup = dict(FENCE_PATTERN.findall(config))
+    drizzle = config.split('<Tab title="Drizzle">', 1)[1].split("</Tab>", 1)[0]
+    drizzle_setup = dict(FENCE_PATTERN.findall(drizzle))
     (fixtures / "models.py").write_text(setup["python models.py"])
     (fixtures / "mock_item.rb").write_text(setup["ruby app/models/mock_item.rb"])
     (fixtures / "myapp").mkdir()
     (fixtures / "myapp/__init__.py").touch()
     (fixtures / "myapp/models.py").write_text(setup["python myapp/models.py"])
-    db = setup["ts db.ts"].replace(
+    db = drizzle_setup["ts db.ts"].replace(
         '"postgres://postgres:<PASSWORD>@localhost:5432/paradedb"',
         "process.env.DATABASE_URL!",
     )
     (fixtures / "db.ts").write_text(db)
-    (fixtures / "bindings.ts").write_text(setup["ts REPL"])
+    (fixtures / "bindings.ts").write_text(drizzle_setup["ts REPL"])
     return setup["cs Program.cs"].replace(
         '"Host=localhost;Port=5432;Database=paradedb;Username=postgres;Password=<PASSWORD>"',
         'Environment.GetEnvironmentVariable("DOCS_CONNECTION_STRING")!',
@@ -402,14 +404,18 @@ def setup_examples(groups):
                 raise ValueError(f"Duplicate {title} tab in {name}")
             (_, command), *mapping = FENCE_PATTERN.findall(content)
             commands[target] = command
-            if target in {"sql", "prisma"} or (
-                model == "ArrayDemo" and target == "rails"
+            if target == "sql" or (
+                model == "ArrayDemo" and target in {"rails", "prisma"}
             ):
                 if mapping:
                     raise ValueError(f"Unexpected mapping in {name} ({title})")
                 continue
             ((info, body),) = mapping
-            if target == "efcore":
+            if target == "prisma":
+                if info != "ts mock-items.ts":
+                    raise ValueError(f"Expected a Prisma model in {name}")
+                (OUTPUT_ROOT / "fixtures" / f"{model}.prisma.ts").write_text(body)
+            elif target == "efcore":
                 if info != f"cs {model}.cs":
                     raise ValueError(f"Expected {model}.cs in {name}")
                 (OUTPUT_ROOT / "fixtures" / f"{model}.cs").write_text(body)

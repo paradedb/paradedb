@@ -17,9 +17,6 @@ WHERE mock_items @@@ pdb.parse('description:(sleek shoes) AND rating:>3');
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -95,9 +92,6 @@ WHERE mock_items @@@ pdb.parse('description:(sleek shoes) AND rating:>3', lenien
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -178,9 +172,6 @@ WHERE mock_items @@@ pdb.parse('description:(sleek shoes)', conjunction_mode => 
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")

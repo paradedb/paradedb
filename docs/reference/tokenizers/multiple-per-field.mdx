@@ -40,9 +40,6 @@ WHERE description ||| 'Sleek running shoes';
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 // Query against `description_simple`
 await db.query(
   items

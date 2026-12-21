@@ -69,25 +69,13 @@ USING paradedb (id, (description::pdb.jieba('chinese_convert=t2s')));
 ```
 
 ```ts Prisma
-import { tokenizer } from "@paradedb/prisma-paradedb";
-
-Item.sql(({ cols, constraints }) => ({
-  table: "mock_items",
-  indexes: [
-    constraints.index({
-      name: "search_idx",
-      type: "paradedb",
-      options: {},
-      expression: indexing.indexExpression(
-        cols.id,
-        indexing.paradedbField(
-          cols.description,
-          tokenizer.jieba({ chinese_convert: "t2s" }),
-        ),
-      ),
-    }),
-  ],
-}));
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField(
+    "description",
+    tokenizer.jieba({ chinese_convert: "t2s" }),
+  ),
+]);
 ```
 
 ```ts Drizzle

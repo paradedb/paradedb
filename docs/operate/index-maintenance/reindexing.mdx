@@ -23,16 +23,13 @@ ON mock_items USING paradedb (id, description, category);
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
-
 // Run this statement outside a transaction.
-await db.execute(
-  db.raw.sql`
-    CREATE INDEX CONCURRENTLY search_idx_v2
-    ON mock_items USING paradedb (id, description, category)
-  `
-    .affectedCount()
-    .build(),
+await indexing.createIndex(
+  db,
+  "mock_items",
+  "search_idx_v2",
+  ["id", "description", "category"],
+  { concurrently: true },
 );
 ```
 

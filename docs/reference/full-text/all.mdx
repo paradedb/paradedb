@@ -32,9 +32,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 // Top K executed by standard Postgres
 await db.query(
   items
@@ -49,12 +46,7 @@ await db.query(
 await db.query(
   items
     .select("id", "description", "rating", "category")
-    .where((f, fn) =>
-      fn.and(
-        fn.ne(f.rating, null),
-        search.all(f.id),
-      ),
-    )
+    .where((f, fn) => fn.and(fn.ne(f.rating, null), search.all(f.id)))
     .orderBy("rating")
     .limit(5)
     .build(),

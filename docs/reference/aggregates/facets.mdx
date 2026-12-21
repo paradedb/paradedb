@@ -25,16 +25,13 @@ LIMIT 3;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({
       id: f.id,
       description: f.description,
       rating: f.rating,
-      agg: search.agg({ filter: "*" }).over(),
+      agg: facets.count().over(),
     }))
     .where((f, fn) =>
       fn.and(search.all(f.id), search.term(f.category, "electronics")),
@@ -148,9 +145,6 @@ ORDER BY in_stock;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f, fn) => ({

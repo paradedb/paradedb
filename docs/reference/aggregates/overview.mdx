@@ -62,12 +62,9 @@ WHERE category === 'electronics';
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
-    .select(() => ({ agg: search.agg({ filter: "*" }) }))
+    .select(() => ({ agg: facets.count() }))
     .where((f) => search.term(f.category, "electronics"))
     .build(),
 );
@@ -138,12 +135,9 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
-    .select((f) => ({ rating: f.rating, agg: search.agg({ filter: "*" }) }))
+    .select((f) => ({ rating: f.rating, agg: facets.count() }))
     .where((f) => search.term(f.category, "electronics"))
     .groupBy("rating")
     .orderBy("rating")
@@ -240,14 +234,11 @@ WHERE category === 'electronics';
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select(() => ({
-      avgRating: search.agg({ avg: { field: "rating" } }),
-      count: search.agg({ filter: "*" }),
+      avgRating: facets.avg("rating"),
+      count: facets.count(),
     }))
     .where((f) => search.term(f.category, "electronics"))
     .build(),
@@ -341,9 +332,6 @@ WHERE description ||| 'running shoes';
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select(() => ({ agg: search.agg({ filter: "*" }, false) }))
@@ -412,9 +400,6 @@ WHERE description ||| 'running shoes';
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select(() => ({ agg: search.agg({ filter: "*" }, "threshold") }))
@@ -504,12 +489,9 @@ WHERE id @@@ pdb.all();
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
-    .select(() => ({ agg: search.agg({ terms: { field: "metadata.color" } }) }))
+    .select(() => ({ agg: facets.terms("metadata.color") }))
     .where((f) => search.all(f.id))
     .build(),
 );

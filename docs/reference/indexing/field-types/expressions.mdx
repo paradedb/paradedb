@@ -14,25 +14,13 @@ USING paradedb (id, ((description || ' ' || category)::pdb.simple('alias=descrip
 ```
 
 ```ts Prisma
-import { tokenizer } from "@paradedb/prisma-paradedb";
-
-Item.sql(({ cols, constraints }) => ({
-  table: "mock_items",
-  indexes: [
-    constraints.index({
-      name: "search_idx",
-      type: "paradedb",
-      options: {},
-      expression: indexing.indexExpression(
-        "id",
-        indexing.paradedbField(
-          sql`description || ' ' || category`,
-          tokenizer.simple({ alias: "description_concat" }),
-        ),
-      ),
-    }),
-  ],
-}));
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField(
+    sql`description || ' ' || category`,
+    tokenizer.simple({ alias: "description_concat" }),
+  ),
+]);
 ```
 
 ```ts Drizzle
@@ -159,21 +147,11 @@ USING paradedb (id, description, ((rating + 1)::pdb.alias('rating')));
 ```
 
 ```ts Prisma
-Item.sql(({ cols, constraints }) => ({
-  table: "mock_items",
-  indexes: [
-    constraints.index({
-      name: "search_idx",
-      type: "paradedb",
-      options: {},
-      expression: indexing.indexExpression(
-        "id",
-        "description",
-        sql`((rating + 1)::pdb.alias('rating'))`,
-      ),
-    }),
-  ],
-}));
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  "description",
+  sql`((rating + 1)::pdb.alias('rating'))`,
+]);
 ```
 
 ```ts Drizzle

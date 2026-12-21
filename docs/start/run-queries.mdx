@@ -21,9 +21,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -125,9 +122,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -227,9 +221,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({ description: f.description, score: search.score(f.id) }))
@@ -340,10 +331,7 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
-const queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 
 await db.query(
   items
@@ -461,9 +449,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -556,9 +541,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({
@@ -683,16 +665,13 @@ LIMIT 2;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({
       description: f.description,
       rating: f.rating,
       category: f.category,
-      agg: search.agg({ filter: "*" }).over(),
+      agg: facets.count().over(),
     }))
     .where((f) => search.matchAny(f.description, "running shoes"))
     .orderBy("rating")

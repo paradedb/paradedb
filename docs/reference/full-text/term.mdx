@@ -28,9 +28,6 @@ WHERE description === 'RUNNING';
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 // Term query 1
 await db.query(
   items
@@ -185,9 +182,6 @@ WHERE description === ARRAY['shoes', 'running'];
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -252,19 +246,10 @@ WHERE rating @@@ pdb.term_set(ARRAY[2, 4]);
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
-
 await db.query(
-  db.raw.sql`
-    SELECT description, rating, category
-    FROM mock_items
-    WHERE rating @@@ pdb.term_set(ARRAY[2, 4])
-  `
-    .returnsRow({
-      description: "pg/text@1",
-      rating: "pg/int4@1",
-      category: "pg/text@1",
-    })
+  items
+    .select("description", "rating", "category")
+    .where((f, fn) => fn.paradeDbTermSet(f.rating, [2, 4]))
     .build(),
 );
 ```

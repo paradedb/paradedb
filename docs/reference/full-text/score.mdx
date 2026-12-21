@@ -32,9 +32,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({ id: f.id, score: search.score(f.id) }))
@@ -121,9 +118,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({ id: f.id, score: search.score(f.id) }))
@@ -234,8 +228,6 @@ REFERENCES mock_items(id);
 <Tab title="Prisma">
 
 ```ts
-import { db } from "./db.ts";
-
 await db.execute(
   db.raw.sql`CALL pdb.create_paradedb_test_table(
   schema_name => 'public',
@@ -260,6 +252,20 @@ REFERENCES mock_items(id);`
     .build(),
 );
 ```
+
+Add this entry to `models` in `mock-items.ts`.
+
+```ts mock-items.ts
+Order: model("Order", {
+  fields: {
+    order_id: field.column(int4Column),
+    product_id: field.column(int4Column),
+    customer_name: field.column(textColumn),
+  },
+}).sql({ table: "orders" }),
+```
+
+Exit the REPL, run `npx prisma contract emit`, then restart the REPL and reload the [tutorial helpers](/start/configure-your-environment).
 
 </Tab>
 
@@ -477,10 +483,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
-// Map orders in your Prisma contract before joining it to mock_items.
 await db.query(
   db.sql.public.orders
     .innerJoin(items, (f, fn) => fn.eq(f.product_id, f.id))
@@ -632,9 +634,6 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({ id: f.id, score: search.score(f.id) }))
@@ -720,9 +719,6 @@ LIMIT 1;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({

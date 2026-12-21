@@ -42,8 +42,6 @@ USING paradedb (id, description, category);
 <Tab title="Prisma">
 
 ```ts
-import { db } from "./db.ts";
-
 await db.execute(
   db.raw.sql`DROP TABLE IF EXISTS mock_items_geo;`.affectedCount().build(),
 );
@@ -67,6 +65,20 @@ USING paradedb (id, description, category);`
     .build(),
 );
 ```
+
+Add this entry to `models` in `mock-items.ts`.
+
+```ts mock-items.ts
+GeoItem: model("GeoItem", {
+  fields: {
+    id: field.column(int8BigIntColumn),
+    description: field.column(textColumn),
+    location: field.column(rawColumn(sql`point`)),
+  },
+}).sql({ table: "mock_items_geo" }),
+```
+
+Exit the REPL, run `npx prisma contract emit`, then restart the REPL and reload the [tutorial helpers](/start/configure-your-environment).
 
 </Tab>
 
@@ -280,10 +292,6 @@ LIMIT 10;
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
-// The Prisma contract maps mock_items_geo with a point column named location.
 await db.query(
   db.sql.public.mock_items_geo
     .select("id", "description")
@@ -449,8 +457,6 @@ USING gist (path);
 <Tab title="Prisma">
 
 ```ts
-import { db } from "./db.ts";
-
 await db.execute(
   db.raw.sql`CREATE EXTENSION IF NOT EXISTS ltree;`.affectedCount().build(),
 );
@@ -481,6 +487,20 @@ USING gist (path);`
     .build(),
 );
 ```
+
+Add this entry to `models` in `mock-items.ts`.
+
+```ts mock-items.ts
+PathItem: model("PathItem", {
+  fields: {
+    id: field.column(int4Column),
+    description: field.column(textColumn),
+    path: field.column(rawColumn(sql`ltree`)),
+  },
+}).sql({ table: "mock_items_paths" }),
+```
+
+Exit the REPL, run `npx prisma contract emit`, then restart the REPL and reload the [tutorial helpers](/start/configure-your-environment).
 
 </Tab>
 
@@ -713,11 +733,7 @@ LIMIT 10;
 ```
 
 ```ts Prisma
-import { db } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
-// The Prisma contract maps mock_items_paths with an ltree column named path.
-const path = "Products.Footwear";
+var path = "Products.Footwear";
 await db.query(
   db.sql.public.mock_items_paths
     .select("id", "description")

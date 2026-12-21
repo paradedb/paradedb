@@ -21,9 +21,6 @@ WHERE description ||| 'running shoes';
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -130,9 +127,6 @@ WHERE description &&& 'running shoes';
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -249,9 +243,6 @@ WHERE description ||| 'running shoes'::pdb.whitespace;
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search, tokenizer } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")
@@ -336,9 +327,6 @@ WHERE description &&& ARRAY['running', 'shoes'];
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")

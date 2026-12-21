@@ -19,9 +19,6 @@ WHERE weight_range @@@ pdb.range_term(1);
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({ id: f.id, weightRange: f.weight_range }))
@@ -87,9 +84,6 @@ WHERE weight_range @@@ pdb.range_term('(10, 12]'::int4range, 'Intersects');
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({ id: f.id, weightRange: f.weight_range }))
@@ -165,9 +159,6 @@ WHERE weight_range @@@ pdb.range_term('(3, 9]'::int4range, 'Contains');
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({ id: f.id, weightRange: f.weight_range }))
@@ -243,9 +234,6 @@ WHERE weight_range @@@ pdb.range_term('(2, 11]'::int4range, 'Within');
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select((f) => ({ id: f.id, weightRange: f.weight_range }))

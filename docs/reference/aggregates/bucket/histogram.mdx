@@ -18,13 +18,10 @@ WHERE id @@@ pdb.all();
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select(() => ({
-      agg: search.agg({ histogram: { field: "rating", interval: "1" } }),
+      agg: facets.histogram("rating", 1),
     }))
     .where((f) => search.all(f.id))
     .build(),

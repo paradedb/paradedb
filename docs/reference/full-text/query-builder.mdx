@@ -20,9 +20,6 @@ WHERE description @@@ pdb.regex('key.*rd');
 ```
 
 ```ts Prisma
-import { db, items } from "./db.ts";
-import { search } from "@paradedb/prisma-paradedb";
-
 await db.query(
   items
     .select("description", "rating", "category")

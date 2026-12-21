@@ -69,7 +69,6 @@ from django.db import models
 class ArrayDemo(models.Model):
     id = models.AutoField(primary_key=True)
     categories = ArrayField(models.TextField())
-
     class Meta:
         app_label = "myapp"
         db_table = "array_demo"
@@ -95,10 +94,14 @@ Map the table in the same shell:
 
 ```python
 from models import Base
-from sqlalchemy import Table
+from sqlalchemy import Integer, Text
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import Mapped, mapped_column
 
 class ArrayDemo(Base):
-    __table__ = Table("array_demo", Base.metadata, autoload_with=engine)
+    __tablename__ = "array_demo"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    categories: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
 ```
 
 </Tab>

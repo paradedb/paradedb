@@ -107,7 +107,6 @@ from django.db import models
 
 class MockItemGeo(models.Model):
     description = models.TextField()
-
     class Meta:
         app_label = "myapp"
         db_table = "mock_items_geo"
@@ -142,12 +141,13 @@ Map the table in the same shell:
 
 ```python
 from models import Base
-from sqlalchemy import Column, Integer, Text
+from sqlalchemy import BigInteger, Text
+from sqlalchemy.orm import Mapped, mapped_column
 
 class MockItemGeo(Base):
     __tablename__ = "mock_items_geo"
-    id = Column(Integer, primary_key=True)
-    description = Column(Text)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    description: Mapped[str | None] = mapped_column(Text)
 ```
 
 </Tab>
@@ -473,7 +473,6 @@ from django.db import models
 
 class MockItemPath(models.Model):
     description = models.TextField()
-
     class Meta:
         app_label = "myapp"
         db_table = "mock_items_paths"
@@ -511,12 +510,13 @@ Map the table in the same shell:
 
 ```python
 from models import Base
-from sqlalchemy import Column, Integer, Text
+from sqlalchemy import Integer, Text
+from sqlalchemy.orm import Mapped, mapped_column
 
 class MockItemPath(Base):
     __tablename__ = "mock_items_paths"
-    id = Column(Integer, primary_key=True)
-    description = Column(Text)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    description: Mapped[str | None] = mapped_column(Text)
 ```
 
 </Tab>

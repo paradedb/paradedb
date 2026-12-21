@@ -269,7 +269,6 @@ class Order(models.Model):
     order_id = models.IntegerField(primary_key=True)
     product = models.ForeignKey(MockItem, on_delete=models.DO_NOTHING)
     customer_name = models.TextField()
-
     class Meta:
         app_label = "myapp"
         db_table = "orders"
@@ -303,13 +302,14 @@ Map the table in the same shell:
 
 ```python
 from models import Base
-from sqlalchemy import Column, Integer, Text
+from sqlalchemy import Integer, String
+from sqlalchemy.orm import Mapped, mapped_column
 
 class Order(Base):
     __tablename__ = "orders"
-    order_id = Column(Integer, primary_key=True)
-    product_id = Column(Integer)
-    customer_name = Column(Text)
+    order_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    product_id: Mapped[int] = mapped_column(Integer)
+    customer_name: Mapped[str] = mapped_column(String(255))
 ```
 
 </Tab>

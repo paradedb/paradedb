@@ -110,7 +110,6 @@ class DocumentChunk(models.Model):
     id = models.BigIntegerField(primary_key=True)
     document_id = models.BigIntegerField(null=True)
     embedding = VectorField(dimensions=3)
-
     class Meta:
         app_label = "myapp"
         db_table = "document_chunks"
@@ -146,14 +145,15 @@ Map the table in the same shell:
 
 ```python
 from models import Base
-from sqlalchemy import BigInteger, Column
+from sqlalchemy import BigInteger
+from sqlalchemy.orm import Mapped, mapped_column
 from paradedb.sqlalchemy.vector import Vector
 
 class DocumentChunk(Base):
     __tablename__ = "document_chunks"
-    id = Column(BigInteger, primary_key=True)
-    document_id = Column(BigInteger)
-    embedding = Column(Vector(3))
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    document_id: Mapped[int | None] = mapped_column(BigInteger)
+    embedding: Mapped[list[float]] = mapped_column(Vector(3))
 ```
 
 </Tab>

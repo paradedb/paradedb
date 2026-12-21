@@ -78,7 +78,6 @@ from django.db import models
 class ShopSynonym(models.Model):
     id = models.AutoField(primary_key=True)
     rule = models.TextField()
-
     class Meta:
         app_label = 'myapp'
         db_table = 'shop_synonyms'
@@ -105,15 +104,14 @@ with engine.begin() as conn:
 Map the table in the same shell:
 
 ```python
+from models import Base
 from sqlalchemy import Integer, Text
 from sqlalchemy.orm import Mapped, mapped_column
-from models import Base
 
 class ShopSynonym(Base):
     __tablename__ = "shop_synonyms"
-
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    rule: Mapped[str] = mapped_column(Text, nullable=False)
+    rule: Mapped[str] = mapped_column(Text)
 ```
 
 </Tab>

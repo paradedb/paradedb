@@ -499,10 +499,7 @@ await orders.query(
       order_id: f.order_id,
       customer_name: f.customer_name,
       description: f.description,
-      score:
-        fn.raw`${search.score(f.order_id)} + ${search.score(f.id)}`.returns(
-          "pg/float4@1",
-        ),
+      score: fn.add(search.score(f.order_id), search.score(f.id)),
     }))
     .where((f, fn) =>
       fn.or(

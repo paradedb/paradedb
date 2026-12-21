@@ -1700,10 +1700,22 @@ impl RelNode {
     fn inject_single_equi_key(&mut self, key: JoinKeyPair) -> bool {
         match self {
             RelNode::Join(join_node) => {
-                let outer_in_left = join_node.left.contains_rti(key.outer_rti);
-                let outer_in_right = join_node.right.contains_rti(key.outer_rti);
-                let inner_in_left = join_node.left.contains_rti(key.inner_rti);
-                let inner_in_right = join_node.right.contains_rti(key.inner_rti);
+                let outer_in_left = join_node
+                    .left
+                    .source_for_rti_in_subtree(key.outer_rti, key.outer_root_id)
+                    .is_some();
+                let outer_in_right = join_node
+                    .right
+                    .source_for_rti_in_subtree(key.outer_rti, key.outer_root_id)
+                    .is_some();
+                let inner_in_left = join_node
+                    .left
+                    .source_for_rti_in_subtree(key.inner_rti, key.inner_root_id)
+                    .is_some();
+                let inner_in_right = join_node
+                    .right
+                    .source_for_rti_in_subtree(key.inner_rti, key.inner_root_id)
+                    .is_some();
 
                 // Key spans the two sides of this join - place it here
                 if (outer_in_left && inner_in_right) || (outer_in_right && inner_in_left) {

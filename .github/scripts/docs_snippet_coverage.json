@@ -183,6 +183,12 @@
       ]
     }
   ],
+  "group_warnings": {
+    "reference__filtering-and-sorting__filtering__external-indexes__group-002": "table \"mock_items_geo\" has predicate not covered by the index",
+    "reference__filtering-and-sorting__filtering__external-indexes__group-004": "table \"mock_items_paths\" has predicate not covered by the index",
+    "reference__filtering-and-sorting__filtering__indexed__group-002": "table \"mock_items\" has predicate not covered by the index",
+    "reference__filtering-and-sorting__filtering__indexed__group-003": "table \"mock_items\" has predicate not covered by the index"
+  },
   "sql": {
     "reference/indexing/field-types/vector.mdx::fence-022": {
       "extensions": ["vector"]

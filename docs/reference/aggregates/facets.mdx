@@ -33,9 +33,7 @@ await db.query(
       rating: f.rating,
       agg: facets.count().over(),
     }))
-    .where((f, fn) =>
-      fn.and(search.all(f.id), search.term(f.category, "electronics")),
-    )
+    .where((f) => search.term(f.category, "electronics"))
     .orderBy("rating", { direction: "desc" })
     .limit(3)
     .build(),

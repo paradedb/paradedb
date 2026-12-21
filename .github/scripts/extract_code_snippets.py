@@ -467,7 +467,8 @@ def extract():
     groups, outside = inventory()
     if not groups:
         raise ValueError("No documentation CodeGroups found")
-    coverage = resolve_coverage(outside, json.loads(COVERAGE_PATH.read_text()))
+    exceptions = json.loads(COVERAGE_PATH.read_text())
+    coverage = resolve_coverage(outside, exceptions)
     outputs = prepare_outputs()
     program = write_tutorial_fixtures()
     setups, models = setup_examples(groups)
@@ -496,6 +497,10 @@ def extract():
                 body = efcore_program(body, program)
             (outputs[target] / f"{name}.{TARGET_SUFFIXES[target]}").write_text(body)
             counts[target] += 1
+    for name, warning in exceptions["group_warnings"].items():
+        if not (outputs["sql"] / f"{name}.sql").is_file():
+            raise ValueError(f"Unknown SQL CodeGroup: {name}")
+        (outputs["sql"] / f"{name}.warning").write_text(warning + "\n")
     counts["sql"] += write_standalone_snippets(outputs, outside, coverage, sources)
     for target in TARGET_SUFFIXES:
         if not counts[target]:

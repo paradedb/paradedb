@@ -163,7 +163,7 @@ var fused = db.$with("fused").as(
   db
     .select({
       id: weighted.id,
-      score: sql`sum(${weighted.weight})`.as("score"),
+      score: sql`sum(${weighted.weight})`.mapWith(Number).as("score"),
     })
     .from(weighted)
     .groupBy(weighted.id),

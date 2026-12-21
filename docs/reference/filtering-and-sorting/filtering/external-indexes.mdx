@@ -294,7 +294,6 @@ Next, run a query that combines a ParadeDB text search with a geometric filter:
 
 <CodeGroup>
 ```sql SQL
-SET paradedb.planner_warnings = 'off';
 SELECT id, description
 FROM mock_items_geo
 WHERE description ||| 'running shoes'
@@ -393,7 +392,9 @@ PrintResults(await dbContext
 
 </CodeGroup>
 
-To inspect the plan before adding a separate index on `location`, run:
+You may see a warning that the index doesn't cover the `location` filter. Without a separate index on `location`, ParadeDB finds the text matches first and then checks the filter row by row.
+
+To inspect the plan, run:
 
 ```sql
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF)
@@ -404,7 +405,6 @@ WHERE description ||| 'running shoes'
 ORDER BY id LIMIT 10;
 ```
 
-Without a separate index on `location`, ParadeDB finds the text matches first and then checks the `location` filter row by row. The `EXPLAIN` warns that this `location` predicate is not covered by the index.
 Now add an index on `location` that can answer this kind of containment filter.
 
 ```sql
@@ -755,7 +755,6 @@ Combine text search with a descendant filter using `AND`:
 
 <CodeGroup>
 ```sql SQL
-SET paradedb.planner_warnings = 'off';
 SELECT id, description
 FROM mock_items_paths
 WHERE description ||| 'running shoes'
@@ -858,6 +857,9 @@ PrintResults(await dbContext
 </CodeGroup>
 
 As with geometric filters, ParadeDB can combine the GiST index candidates with its text search matches when the path filter is selective enough.
+On this small table, you may see a warning that the index doesn't cover the `path` filter.
+That means ParadeDB checked the path row by row instead of using the GiST index.
+
 The GiST index also supports ancestor filters (`@>`), path patterns (`~`, `?`), and text queries over paths (`@`). See the [PostgreSQL `ltree` reference](https://www.postgresql.org/docs/current/ltree.html#LTREE-INDEXES).
 
 ## Limitations

@@ -46,7 +46,7 @@ To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.t
 ```bash
 npm init -y
 npm pkg set type=module
-npm install postgres tsx drizzle-orm@1.0.0-rc.6 drizzle-kit@1.0.0-rc.6 @paradedb/drizzle-paradedb@0.14.0
+npm install postgres tsx drizzle-orm@1.0.0-rc.6 drizzle-kit@1.0.0-rc.6 @paradedb/drizzle-paradedb@0.15.0
 ```
 
 Map the sample table in `db.ts`:
@@ -225,7 +225,7 @@ To get started, install [SQLAlchemy](https://www.sqlalchemy.org/), [Psycopg](htt
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "sqlalchemy>=2.1" "psycopg[binary]" sqlalchemy-paradedb==0.21.0
+pip install "sqlalchemy>=2.1" "psycopg[binary]" sqlalchemy-paradedb==0.22.0
 ```
 
 Map the sample table in `models.py`:
@@ -361,7 +361,7 @@ To get started, create a console app with [EF Core](https://learn.microsoft.com/
 ```bash
 dotnet new console --framework net11.0
 dotnet add package Npgsql.EntityFrameworkCore.PostgreSQL --version 11.0.0
-dotnet add package ParadeDB.EntityFrameworkCore --version 0.11.0
+dotnet add package ParadeDB.EntityFrameworkCore --version 0.12.0
 ```
 
 If you use Microsoft's `IVectorSearchable<TRecord>` interface, install the optional [ParadeDB.VectorData](https://www.nuget.org/packages/ParadeDB.VectorData) NuGet package.

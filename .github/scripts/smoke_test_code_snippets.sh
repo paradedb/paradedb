@@ -89,6 +89,11 @@ run_psql_file() {
     output="$(grep -Fv "$expected_warning" <<<"$output" || true)"
   fi
 
+  # PostgreSQL validates this foreign key with an internal join before orders_idx exists.
+  if grep -Fq 'ADD CONSTRAINT foreign_key_product_id' "$sql_file"; then
+    output="$(grep -Fv 'WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: fk, pk)' <<<"$output" || true)"
+  fi
+
   if grep -E '(^|:) WARNING:' <<<"$output" >/dev/null; then
     return 1
   fi
@@ -188,7 +193,7 @@ if has_target sqlalchemy; then
 
   echo "Installing SQLAlchemy ParadeDB client from PyPI..."
   PIP_DISABLE_PIP_VERSION_CHECK=1 "$PYTHON_BIN" -m pip install --quiet --upgrade \
-    "sqlalchemy-paradedb==0.21.0" \
+    "sqlalchemy-paradedb==0.22.0" \
     "psycopg[binary]"
 
   while IFS= read -r snippet_file; do
@@ -214,7 +219,7 @@ if has_target drizzle; then
   # Skip peer resolution for Drizzle's unused optional integrations (e.g. effect).
   echo '{"type":"module"}' >"$JAVASCRIPT_ENV_DIR/package.json"
   npm --prefix "$JAVASCRIPT_ENV_DIR" install --legacy-peer-deps \
-    "@paradedb/drizzle-paradedb@0.14.0" \
+    "@paradedb/drizzle-paradedb@0.15.0" \
     "drizzle-orm@1.0.0-rc.6" \
     "drizzle-kit@1.0.0-rc.6" \
     "postgres" \
@@ -256,7 +261,7 @@ if has_target efcore; then
   export DOCS_CONNECTION_STRING="Host=$PGHOST;Port=$PGPORT;Database=$PGDATABASE;Username=$PGUSER;Password=$PGPASSWORD"
   cp "$VERIFY_DIR"/fixtures/*.cs "$CSHARP_ENV_DIR/"
   dotnet add "$CSHARP_ENV_DIR" package ParadeDB.EntityFrameworkCore \
-    --version 0.11.0 \
+    --version 0.12.0 \
     >/dev/null
   dotnet restore "$CSHARP_ENV_DIR" -p:NuGetAudit=false >/dev/null
 

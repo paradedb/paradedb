@@ -21,11 +21,17 @@ WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
 ```
 
 ```ts Drizzle
-await db.execute(sql`
-  EXPLAIN (COSTS OFF)
-  SELECT id FROM mock_items
-  WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
-`);
+var query = db
+  .select({ id: mockItems.id })
+  .from(mockItems)
+  .where(
+    search.matchAny(
+      mockItems.description,
+      search.expand("couch", shopSynonyms.rule),
+    ),
+  );
+
+console.log(await diagnostics.explain(db, query));
 ```
 
 ```python Django
@@ -37,33 +43,33 @@ print(MockItem.objects.filter(
 ```
 
 ```python SQLAlchemy
-from sqlalchemy import text
+from sqlalchemy import select
+from paradedb import paradedb_explain
+from paradedb.sqlalchemy import search
 
-session.execute(text("""
-    EXPLAIN (COSTS OFF)
-    SELECT id FROM mock_items
-    WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
-""")).all()
+rules = search.expand("couch", ShopSynonym.rule)
+stmt = select(MockItem.id).where(search.match_any(MockItem.description, rules))
+
+print(paradedb_explain(session, stmt))
 ```
 
 ```ruby Rails
-ActiveRecord::Base.connection.exec_query <<~SQL
-  EXPLAIN (COSTS OFF)
-  SELECT id FROM mock_items
-  WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
-SQL
+query = MockItem.search(:description)
+                .match_any(ParadeDB.expand("couch", ShopSynonym, :rule))
+                .select(:id)
+
+puts query.explain("COSTS OFF").inspect
 ```
 
 ```cs EF Core
-var plan = await dbContext.Database
-    .SqlQueryRaw<string>("""
-        EXPLAIN (COSTS OFF)
-        SELECT id FROM mock_items
-        WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
-        """)
-    .ToListAsync();
+var query = dbContext.MockItems
+    .Where(item => EF.Functions.MatchAny(
+        item.Description,
+        Pdb.Expand("couch", dbContext.ShopSynonyms.Select(s => s.Rule))
+    ))
+    .Select(item => item.Id);
 
-PrintResults(plan);
+Console.WriteLine(await query.ExplainAsync());
 ```
 
 </CodeGroup>

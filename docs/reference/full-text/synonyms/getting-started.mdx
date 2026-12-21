@@ -6,7 +6,7 @@ canonical: https://www.paradedb.com/docs/reference/full-text/synonyms/getting-st
 
 <Note>Synonyms are available in ParadeDB versions `0.27.0` and above.</Note>
 
-Run the setup for your client once to create, populate, and index the synonym table. Each rule uses the `pdb.synonym_rule` type and follows Solr syntax.
+Run the setup for your client once to create, populate, and index the synonym table. Each rule uses the `pdb.synonym_rule` type and follows Apache Solr syntax.
 
 <Tabs>
 <Tab title="SQL">
@@ -257,7 +257,7 @@ This returns `Classic leather sofa`, even though its description doesn't contain
 
 ## Synonym Rules
 
-Every rule must be parseable Solr syntax, otherwise the `INSERT` will fail.
+If a rule uses invalid Apache Solr syntax, the `INSERT` will fail.
 
 - `couch, sofa, divan` is an equivalence rule. A search for any of these words finds all of them.
 - `sneakers => running shoes` is a directed rule. A search for `sneakers` looks for `running shoes` instead.

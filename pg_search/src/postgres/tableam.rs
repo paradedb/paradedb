@@ -20,37 +20,77 @@ use std::sync::OnceLock;
 
 use crate::postgres::catalog::OidExt;
 use pgrx::pg_sys::{
-    self, CommandId, FullTransactionId, ItemPointer, Oid, Relation, Snapshot, TableAmRoutine,
+    self, CommandId, FullTransactionId, ItemPointer, Relation, Snapshot, TableAmRoutine,
 };
 use pgrx::{PgBox, pg_extern, pg_guard};
 
+mod mutations;
 #[cfg(any(test, feature = "pg_test"))]
 mod tests;
 
-// Keep in sync with VisibilityHooks in heap_mutations.h. Only aminsert creates a birth.
-#[repr(C)]
+#[cfg(any(test, feature = "pg_test"))]
+const HOOKS: Option<&VisibilityHooks> = Some(&tests::HOOKS);
+#[cfg(not(any(test, feature = "pg_test")))]
+const HOOKS: Option<&VisibilityHooks> = None;
+
+// Insert notifications supply context. Only aminsert establishes index membership.
 struct VisibilityHooks {
-    participates: unsafe extern "C-unwind" fn(Relation) -> bool,
-    inserted: unsafe extern "C-unwind" fn(Relation, ItemPointer, FullTransactionId, CommandId, u32),
-    retired: unsafe extern "C-unwind" fn(Relation, ItemPointer, FullTransactionId, CommandId),
-    completed: unsafe extern "C-unwind" fn(Relation, ItemPointer, FullTransactionId, u32, bool),
-    vacuum: unsafe extern "C-unwind" fn(Relation, Relation, bool),
-    validate: unsafe extern "C-unwind" fn(Relation, ItemPointer, Snapshot, bool),
-    validation_complete: unsafe extern "C-unwind" fn(Relation, Snapshot),
+    participates: unsafe fn(Relation) -> bool,
+    inserted: unsafe fn(Relation, ItemPointer, FullTransactionId, CommandId, u32),
+    retired: unsafe fn(Relation, ItemPointer, FullTransactionId, CommandId),
+    completed: unsafe fn(Relation, ItemPointer, FullTransactionId, u32, bool),
+    vacuum: unsafe fn(Relation, Relation, bool),
+    validate: unsafe fn(Relation, ItemPointer, Snapshot, bool),
+    validation_complete: unsafe fn(Relation, Snapshot),
+}
+
+impl VisibilityHooks {
+    unsafe fn tracks(&self, index: Relation) -> bool {
+        let flags = (*index).rd_index;
+        let class = (*index).rd_rel;
+        !flags.is_null()
+            && (*flags).indislive
+            && (*flags).indisready
+            && (*class).relpersistence as u8 == pg_sys::RELPERSISTENCE_PERMANENT
+            && (*class).relam.is_paradedb_am()
+            && (self.participates)(index)
+    }
 }
 
 #[pg_guard]
-unsafe extern "C-unwind" fn is_paradedb(oid: Oid) -> bool {
-    oid.is_paradedb_am()
+#[unsafe(no_mangle)]
+unsafe extern "C-unwind" fn paradedb_tracks_index(index: Relation) -> bool {
+    HOOKS.is_some_and(|hooks| hooks.tracks(index))
+}
+
+#[pg_guard]
+#[unsafe(no_mangle)]
+unsafe extern "C-unwind" fn paradedb_validate_root(
+    index: Relation,
+    root: ItemPointer,
+    snapshot: Snapshot,
+    missing: bool,
+) {
+    if let Some(hooks) = HOOKS {
+        (hooks.validate)(index, root, snapshot, missing);
+    }
+}
+
+#[pg_guard]
+#[unsafe(no_mangle)]
+unsafe extern "C-unwind" fn paradedb_validation_complete(index: Relation, snapshot: Snapshot) {
+    if let Some(hooks) = HOOKS {
+        (hooks.validation_complete)(index, snapshot);
+    }
 }
 
 unsafe extern "C" {
     fn paradedb_install_heap_scans(am: *mut TableAmRoutine);
-    fn paradedb_install_heap_mutations(
-        am: *mut TableAmRoutine,
-        is_paradedb: unsafe extern "C-unwind" fn(Oid) -> bool,
-        hooks: Option<&'static VisibilityHooks>,
-    );
+}
+
+fn heap() -> &'static TableAmRoutine {
+    static HEAP: OnceLock<TableAmRoutine> = OnceLock::new();
+    HEAP.get_or_init(|| unsafe { *pg_sys::GetHeapamTableAmRoutine() })
 }
 
 #[pg_extern(
@@ -64,14 +104,12 @@ CREATE ACCESS METHOD paradedb_heap TYPE TABLE HANDLER pdb.paradedb_heap_handler;
 fn paradedb_heap_handler(_fcinfo: pg_sys::FunctionCallInfo) -> PgBox<TableAmRoutine> {
     static ROUTINE: OnceLock<TableAmRoutine> = OnceLock::new();
     let routine = ROUTINE.get_or_init(|| unsafe {
-        let mut am = *pg_sys::GetHeapamTableAmRoutine();
+        let mut am = *heap();
         am.relation_toast_am = Some(relation_toast_am);
         paradedb_install_heap_scans(&mut am);
-        #[cfg(any(test, feature = "pg_test"))]
-        let hooks = Some(&tests::HOOKS);
-        #[cfg(not(any(test, feature = "pg_test")))]
-        let hooks = None;
-        paradedb_install_heap_mutations(&mut am, is_paradedb, hooks);
+        if HOOKS.is_some() {
+            mutations::install(&mut am);
+        }
         am
     });
     unsafe { PgBox::from_pg(ptr::from_ref(routine).cast_mut()) }

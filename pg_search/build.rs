@@ -20,10 +20,7 @@ use pgrx_bindgen::detect_pg_config;
 
 fn main() {
     const HEAP_SCANS: &str = "src/postgres/heapam.c";
-    const HEAP_MUTATIONS: &str = "src/postgres/heap_mutations.c";
     println!("cargo:rerun-if-changed={HEAP_SCANS}");
-    println!("cargo:rerun-if-changed={HEAP_MUTATIONS}");
-    println!("cargo:rerun-if-changed=src/postgres/heap_mutations.h");
     println!("cargo:rerun-if-env-changed=PGRX_PG_CONFIG_PATH");
     println!("cargo:rerun-if-env-changed=PGRX_PG_CONFIG_AS_ENV");
     println!("cargo:rerun-if-env-changed=PGRX_PG_CONFIG_INCLUDEDIR_SERVER");
@@ -31,6 +28,10 @@ fn main() {
     let [(_, pg)] = configs.as_slice() else {
         panic!("expected a single PostgreSQL version");
     };
+    println!("cargo:rustc-check-cfg=cfg(pg19)");
+    if pg.major_version().expect("missing PostgreSQL version") >= 19 {
+        println!("cargo:rustc-cfg=pg19");
+    }
     let headers = pg
         .includedir_server()
         .expect("missing PostgreSQL server headers");
@@ -41,6 +42,6 @@ fn main() {
         .flag_if_supported("-fno-strict-aliasing")
         .flag_if_supported("-fwrapv")
         .flag_if_supported("-Werror=incompatible-pointer-types")
-        .files([HEAP_SCANS, HEAP_MUTATIONS])
+        .file(HEAP_SCANS)
         .compile("paradedb_heap");
 }

@@ -57,7 +57,10 @@
 #include "utils/snapmgr.h"
 #include "utils/tuplesort.h"
 
-#include "heap_mutations.h"
+/* [ParadeDB] Implemented in tableam.rs. */
+extern bool paradedb_tracks_index(Relation index);
+extern void paradedb_validate_root(Relation index, ItemPointer root, Snapshot snapshot, bool missing);
+extern void paradedb_validation_complete(Relation index, Snapshot snapshot);
 
 static BlockNumber heapam_scan_get_blocks_done(HeapScanDesc hscan);
 
@@ -656,7 +659,7 @@ heapam_index_validate_scan(Relation heapRelation,
 	bool		in_index[MaxHeapTuplesPerPage];
 	BlockNumber previous_blkno = InvalidBlockNumber;
 	/* [ParadeDB] Look up participation once per validation scan. */
-	const VisibilityHooks *hooks = paradedb_visibility_hooks(indexRelation);
+	bool		tracking = paradedb_tracks_index(indexRelation);
 
 	/* state variables for the merge */
 	ItemPointer indexcursor = NULL;
@@ -820,7 +823,7 @@ heapam_index_validate_scan(Relation heapRelation,
 		missing = (tuplesort_empty ||
 				   ItemPointerCompare(indexcursor, &rootTuple) > 0) &&
 			!in_index[root_offnum - 1];
-		if (missing || hooks)
+		if (missing || tracking)
 		{
 			MemoryContextReset(econtext->ecxt_per_tuple_memory);
 
@@ -837,8 +840,8 @@ heapam_index_validate_scan(Relation heapRelation,
 			}
 
 			/* [ParadeDB] Report membership without reinserting existing entries. */
-			if (hooks)
-				hooks->validate(indexRelation, &rootTuple, snapshot, missing);
+			if (tracking)
+				paradedb_validate_root(indexRelation, &rootTuple, snapshot, missing);
 			if (!missing)
 				continue;
 
@@ -886,8 +889,8 @@ heapam_index_validate_scan(Relation heapRelation,
 	}
 
 	/* [ParadeDB] Signal successful completion even for an empty index. */
-	if (hooks)
-		hooks->validation_complete(indexRelation, snapshot);
+	if (tracking)
+		paradedb_validation_complete(indexRelation, snapshot);
 
 	table_endscan(scan);
 

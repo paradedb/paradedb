@@ -18,7 +18,7 @@
 use super::VisibilityHooks;
 use pgrx::itemptr::item_pointer_get_both;
 use pgrx::pg_sys::{self, CommandId, FullTransactionId, ItemPointer, Oid, Relation, Snapshot};
-use pgrx::{name_data_to_str, pg_extern, pg_guard};
+use pgrx::{name_data_to_str, pg_extern};
 use std::cell::{Cell, RefCell};
 
 pub(super) static HOOKS: VisibilityHooks = VisibilityHooks {
@@ -44,8 +44,7 @@ fn test_heap_events(target: Oid) -> Vec<String> {
     EVENTS.take()
 }
 
-#[pg_guard]
-unsafe extern "C-unwind" fn participates(index: Relation) -> bool {
+unsafe fn participates(index: Relation) -> bool {
     TARGET.get() == (*(*index).rd_index).indrelid
 }
 
@@ -56,8 +55,7 @@ unsafe fn record(index: Relation, action: &str, tid: ItemPointer, xid: FullTrans
     EVENTS.with_borrow_mut(|events| events.push(format!("{name} {action} ({block},{offset})")));
 }
 
-#[pg_guard]
-unsafe extern "C-unwind" fn inserted(
+unsafe fn inserted(
     index: Relation,
     tid: ItemPointer,
     xid: FullTransactionId,
@@ -73,19 +71,12 @@ unsafe extern "C-unwind" fn inserted(
     );
 }
 
-#[pg_guard]
-unsafe extern "C-unwind" fn retired(
-    index: Relation,
-    tid: ItemPointer,
-    xid: FullTransactionId,
-    cid: CommandId,
-) {
+unsafe fn retired(index: Relation, tid: ItemPointer, xid: FullTransactionId, cid: CommandId) {
     assert_ne!(cid, pg_sys::InvalidCommandId);
     record(index, "retire", tid, xid);
 }
 
-#[pg_guard]
-unsafe extern "C-unwind" fn completed(
+unsafe fn completed(
     index: Relation,
     tid: ItemPointer,
     xid: FullTransactionId,
@@ -101,28 +92,20 @@ unsafe extern "C-unwind" fn completed(
     );
 }
 
-#[pg_guard]
-unsafe extern "C-unwind" fn vacuum(index: Relation, heap: Relation, before: bool) {
+unsafe fn vacuum(index: Relation, heap: Relation, before: bool) {
     assert_eq!((*heap).rd_id, (*(*index).rd_index).indrelid);
     let phase = if before { "before" } else { "after" };
     EVENTS.with_borrow_mut(|events| events.push(format!("{phase} vacuum")));
 }
 
-#[pg_guard]
-unsafe extern "C-unwind" fn validate(
-    _index: Relation,
-    root: ItemPointer,
-    snapshot: Snapshot,
-    missing: bool,
-) {
+unsafe fn validate(_index: Relation, root: ItemPointer, snapshot: Snapshot, missing: bool) {
     assert!(!snapshot.is_null());
     let (block, offset) = item_pointer_get_both(*root);
     let status = if missing { "missing" } else { "present" };
     EVENTS.with_borrow_mut(|events| events.push(format!("{status} ({block},{offset})")));
 }
 
-#[pg_guard]
-unsafe extern "C-unwind" fn validation_complete(_index: Relation, _snapshot: Snapshot) {
+unsafe fn validation_complete(_index: Relation, _snapshot: Snapshot) {
     EVENTS.with_borrow_mut(|events| events.push("validated".into()));
 }
 

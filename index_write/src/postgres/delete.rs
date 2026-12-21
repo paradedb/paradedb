@@ -19,22 +19,18 @@
 //! VACUUM's bulk-delete callback coordinates with mergers before selecting segments, then
 //! publishes an exclusion list so other segments can still merge while deletion proceeds.
 //!
-//! With one cleanup lock, VACUUM can stall readers that already see its deletions.
-//! After publishing deletes and flushing frozen mutable segments, it takes exclusive cleanup
-//! admission when cleanup is needed. This drains readers and mergers holding shared admission
-//! before heap cleanup can proceed. New readers queue behind VACUUM; the separate merge-page
-//! pin protects the initial segment-selection phase.
-//!
-//! With two locks, the last batch switches new readers and mergers to the other lock.
-//! VACUUM waits only for holders of the retired lock.
+//! A cancelled VACUUM can leave readers on both cleanup locks. Each pass drains the
+//! inactive lock before directing new readers and mergers there at final publication.
+//! VACUUM then waits for everyone admitted before the switch. Their views may still
+//! yield CTIDs that PostgreSQL is about to reuse.
 
 use crate::api::{CTID_FIELD_NAME, HashMap};
-use crate::index::mvcc::{MvccSatisfies, VacuumBatch};
+use crate::index::mvcc::{MvccSatisfies, ReaderDirectory, VacuumBatch};
 use crate::index::writer::index::{Mergeable, SearchIndexMerger};
 use crate::postgres::locks::AdvisoryLock;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::SegmentMetaEntry;
-use crate::postgres::storage::metadata::MetaPage;
+use crate::postgres::storage::metadata::{MetaPage, VacuumPublication};
 use crate::postgres::utils::vacuum_delay_point;
 use common::dst;
 
@@ -116,11 +112,34 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
         callback(&mut ctid, callback_state)
     };
 
+    if stats.is_null() {
+        stats = unsafe {
+            PgBox::from_pg(
+                pg_sys::palloc0(std::mem::size_of::<pg_sys::IndexBulkDeleteResult>()).cast(),
+            )
+        };
+        stats.pages_deleted = 0;
+    }
+
+    let mut metadata = MetaPage::open(&index_relation);
+    // As soon as ambulkdelete returns, Postgres will update the visibility map
+    // This can cause concurrent scans that have just read ctids, which are dead but
+    // are about to be marked visible, to return wrong results. To guard against this,
+    // we acquire exclusive cleanup admission, which waits for concurrent scans to finish.
+    //
+    // Effectively, we're blocking ambulkdelete from finishing until we know that concurrent
+    // scans have finished too
+    metadata.with_cleanup(|metadata| delete_segments(metadata, &index_relation, &callback));
+    stats.into_pg()
+}
+
+unsafe fn delete_segments<'a>(
+    metadata: &'a mut MetaPage,
+    index_relation: &PgSearchRelation,
+    callback: &impl Fn(u64) -> bool,
+) -> VacuumPublication<'a> {
     // Signal background merge workers via an advisory lock so they yield between candidates.
     // Open metadata before taking the signal to keep the lock window small.
-    let mut metadata = MetaPage::open(&index_relation);
-    // Mergers reacquire the merge lock to remove their entries before releasing admission.
-    metadata.resume_cleanup();
     let signal = Rc::new(RefCell::new(Some(
         VacuumSignal::new(index_relation.oid()).lock(),
     )));
@@ -162,10 +181,9 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
     #[cfg(feature = "pg_test")]
     crate::postgres::storage::coordination_test::vacuum_setup_pause();
 
-    let cleanup_lock = metadata.cleanup_lock_for_reader();
-    let reader_directory = MvccSatisfies::Vacuum.directory(&index_relation);
-    let reader_index = crate::index::open_index(reader_directory)
-        .expect("ambulkdelete: should be able to open index for reading");
+    let (reader_directory, reader_index) =
+        ReaderDirectory::open(index_relation, MvccSatisfies::Vacuum, None)
+            .expect("ambulkdelete: should be able to open index for reading");
     let reader: IndexReader = reader_index
         .reader_builder()
         .reload_policy(ReloadPolicy::Manual)
@@ -181,19 +199,18 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
     // Write out the list of segment ids we're about to operate on
     // Then acquire a `vacuum_sentinel` to notify concurrent backends that a vacuum is happening
     // The segment ids written here will be excluded from possible future concurrent merges, until `vacuum_sentinel` is dropped
-    metadata.vacuum_list().write_list(writer_segment_ids.iter());
-    let vacuum_sentinel = metadata.pin_ambulkdelete_sentinel();
+    let vacuum_sentinel = metadata.exclude_from_merge(&writer_segment_ids);
     // It's important to drop the merge lock after the `vacuum_sentinel` is pinned
     drop(merge_lock);
 
     #[cfg(feature = "pg_test")]
     crate::postgres::storage::coordination_test::vacuum_pause();
 
-    let mut deletes = DeleteBatch::default();
+    let mut deletes = Vec::new();
 
     let batches = mutable_segments.chunks(2);
     let directory = MvccSatisfies::VacuumDelete(VacuumBatch::before_remaining(&batches))
-        .directory(&index_relation);
+        .directory(index_relation);
     let index = crate::index::open_index(directory.clone()).unwrap();
     let searchable_segment_metas = index.searchable_segment_metas().unwrap();
 
@@ -229,7 +246,7 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
         }
 
         if num_deleted == segment_reader.num_docs() {
-            deletes.retired.push(segment_meta.clone());
+            deletes.push(SegmentDelete::Retire(segment_meta.clone()));
         } else if num_deleted > 0 {
             deleter
                 .commit(&index, &mut deletes)
@@ -240,54 +257,30 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
     drop(searcher);
     drop(reader);
     drop(reader_index);
-    drop(cleanup_lock);
+    drop(reader_directory);
 
-    if stats.is_null() {
-        stats = unsafe {
-            PgBox::from_pg(
-                pg_sys::palloc0(std::mem::size_of::<pg_sys::IndexBulkDeleteResult>()).cast(),
-            )
-        };
-        stats.pages_deleted = 0;
-    }
-
-    let pending = (!deletes.retired.is_empty() || !mutable_segments.is_empty())
-        .then(|| metadata.begin_cleanup());
-    if !deletes.retired.is_empty() {
+    if !deletes.is_empty() {
         // Save the new delete metas entries in one atomic operation
         save_delete_metas(&index, deletes)
             .expect("ambulkdelete: should be able to save delete metas entries");
+        #[cfg(feature = "pg_test")]
+        if !mutable_segments.is_empty() {
+            crate::postgres::storage::coordination_test::pause(
+                c"pg_search.test_vacuum_partial_ready",
+                c"pg_search.test_vacuum_partial_gate",
+            );
+        }
+    } else if mutable_segments.is_empty() {
+        return VacuumPublication::Empty(vacuum_sentinel);
     }
 
     drop(index);
     drop(directory);
 
-    flush_mutable_segments(&index_relation, batches, &callback)
+    flush_mutable_segments(index_relation, batches, callback)
         .expect("ambulkdelete: should be able to flush mutable segments");
 
-    #[cfg(feature = "pg_test")]
-    crate::postgres::storage::coordination_test::pause(
-        c"pg_search.test_vacuum_published_ready",
-        c"pg_search.test_vacuum_published_gate",
-    );
-
-    // Only views admitted before the switch can still contain the CTIDs removed here.
-    // As soon as ambulkdelete returns, Postgres will update the visibility map
-    // This can cause concurrent scans that have just read ctids, which are dead but
-    // are about to be marked visible, to return wrong results. To guard against this,
-    // we acquire exclusive cleanup admission, which waits for concurrent scans to finish.
-    //
-    // Effectively, we're blocking ambulkdelete from finishing until we know that concurrent
-    // scans have finished too
-    match pending {
-        Some(cleanup) => cleanup.finish(),
-        None => metadata.finish_empty_cleanup(),
-    }
-
-    // we're done, no need to hold onto the sentinel any longer
-    drop(vacuum_sentinel);
-
-    stats.into_pg()
+    VacuumPublication::Published(vacuum_sentinel)
 }
 
 fn flush_mutable_segments(
@@ -343,10 +336,9 @@ fn flush_mutable_segments(
     Ok(())
 }
 
-#[derive(Default)]
-struct DeleteBatch {
-    retired: Vec<SegmentMeta>,
-    replacements: Vec<SegmentMeta>,
+enum SegmentDelete {
+    Retire(SegmentMeta),
+    Replace { old: SegmentMeta, new: SegmentMeta },
 }
 
 struct SegmentDeleter {
@@ -377,7 +369,7 @@ impl SegmentDeleter {
         });
     }
 
-    fn commit(mut self, index: &Index, batch: &mut DeleteBatch) -> Result<()> {
+    fn commit(mut self, index: &Index, batch: &mut Vec<SegmentDelete>) -> Result<()> {
         let old_meta = self.segment_entry.meta().clone();
         let segment = index.segment(self.segment_entry.meta().clone());
         advance_deletes(segment, &mut self.segment_entry, self.opstamp + 1)?;
@@ -417,20 +409,33 @@ impl SegmentDeleter {
                 })
             );
         });
-        batch.retired.push(old_meta);
-        batch.replacements.push(new_meta);
+        batch.push(SegmentDelete::Replace {
+            old: old_meta,
+            new: new_meta,
+        });
         Ok(())
     }
 }
 
-fn save_delete_metas(index: &Index, batch: DeleteBatch) -> Result<()> {
+fn save_delete_metas(index: &Index, batch: Vec<SegmentDelete>) -> Result<()> {
+    let mut retired = Vec::with_capacity(batch.len());
+    let mut replacements = Vec::new();
+    for deletion in batch {
+        retired.push(match deletion {
+            SegmentDelete::Retire(old) => old,
+            SegmentDelete::Replace { old, new } => {
+                replacements.push(new);
+                old
+            }
+        });
+    }
     let current_metas = index.load_metas()?;
     let old_index_meta = IndexMeta {
-        segments: batch.retired,
+        segments: retired,
         ..current_metas.clone()
     };
     let new_index_meta = IndexMeta {
-        segments: batch.replacements,
+        segments: replacements,
         ..current_metas
     };
     index
@@ -464,17 +469,20 @@ mod tests {
         let segments = metadata.freeze_mutable_segments();
         assert_eq!(segments.len(), 1);
 
-        let _pending = metadata.begin_cleanup();
-        flush_mutable_segments(&indexrel, segments.chunks(2), &|_ctid| {
-            // Arm cancellation after `vacuum_delay_point()` so Tantivy's foreground merge
-            // observes `QueryCancelPending` via `MVCCDirectory::wants_cancel()`.
-            unsafe {
-                pg_sys::QueryCancelPending = 1;
-                pg_sys::InterruptPending = 1;
-            }
-            false
-        })
-        .unwrap();
+        metadata.with_cleanup(|metadata| {
+            let sentinel = metadata.exclude_from_merge(&[]);
+            flush_mutable_segments(&indexrel, segments.chunks(2), &|_ctid| {
+                // Arm cancellation after `vacuum_delay_point()` so Tantivy's foreground merge
+                // observes `QueryCancelPending` via `MVCCDirectory::wants_cancel()`.
+                unsafe {
+                    pg_sys::QueryCancelPending = 1;
+                    pg_sys::InterruptPending = 1;
+                }
+                false
+            })
+            .unwrap();
+            VacuumPublication::Published(sentinel)
+        });
     }
 
     #[pg_test]
@@ -525,12 +533,14 @@ mod tests {
         }
         let segments = metadata.freeze_mutable_segments();
         assert_eq!(segments.len(), 5);
-        let pending = metadata.begin_cleanup();
-        flush_mutable_segments(&indexrel, segments.chunks(2), &|ctid| {
-            ctids[4..8].contains(&ctid)
-        })
-        .unwrap();
-        pending.finish();
+        metadata.with_cleanup(|metadata| {
+            let sentinel = metadata.exclude_from_merge(&[]);
+            flush_mutable_segments(&indexrel, segments.chunks(2), &|ctid| {
+                ctids[4..8].contains(&ctid)
+            })
+            .unwrap();
+            VacuumPublication::Published(sentinel)
+        });
         let entries = metas
             .list(None)
             .into_iter()

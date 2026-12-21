@@ -947,7 +947,7 @@ impl SearchIndexMerger {
             unsafe {
                 // SAFETY:  we (SegmentIndexMerger) promise not to reference or otherwise
                 // use the segments that we're no longer pinning
-                self.directory.drop_pin(segment_id);
+                self.directory.drop_pin(segment_id)?;
             }
         }
         Ok(self)
@@ -1341,6 +1341,19 @@ mod tests {
         );
         let streamed = writer.build.as_ref().unwrap().streamed.as_ref().unwrap();
         assert_eq!(streamed.next_doc, 2);
+    }
+
+    #[pg_test]
+    fn adjust_pins_reports_a_missing_segment_entry() {
+        let index = PgSearchRelation::open(get_relation_oid(false));
+        let merger = SearchIndexMerger::open(&index, MvccSatisfies::Mergeable).unwrap();
+        let ids = merger.searchable_segment_ids().unwrap();
+        let id = ids.iter().next().expect("fixture has an immutable segment");
+        assert!(merger.directory.all_entries.lock().remove(id).is_some());
+        assert!(matches!(
+            merger.adjust_pins(std::iter::empty()),
+            Err(tantivy::TantivyError::SystemError(message)) if message.contains(&id.to_string())
+        ));
     }
 
     #[pg_test]

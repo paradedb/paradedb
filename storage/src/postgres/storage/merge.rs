@@ -21,16 +21,13 @@ use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{
     BM25PageSpecialData, LinkedList, MVCCEntry, PgItem, block_number_is_valid, bm25_max_free_space,
 };
-use crate::postgres::storage::buffer::{BufferManager, BufferMut, Item, PinnedBuffer};
+use crate::postgres::storage::buffer::{BufferManager, BufferMut, Item};
 use crate::postgres::storage::fsm::FreeSpaceManager;
 use crate::postgres::storage::{LinkedBytesList, LinkedItemList};
 use pgrx::{StringInfo, pg_sys};
 use serde::{Deserialize, Serialize};
 use std::slice::from_raw_parts;
 use tantivy::index::SegmentId;
-
-#[repr(transparent)]
-pub struct VacuumSentinel(pub PinnedBuffer);
 
 /// The metadata stored on the `Metadata` page
 #[derive(Debug, Copy, Clone)]
@@ -59,7 +56,7 @@ impl MergeLock {
         indexrel: &PgSearchRelation,
         block_number: pg_sys::BlockNumber,
     ) -> Option<Self> {
-        let bman = BufferManager::new(indexrel);
+        let mut bman = BufferManager::new(indexrel);
         let buffer = bman.get_buffer_conditional(block_number)?;
         Some(Self::from_buffer(bman, buffer))
     }
@@ -144,7 +141,7 @@ impl VacuumList {
     /// # Arguments
     ///
     /// * `segment_ids` - An iterator of segment ids to write to the list.
-    pub fn write_list<'s>(self, segment_ids: impl Iterator<Item = &'s SegmentId>) {
+    pub(super) fn write_list<'s>(self, segment_ids: impl Iterator<Item = &'s SegmentId>) {
         let mut segment_ids = segment_ids.collect::<Vec<_>>();
         segment_ids.sort();
 

@@ -337,7 +337,7 @@ impl SegmentView {
     }
 }
 
-/// Only the last VACUUM write can retire the current cleanup generation.
+/// Only the last VACUUM write switches cleanup locks.
 #[derive(Debug, PartialEq, Eq)]
 pub enum VacuumBatch {
     Intermediate,
@@ -345,7 +345,7 @@ pub enum VacuumBatch {
 }
 
 impl VacuumBatch {
-    /// Classify the current publication by the mutable batches still to come.
+    /// The iterator must exclude the batch being published.
     pub fn before_remaining(batches: &impl ExactSizeIterator) -> Self {
         match batches.len() {
             0 => Self::Final,
@@ -475,7 +475,7 @@ struct DirectoryPins {
     access: Access,
 }
 
-/// A loaded directory that can lend its protection to workers and fast fields.
+/// Keeps the index view protected until workers and fast-field readers release it.
 #[derive(Clone)]
 pub struct ReaderDirectory {
     directory: MVCCDirectory,
@@ -491,7 +491,7 @@ impl std::ops::Deref for ReaderDirectory {
 }
 
 impl ReaderDirectory {
-    /// Open the index and capture admission under the live list's header lock.
+    /// Acquire cleanup admission before reading the live segment list, even if it is empty.
     pub fn open(
         indexrel: &PgSearchRelation,
         mvcc: MvccSatisfies,
@@ -597,7 +597,7 @@ impl MVCCDirectory {
         }
     }
 
-    /// Retain the original admission if replay continues onto the garbage list.
+    /// Keep the first admission. VACUUM can switch locks between the live and garbage lists.
     pub(super) fn admit_under_header(&self, metadata: &MetaPage) {
         if let Access::Reader(cell) = &self.pins.access {
             cell.get_or_init(|| Arc::new(metadata.admit_under_header()));
@@ -939,12 +939,17 @@ impl MVCCDirectory {
         }
     }
 
-    pub unsafe fn drop_pin(&mut self, segment_id: &SegmentId) -> Option<()> {
+    /// Release the pin for a segment excluded from the merge.
+    ///
+    /// # Safety
+    /// The merger must not access the segment after releasing its pin.
+    pub(crate) unsafe fn drop_pin(&mut self, segment_id: &SegmentId) -> tantivy::Result<()> {
         let all_entries = self.all_entries.lock();
-
-        let pintest_blockno = all_entries.get(segment_id)?.pintest_blockno();
-        self.pins.buffers.lock().remove(pintest_blockno);
-        Some(())
+        let entry = all_entries.get(segment_id).ok_or_else(|| {
+            TantivyError::SystemError(format!("missing directory entry for segment {segment_id}"))
+        })?;
+        self.pins.buffers.lock().remove(entry.pintest_blockno());
+        Ok(())
     }
 
     pub fn all_entries(&self) -> HashMap<SegmentId, SegmentMetaEntry> {
@@ -978,8 +983,8 @@ impl MVCCDirectory {
             })
     }
 
-    /// Returns the shared count of visible segments. [`Directory::load_metas`] sets
-    /// the count after loading the segment metadata.
+    /// Returns the [`AtomicUsize`] where the number of segments that survive [`Directory::load_metas()`]'
+    /// visibility checking gets stored once [`Directory::load_metas()`] has actually been called.
     ///
     /// An implementation detail behind the value calculation is that there's special casing for
     /// [`MvccSatisfies::LargestSegment`] in that it will use the count of **all** "Snapshot"-visible

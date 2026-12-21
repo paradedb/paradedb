@@ -76,20 +76,10 @@ unsafe extern "C-unwind" fn process_utility_hook(
     let top_level = context == pg_sys::ProcessUtilityContext::PROCESS_UTILITY_TOPLEVEL;
     let new_partition = before_statement((*pstmt).utilityStmt, top_level);
 
-    let process = || {
-        if let Some(prev_hook) = PREV_PROCESS_UTILITY_HOOK {
-            pg_sys::ffi::pg_guard_ffi_boundary(|| {
-                prev_hook(pstmt, query_string, read_only_tree, context, params, query_env, dest, qc);
-            });
-        } else {
-            pg_sys::standard_ProcessUtility(pstmt, query_string, read_only_tree, context, params, query_env, dest, qc);
-        }
-    };
-    let stmt = (*pstmt).utilityStmt;
-    if !stmt.is_null() && matches!((*stmt).type_, pg_sys::NodeTag::T_DropStmt | pg_sys::NodeTag::T_DropdbStmt) {
-        crate::postgres::storage::cleanup::with_drop_cleanup(process);
+    if let Some(prev_hook) = PREV_PROCESS_UTILITY_HOOK {
+        prev_hook(pstmt, query_string, read_only_tree, context, params, query_env, dest, qc);
     } else {
-        process();
+        pg_sys::standard_ProcessUtility(pstmt, query_string, read_only_tree, context, params, query_env, dest, qc);
     }
 
     if let Some(new_partition) = new_partition {

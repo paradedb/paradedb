@@ -63,7 +63,7 @@ pub fn save_settings(indexrel: &PgSearchRelation, tantivy_settings: &IndexSettin
 /// Publish a batch of segment changes to readers atomically.
 ///
 /// # Safety
-/// Keep the index open. VACUUM must reserve cleanup before publishing deletions.
+/// Keep the index open. VACUUM must drain the inactive lock before switching to it.
 pub(super) unsafe fn save_new_metas(
     directory: &MVCCDirectory,
     new_meta: &IndexMeta,
@@ -72,12 +72,24 @@ pub(super) unsafe fn save_new_metas(
     deferred_ctids: &[u64],
 ) -> Result<()> {
     let indexrel = directory.indexrel();
-    if matches!(&*directory.mvcc_style, MvccSatisfies::Vacuum) {
-        anyhow::bail!("cannot publish segment changes through a VACUUM scan");
-    }
+    let switch_cleanup_lock = match &*directory.mvcc_style {
+        MvccSatisfies::Vacuum => {
+            anyhow::bail!("cannot publish segment changes through a VACUUM scan");
+        }
+        MvccSatisfies::VacuumDelete(batch) | MvccSatisfies::VacuumMerge { batch, .. } => {
+            match batch {
+                VacuumBatch::Intermediate => false,
+                VacuumBatch::Final => true,
+            }
+        }
+        MvccSatisfies::ParallelWorker(_)
+        | MvccSatisfies::LargestSegment
+        | MvccSatisfies::Snapshot
+        | MvccSatisfies::Mergeable => false,
+    };
     // in order to ensure that all of our mutations to the list of segments appear atomically on
     // physical replicas, we atomically operate on a deep copy of the list.
-    let metapage = MetaPage::open(indexrel);
+    let mut metapage = MetaPage::open(indexrel);
     let mut segment_metas_linked_list = metapage.segment_metas();
     let mut linked_list = segment_metas_linked_list.atomically();
 
@@ -369,19 +381,16 @@ pub(super) unsafe fn save_new_metas(
     }
 
     // atomically replace the SegmentMetaEntry list, and then mark any orphaned files deleted.
-    match &*directory.mvcc_style {
-        MvccSatisfies::VacuumDelete(VacuumBatch::Final)
-        | MvccSatisfies::VacuumMerge {
-            batch: VacuumBatch::Final,
-            ..
-        } => linked_list.commit_with(|| metapage.publish_cleanup()),
-        _ => linked_list.commit(),
+    if switch_cleanup_lock {
+        linked_list.commit_with(|| metapage.publish_cleanup());
+    } else {
+        linked_list.commit();
     }
 
     Ok(())
 }
 
-/// Visible segment metadata whose pins are held by the loading directory.
+/// Visible segment metadata. Keep the pins alive while using the entries.
 pub(super) struct LoadedMetas {
     pub entries: Vec<SegmentMetaEntry>,
     pub meta: IndexMeta,
@@ -389,7 +398,7 @@ pub(super) struct LoadedMetas {
     pub total_docs: usize,
 }
 
-/// Estimate the number of visible segments without exposing a CTID-bearing view.
+/// Count visible segments for planning without taking cleanup admission.
 ///
 /// # Safety
 /// Keep the index open and pass its schema.
@@ -461,7 +470,6 @@ unsafe fn read_metas(
     loop {
         // Find all relevant segments in this list.
         let admit = || {
-            // VACUUM can switch locks between the live list and the garbage list.
             admit_under_header(&metapage);
         };
         segment_metas.for_each_after_lock(admit, |bman, mut entry| {

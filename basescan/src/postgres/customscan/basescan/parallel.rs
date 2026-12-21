@@ -28,12 +28,13 @@ use std::sync::Arc;
 
 use crate::index::mvcc::SegmentPins;
 use crate::index::reader::io_stats::Trace;
-use crate::postgres::ParallelScanState;
 use crate::postgres::customscan::basescan::BaseScan;
+use crate::postgres::customscan::basescan::scan_state::BaseScanState;
 use crate::postgres::customscan::basescan::telemetry::ScanTelemetry;
 use crate::postgres::customscan::builders::custom_state::CustomScanStateWrapper;
 use crate::postgres::customscan::dsm::ParallelQueryCapable;
 use crate::postgres::customscan::mpp::interrupt::PgTokioRuntimeShutdownHandle;
+use crate::postgres::{ParallelScanArgs, ParallelScanState};
 
 use pgrx::pg_sys::{self, Size, dsa_area, shm_toc};
 
@@ -111,10 +112,9 @@ struct BaseScanDsmDetach {
     runtime_shutdown: Rc<RefCell<Option<PgTokioRuntimeShutdownHandle>>>,
 }
 
-// on_dsm_detach can fail while allocating the callback, leaving the payload unclaimed.
 fn register_detach<T>(payload: Box<T>, register: impl FnOnce(*mut T)) {
-    // We intentionally do NOT use `impl_safe_drop!` here because a failed registration
-    // must reclaim the Rust box during unwinding. Its fields guard their own PostgreSQL cleanup.
+    // We intentionally do NOT use `impl_safe_drop!` here because the box must be reclaimed
+    // on unwind if on_dsm_detach fails. Its fields guard their own PostgreSQL cleanup.
     let pending = DropGuard::new(Box::into_raw(payload), |ptr| {
         // SAFETY: until registration succeeds this guard owns the only raw box.
         unsafe { drop(Box::from_raw(ptr)) };
@@ -148,18 +148,72 @@ unsafe extern "C-unwind" fn on_basescan_dsm_detach(
     }
 }
 
+struct LeaderView {
+    args: ParallelScanArgs,
+    pins: SegmentPins,
+}
+
+impl LeaderView {
+    fn capture(state: &BaseScanState) -> Self {
+        let Some(reader) = &state.search_reader else {
+            pgrx::error!("cannot publish a parallel scan without an open reader");
+        };
+        Self {
+            args: ParallelScanArgs {
+                all_sources: vec![reader.segment_view_for_parallel_workers()],
+                with_aggregates: !state.window_aggregates.is_empty(),
+                with_segment_info: true,
+            },
+            pins: reader.segment_pins(),
+        }
+    }
+
+    fn dsm_size(&self) -> Size {
+        ParallelScanState::size_of(
+            &self.args.all_nsegments(),
+            self.args.with_aggregates,
+            self.args.with_segment_info,
+        )
+    }
+
+    unsafe fn publish(
+        self,
+        state: &mut CustomScanStateWrapper<BaseScan>,
+        pscan: *mut ParallelScanState,
+        segment: NonNull<pg_sys::dsm_segment>,
+        area: *mut dsa_area,
+    ) {
+        unsafe {
+            (*pscan).create_and_populate(self.args);
+            state
+                .custom_state_mut()
+                .attach_parallel(pscan, ParallelRole::Leader);
+            leader_publish_query(state, &mut *pscan, area);
+
+            let callback = Box::new(BaseScanDsmDetach {
+                _published_view: self.pins,
+                parallel: ParallelScanHandle::new(pscan, ParallelRole::Leader),
+                trace: state.custom_state().io_trace.clone(),
+                runtime_shutdown: state.custom_state_mut().alloc_dsm_runtime_shutdown_slot(),
+            });
+            register_detach(callback, |ptr| {
+                pg_sys::on_dsm_detach(
+                    segment.as_ptr(),
+                    Some(on_basescan_dsm_detach),
+                    pg_sys::Datum::from(ptr),
+                );
+            });
+        }
+    }
+}
+
 impl ParallelQueryCapable for BaseScan {
     fn estimate_dsm_custom_scan(state: &mut CustomScanStateWrapper<Self>) -> Size {
         if state.custom_state().search_reader.is_none() {
             BaseScan::init_search_reader(state);
         }
 
-        let args = state.custom_state().parallel_scan_args();
-        ParallelScanState::size_of(
-            &args.all_nsegments(),
-            args.with_aggregates,
-            args.with_segment_info,
-        )
+        LeaderView::capture(state.custom_state()).dsm_size()
     }
 
     fn initialize_dsm_custom_scan(
@@ -177,38 +231,13 @@ impl ParallelQueryCapable for BaseScan {
             return;
         };
 
-        let args = state.custom_state().parallel_scan_args();
-
         unsafe {
+            let Some(segment) = NonNull::new((*pcxt).seg) else {
+                pgrx::error!("parallel query area has no DSM segment");
+            };
             let pscan_state = coordinate.cast::<ParallelScanState>();
             assert!(!pscan_state.is_null(), "coordinate is null");
-            (*pscan_state).create_and_populate(args);
-            state
-                .custom_state_mut()
-                .attach_parallel(pscan_state, ParallelRole::Leader);
-            leader_publish_query(state, &mut *pscan_state, area);
-
-            if !(*pcxt).seg.is_null() {
-                let runtime_shutdown = state.custom_state_mut().alloc_dsm_runtime_shutdown_slot();
-                let callback = Box::new(BaseScanDsmDetach {
-                    _published_view: state
-                        .custom_state()
-                        .search_reader
-                        .as_ref()
-                        .expect("parallel scan must have a reader to publish")
-                        .segment_pins(),
-                    parallel: ParallelScanHandle::new(pscan_state, ParallelRole::Leader),
-                    trace: state.custom_state().io_trace.clone(),
-                    runtime_shutdown,
-                });
-                register_detach(callback, |ptr| {
-                    pg_sys::on_dsm_detach(
-                        (*pcxt).seg,
-                        Some(on_basescan_dsm_detach),
-                        pg_sys::Datum::from(ptr),
-                    );
-                });
-            }
+            LeaderView::capture(state.custom_state()).publish(state, pscan_state, segment, area);
 
             // The leader owns the bitmap build: build in this scan's own DSA area,
             // mint one iteration state per participant slot, and publish the claim

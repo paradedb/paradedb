@@ -1238,8 +1238,8 @@ impl BufferManager {
         buffer
     }
 
-    /// Try to take the exclusive content lock without waiting for other holders.
-    pub fn get_buffer_conditional(&self, blockno: pg_sys::BlockNumber) -> Option<BufferMut> {
+    #[allow(dead_code)]
+    pub fn get_buffer_conditional(&mut self, blockno: pg_sys::BlockNumber) -> Option<BufferMut> {
         unsafe {
             let pg_buffer = self.rbufacc.get_buffer(blockno, None);
             if pg_sys::ConditionalLockBuffer(pg_buffer) {

@@ -200,7 +200,6 @@ pub unsafe extern "C-unwind" fn _PG_init() {
     if pg_sys::process_shared_preload_libraries_in_progress {
         postgres::storage::custom_rmgr::register();
         postgres::storage::mutable_cache::init();
-        postgres::storage::cleanup::init();
     }
 
     #[cfg(any(feature = "pg15", feature = "pg16"))]

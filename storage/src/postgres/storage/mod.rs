@@ -34,7 +34,7 @@
 // The merge block provides the merge lock and initial VACUUM pin barrier.
 // The cleanup block is retained for its block number, which identifies the
 // shared/exclusive PAGE admission lock; its buffer is no longer pinned.
-// Block zero names the second generation.
+// Block zero supplies the second PAGE lock tag without locking the metapage buffer.
 // ---------------------------------------------------------------
 
 // +-------------------------------------------------------------+
@@ -105,7 +105,6 @@ mod avl;
 pub mod block;
 mod blocklist;
 pub mod buffer;
-pub mod cleanup;
 #[cfg(feature = "pg_test")]
 pub mod coordination_test;
 pub mod custom_rmgr;

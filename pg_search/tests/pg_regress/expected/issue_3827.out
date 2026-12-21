@@ -83,7 +83,7 @@ FROM issue_3827_t
 GROUP BY txt
 HAVING (txt @@@ pdb.parse('foo')) OR SUM(n) < 0
 ORDER BY txt;
-WARNING:  Aggregate Scan not used: grouping column txt exists, but is not columnar. To disable this warning: SET paradedb.planner_warnings = 'off' (table: issue_3827_t)
+WARNING:  Aggregate Scan not used: grouping column "txt" is not columnar in index "issue_3827_t_idx". Recreate index "issue_3827_t_idx" and replace txt with (txt::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options. To disable this warning: SET paradedb.planner_warnings = 'off' (table: issue_3827_t)
  txt 
 -----
  foo
@@ -137,7 +137,7 @@ FROM issue_3827_t
 WHERE id @@@ pdb.all()
 GROUP BY txt, n
 ORDER BY txt, n;
-WARNING:  Aggregate Scan not used: grouping column txt exists, but is not columnar. To disable this warning: SET paradedb.planner_warnings = 'off' (table: issue_3827_t)
+WARNING:  Aggregate Scan not used: grouping column "txt" is not columnar in index "issue_3827_t_idx". Recreate index "issue_3827_t_idx" and replace txt with (txt::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options. To disable this warning: SET paradedb.planner_warnings = 'off' (table: issue_3827_t)
                                   QUERY PLAN                                  
 ------------------------------------------------------------------------------
  GroupAggregate
@@ -162,7 +162,7 @@ FROM issue_3827_t
 WHERE id @@@ pdb.all()
 GROUP BY txt, n
 ORDER BY txt, n;
-WARNING:  Aggregate Scan not used: grouping column txt exists, but is not columnar. To disable this warning: SET paradedb.planner_warnings = 'off' (table: issue_3827_t)
+WARNING:  Aggregate Scan not used: grouping column "txt" is not columnar in index "issue_3827_t_idx". Recreate index "issue_3827_t_idx" and replace txt with (txt::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options. To disable this warning: SET paradedb.planner_warnings = 'off' (table: issue_3827_t)
  txt | n | count 
 -----+---+-------
  foo | 1 |     1

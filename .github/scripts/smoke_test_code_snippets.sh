@@ -4,7 +4,7 @@ set -euo pipefail
 
 # If you don't want check the snippets for all languages at once, pass in the list you'd like to check:
 # scripts/smoke_test_code_snippets.sh sql rails
-ORMS=${*:-'sql django sqlalchemy rails prisma drizzle efcore'}
+ORMS=${*:-'sql prisma drizzle django sqlalchemy rails efcore'}
 
 has_target() {
   [[ " $ORMS " == *" $1 "* ]]

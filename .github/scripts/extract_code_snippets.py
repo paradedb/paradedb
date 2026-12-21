@@ -19,11 +19,11 @@ CODEGROUP_PATTERN = re.compile(r"<CodeGroup[ >].*?</CodeGroup>", re.DOTALL)
 FENCE_PATTERN = re.compile(r"^```([^\n]*)\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
 TARGET_SUFFIXES = {
     "sql": "sql",
-    "django": "py",
-    "rails": "rb",
-    "sqlalchemy": "py",
     "prisma": "ts",
     "drizzle": "ts",
+    "django": "py",
+    "sqlalchemy": "py",
+    "rails": "rb",
     "efcore": "cs",
 }
 EXECUTABLE_LANGUAGES = {
@@ -105,11 +105,11 @@ def classify(info):
     if info.lower().startswith("sql"):
         return "sql"
     for target, language in (
+        ("prisma", "ts"),
+        ("drizzle", "ts"),
         ("django", "python"),
         ("sqlalchemy", "python"),
         ("rails", "ruby"),
-        ("prisma", "ts"),
-        ("drizzle", "ts"),
         ("efcore", "cs"),
     ):
         if info.lower().startswith(language) and target in parts:

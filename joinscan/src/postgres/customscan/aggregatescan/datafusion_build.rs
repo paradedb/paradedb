@@ -594,7 +594,7 @@ unsafe fn build_scan_node(
         let rel = *rel_array.offset(rti as isize);
         if !rel.is_null() {
             let baserestrictinfo = PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo);
-            if missing_partial_index_predicate(paradedb_index.rd_indpred, &baserestrictinfo) {
+            if missing_partial_index_predicate(paradedb_index.rd_indpred, rti, &baserestrictinfo) {
                 return Err("query does not imply the partial index predicate".into());
             }
             classified = classify_base_restrictinfo(root, (*rel).baserestrictinfo);

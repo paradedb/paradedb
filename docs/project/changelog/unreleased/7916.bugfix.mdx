@@ -2,4 +2,4 @@
 header: stability
 ---
 
-- When Join Scan cannot sort by an `ORDER BY` column, the warning now names the column and explains why. If the column is missing from the index or lacks columnar storage, the `HINT` shows how to update the index definition.
+- When Join Scan cannot sort by an `ORDER BY` column, the warning now shows the column and the cause. If the column is not in the index or has no columnar storage, the `HINT` shows how to change the index definition.

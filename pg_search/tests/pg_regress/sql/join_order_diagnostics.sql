@@ -1,5 +1,5 @@
--- A JoinScan ORDER BY column that the index cannot sort by gets a warning that names the
--- table and the index, and says why.
+-- When JoinScan cannot sort by an ORDER BY column, the warning shows the table, the index and
+-- the cause.
 \set VERBOSITY default
 SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan = off;
@@ -44,7 +44,7 @@ JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s.country LIMIT 10;
 
--- Enforcing planner warnings preserves the same hint.
+-- With planner_warnings set to 'error', the error has the same HINT.
 SET paradedb.planner_warnings = 'error';
 SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
@@ -52,8 +52,8 @@ WHERE p.description ||| 'wireless'
 ORDER BY s.country LIMIT 10;
 RESET paradedb.planner_warnings;
 
--- Columns that JoinScan cannot sort by, in the index or not: a JSON value, an array and a
--- range. They get no hint.
+-- JoinScan cannot sort by a JSON value, an array or a range, in the index or not. These
+-- columns get no HINT.
 EXPLAIN (COSTS OFF)
 SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
@@ -82,7 +82,7 @@ JOIN "Jod Plain" t ON p.supplier_id = t.id
 WHERE p.description ||| 'wireless'
 ORDER BY t.name LIMIT 5;
 
--- The index from the hint: JoinScan sorts by s.name and returns the same rows.
+-- Recreate the index as the HINT shows. JoinScan then sorts by s.name and returns the same rows.
 SET paradedb.enable_join_custom_scan = off;
 SELECT p.id, s.name FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
@@ -102,14 +102,14 @@ JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
 WHERE p.description ||| 'wireless'
 ORDER BY p.id, s.name LIMIT 10;
 
--- The literal tokenizer enables columnar sorting on the newly indexed column.
+-- s.country is now in the index with the literal tokenizer, so JoinScan can sort by it.
 EXPLAIN (COSTS OFF)
 SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s.country LIMIT 10;
 
--- A partition of a partitioned table: the warning names the partitioned index, as the HINT does.
+-- A partition of a partitioned table. The warning and the HINT show the partitioned index.
 CREATE TABLE jod_part (id int, name text, supplier_id int) PARTITION BY RANGE (id);
 CREATE TABLE jod_part_1 PARTITION OF jod_part FOR VALUES FROM (0) TO (1000);
 INSERT INTO jod_part VALUES (201, 'Wireless Mouse', 151), (202, 'Wireless Pad', 152);

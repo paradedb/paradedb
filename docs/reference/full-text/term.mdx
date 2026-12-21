@@ -249,7 +249,7 @@ WHERE rating @@@ pdb.term_set(ARRAY[2, 4]);
 await db.query(
   items
     .select("description", "rating", "category")
-    .where((f, fn) => fn.paradeDbTermSet(f.rating, [2, 4]))
+    .where((f) => search.termSet(f.rating, [2, 4]))
     .build(),
 );
 ```

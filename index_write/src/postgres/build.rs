@@ -452,8 +452,13 @@ fn planned_schema(index_relation: &PgSearchRelation) -> Schema {
             }
             SearchFieldType::Tokenized(..) => builder.add_text_field(name.as_ref(), config.clone()),
             SearchFieldType::Uuid(_) => builder.add_text_field(name.as_ref(), config.clone()),
-            // A custom text configuration needs a tokenizer, which a bytes field does not have.
-            SearchFieldType::UuidBytes(_) if config != SearchFieldConfig::default_uuid() => {
+            // An explicit keyword tokenizer can have the same options as the default.
+            SearchFieldType::UuidBytes(_)
+                if options
+                    .text_config()
+                    .as_ref()
+                    .is_some_and(|fields| fields.contains_key(&name)) =>
+            {
                 builder.add_text_field(name.as_ref(), config.clone())
             }
             SearchFieldType::UuidBytes(_) => builder.add_bytes_field(

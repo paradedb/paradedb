@@ -31,8 +31,8 @@ use crate::postgres::types::is_datetime_type;
 use crate::query::estimate::RangeQueryWithEstimate;
 use crate::query::more_like_this::MoreLikeThisQueryBuilder;
 use crate::query::numeric::{
-    clamp_int_bounds, convert_value_for_field, convert_value_for_range_field,
-    is_outside_int_domain, is_outside_uuid_domain, map_bound, numeric_bound_to_bytes,
+    clamp_int_bounds, convert_term_for_field, convert_value_for_field,
+    convert_value_for_range_field, is_outside_int_domain, map_bound, numeric_bound_to_bytes,
     string_to_f64, string_to_i64, string_to_json_numeric, uuid_bound_to_bytes,
 };
 use crate::query::pdb_query::pdb::{FuzzyData, ScoreAdjustStyle, SlopData};
@@ -589,7 +589,7 @@ impl pdb::Query {
                 .search_field(field.root())
                 .is_some_and(|search_field| search_field.is_uuid_bytes())
         {
-            return Err(QueryError::UuidHasNoText(field).into());
+            return Err(QueryError::uuid_has_no_text(schema, &field.root()).into());
         }
 
         let query: Box<dyn TantivyQuery> = match self {
@@ -600,7 +600,7 @@ impl pdb::Query {
                 fields,
                 options,
             } => match MoreLikeThisQueryBuilder::new(options, index_created_by_version)
-                .with_field_value(field, key_value, fields, index_oid)
+                .with_field_value(field, key_value, fields, index_oid)?
             {
                 Some(query) => Box::new(query),
                 None => Box::new(EmptyQuery),
@@ -834,8 +834,6 @@ impl pdb::Query {
         Ok(query)
     }
 
-    /// Whether the query matches tokens, characters or a pattern in the text of a value, and
-    /// not the value as a whole.
     fn matches_term_text(&self) -> bool {
         match self {
             pdb::Query::FuzzyTerm { .. }
@@ -1107,26 +1105,22 @@ fn term_set(
     let tantivy_field = search_field.field();
     let search_field_type = search_field.field_type();
 
-    // Convert terms based on field type (uses same logic as term())
-    let converted_terms = terms
-        .into_iter()
-        // A number that no integer of the field equals matches nothing, so it is left out.
-        .filter(|term| !is_outside_int_domain(term, &search_field_type))
-        .filter(|term| !is_outside_uuid_domain(term, &search_field_type))
-        .map(|term| convert_value_for_field(term, &search_field_type, index_created_by_version))
-        .collect::<anyhow::Result<Vec<PdbOwnedValue>>>()?;
-
-    Ok(TermSetQuery::new(converted_terms.into_iter().map(|term| {
-        value_to_term(
-            tantivy_field,
-            &term,
-            field_type,
-            field.path().as_deref(),
-            index_created_by_version,
-        )
-        .expect("could not convert argument to search term")
-    }))
-    .with_exact_fast_field(search_field.exact_fast_field_for_term_set()))
+    let mut converted_terms = Vec::with_capacity(terms.len());
+    for term in terms {
+        if let Some(value) =
+            convert_term_for_field(term, &search_field_type, index_created_by_version)?
+        {
+            converted_terms.push(value_to_term(
+                tantivy_field,
+                &value,
+                field_type,
+                field.path().as_deref(),
+                index_created_by_version,
+            )?);
+        }
+    }
+    Ok(TermSetQuery::new(converted_terms)
+        .with_exact_fast_field(search_field.exact_fast_field_for_term_set()))
 }
 
 fn term(
@@ -1142,16 +1136,11 @@ fn term(
     let field_type = search_field.field_entry().field_type();
     let search_field_type = search_field.field_type();
 
-    // A number that no integer of the field equals matches nothing.
-    if is_outside_int_domain(value, &search_field_type)
-        || is_outside_uuid_domain(value, &search_field_type)
-    {
+    let Some(value) =
+        convert_term_for_field(value.clone(), &search_field_type, index_created_by_version)?
+    else {
         return Ok(Box::new(EmptyQuery));
-    }
-
-    // Convert value based on field type (handles NUMERIC scaling, JSON types, etc.)
-    let value =
-        convert_value_for_field(value.clone(), &search_field_type, index_created_by_version)?;
+    };
 
     let term = value_to_term(
         search_field.field(),
@@ -3281,7 +3270,7 @@ fn rewrite_field_literals(
 }
 
 /// Unfielded literals search indexed schema fields, just like the parser's default fields.
-/// Convert NUMERIC values separately for each field's scale and storage representation.
+/// A single literal can match fields with different storage types.
 fn rewrite_unfielded_literal(
     literal: &UserInputLiteral,
     parser: &QueryParser,
@@ -3407,7 +3396,7 @@ fn rewrite_leaf(
                                 // Tantivy drops a bound it cannot parse in lenient mode.
                                 None if lenient => *bound = UserInputBound::Unbounded,
                                 None => anyhow::bail!(
-                                    "invalid uuid value '{phrase}' for field '{name}'"
+                                    "Range bounds for `{name}` must be complete `uuid` values."
                                 ),
                             }
                         }
@@ -3494,7 +3483,6 @@ fn rewrite_phrase(
                 Err(err) => Err(err),
             }
         }
-        // A phrase that is not a `uuid` equals no value of the field.
         SearchFieldType::UuidBytes(_) => Ok(uuid_phrase_to_bytes_phrase(phrase)
             .map_or(PhraseRewrite::NoMatch, PhraseRewrite::Replace)),
         _ => Ok(
@@ -3504,21 +3492,15 @@ fn rewrite_phrase(
     }
 }
 
-/// Whether Tantivy's query parser cannot read a literal of this field as the user typed it,
-/// so [`rewrite_phrase`] converts it first.
 fn needs_literal_rewrite(field_type: SearchFieldType) -> bool {
     field_type.is_numeric() || field_type.is_uuid_bytes()
 }
 
-/// The phrase Tantivy's query parser reads for the 16 bytes of the `uuid` in `phrase`, or
-/// `None` if `phrase` is not a `uuid`.
 fn uuid_phrase_to_bytes_phrase(phrase: &str) -> Option<String> {
-    // Tantivy's QueryParser decodes Bytes terms and boundaries as standard Base64.
+    // Tantivy expects Base64 for byte terms and range bounds.
     uuid_term_to_bytes(phrase.trim().as_bytes()).map(|bytes| STANDARD.encode(bytes))
 }
 
-/// The text of the `uuid` whose 16 bytes Tantivy printed as Base64 in `encoded`, as it does
-/// in an aggregation result. `None` if `encoded` is not such a value.
 pub fn uuid_text_from_base64(encoded: &str) -> Option<String> {
     uuid_bytes_to_term(&STANDARD.decode(encoded).ok()?)
 }
@@ -3579,7 +3561,6 @@ fn invalid_numeric_value(phrase: &str, field_name: &str) -> String {
 fn numeric_value_to_phrase(value: PdbOwnedValue) -> String {
     match value {
         PdbOwnedValue::I64(value) => value.to_string(),
-        // Tantivy's QueryParser decodes Bytes terms and boundaries as standard Base64.
         PdbOwnedValue::Bytes(value) => STANDARD.encode(value),
         _ => unreachable!("NUMERIC fields store only I64 or Bytes values"),
     }

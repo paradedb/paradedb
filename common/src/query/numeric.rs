@@ -30,7 +30,7 @@ use std::str::FromStr;
 use crate::api::version::{Version, VersionInfo};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::types::is_datetime_type;
-use crate::schema::{SearchFieldType, uuid_value_to_bytes};
+use crate::schema::{SearchFieldType, UUID_BYTE_WIDTH, uuid_term_to_bytes};
 use anyhow::Result;
 use decimal_bytes::{Decimal, Decimal64NoScale};
 
@@ -461,20 +461,35 @@ pub fn numeric_bound_to_bytes(
     })
 }
 
-/// The 16 bytes a `UuidBytes` field stores for a `uuid` value.
+fn uuid_term(value: PdbOwnedValue) -> Option<PdbOwnedValue> {
+    match value {
+        PdbOwnedValue::Bytes(ref bytes) if bytes.len() == UUID_BYTE_WIDTH as usize => Some(value),
+        PdbOwnedValue::Str(text) => {
+            uuid_term_to_bytes(text.as_bytes()).map(|bytes| PdbOwnedValue::Bytes(bytes.to_vec()))
+        }
+        _ => None,
+    }
+}
+
 fn uuid_value_to_field_bytes(value: PdbOwnedValue) -> Result<PdbOwnedValue> {
-    uuid_value_to_bytes(&value).ok_or_else(|| match value {
-        PdbOwnedValue::Str(text) => anyhow::anyhow!("invalid uuid value '{text}'"),
-        other => anyhow::anyhow!("invalid uuid value {other:?}"),
-    })
+    uuid_term(value).ok_or_else(|| anyhow::anyhow!("expected a complete `uuid` value"))
 }
 
-/// Whether `value` is not a `uuid`, so it equals no value of a `UuidBytes` field.
-pub fn is_outside_uuid_domain(value: &PdbOwnedValue, field_type: &SearchFieldType) -> bool {
-    field_type.is_uuid_bytes() && uuid_value_to_bytes(value).is_none()
+// A term outside the field's domain cannot match. A range still needs a valid bound.
+pub fn convert_term_for_field(
+    value: PdbOwnedValue,
+    field_type: &SearchFieldType,
+    index_created_by_version: Option<Version>,
+) -> Result<Option<PdbOwnedValue>> {
+    if field_type.is_uuid_bytes() {
+        return Ok(uuid_term(value));
+    }
+    if is_outside_int_domain(&value, field_type) {
+        return Ok(None);
+    }
+    convert_value_for_field(value, field_type, index_created_by_version).map(Some)
 }
 
-/// The 16 bytes a `UuidBytes` field stores for a `uuid` range bound.
 pub fn uuid_bound_to_bytes(bound: Bound<PdbOwnedValue>) -> Result<Bound<PdbOwnedValue>> {
     convert_bound(bound, uuid_value_to_field_bytes)
 }

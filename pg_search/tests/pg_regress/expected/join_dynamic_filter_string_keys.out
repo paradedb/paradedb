@@ -1,13 +1,4 @@
--- Hash-join InList dynamic filters on string-backed join keys.
---
--- `uuid` and tokenizer-cast text columns both have a term dictionary, the
--- same as a plain `text` field, but only `text` used to convert the join-derived
--- InList into a TermSetQuery. The others fell back to a post-search pre-filter,
--- so the probe side read every document in the index.
---
--- The `dynamic_filter_pushdown_*` token plus a small `rows_scanned` on the probe
--- scan is what proves the term set reached tantivy. A `uuid` foreign key is the
--- common shape here, so it gets the widest coverage.
+-- A join filter must restrict the probe scan even when the key uses a tokenizer cast.
 -- Disable parallel workers to avoid differences in plans
 SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan to OFF;
@@ -167,11 +158,7 @@ LIMIT 10;
 (10 rows)
 
 RESET paradedb.hash_join_inlist_max_distinct_values;
--- =============================================================================
--- TEST 4: dense uuid InList
--- =============================================================================
--- 1,000 of 5,000 keys is past `paradedb.term_set_bitset_max_density_multi`. A numeric key
--- of that density stays a pre-filter. A `uuid` key is still pushed into the index.
+-- This density exceeds the threshold for a numeric pre-filter.
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
 SELECT b.ordinal
 FROM strkey_build b
@@ -179,8 +166,8 @@ JOIN strkey_probe p ON p.fk_uuid = b.id
 WHERE b.id @@@ pdb.all() AND b.ordinal <= 1000 AND p.amount >= 0
 ORDER BY b.ordinal ASC
 LIMIT 10;
-                                                                                                                                                                                                                QUERY PLAN                                                                                                                                                                                                                
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                                                                                                                                                                                      
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=10.00 loops=1)
    Relation Tree: b INNER p
    Join Cond: p.fk_uuid = b.id
@@ -192,9 +179,9 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[b, p], pruned=[p], metrics=[output_rows=1.00 K, output_bytes=71.8 KB, output_batches=1, ctids_fetched=1.00 K, ctids_lazy=0]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, fk_uuid@0)], projection=[ctid_0@0, ordinal@2, ctid_1@4], metrics=[output_rows=1.00 K, output_bytes=192.0 KB, output_batches=1, build_mem_used=69.2 KB, array_map_created_count=0, build_input_batches=1, build_input_rows=1.00 K, input_batches=1, input_rows=1.00 K, avg_fanout=100% (1.00 K/1.00 K), output_rows_skew=0%, probe_hit_rate=100% (1.00 K/1.00 K)]
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"ordinal","lower_bound":null,"upper_bound":{"included":1000}}}]}}, metrics=[output_rows=1.00 K, output_bytes=31.2 KB, output_batches=1, rows_pruned=0, rows_scanned=1.00 K]
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ ordinal@2 < 10 ]], query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"ordinal","lower_bound":null,"upper_bound":{"included":1000}}}]}}, metrics=[output_rows=1.00 K, output_bytes=31.2 KB, output_batches=1, rows_pruned=0, rows_scanned=1.00 K]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"range":{"field":"amount","lower_bound":{"included":0},"upper_bound":null}}, metrics=[output_rows=1.00 K, output_bytes=23.4 KB, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=1.00 K]
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ fk_uuid@0 >= 000F069C0B32888DF986... AND fk_uuid@0 <= FFA6FFDD77EBF2DC283E... AND fk_uuid@0 IN (SET) ([B637B17AF08ACED8850C..., 61620957A1443C946A14..., F7AB469D1DC79166FC87..., C90B440E841A6B82E1F9..., 97B2F1EDF640580F6605..., 4D693A8619963F775046..., 0219E2F70FD952718097..., 0304E80268763562DD0B..., 533F4C9B5413D9ECBF62..., E2586F3A475714F9959F..., ... 990 more]) ]], query={"range":{"field":"amount","lower_bound":{"included":0},"upper_bound":null}}, metrics=[output_rows=1.00 K, output_bytes=23.4 KB, output_batches=1, dynamic_filter_pushdown_bitset_from_postings=1, rows_pruned=0, rows_scanned=1.00 K]
 (14 rows)
 
 SELECT b.ordinal
@@ -217,7 +204,7 @@ LIMIT 10;
       10
 (10 rows)
 
--- 3,000 keys is more than half of the terms, so the term set reads the column, not the postings.
+-- A majority of the terms makes a linear scan cheaper than reading the postings.
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
 SELECT b.ordinal
 FROM strkey_build b
@@ -225,8 +212,8 @@ JOIN strkey_probe p ON p.fk_uuid = b.id
 WHERE b.id @@@ pdb.all() AND b.ordinal <= 3000 AND p.amount >= 0
 ORDER BY b.ordinal ASC
 LIMIT 10;
-                                                                                                                                                                                                                QUERY PLAN                                                                                                                                                                                                                 
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                                                                                               QUERY PLAN                                                                                                                                                                                                                                                                                                                                                
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=10.00 loops=1)
    Relation Tree: b INNER p
    Join Cond: p.fk_uuid = b.id
@@ -238,9 +225,9 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[b, p], pruned=[p], metrics=[output_rows=3.00 K, output_bytes=87.4 KB, output_batches=1, ctids_fetched=3.00 K, ctids_lazy=0]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, fk_uuid@0)], projection=[ctid_0@0, ordinal@2, ctid_1@4], metrics=[output_rows=3.00 K, output_bytes=192.0 KB, output_batches=1, build_mem_used=173.5 KB, array_map_created_count=0, build_input_batches=1, build_input_rows=3.00 K, input_batches=1, input_rows=3.00 K, avg_fanout=100% (3.00 K/3.00 K), output_rows_skew=0%, probe_hit_rate=100% (3.00 K/3.00 K)]
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"ordinal","lower_bound":null,"upper_bound":{"included":3000}}}]}}, metrics=[output_rows=3.00 K, output_bytes=93.8 KB, output_batches=1, rows_pruned=0, rows_scanned=3.00 K]
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ ordinal@2 < 10 ]], query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"ordinal","lower_bound":null,"upper_bound":{"included":3000}}}]}}, metrics=[output_rows=3.00 K, output_bytes=93.8 KB, output_batches=1, rows_pruned=0, rows_scanned=3.00 K]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query={"range":{"field":"amount","lower_bound":{"included":0},"upper_bound":null}}, metrics=[output_rows=3.00 K, output_bytes=70.3 KB, output_batches=1, dynamic_filter_pushdown_linear=1, rows_pruned=0, rows_scanned=3.00 K]
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ fk_uuid@0 >= 0002286D478E8E9F706B... AND fk_uuid@0 <= FFF88AFB9D41C29DF74C... AND fk_uuid@0 IN (SET) ([B637B17AF08ACED8850C..., 61620957A1443C946A14..., F7AB469D1DC79166FC87..., C90B440E841A6B82E1F9..., 97B2F1EDF640580F6605..., 4D693A8619963F775046..., 0219E2F70FD952718097..., 0304E80268763562DD0B..., 533F4C9B5413D9ECBF62..., E2586F3A475714F9959F..., ... 2990 more]) ]], query={"range":{"field":"amount","lower_bound":{"included":0},"upper_bound":null}}, metrics=[output_rows=3.00 K, output_bytes=70.3 KB, output_batches=1, dynamic_filter_pushdown_linear=1, rows_pruned=0, rows_scanned=3.00 K]
 (14 rows)
 
 SELECT b.ordinal

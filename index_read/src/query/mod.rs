@@ -1958,22 +1958,14 @@ impl SearchQueryInput {
                             == tantivy::query::ExactFastField::Available;
                     }
                     for value in values {
-                        // A number that no integer of the field equals matches nothing, so it is
-                        // left out.
-                        if numeric::is_outside_int_domain(value, &search_field.field_type())
-                            || numeric::is_outside_uuid_domain(value, &search_field.field_type())
-                        {
-                            continue;
-                        }
-
-                        // The tantivy `FieldType` can't tell a scaled `Numeric64` or an encoded
-                        // `NumericBytes` column from a plain `I64` or `Bytes` one, so the term has
-                        // to be converted from the schema-level type, same as a single `Term`.
-                        let value = numeric::convert_value_for_field(
+                        let Some(value) = numeric::convert_term_for_field(
                             value.clone(),
                             &search_field.field_type(),
                             index_created_by_version,
-                        )?;
+                        )?
+                        else {
+                            continue;
+                        };
 
                         let term = value_to_term(
                             search_field.field(),
@@ -2281,9 +2273,9 @@ pub enum QueryError {
     #[error("field '{0}' is not part of the pg_search index")]
     NonIndexedField(FieldName),
     #[error(
-        "field '{0}' is a uuid, which this query cannot match as text. Add `({0}::pdb.literal('alias={0}_text'))` to the index and use that field instead, as `{0}::pdb.alias('{0}_text')` in a query."
+        "Field `{field}` stores `uuid` values as bytes. Add `({field}{cast}::pdb.literal('alias={field}_text'))` to the index. Use `{field}_text` for this query."
     )]
-    UuidHasNoText(FieldName),
+    UuidHasNoText { field: String, cast: &'static str },
     #[error("wrong type given for field")]
     FieldTypeMismatch,
     #[error("could not build regex with pattern '{1}': {0}")]
@@ -2302,6 +2294,18 @@ pub enum QueryError {
     TantivyError(#[source] tantivy::TantivyError),
     #[error("{0}")]
     InternalError(#[source] anyhow::Error),
+}
+
+impl QueryError {
+    pub fn uuid_has_no_text(schema: &SearchIndexSchema, field: &str) -> Self {
+        let is_array = schema
+            .search_field_with_data(field)
+            .is_some_and(|(_, data)| data.is_array);
+        Self::UuidHasNoText {
+            field: field.to_owned(),
+            cast: if is_array { "::text[]" } else { "" },
+        }
+    }
 }
 
 impl From<tantivy::TantivyError> for QueryError {

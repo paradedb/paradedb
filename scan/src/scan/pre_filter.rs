@@ -1011,8 +1011,6 @@ fn try_rewrite_binary(
     Ok(None)
 }
 
-/// The dictionary term a literal compares as. A `uuid` literal is its 16 bytes, which a text
-/// dictionary (`uuid_as_text`) stores as text.
 fn extract_bytes_from_scalar(
     scalar: &ScalarValue,
     uuid_as_text: bool,
@@ -1361,7 +1359,7 @@ impl TermPredicate for ExprTermPredicate {
         } else if matches!(self.probe_data_type, DataType::FixedSizeBinary(_)) {
             let width = UUID_BYTE_WIDTH as usize;
             let terms = &data[offsets[0] as usize..offsets[num_rows] as usize];
-            // A `UuidBytes` dictionary stores the 16 bytes themselves. A text term is longer.
+            // A text UUID takes 36 bytes, so the batch size distinguishes the two layouts.
             let values = if terms.len() == num_rows * width {
                 terms.to_vec()
             } else {
@@ -2134,20 +2132,8 @@ fn try_convert_in_list_to_query(
         return InListPushdown::Keep;
     };
 
-    // On standard unsorted scans (`InListLinearFallback::KeepAsPreFilter`), integrating a
-    // numeric `InList` into the Tantivy query only pays when the segments admit an index-driven
-    // strategy. Past its density gate `TermSetWeight` falls back to `LinearScan`, a per-candidate
-    // fast-field probe inside the scorer. Keeping a dense numeric `InListExpr` as a batch-level
-    // `PreFilter` instead evaluates its vectorized `static_filter` hash set over the fast-field
-    // batch before heap visibility (`fetch_ctids`) and non-filter column materialization.
-    // Keyword text columns (`field.is_text()`), `uuid` bytes columns, fields without a fast
-    // representation, and columns the segments are sorted by all push down directly
-    // (`TermSetWeight` resolves dictionary ordinals / postings or gallops the sorted column
-    // inside the search).
-    // On `lazy_sort` scans (`InListLinearFallback::PushToIndex`), leaving the `InList` out of
-    // the Tantivy query causes the top-K collector to fill its window with non-matching rows
-    // that `PreFilter` then discards, forcing expanding top-K re-queries; always push to the
-    // index so the top-K collector filters during collection.
+    // Dense numeric lists are cheaper to filter in batches. Text and UUID fields have
+    // dictionaries, and lazy sorts need the filter before the collector applies the limit.
     if linear_fallback == InListLinearFallback::KeepAsPreFilter {
         let linear_fallback_possible = field.is_fast()
             && !field.is_text()

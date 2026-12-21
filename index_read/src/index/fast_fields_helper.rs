@@ -1220,7 +1220,6 @@ pub fn ords_to_bytes_array(
     unsafe { decode_ords_to_byte_view_array::<BinaryViewType>(bytes_ff.dictionary(), term_ords) }
 }
 
-/// `term_to_uuid` returns the 16 bytes of a term, or `None` if the term is not a `uuid`.
 /// `NULL_TERM_ORDINAL` represents NULL.
 pub fn ords_to_uuid_array(
     dictionary: &Dictionary,

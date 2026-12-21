@@ -231,14 +231,12 @@ impl TantivyValue {
         }
     }
 
-    /// The 16 bytes a `UuidBytes` field stores for a `uuid` datum.
     pub unsafe fn try_from_uuid_bytes(datum: Datum) -> Result<Self, TantivyValueError> {
         let uuid =
             pgrx::datum::Uuid::from_datum(datum, false).ok_or(TantivyValueError::DatumDeref)?;
         Ok(TantivyValue(PdbOwnedValue::Bytes(uuid.as_bytes().to_vec())))
     }
 
-    /// [`Self::try_from_uuid_bytes`] for each non-NULL element of a `uuid[]` datum.
     pub unsafe fn try_from_uuid_array_bytes(datum: Datum) -> Result<Vec<Self>, TantivyValueError> {
         let array: pgrx::Array<Datum> =
             pgrx::Array::from_datum(datum, false).ok_or(TantivyValueError::DatumDeref)?;

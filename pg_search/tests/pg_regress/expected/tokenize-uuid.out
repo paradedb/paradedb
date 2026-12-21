@@ -14,7 +14,6 @@ INSERT INTO test_table (uuid) VALUES
     ('a1b2c3d4-e5f6-47a8-89b0-123456789abc'),
     ('b2c3d4e5-f6a7-48b9-90c1-23456789abcd'),
     ('c3d4e5f6-a7b8-49c0-01d2-3456789abcde');
--- the default indexes the 16 bytes
 CREATE INDEX idx_test_table_uuid ON test_table USING paradedb (id, uuid);
 SELECT * FROM pdb.schema('idx_test_table_uuid');
  name | field_type | stored | indexed | fast | fieldnorms | expand_dots | tokenizer | record | normalizer 
@@ -23,6 +22,17 @@ SELECT * FROM pdb.schema('idx_test_table_uuid');
  id   | I64        | f      | t       | t    | f          |             |           |        | 
  uuid | Other      | f      | t       | t    | f          |             |           |        | 
 (3 rows)
+
+DROP INDEX idx_test_table_uuid;
+-- An explicit keyword tokenizer needs text even when its options match the defaults.
+CREATE INDEX idx_test_table_uuid ON test_table USING paradedb (id, uuid)
+    WITH (text_fields = '{"uuid":{"tokenizer":{"type":"keyword"}}}');
+WARNING:  text_fields uses the deprecated ParadeDB V1 API. Move the supported field settings into the index column list as shown in the HINT.
+SELECT id FROM test_table WHERE uuid @@@ pdb.regex('987.*');
+ id 
+----
+  2
+(1 row)
 
 DROP INDEX idx_test_table_uuid;
 -- use unicode

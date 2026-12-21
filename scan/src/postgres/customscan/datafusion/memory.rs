@@ -27,6 +27,8 @@ use datafusion::physical_plan::joins::{HashJoinExec, SortMergeJoinExec};
 use datafusion::physical_plan::sorts::sort::SortExec;
 use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 use parking_lot::RwLock;
+use pgrx::pg_sys::panic::ErrorReport;
+use pgrx::{PgLogLevel, PgSqlErrorCode, function_name};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -128,11 +130,14 @@ impl MemoryPool for WorkMemMemoryPool {
             return Ok(());
         }
         let limit = self.limit.load(Ordering::Relaxed);
-        self.pool.read().try_grow(reservation, additional).map_err(|_| {
-            DataFusionError::ResourcesExhausted(format!(
-                "query exceeded the work_mem limit of {limit} bytes; raise work_mem or enable paradedb.spill_to_disk to run it",
-            ))
-        })
+        self.pool
+            .read()
+            .try_grow(reservation, additional)
+            .map_err(|_| {
+                DataFusionError::ResourcesExhausted(format!(
+                    "query exceeded the work_mem limit of {limit} bytes; raise work_mem to run it",
+                ))
+            })
     }
 
     fn reserved(&self) -> usize {
@@ -212,10 +217,78 @@ pub fn build_runtime_env(
     )
 }
 
+/// The text that every out-of-memory error of a plan contains. An MPP worker sends its error
+/// as text, so the leader cannot match on [`DataFusionError::ResourcesExhausted`].
+const RESOURCES_EXHAUSTED: &str = "Resources exhausted";
+
+/// Returns the message for a plan that needed more memory than its pool has, or `None` if
+/// `error` has another cause. The remedy is part of the message, because many clients and
+/// agents show only the primary message.
+fn work_mem_exceeded_message(
+    scan: &str,
+    disable_setting: &str,
+    spill_to_disk: bool,
+    error: &str,
+) -> Option<String> {
+    if !error.contains(RESOURCES_EXHAUSTED) {
+        return None;
+    }
+    let remedy = if spill_to_disk {
+        "Raise work_mem. paradedb.spill_to_disk is on, but a hash join cannot use temporary \
+         files, and a sort needs memory to merge its files."
+    } else {
+        "Raise work_mem, or SET paradedb.spill_to_disk = on to let the scan use temporary files."
+    };
+    Some(format!(
+        "{scan} needs more memory than work_mem allows. {remedy} To run the query without the \
+         {scan}, SET {disable_setting} = off, unless the query calls pdb.agg(). DataFusion \
+         error: {error}"
+    ))
+}
+
+/// Reports `error` with its remedy if the plan of `scan` needed more memory than its pool
+/// has. Returns for any other error, and the caller reports it.
+pub fn report_if_work_mem_exceeded(scan: &str, disable_setting: &str, error: &DataFusionError) {
+    if let Some(message) = work_mem_exceeded_message(
+        scan,
+        disable_setting,
+        gucs::spill_to_disk(),
+        &error.to_string(),
+    ) {
+        ErrorReport::new(
+            PgSqlErrorCode::ERRCODE_INSUFFICIENT_RESOURCES,
+            message,
+            function_name!(),
+        )
+        .report(PgLogLevel::ERROR);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use datafusion::execution::memory_pool::MemoryConsumer;
+
+    #[test]
+    fn work_mem_exceeded_message_has_the_remedy() {
+        const SETTING: &str = "paradedb.enable_join_custom_scan";
+        let sort = DataFusionError::ResourcesExhausted("no memory".into()).context("external sort");
+        let message =
+            work_mem_exceeded_message("Join Scan", SETTING, false, &sort.to_string()).unwrap();
+        assert!(message.starts_with("Join Scan needs more memory than work_mem allows. "));
+        assert!(message.contains("SET paradedb.spill_to_disk = on"));
+        assert!(message.contains("SET paradedb.enable_join_custom_scan = off"));
+        assert!(message.ends_with(&sort.to_string()));
+
+        let worker = "Execution error: remote task 1.0 failed: Resources exhausted: no memory";
+        let message = work_mem_exceeded_message("Join Scan", SETTING, true, worker).unwrap();
+        assert!(!message.contains("SET paradedb.spill_to_disk = on"));
+
+        let other = DataFusionError::Execution("division by zero".into());
+        assert!(
+            work_mem_exceeded_message("Join Scan", SETTING, false, &other.to_string()).is_none()
+        );
+    }
 
     #[test]
     fn try_grow_past_work_mem_errors_instead_of_panicking() {

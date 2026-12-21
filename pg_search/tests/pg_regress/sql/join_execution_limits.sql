@@ -69,6 +69,16 @@ WHERE lo.description ||| 'wireless'
 ORDER BY lo.id
 LIMIT 10;
 
+-- With paradedb.spill_to_disk on, the error does not suggest it.
+SET paradedb.spill_to_disk = on;
+SELECT lo.id, lo.description, ls.name AS supplier_name
+FROM large_orders lo
+JOIN large_suppliers ls ON lo.supplier_id = ls.id
+WHERE lo.description ||| 'wireless'
+ORDER BY lo.id
+LIMIT 10;
+RESET paradedb.spill_to_disk;
+
 -- Reset work_mem
 RESET work_mem;
 

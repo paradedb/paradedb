@@ -50,6 +50,8 @@ use crate::postgres::catalog::is_ltree_oid;
 use crate::postgres::customscan::datafusion::explain::{
     explain_physical_plan, get_plan_with_merged_metrics,
 };
+use crate::postgres::customscan::datafusion::memory::report_if_work_mem_exceeded;
+use datafusion::common::DataFusionError;
 use datafusion::physical_plan::ExecutionPlan;
 
 use datafusion_distributed::DistributedTaskContext;
@@ -2463,9 +2465,7 @@ impl AggregateScan {
                     df_state.current_batch = Some(batch);
                     df_state.batch_row_idx = 0;
                 }
-                Some(Err(e)) => {
-                    pgrx::error!("DataFusion aggregate execution failed: {}", e);
-                }
+                Some(Err(e)) => Self::report_execution_error(e),
                 None => {
                     // Stream exhausted — no more results
                     return std::ptr::null_mut();
@@ -2513,6 +2513,15 @@ impl AggregateScan {
         }
     }
 
+    fn report_execution_error(error: DataFusionError) -> ! {
+        report_if_work_mem_exceeded(
+            "Aggregate Scan",
+            "paradedb.enable_aggregate_custom_scan",
+            &error,
+        );
+        pgrx::error!("DataFusion aggregate execution failed: {}", error)
+    }
+
     /// A `pdb.agg()` result nests bucket levels under each SQL group, so the whole
     /// grouped stream has to land before the first output row can be built. Leaves
     /// the SQL-level rows in `current_batch` with their documents alongside.
@@ -2527,7 +2536,7 @@ impl AggregateScan {
             while let Some(next) = block_on_next(runtime, stream) {
                 match next {
                     Ok(batch) => batches.push(batch),
-                    Err(e) => pgrx::error!("DataFusion aggregate execution failed: {}", e),
+                    Err(e) => Self::report_execution_error(e),
                 }
             }
         }

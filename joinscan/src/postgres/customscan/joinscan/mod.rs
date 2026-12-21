@@ -164,6 +164,7 @@ use crate::index::fast_fields_helper::WhichFastField;
 use crate::postgres::customscan::datafusion::explain::{
     explain_physical_plan, format_join_level_expr, get_plan_with_merged_metrics,
 };
+use crate::postgres::customscan::datafusion::memory::report_if_work_mem_exceeded;
 use crate::postgres::node::NodeExt;
 use crate::schema::SearchFieldType;
 pub use ::scan::postgres::customscan::joinscan::{
@@ -2169,7 +2170,14 @@ impl CustomScan for JoinScan {
                         state.custom_state_mut().current_batch = Some(batch);
                         state.custom_state_mut().batch_index = 0;
                     }
-                    Some(Err(e)) => panic!("DataFusion execution failed: {}", e),
+                    Some(Err(e)) => {
+                        report_if_work_mem_exceeded(
+                            "Join Scan",
+                            "paradedb.enable_join_custom_scan",
+                            &e,
+                        );
+                        panic!("DataFusion execution failed: {}", e)
+                    }
                     None => return std::ptr::null_mut(),
                 }
             }

@@ -533,6 +533,7 @@ mod tests {
         }
         let segments = metadata.freeze_mutable_segments();
         assert_eq!(segments.len(), 5);
+        let epoch = metadata.ambulkdelete_epoch();
         metadata.with_cleanup(|metadata| {
             let sentinel = metadata.exclude_from_merge(&[]);
             flush_mutable_segments(&indexrel, segments.chunks(2), &|ctid| {
@@ -541,6 +542,10 @@ mod tests {
             .unwrap();
             VacuumPublication::Published(sentinel)
         });
+        assert_eq!(
+            MetaPage::open(&indexrel).ambulkdelete_epoch(),
+            epoch.wrapping_add(1)
+        );
         let entries = metas
             .list(None)
             .into_iter()

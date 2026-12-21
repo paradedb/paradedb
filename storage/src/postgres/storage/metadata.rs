@@ -87,7 +87,6 @@ pub struct MetaPageData {
     /// The header block for a [`LinkedItemsList<SegmentMergeEntry>]`
     segment_meta_garbage: pg_sys::BlockNumber,
 
-    /// Even epochs select the primary cleanup lock, odd epochs the secondary.
     ambulkdelete_epoch: u32,
 
     /// The block where our current, v2, FSM starts
@@ -109,6 +108,10 @@ pub struct MetaPageData {
 
     /// The block that holds [`StandbyTaintData`]; zero on an index built before the field existed.
     standby_taint: pg_sys::BlockNumber,
+
+    /// Even counts select the primary cleanup lock, odd counts the secondary.
+    /// Zero on an index built before the field existed.
+    cleanup_switches: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,8 +121,8 @@ enum CleanupLock {
 }
 
 impl CleanupLock {
-    fn active(epoch: u32) -> Self {
-        if epoch & 1 == 0 {
+    fn active(switches: u32) -> Self {
+        if switches & 1 == 0 {
             Self::Primary
         } else {
             Self::Secondary
@@ -366,7 +369,7 @@ impl MetaPage {
         MergeSelection { lock, pins }
     }
 
-    /// Returns `None` if VACUUM blocks merge admission.
+    /// Returns `None` if the merge lock is busy.
     /// Only the merge lock is conditional. A busy list header can still make the caller wait.
     ///
     /// # Safety
@@ -519,16 +522,16 @@ impl MetaPage {
         CleanupAdmission { tag, mode, owner }
     }
 
-    // VACUUM can switch locks after MetaPage::open caches the epoch.
-    fn current_cleanup_epoch(&self) -> u32 {
+    // VACUUM can switch locks after MetaPage::open caches the count.
+    fn current_cleanup_switches(&self) -> u32 {
         let buffer = self.bman.get_buffer(METAPAGE);
-        buffer.page().contents::<MetaPageData>().ambulkdelete_epoch
+        buffer.page().contents::<MetaPageData>().cleanup_switches
     }
 
     /// Hold the shared list header across lock selection and acquisition.
     /// Waiting for a PAGE lock here would block publication.
     pub(crate) fn admit_under_header(&self) -> CleanupAdmission {
-        let tag = self.cleanup_tag(CleanupLock::active(self.current_cleanup_epoch()));
+        let tag = self.cleanup_tag(CleanupLock::active(self.current_cleanup_switches()));
         let mode = pg_sys::ShareLock as _;
         let owner = crate::postgres::resowner::ResourceOwnerStamp::current();
         let result = unsafe { pg_sys::LockAcquire(&tag, mode, false, true) };
@@ -548,7 +551,7 @@ impl MetaPage {
     #[cfg(feature = "pg_test")]
     pub fn lock_retired_for_test(&self) -> CleanupAdmission {
         Self::lock_exclusive(
-            self.cleanup_tag(CleanupLock::active(self.current_cleanup_epoch()).other()),
+            self.cleanup_tag(CleanupLock::active(self.current_cleanup_switches()).other()),
         )
     }
 
@@ -558,27 +561,27 @@ impl MetaPage {
         &mut self,
         delete: impl for<'a> FnOnce(&'a mut Self) -> VacuumPublication<'a>,
     ) {
-        let epoch = self.current_cleanup_epoch();
-        let active = CleanupLock::active(epoch);
+        let switches = self.current_cleanup_switches();
+        let active = CleanupLock::active(switches);
         // A merger left on the inactive lock after cancellation may need the merge lock to finish.
         self.drain_cleanup(active.other());
-        let vacuum_sentinel = match delete(self) {
+        let (vacuum_sentinel, deleted) = match delete(self) {
             VacuumPublication::Empty(sentinel) => {
                 let metadata = &mut *sentinel.metadata;
                 let _header = metadata.bman.get_buffer_mut(metadata.segment_header());
                 assert_eq!(
-                    metadata.current_cleanup_epoch(),
-                    epoch,
+                    metadata.current_cleanup_switches(),
+                    switches,
                     "cleanup already published"
                 );
                 metadata.publish_cleanup();
-                sentinel
+                (sentinel, false)
             }
-            VacuumPublication::Published(sentinel) => sentinel,
+            VacuumPublication::Published(sentinel) => (sentinel, true),
         };
-        assert_eq!(
-            vacuum_sentinel.metadata.current_cleanup_epoch(),
-            epoch.wrapping_add(1),
+        // `assert!` keeps the message exact for the test that expects this error.
+        assert!(
+            vacuum_sentinel.metadata.current_cleanup_switches() == switches.wrapping_add(1),
             "expected one VACUUM cleanup switch"
         );
         #[cfg(feature = "pg_test")]
@@ -589,6 +592,10 @@ impl MetaPage {
             );
         }
         vacuum_sentinel.metadata.drain_cleanup(active);
+        if deleted {
+            // An epoch change tells scans that a cleanup removed CTIDs.
+            vacuum_sentinel.metadata.increment_ambulkdelete_epoch();
+        }
 
         // we're done, no need to hold onto the sentinel any longer
         drop(vacuum_sentinel);
@@ -599,7 +606,7 @@ impl MetaPage {
         let mut buffer = self.bman.get_buffer_mut(METAPAGE);
         let mut page = buffer.page_mut();
         let metadata = page.contents_mut::<MetaPageData>();
-        metadata.ambulkdelete_epoch = metadata.ambulkdelete_epoch.wrapping_add(1);
+        metadata.cleanup_switches = metadata.cleanup_switches.wrapping_add(1);
     }
 
     fn drain_cleanup(&self, retired: CleanupLock) {
@@ -740,6 +747,13 @@ impl MetaPage {
     pub fn taint(page: &mut PageMut<'_>) {
         page.contents_mut::<StandbyTaintData>().tainted = STANDBY_TAINTED;
     }
+
+    pub fn increment_ambulkdelete_epoch(&mut self) {
+        let mut buffer = self.bman.get_buffer_mut(METAPAGE);
+        let mut page = buffer.page_mut();
+        let metadata = page.contents_mut::<MetaPageData>();
+        metadata.ambulkdelete_epoch = metadata.ambulkdelete_epoch.wrapping_add(1);
+    }
 }
 
 #[allow(unused_variables)]
@@ -778,7 +792,7 @@ mod tests {
     }
 
     #[pg_test]
-    fn empty_cleanup_switches_even_on_epoch_wraparound() {
+    fn empty_cleanup_switches_on_wraparound_and_keeps_the_epoch() {
         Spi::run(
             "CREATE TABLE empty_cleanup (id bigint, body text);
              CREATE INDEX empty_cleanup_idx ON empty_cleanup USING paradedb (id, body);",
@@ -795,9 +809,10 @@ mod tests {
             buffer
                 .page_mut()
                 .contents_mut::<MetaPageData>()
-                .ambulkdelete_epoch = u32::MAX;
+                .cleanup_switches = u32::MAX;
         }
-        for epoch in [0, 1] {
+        let epoch = stale.ambulkdelete_epoch();
+        for switches in [0, 1] {
             let old_page = stale.cleanup_lock_for_reader().tag.locktag_field3;
             metadata.with_cleanup(|metadata| {
                 let sentinel = metadata.exclude_from_merge(&[]);
@@ -805,7 +820,8 @@ mod tests {
                 VacuumPublication::Empty(sentinel)
             });
             assert_ne!(stale.cleanup_lock_for_reader().tag.locktag_field3, old_page);
-            assert_eq!(stale.current_cleanup_epoch(), epoch);
+            assert_eq!(stale.current_cleanup_switches(), switches);
+            assert_eq!(MetaPage::open(&indexrel).ambulkdelete_epoch(), epoch);
         }
     }
 

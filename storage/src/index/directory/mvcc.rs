@@ -373,7 +373,7 @@ pub enum MvccSatisfies {
     /// Read all non-retired segments, regardless of snapshot visibility,
     /// so VACUUM can find dead CTIDs.
     Vacuum,
-    /// Publish immutable deletions before flushing any frozen segments.
+    /// Like [`MvccSatisfies::Vacuum`], for the directory that publishes VACUUM's deletions.
     VacuumDelete(VacuumBatch),
     /// Materialize and merge frozen mutable segments using only the CTIDs that
     /// survived VACUUM's deletion callback, without fetching dead heap tuples.
@@ -1533,7 +1533,7 @@ impl Directory for MVCCDirectory {
     }
 }
 
-/// Keeps segment blocks from being recycled during metadata traversal.
+/// Pins that keep a view's segment blocks from being recycled.
 #[derive(Default, Debug)]
 pub struct PinCushion {
     buffers: HashMap<pg_sys::BlockNumber, PinnedBuffer>,

@@ -12,8 +12,9 @@ COPY heap_docs (id, body) FROM STDIN;
 UPDATE heap_docs SET payload = repeat('x', 96000) WHERE id = 1;
 VACUUM ANALYZE heap_docs;
 
-SELECT a.amname AS table_am, t.amname AS toast_am
+SELECT a.amname AS table_am, p.pronamespace::regnamespace AS handler_schema, t.amname AS toast_am
 FROM pg_class c JOIN pg_am a ON a.oid = c.relam
+JOIN pg_proc p ON p.oid = a.amhandler
 JOIN pg_class toast ON toast.oid = c.reltoastrelid JOIN pg_am t ON t.oid = toast.relam
 WHERE c.oid = 'heap_docs'::regclass;
 

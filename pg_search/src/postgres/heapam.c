@@ -1,4 +1,17 @@
 /*
+ * Vendored directly from PostgreSQL 18.7 (REL_18_7), lines 1171-2024 of
+ * https://github.com/postgres/postgres/blob/f5c41f6681c910b3f69951bf6fb97c6d74605d25/src/backend/access/heap/heapam_handler.c#L1171-L2024
+ * The same functions appear verbatim in 16.16, 17.12 and 19.0.
+ * Only the tuplesort_getdatum API and result ownership differ in 15.20.
+ *
+ * [ParadeDB] marks local edits. Line numbers below refer to REL_18_7.
+ *   1187, 1331, 1625, 1632-1633       Build using the scan's tuple slot.
+ *   1755, 1783-1784, 1812, 1920-1921  Validate using the same slot API.
+ *   1894-1901                         Adapt tuplesort_getdatum for PG15.
+ * The includes, forward declaration and callback registration are local.
+ */
+
+/*
  * PostgreSQL Database Management System
  * (also known as Postgres, formerly known as Postgres95)
  *
@@ -24,11 +37,6 @@
  * PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
  */
 
-/*
- * From PostgreSQL REL_18_7 src/backend/access/heap/heapam_handler.c.
- * Use table_scan_getnextslot() to populate the slot in both loops because
- * heap_getnext() requires the built-in heap AM. PG15 owns sorted TID copies.
- */
 #include "postgres.h"
 
 #include "access/genam.h"
@@ -208,6 +216,7 @@ heapam_index_build_range_scan(Relation heapRelation,
 
 	/*
 	 * Scan all tuples in the base relation.
+	 * [ParadeDB] Use the slot API because heap_getnext checks heap AM identity.
 	 */
 	while (table_scan_getnextslot(scan, ForwardScanDirection, slot))
 	{
@@ -504,12 +513,14 @@ heapam_index_build_range_scan(Relation heapRelation,
 		}
 		else
 		{
-			/* table_scan_getnextslot did the time qual check */
+			/* [ParadeDB] table_scan_getnextslot checked visibility. */
 			tupleIsAlive = true;
 			reltuples += 1;
 		}
 
 		MemoryContextReset(econtext->ecxt_per_tuple_memory);
+
+		/* [ParadeDB] The scan already called ExecStoreBufferHeapTuple. */
 
 		/*
 		 * In a partial index, discard tuples that don't satisfy the
@@ -658,6 +669,7 @@ heapam_index_validate_scan(Relation heapRelation,
 	 */
 	estate = CreateExecutorState();
 	econtext = GetPerTupleExprContext(estate);
+	/* [ParadeDB] Use a buffer-backed slot for table_scan_getnextslot. */
 	slot = table_slot_create(heapRelation, NULL);
 
 	/* Arrange for econtext's scan tuple to be the tuple under test */
@@ -685,6 +697,7 @@ heapam_index_validate_scan(Relation heapRelation,
 
 	/*
 	 * Scan all tuples matching the snapshot.
+	 * [ParadeDB] Use the slot API here too and read the TID from rs_ctup.
 	 */
 	while (table_scan_getnextslot(scan, ForwardScanDirection, slot))
 	{
@@ -769,6 +782,7 @@ heapam_index_validate_scan(Relation heapRelation,
 					in_index[ItemPointerGetOffsetNumber(indexcursor) - 1] = true;
 			}
 
+			/* [ParadeDB] PG15 has no copy argument. */
 			tuplesort_empty = !tuplesort_getdatum(state->tuplesort, true,
 #if PG_VERSION_NUM >= 160000
 												  false,
@@ -781,6 +795,7 @@ heapam_index_validate_scan(Relation heapRelation,
 				itemptr_decode(&decoded, DatumGetInt64(ts_val));
 				indexcursor = &decoded;
 #if PG_VERSION_NUM < 160000 && !defined(USE_FLOAT8_BYVAL)
+				/* [ParadeDB] Free the by-reference copy returned by PG15. */
 				pfree(DatumGetPointer(ts_val));
 #endif
 			}
@@ -800,6 +815,8 @@ heapam_index_validate_scan(Relation heapRelation,
 			!in_index[root_offnum - 1])
 		{
 			MemoryContextReset(econtext->ecxt_per_tuple_memory);
+
+			/* [ParadeDB] The scan populated the slot. Omit ExecStoreHeapTuple. */
 
 			/*
 			 * In a partial index, discard tuples that don't satisfy the
@@ -904,6 +921,7 @@ heapam_scan_get_blocks_done(HeapScanDesc hscan)
 	return blocks_done;
 }
 
+/* [ParadeDB] Install both callbacks for the Rust table AM handler. */
 void
 paradedb_install_heap_scans(TableAmRoutine *am)
 {

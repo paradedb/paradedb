@@ -67,12 +67,6 @@ Inside Postgres, create the extension:
 CREATE EXTENSION pg_search;
 ```
 
-### Optional table access method
-
-`CREATE TABLE docs (id bigint PRIMARY KEY, body text) USING paradedb_heap` uses PostgreSQL heap storage and visibility. You can create the table before logical replication starts and add or remove search indexes later. TOAST tables always use `heap`. The table depends on `pg_search` even after you drop the last search index.
-
-Operations that require the built-in heap handler, including PostgreSQL 19's concurrent `REPACK` and some diagnostic extensions, can reject this AM. Avoid two-phase logical replication into tables with a ParadeDB index. The existing index writer can fail during prepared transaction cleanup on both table AMs.
-
 ## Modifying the Extension
 
 After making changes to the extension code:

@@ -25,11 +25,14 @@ unsafe extern "C" {
     fn paradedb_install_heap_scans(am: *mut TableAmRoutine);
 }
 
-#[pg_extern(sql = "
-CREATE FUNCTION paradedb.paradedb_heap_handler(internal) RETURNS table_am_handler
+#[pg_extern(
+    schema = "pdb",
+    sql = "
+CREATE FUNCTION pdb.paradedb_heap_handler(internal) RETURNS table_am_handler
 LANGUAGE c STRICT AS 'MODULE_PATHNAME', '@FUNCTION_NAME@';
-CREATE ACCESS METHOD paradedb_heap TYPE TABLE HANDLER paradedb.paradedb_heap_handler;
-")]
+CREATE ACCESS METHOD paradedb_heap TYPE TABLE HANDLER pdb.paradedb_heap_handler;
+"
+)]
 fn paradedb_heap_handler(_fcinfo: pg_sys::FunctionCallInfo) -> PgBox<TableAmRoutine> {
     static ROUTINE: OnceLock<TableAmRoutine> = OnceLock::new();
     let routine = ROUTINE.get_or_init(|| unsafe {

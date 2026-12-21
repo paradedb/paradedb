@@ -1,41 +1,31 @@
 ---
 title: Multi-Database Replication
-description: Consolidate multiple microservice databases into a single ParadeDB instance for app-wide search and cross-database joins
+description: Avoid table name collisions when replicating from multiple Postgres databases into one database
 canonical: https://www.paradedb.com/docs/operate/deploy/logical-replication/multi-database
 ---
 
-## Problem Statement
+## Avoiding Table Name Collisions
 
-Organizations often have multiple Postgres databases, each connected to a different microservice. The goal is to logically replicate all of these databases into a single ParadeDB instance. This enables:
+A ParadeDB database can subscribe to multiple Postgres publishers. You can
+then query the replicated tables together, for example to join users from
+one service with orders from another.
 
-- App-wide search across all microservices
-- Cross-database joins for analytics and reporting
-- Centralized data access without modifying individual microservices
+Postgres matches tables by schema and table name. If two publishers both
+publish `public.events`, both subscriptions target the same table on the
+subscriber. To keep the rows separate, give each table a distinct
+schema-qualified name on its publisher and use the same name on ParadeDB.
 
-However, table naming collisions can occur since each microservice and its database operate independently.
+If the published tables already have distinct schema-qualified names, skip to
+[Setting Up Logical Replication](#setting-up-logical-replication). Otherwise,
+one option is to give each service its own schema on both the source and
+destination. For example, `db1.table1` and `db2.table1` remain distinct in
+the destination database.
 
-## Logical Replication Background
+![Three publishers replicating tables into separate schemas on one ParadeDB subscriber](/images/multi-database-replication.png)
 
-Postgres' Logical Replication is designed from the perspective of one source database and one destination database. Logical replication resolves tables by their schema-qualified name. It does not have native primitives to remap schema or table names during replication.
+## Planning the Schemas
 
-## Solution
-
-For logical replication to work, all source database tables need to have a unique signature that avoids name collisions. They also need to be identifiable by their source database. This can be achieved by using a different schema in each database instead of the `public` schema. The schema name should match the database name.
-
-### Architecture
-
-The solution involves replicating multiple independent microservice databases into a single ParadeDB instance. Each source database uses a schema named after the database itself, ensuring no naming conflicts.
-
-![Multi-database replication architecture](/images/multi-database-replication.png)
-
-As shown in the diagram:
-
-- Each microservice database (db1, db2, db3) uses a schema matching its database name
-- All databases replicate to a single ParadeDB instance via logical replication
-- In ParadeDB, tables are accessible with fully-qualified names (e.g., `db1.table1`, `db2.table1`)
-- This enables cross-database joins like: `SELECT db1.users.id, db2.orders.id FROM db1.users JOIN db2.orders ON db1.users.id = db2.orders.user_id`
-
-Instead of having all tables in the `public` schema across multiple databases:
+Consider two services that both use the `public` schema.
 
 ```text
 Database: users_service
@@ -49,7 +39,7 @@ Schema: public
   - payments
 ```
 
-Reorganize each database to use a dedicated schema:
+With a schema per service, the same databases would look like this.
 
 ```text
 Database: users_service
@@ -63,15 +53,14 @@ Schema: orders_service
   - payments
 ```
 
-This approach ensures that when replicated to ParadeDB, all tables have unique fully-qualified names and you can identify the source of each table.
+## Moving Tables to Separate Schemas
 
-## Zero-Downtime Migration
+Moving a table changes its qualified name. If applications still use the old
+name, you can create a view in `public` while you update the queries. Test
+permissions, writes through the views, and any tooling that expects tables
+in `public` before moving production data.
 
-This migration strategy reorganizes tables from the `public` schema into dedicated schemas while maintaining complete backwards compatibility through updatable views.
-
-### Migration Steps
-
-For each microservice database, execute the following:
+Apply this template on each source that needs a new schema.
 
 ```sql
 BEGIN;
@@ -113,20 +102,13 @@ CREATE OR REPLACE VIEW public.profiles AS SELECT * FROM users_service.profiles;
 COMMIT;
 ```
 
-### Benefits of This Approach
+Once applications use the new schema directly, you can remove the compatibility views.
 
-- **Zero Downtime**: Existing applications continue to function without modification during the transition period for all queries (SELECT, INSERT, UPDATE, DELETE)
-- **Gradual Migration**: Application queries can be updated over time to reference the new schema directly
-- **Rollback Capability**: Each migration step is reversible if needed
-- **View Cleanup**: Once applications are updated, views in the `public` schema can be safely removed
+## Setting Up Logical Replication
 
-### Setting Up Logical Replication
-
-After completing the schema migration for all source databases:
-
-1. Configure each source database as a publisher following the [Getting Started guide](/operate/deploy/logical-replication/getting-started)
-2. Set up ParadeDB as a subscriber for all source databases
-3. Create publications on each source database for their respective schemas:
+1. [Set up logical replication](/operate/deploy/logical-replication/getting-started) on each source as a publisher.
+2. Create the [matching schemas and tables](/operate/deploy/logical-replication/schema-changes) on ParadeDB.
+3. Create a publication on each source for its schema.
 
 ```sql
 -- On users_service database
@@ -136,7 +118,7 @@ CREATE PUBLICATION users_pub FOR TABLES IN SCHEMA users_service;
 CREATE PUBLICATION orders_pub FOR TABLES IN SCHEMA orders_service;
 ```
 
-4. Create subscriptions on ParadeDB for each source database:
+4. Create a separate subscription on ParadeDB for each source.
 
 ```sql
 -- On ParadeDB instance
@@ -149,18 +131,9 @@ CREATE SUBSCRIPTION orders_sub
     PUBLICATION orders_pub;
 ```
 
-## Trade-offs
+## Checking Each Subscription
 
-### Pros
-
-- **Multi Database BM25 Search**: Perform full-text search across tables distributed across multiple microservice databases in a single query
-- **Avoid Distributed Joins in Application**: Execute cross-database joins directly in ParadeDB instead of implementing complex join logic in your application
-- **Simple Architecture**: Uses standard Postgres logical replication without extra infrastructure
-- **Namespace Isolation**: Schema-based separation prevents naming conflicts
-- **No Source Database Changes**: Microservices continue operating independently; ParadeDB acts as a logical subscriber and search node
-
-### Cons
-
-- Source databases will access tables from their dedicated schema (e.g., `users_service`) instead of `public`
-- Requires coordination across microservice teams for initial migration
-- Existing database tooling may need configuration updates to work with non-public schemas
+Check [initial copy progress](/operate/deploy/logical-replication/bootstrapping)
+for each subscription. Subscriptions advance independently, so one service’s
+tables can be up to date while another’s are still catching up. If a join
+returns unexpected results, [check the status of both subscriptions](/operate/deploy/logical-replication/monitoring-and-troubleshooting#monitoring-the-subscriber).

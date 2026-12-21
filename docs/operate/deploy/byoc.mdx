@@ -13,8 +13,8 @@ To request access or ask about support for another cloud provider, please [conta
 ## How BYOC Works
 
 ParadeDB BYOC provisions a Kubernetes cluster in your cloud environment with [high availability](/operate/deploy/self-hosted/high-availability) preconfigured.
-It also configures [logical replication](/operate/deploy/logical-replication/getting-started) with your primary Postgres, backups, connection pooling, monitoring, access control, and audit logging.
+It also configures backups, connection pooling, monitoring, access control, and audit logging. BYOC supports [logical replication](/operate/deploy/logical-replication/getting-started) for deployments that require it.
 
-The architecture below illustrates a typical ParadeDB BYOC deployment.
+In the example below, logical replication streams row changes from an external Postgres database to the BYOC cluster. Within the cluster, physical replication keeps the standbys in sync with the ParadeDB primary.
 
-![ParadeDB BYOC Topology](/images/topology.png)
+![An external Postgres publisher connected to a BYOC cluster with a primary and two standbys across three availability zones](/images/topology.png)

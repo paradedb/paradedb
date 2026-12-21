@@ -13,11 +13,7 @@ When ParadeDB is used as a logical subscriber:
 1. Your application writes to tables on the publisher
 2. Postgres logical replication applies those row changes to matching tables
    on ParadeDB
-3. ParadeDB maintains ParadeDB indexes locally on the subscriber
-4. Search and analytics queries run against ParadeDB instead of the primary
-
-This keeps the source database authoritative while isolating search traffic from
-OLTP traffic.
+3. ParadeDB updates its local indexes as it applies those changes
 
 <Note>
   Logical replication copies row changes into ParadeDB, but it does not copy

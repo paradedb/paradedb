@@ -4,7 +4,7 @@
 # Orchestrates fragment assembly, version syncing, and publishes a ParadeDB GitHub Release.
 # This workflow is triggered manually via the GitHub Actions UI and releases the selected branch or tag.
 # Beta releases require an -rc.N version and create a prerelease without advancing the branch.
-# The new version tag triggers the other publishing workflows.
+# The tag triggers package publishing. Docs wait for the release files on main.
 #
 # Release files (and stable-branch syncs to main) are prepared without secrets
 # and passed as patches to separate approval and publishing jobs. Every
@@ -638,6 +638,23 @@ jobs:
             echo "No changes needed on main."
           fi
 
+  publish-docs:
+    name: Trigger Docs Publish
+    needs: [publish-github-release, publish-main-sync]
+    # Mintlify reads main. Releases from main already updated it and skip the sync.
+    if: >-
+      !cancelled() && github.repository == 'paradedb/paradedb' && !inputs.beta &&
+      needs.publish-github-release.result == 'success' &&
+      (github.ref_name == 'main' || needs.publish-main-sync.result == 'success')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Publish Docs from Main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run publish-paradedb-docs.yml --repo "$GITHUB_REPOSITORY" --ref main
+
   notify-failure:
     name: Notify Release Failure
     needs:
@@ -646,6 +663,7 @@ jobs:
       - publish-github-release
       - prepare-main-sync
       - publish-main-sync
+      - publish-docs
     if: always() && contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     permissions: {}

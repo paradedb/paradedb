@@ -55,13 +55,11 @@ Map `mock_items` in your Prisma contract. The tutorial creates the table directl
 ```ts mock-items.ts
 import {
   boolColumn,
-  dateStringColumn,
   int4Column,
   int8BigIntColumn,
   jsonbColumn,
   rawColumn,
   textColumn,
-  timeStringColumn,
   timestampStringColumn,
   varcharColumn,
 } from "@prisma/orm-postgres/adapter/column-types";
@@ -89,8 +87,6 @@ export const contract = defineContract(
         in_stock: field.column(boolColumn),
         metadata: field.column(jsonbColumn),
         created_at: field.column(timestampStringColumn),
-        last_updated_date: field.column(dateStringColumn),
-        latest_available_time: field.column(timeStringColumn()),
         weight_range: field.column(rawColumn(sql`int4range`)),
         embedding: field.column(indexing.vector({ dimensions: 8 })),
       },
@@ -193,6 +189,7 @@ To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.t
 npm init -y
 npm pkg set type=module
 npm install postgres tsx drizzle-orm@1.0.0-rc.6 drizzle-kit@1.0.0-rc.6 @paradedb/drizzle-paradedb@0.15.0
+npm install -D typescript @types/node
 ```
 
 Map the sample table in `db.ts`:

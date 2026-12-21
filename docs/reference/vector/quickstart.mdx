@@ -72,13 +72,14 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-var [source] = await db.query(
-  items
-    .select("embedding")
-    .where((f, fn) => fn.eq(f.id, 3))
-    .build(),
-);
-var queryEmbedding = source.embedding;
+var { embedding: queryEmbedding } = await db
+  .query(
+    items
+      .select("embedding")
+      .where((f, fn) => fn.eq(f.id, 3))
+      .build(),
+  )
+  .firstOrThrow();
 
 await db.query(
   items
@@ -180,13 +181,14 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-var [source] = await db.query(
-  items
-    .select("embedding")
-    .where((f, fn) => fn.eq(f.id, 3))
-    .build(),
-);
-var queryEmbedding = source.embedding;
+var { embedding: queryEmbedding } = await db
+  .query(
+    items
+      .select("embedding")
+      .where((f, fn) => fn.eq(f.id, 3))
+      .build(),
+  )
+  .firstOrThrow();
 
 await db.query(
   items

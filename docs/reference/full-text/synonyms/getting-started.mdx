@@ -337,8 +337,7 @@ var lines = createInterface({
   input: createReadStream("synonyms.txt"),
   crlfDelay: Infinity,
 });
-var rules = [];
-for await (const rule of lines) rules.push({ rule });
+var rules = await Array.fromAsync(lines, (rule) => ({ rule }));
 if (rules.length) {
   await db.execute(db.sql.public.shop_synonyms.insert(rules).build());
 }

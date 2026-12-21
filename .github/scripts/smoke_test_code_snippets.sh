@@ -122,9 +122,17 @@ if has_target sql; then
   done < <(find "$SQL_DIR" -type f -name '*.sql' | LC_ALL=C sort)
 fi
 
+install_typescript_project() {
+  local target="$1"
+  local project="$JAVASCRIPT_ENV_DIR/$target"
+  cp -R "$VERIFY_DIR/fixtures/$target" "$project"
+  (cd "$project" && npm_config_legacy_peer_deps=true bash -e install.sh)
+}
+
 # Compile each client's examples together, then run each with a fresh SQL fixture.
 run_typescript_snippets() {
-  local target="$1" project="$2" close="$3" runner="$4"
+  local target="$1" close="$2" runner="$3"
+  local project="$JAVASCRIPT_ENV_DIR/$target"
   local snippet_file rel_snippet
   ts_pass_count=0
   ts_fail_count=0
@@ -156,10 +164,9 @@ run_typescript_snippets() {
 prisma_pass_count=0
 prisma_fail_count=0
 if has_target prisma; then
-  prisma_dir="$JAVASCRIPT_ENV_DIR/prisma"
-  cp -R "$VERIFY_DIR/fixtures/prisma" "$prisma_dir"
-  (cd "$prisma_dir" && npm_config_legacy_peer_deps=true bash -e install.sh && npx prisma contract emit)
-  run_typescript_snippets prisma "$prisma_dir" 'db.close()' node
+  install_typescript_project prisma
+  (cd "$JAVASCRIPT_ENV_DIR/prisma" && npx prisma contract emit)
+  run_typescript_snippets prisma 'db.close()' node
   prisma_pass_count=$ts_pass_count
   prisma_fail_count=$ts_fail_count
 fi
@@ -167,22 +174,8 @@ fi
 drizzle_pass_count=0
 drizzle_fail_count=0
 if has_target drizzle; then
-  drizzle_dir="$JAVASCRIPT_ENV_DIR/drizzle"
-  mkdir "$drizzle_dir"
-  echo "Installing @paradedb/drizzle-paradedb from npm..."
-  # Keep the Drizzle version aligned with the integration's peer dependency.
-  # Skip peer resolution for Drizzle's unused optional integrations (e.g. effect).
-  echo '{"type":"module"}' >"$drizzle_dir/package.json"
-  npm --prefix "$drizzle_dir" install --legacy-peer-deps \
-    "@paradedb/drizzle-paradedb@0.15.0" \
-    "drizzle-orm@1.0.0-rc.6" \
-    "drizzle-kit@1.0.0-rc.6" \
-    "postgres" \
-    "tsx" "typescript" "@types/node"
-  cp "$VERIFY_DIR/fixtures/db.ts" "$drizzle_dir/db.ts"
-
-  cp "$VERIFY_DIR/fixtures/bindings.ts" "$drizzle_dir/bindings.ts"
-  run_typescript_snippets drizzle "$drizzle_dir" 'client.end()' ./node_modules/.bin/tsx
+  install_typescript_project drizzle
+  run_typescript_snippets drizzle 'client.end()' ./node_modules/.bin/tsx
   drizzle_pass_count=$ts_pass_count
   drizzle_fail_count=$ts_fail_count
 fi

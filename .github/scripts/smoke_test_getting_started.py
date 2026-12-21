@@ -180,34 +180,22 @@ def setup_prisma(cwd, env):
     for name in ("mock-items.ts", "prisma.config.ts", "db.ts"):
         (cwd / name).write_text(block("prisma", f"ts {name}"))
     shell(connection_text(block("prisma", "bash", 1), env), cwd, env)
-    setup, preview, index = commands("prisma", "ts")
-    bindings = block("prisma", "ts REPL")
-    node = block("prisma", "bash", 2).strip()
-    source = f"""
-import assert from "node:assert/strict";
-{bindings}
-{setup}
-const preview = {preview}
-assert.deepEqual(
-  preview.map(row => [row.description, row.rating, row.category]),
-  {json.dumps(EXPECTED_PREVIEW)}
-);
-{index}
-const rows = {example("start/run-queries.mdx", "prisma")}
-assert.deepEqual(rows.map(row => row.description), {json.dumps(EXPECTED_DESCRIPTIONS)});
-await db.close();
-"""
-    run([node, "--input-type=module"], cwd, env, source)
+    run_typescript_tutorial("prisma", cwd, env, "db.close()")
 
 
 def setup_drizzle(cwd, env):
     """Execute the Drizzle tutorial and assert the expected first query rows."""
     shell(block("drizzle", "bash", 0), cwd, env)
     (cwd / "db.ts").write_text(connection_text(block("drizzle", "ts db.ts"), env))
-    setup, preview, index = commands("drizzle", "ts")
+    run_typescript_tutorial("drizzle", cwd, env, "client.end()")
+
+
+def run_typescript_tutorial(target, cwd, env, close):
+    """Check the sample rows and first query with the documented REPL bindings."""
+    setup, preview, index = commands(target, "ts")
     source = f"""
 import assert from "node:assert/strict";
-{block("drizzle", "ts REPL")}
+{block(target, "ts REPL")}
 {setup}
 const preview = {preview}
 assert.deepEqual(
@@ -215,12 +203,12 @@ assert.deepEqual(
   {json.dumps(EXPECTED_PREVIEW)}
 );
 {index}
-const rows = {example("start/run-queries.mdx", "drizzle")}
+const rows = {example("start/run-queries.mdx", target)}
 assert.deepEqual(rows.map(row => row.description), {json.dumps(EXPECTED_DESCRIPTIONS)});
-await client.end();
+await {close};
 """
     (cwd / "query.mjs").write_text(source)
-    shell(block("drizzle", "bash", 1).strip() + " query.mjs", cwd, env)
+    shell(block(target, "bash", command="node").strip() + " query.mjs", cwd, env)
 
 
 def python_queries(target):

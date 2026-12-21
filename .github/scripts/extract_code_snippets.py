@@ -360,30 +360,28 @@ def write_tutorial_fixtures():
     )
     config = (DOCS_ROOT / ENVIRONMENT_PAGE).read_text()
     setup = dict(FENCE_PATTERN.findall(config))
-    prisma = config.split('<Tab title="Prisma">', 1)[1].split("</Tab>", 1)[0]
-    fences = FENCE_PATTERN.findall(prisma)
-    prisma_setup = dict(fences)
-    project = fixtures / "prisma"
-    project.mkdir()
-    install = next(body for info, body in fences if info == "bash")
-    (project / "install.sh").write_text(install)
-    for name in ("db.ts", "mock-items.ts", "prisma.config.ts"):
-        (project / name).write_text(prisma_setup[f"ts {name}"])
-    (project / "bindings.ts").write_text(prisma_setup["ts REPL"])
+    for title in ("Prisma", "Drizzle"):
+        tab = config.split(f'<Tab title="{title}">', 1)[1].split("</Tab>", 1)[0]
+        fences = FENCE_PATTERN.findall(tab)
+        project = fixtures / title.lower()
+        project.mkdir()
+        install = next(body for info, body in fences if info == "bash")
+        (project / "install.sh").write_text(install)
+        for info, body in fences:
+            if info == "ts REPL":
+                (project / "bindings.ts").write_text(body)
+            elif info in {"ts db.ts", "ts mock-items.ts", "ts prisma.config.ts"}:
+                source = body.replace(
+                    '"postgres://postgres:<PASSWORD>@localhost:5432/paradedb"',
+                    "process.env.DATABASE_URL!",
+                )
+                (project / info.removeprefix("ts ")).write_text(source)
 
-    drizzle = config.split('<Tab title="Drizzle">', 1)[1].split("</Tab>", 1)[0]
-    drizzle_setup = dict(FENCE_PATTERN.findall(drizzle))
     (fixtures / "models.py").write_text(setup["python models.py"])
     (fixtures / "mock_item.rb").write_text(setup["ruby app/models/mock_item.rb"])
     (fixtures / "myapp").mkdir()
     (fixtures / "myapp/__init__.py").touch()
     (fixtures / "myapp/models.py").write_text(setup["python myapp/models.py"])
-    db = drizzle_setup["ts db.ts"].replace(
-        '"postgres://postgres:<PASSWORD>@localhost:5432/paradedb"',
-        "process.env.DATABASE_URL!",
-    )
-    (fixtures / "db.ts").write_text(db)
-    (fixtures / "bindings.ts").write_text(drizzle_setup["ts REPL"])
     return setup["cs Program.cs"].replace(
         '"Host=localhost;Port=5432;Database=paradedb;Username=postgres;Password=<PASSWORD>"',
         'Environment.GetEnvironmentVariable("DOCS_CONNECTION_STRING")!',

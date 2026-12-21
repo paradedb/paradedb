@@ -617,7 +617,7 @@ await db
   .select({
     id: mockItems.id,
     score: search.score(mockItems.id),
-    explanation: sql`pdb.explain_score(${mockItems.id})`,
+    explanation: search.explainScore(mockItems.id),
   })
   .from(mockItems)
   .where(search.matchAny(mockItems.description, "shoes"))
@@ -626,29 +626,25 @@ await db
 ```
 
 ```python Django
-from django.db.models import JSONField
-from django.db.models.expressions import RawSQL
-from paradedb import MatchAny, ParadeDB, Score
+from paradedb import MatchAny, ParadeDB, Score, ScoreExplanation
 
 MockItem.objects.filter(
     description=ParadeDB(MatchAny('shoes'))
 ).annotate(
     score=Score(),
-    explanation=RawSQL(
-        'pdb.explain_score(mock_items.id)', [], output_field=JSONField()
-    ),
+    explanation=ScoreExplanation(),
 ).values('id', 'score', 'explanation').order_by('-score', 'id')[:1]
 ```
 
 ```python SQLAlchemy
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, select
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
     select(
         MockItem.id,
         pdb.score(MockItem.id).label("score"),
-        func.pdb.explain_score(MockItem.id).label("explanation"),
+        pdb.explain_score(MockItem.id).label("explanation"),
     )
     .where(search.match_any(MockItem.description, "shoes"))
     .order_by(desc("score"), MockItem.id)
@@ -661,23 +657,25 @@ session.execute(stmt).all()
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
+        .select(:id)
         .with_score
-        .select(:id, "pdb.explain_score(mock_items.id) AS explanation")
+        .with_score_explanation
         .order(search_score: :desc, id: :asc)
         .limit(1)
 ```
 
 ```cs EF Core
 PrintResults(await dbContext
-    .Database.SqlQuery<string>(
-        $"""
-        SELECT pdb.explain_score(id)::text AS "Value"
-        FROM mock_items
-        WHERE description ||| 'shoes'
-        ORDER BY pdb.score(id) DESC, id ASC
-        LIMIT 1
-        """
-    )
+    .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
+    .OrderByDescending(item => EF.Functions.Score(item.Id))
+    .ThenBy(item => item.Id)
+    .Select(item => new
+    {
+        item.Id,
+        Score = EF.Functions.Score(item.Id),
+        Explanation = EF.Functions.ExplainScore(item.Id),
+    })
+    .Take(1)
     .ToListAsync());
 ```
 

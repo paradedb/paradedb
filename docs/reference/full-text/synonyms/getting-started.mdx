@@ -50,7 +50,7 @@ USING paradedb (rule);`
 Map the table in the same REPL:
 
 ```ts
-var shopSynonyms = postgres(
+var synonymDb = postgres(
   withModels({
     ShopSynonym: model("ShopSynonym", {
       fields: {
@@ -59,6 +59,7 @@ var shopSynonyms = postgres(
     }).sql({ table: "shop_synonyms" }),
   }),
 );
+var shopSynonyms = synonymDb.sql.public.shop_synonyms;
 ```
 
 </Tab>
@@ -237,7 +238,7 @@ await db.query(
     .where((f) =>
       search.matchAny(
         f.description,
-        search.expand("couch", "shop_synonyms", "rule"),
+        search.expand("couch", shopSynonyms, "rule"),
       ),
     )
     .build(),
@@ -341,9 +342,7 @@ var lines = createInterface({
 });
 var rules = await Array.fromAsync(lines, (rule) => ({ rule }));
 if (rules.length) {
-  await shopSynonyms.execute(
-    shopSynonyms.sql.public.shop_synonyms.insert(rules).build(),
-  );
+  await synonymDb.execute(shopSynonyms.insert(rules).build());
 }
 ```
 

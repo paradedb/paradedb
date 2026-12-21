@@ -29,7 +29,7 @@ await db.query(
     .where((f) =>
       search.matchAll(
         f.description,
-        search.expand("leather couch", "shop_synonyms", "rule"),
+        search.expand("leather couch", shopSynonyms, "rule"),
       ),
     )
     .build(),
@@ -113,7 +113,7 @@ await db.query(
     .where((f) =>
       search.matchAll(
         f.description,
-        search.expand("leather couch", "shop_synonyms", "rule"),
+        search.expand("leather couch", shopSynonyms, "rule"),
       ),
     )
     .build(),
@@ -192,7 +192,7 @@ await db.query(
     .where((f) =>
       search.matchAny(
         f.description,
-        search.expand("leather couch", "shop_synonyms", "rule"),
+        search.expand("leather couch", shopSynonyms, "rule"),
       ),
     )
     .build(),
@@ -271,7 +271,7 @@ await db.query(
     .where((f) =>
       search.phrase(
         f.description,
-        search.expand("sleek sneakers", "shop_synonyms", "rule"),
+        search.expand("sleek sneakers", shopSynonyms, "rule"),
       ),
     )
     .build(),
@@ -347,10 +347,7 @@ await db.query(
     .where((f) =>
       search.phrase(
         f.description,
-        search.slop(
-          search.expand("sleek sneakers", "shop_synonyms", "rule"),
-          1,
-        ),
+        search.slop(search.expand("sleek sneakers", shopSynonyms, "rule"), 1),
       ),
     )
     .build(),
@@ -429,7 +426,7 @@ await db.query(
     .where((f) =>
       search.matchAny(
         f.description,
-        search.fuzzy(search.expand("sofa", "shop_synonyms", "rule"), 1),
+        search.fuzzy(search.expand("sofa", shopSynonyms, "rule"), 1),
       ),
     )
     .build(),
@@ -509,7 +506,7 @@ await db.query(
     .where((f) =>
       search.parse(
         f.description,
-        search.expand("sofa OR couch", "shop_synonyms", "rule"),
+        search.expand("sofa OR couch", shopSynonyms, "rule"),
       ),
     )
     .build(),

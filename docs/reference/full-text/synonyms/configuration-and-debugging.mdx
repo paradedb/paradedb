@@ -26,7 +26,7 @@ var query = items
   .where((f) =>
     search.matchAny(
       f.description,
-      search.expand("couch", "shop_synonyms", "rule"),
+      search.expand("couch", shopSynonyms, "rule"),
     ),
   );
 

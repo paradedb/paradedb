@@ -6,9 +6,6 @@
 name: Publish ParadeDB (Docs)
 
 on:
-  push:
-    tags:
-      - "v*"
   check_run:
     types: [completed]
   workflow_dispatch:

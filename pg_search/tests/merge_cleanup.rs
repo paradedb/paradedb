@@ -198,7 +198,8 @@ impl Fixture {
             .get(0);
         tx.commit().unwrap();
 
-        // An older snapshot can prevent VACUUM from reaching the pauses in ambulkdelete.
+        // VACUUM skips the index while a snapshot older than the DELETE exists, and the pauses
+        // are in `ambulkdelete`. Autovacuum holds such a snapshot while it analyzes a catalog.
         // Include our own xmin so the next cursor cannot hold back the deletion.
         wait_until("the removal horizon to pass the DELETE", || {
             self.controller

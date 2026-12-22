@@ -430,6 +430,7 @@ async fn delete_and_wait_for_vacuum(
         .await?;
     tx.commit().await?;
 
+    // A cursor must not retain an xmin older than the fixture's committed deletions.
     // A read-only transaction can retain an old snapshot without an assigned XID.
     // Include our own xmin so opening the cursor cannot pin the deletion.
     let deadline = Instant::now() + Duration::from_secs(10);

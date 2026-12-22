@@ -343,7 +343,7 @@ impl SegmentView {
 /// an index has many (thousands!) of segments.
 #[derive(Debug, PartialEq, Eq)]
 pub enum MvccSatisfies {
-    /// Replay the published [`SegmentView`]. The publisher must keep its cleanup
+    /// Replay exactly the given view; see [`SegmentView`]. The publisher must keep its cleanup
     /// lock until replay ends because a worker can open on the other lock.
     ParallelWorker(SegmentView),
     /// Read only the largest segment visible to the active snapshot (preferring non-empty

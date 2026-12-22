@@ -536,7 +536,6 @@ impl MetaPage {
         }
         self.drain_cleanup(active);
         if published {
-            // Both delete batches and mutable segment flushes advance the epoch.
             self.increment_ambulkdelete_epoch();
         }
 

@@ -54,6 +54,23 @@ SELECT count(*) FROM (
 RESET work_mem;
 
 -- =============================================================================
+-- Unbounded: PostgreSQL plans a MATERIALIZED CTE to return every row, so it may
+-- not use Join Scan either.
+-- =============================================================================
+EXPLAIN (COSTS OFF)
+WITH j AS MATERIALIZED (
+    SELECT p.file_id FROM jus_pages p JOIN jus_files f ON p.file_id = f.id
+    WHERE p.body @@@ 'ledger' AND f.group_id @@@ '1'
+)
+SELECT count(*) FROM j;
+
+WITH j AS MATERIALIZED (
+    SELECT p.file_id FROM jus_pages p JOIN jus_files f ON p.file_id = f.id
+    WHERE p.body @@@ 'ledger' AND f.group_id @@@ '1'
+)
+SELECT count(*) FROM j;
+
+-- =============================================================================
 -- Bounded: a subquery with its own LIMIT still uses Join Scan.
 -- =============================================================================
 EXPLAIN (COSTS OFF)

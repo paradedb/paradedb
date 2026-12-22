@@ -677,10 +677,14 @@ impl JoinScan {
         // optimization has no bound). Either a static or parameterized LIMIT
         // is sufficient — the latter is resolved at execution time from
         // EState::es_param_list_info. A subquery without its own LIMIT is
-        // exempt only when the parent bounds it: PostgreSQL passes that bound
-        // down as a nonzero `tuple_fraction` (an outer LIMIT, EXISTS), and
-        // plans a subquery whose rows are all consumed (a UNION leg or a
-        // FROM-subquery under an aggregate) with `tuple_fraction = 0`.
+        // exempt unless the enclosing query reads all of its rows. PostgreSQL
+        // plans such a subquery (a UNION leg or a FROM-subquery under an
+        // aggregate, a MATERIALIZED CTE) with `tuple_fraction = 0`, and passes
+        // a nonzero value when it may stop early (an outer LIMIT, EXISTS).
+        //
+        // This is not a memory limit. A LIMIT bounds the rows read from the
+        // join, not the hash join's build side, which is loaded in full first,
+        // so a bounded Join Scan can still exceed `work_mem`.
         let limit_offset = LimitOffset::from_root(root);
         let is_subquery = !(*root).parent_root.is_null();
         if limit_offset.is_none() && !is_subquery {

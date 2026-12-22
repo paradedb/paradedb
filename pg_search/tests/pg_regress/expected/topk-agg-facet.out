@@ -2621,8 +2621,9 @@ LIMIT 2;
   3 |          2
 (2 rows)
 
--- A filtered window aggregate in a subquery without a LIMIT: no Top-K
--- aggregate, so JoinScan computes it in a DataFusion window node.
+-- A filtered window aggregate in a subquery without a LIMIT. The outer ORDER BY
+-- reads every row of the subquery, so JoinScan declines and PostgreSQL's
+-- WindowAgg computes the value.
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT * FROM (
     SELECT
@@ -2682,6 +2683,56 @@ WARNING:  JoinScan not used: LIMIT is required for subqueries the enclosing quer
   1 |    95 |          2
   3 |    91 |          2
   1 |    70 |          2
+  5 |    65 |          2
+(4 rows)
+
+-- Without the outer ORDER BY, the outer LIMIT bounds the subquery. There is no
+-- Top-K aggregate, so JoinScan computes the window in a DataFusion window node.
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT * FROM (
+    SELECT
+        p.id,
+        r.score,
+        COUNT(*) FILTER (WHERE r.score > 80) OVER () AS high_count
+    FROM products p
+    JOIN product_reviews r ON p.id = r.product_id
+    WHERE p.description ||| 'laptop'
+) s
+LIMIT 5;
+                                                                                                                    QUERY PLAN                                                                                                                    
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   Output: p.id, r.score, (pdb.window_agg('count(*) FILTER (WHERE (r.score > 80)) OVER ()'::text))
+   ->  Custom Scan (ParadeDB Join Scan)
+         Output: p.id, r.score, (pdb.window_agg('count(*) FILTER (WHERE (r.score > 80)) OVER ()'::text))
+         Relation Tree: p INNER r
+         Join Cond: p.id = r.product_id
+         DataFusion Physical Plan: 
+           : ProjectionExec: expr=[id@1 as col_1, score@3 as col_2, window_agg_1@4 as col_3, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1]
+           :   WindowAggExec: wdw=[window_agg_1: Ok(Field { name: "window_agg_1", data_type: Int64 }), frame: WindowFrame { units: Rows, start_bound: Preceding(UInt64(NULL)), end_bound: Following(UInt64(NULL)), is_causal: false }]
+           :     VisibilityFilterExec: tables=[p, r]
+           :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, product_id@1)], projection=[ctid_0@0, id@1, ctid_1@2, score@4]
+           :         CooperativeExec
+           :           PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+           :         CooperativeExec
+           :           PgSearchScan: table=r, segments=1, dynamic_filters=1, query="all"
+(15 rows)
+
+SELECT * FROM (
+    SELECT
+        p.id,
+        r.score,
+        COUNT(*) FILTER (WHERE r.score > 80) OVER () AS high_count
+    FROM products p
+    JOIN product_reviews r ON p.id = r.product_id
+    WHERE p.description ||| 'laptop'
+) s
+LIMIT 5;
+ id | score | high_count 
+----+-------+------------
+  1 |    95 |          2
+  1 |    70 |          2
+  3 |    91 |          2
   5 |    65 |          2
 (4 rows)
 

@@ -93,6 +93,52 @@ WARNING:  JoinScan not used: LIMIT is required for subqueries the enclosing quer
 
 RESET work_mem;
 -- =============================================================================
+-- Unbounded: PostgreSQL plans a MATERIALIZED CTE to return every row, so it may
+-- not use Join Scan either.
+-- =============================================================================
+EXPLAIN (COSTS OFF)
+WITH j AS MATERIALIZED (
+    SELECT p.file_id FROM jus_pages p JOIN jus_files f ON p.file_id = f.id
+    WHERE p.body @@@ 'ledger' AND f.group_id @@@ '1'
+)
+SELECT count(*) FROM j;
+WARNING:  JoinScan not used: LIMIT is required for subqueries the enclosing query does not bound (tables: f, p)
+                                                                            QUERY PLAN                                                                             
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate
+   CTE j
+     ->  Hash Join
+           Hash Cond: (p.file_id = f.id)
+           ->  Custom Scan (ParadeDB Base Scan) on jus_pages p
+                 Table: jus_pages
+                 Index: jus_pages_bm25
+                 Exec Method: ColumnarExecState
+                 Columnar: file_id
+                 Scores: false
+                 Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"ledger","lenient":null,"conjunction_mode":null}}}}
+           ->  Hash
+                 ->  Custom Scan (ParadeDB Base Scan) on jus_files f
+                       Table: jus_files
+                       Index: jus_files_bm25
+                       Exec Method: ColumnarExecState
+                       Columnar: id
+                       Scores: false
+                       Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"group_id","query_string":"1","lenient":null,"conjunction_mode":null}}}}
+   ->  CTE Scan on j
+(20 rows)
+
+WITH j AS MATERIALIZED (
+    SELECT p.file_id FROM jus_pages p JOIN jus_files f ON p.file_id = f.id
+    WHERE p.body @@@ 'ledger' AND f.group_id @@@ '1'
+)
+SELECT count(*) FROM j;
+WARNING:  JoinScan not used: LIMIT is required for subqueries the enclosing query does not bound (tables: f, p)
+ count 
+-------
+ 20000
+(1 row)
+
+-- =============================================================================
 -- Bounded: a subquery with its own LIMIT still uses Join Scan.
 -- =============================================================================
 EXPLAIN (COSTS OFF)

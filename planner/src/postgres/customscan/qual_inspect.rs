@@ -34,6 +34,7 @@ use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::search_operator_relations::{top_parent, translate_ancestor_expression};
 use crate::postgres::utils::strip_relabel;
+use crate::postgres::var::{VarContext, json_path_fieldname};
 use crate::query::SearchQueryInput;
 use crate::query::heap_field_filter::HeapFieldFilter;
 use crate::query::pdb_query::pdb;
@@ -1275,6 +1276,7 @@ pub fn extract_quals(
                         &mut state.uses_tantivy_to_query,
                     )
                 } {
+                    state.uses_heap_expr = true;
                     Some(qual)
                 } else if external_is_special {
                     if !unsafe { (*nulltest).arg.contains_relation_reference(rti) } {
@@ -2280,21 +2282,25 @@ unsafe fn try_create_heap_expr_from_null_test(
     indexrel: &PgSearchRelation,
     uses_tantivy_to_query: &mut bool,
 ) -> Option<Qual> {
-    // Extract the field being tested
-    let arg = (*nulltest).arg;
-    // Check if the arg is a Var referencing our relation
-    if let Some(var) = nodecast!(Var, arg) {
-        create_heap_expr_for_field_ref(
-            root,
-            nulltest as *mut pg_sys::Node,
-            var,
-            rti,
-            indexrel,
-            uses_tantivy_to_query,
-        )
+    let arg = (*nulltest).arg.cast::<pg_sys::Node>();
+    let var = if let Some(var) = nodecast!(Var, arg) {
+        var
     } else {
-        None
-    }
+        let path = json_path_fieldname(VarContext::from_planner(root), arg)?;
+        let field = indexrel.schema().ok()?.search_field(path.root())?;
+        if !field.has_dynamic_json_values() {
+            return None;
+        }
+        arg.find_single_node::<pg_sys::Var>()?
+    };
+    create_heap_expr_for_field_ref(
+        root,
+        nulltest as *mut pg_sys::Node,
+        var,
+        rti,
+        indexrel,
+        uses_tantivy_to_query,
+    )
 }
 
 #[cfg(any(test, feature = "pg_test"))]

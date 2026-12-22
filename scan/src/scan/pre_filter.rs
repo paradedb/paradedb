@@ -473,9 +473,11 @@ pub fn try_convert_rank_lookup_to_query(
                 &owned_value,
                 tantivy_field_type,
                 None,
+                None,
                 index_created_by_version,
             )
-            .ok()?;
+            .ok()
+            .flatten()?;
             terms.push(term);
         }
         if terms.is_empty() {
@@ -532,9 +534,11 @@ pub fn try_convert_rank_lookup_to_query(
                 &owned_value,
                 tantivy_field_type,
                 None,
+                None,
                 index_created_by_version,
             )
-            .ok()?;
+            .ok()
+            .flatten()?;
             conj.push((
                 Occur::Must,
                 Box::new(TermQuery::new(term, IndexRecordOption::Basic)),
@@ -1502,10 +1506,11 @@ fn extract_conjunct_term_bounds(
             else {
                 return;
             };
-            let Ok(term) = value_to_term(
+            let Ok(Some(term)) = value_to_term(
                 self.tantivy_field,
                 &owned,
                 self.tantivy_field_type,
+                None,
                 None,
                 self.index_created_by_version,
             ) else {
@@ -2174,9 +2179,11 @@ fn try_convert_in_list_to_query(
                 &owned_value,
                 tantivy_field_type,
                 None,
+                None,
                 index_created_by_version,
             )
             .ok()
+            .flatten()
         })
         .collect();
 

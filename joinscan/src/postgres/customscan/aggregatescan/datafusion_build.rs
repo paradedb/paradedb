@@ -771,7 +771,7 @@ unsafe fn build_join_node(
 
     // Extract equi-join keys from ON clause (join.quals)
     let mut equi_keys = if !join.quals.is_null() {
-        extract_equi_keys_from_expr(join.quals, sources)?
+        extract_equi_keys_from_expr(join.quals, sources, PlannerRootId::from(root))?
     } else {
         Vec::new()
     };
@@ -848,12 +848,13 @@ unsafe fn extract_non_equi_filter_from_quals(
         .iter()
         .map(|s| s.scan_info.heap_rti)
         .collect();
+    let root_id = PlannerRootId::from(root);
 
     let mut non_equi_nodes = Vec::new();
 
     for node in conjuncts {
         if (*node).type_ == pg_sys::NodeTag::T_OpExpr
-            && try_extract_one_equi_key(node as *mut pg_sys::OpExpr, sources).is_some()
+            && try_extract_one_equi_key(node as *mut pg_sys::OpExpr, sources, root_id).is_some()
         {
             continue;
         }
@@ -931,6 +932,7 @@ unsafe fn extract_non_equi_filter_from_quals(
     Ok(Some(JoinLevelExpr::PgExpression {
         pg_node_string,
         input_vars,
+        root_id,
     }))
 }
 
@@ -941,6 +943,7 @@ unsafe fn extract_non_equi_filter_from_quals(
 fn extract_equi_keys_from_expr(
     node: *mut pg_sys::Node,
     sources: &[SourceContext],
+    root_id: PlannerRootId,
 ) -> Result<Vec<JoinKeyPair>, String> {
     let mut keys = Vec::new();
 
@@ -951,7 +954,8 @@ fn extract_equi_keys_from_expr(
     let tag = unsafe { (*node).type_ };
 
     if tag == pg_sys::NodeTag::T_OpExpr {
-        if let Some(key) = unsafe { try_extract_one_equi_key(node as *mut pg_sys::OpExpr, sources) }
+        if let Some(key) =
+            unsafe { try_extract_one_equi_key(node as *mut pg_sys::OpExpr, sources, root_id) }
         {
             keys.push(key);
         }
@@ -961,7 +965,7 @@ fn extract_equi_keys_from_expr(
         if bool_expr.boolop == pg_sys::BoolExprType::AND_EXPR {
             let args = unsafe { PgList::<pg_sys::Node>::from_pg(bool_expr.args) };
             for arg in args.iter_ptr() {
-                keys.extend(extract_equi_keys_from_expr(arg, sources)?);
+                keys.extend(extract_equi_keys_from_expr(arg, sources, root_id)?);
             }
         }
     } else if tag == pg_sys::NodeTag::T_List {
@@ -969,7 +973,7 @@ fn extract_equi_keys_from_expr(
         // On PG18 this is the common path even for single-condition ON clauses.
         let list = unsafe { PgList::<pg_sys::Node>::from_pg(node as *mut pg_sys::List) };
         for item in list.iter_ptr() {
-            keys.extend(extract_equi_keys_from_expr(item, sources)?);
+            keys.extend(extract_equi_keys_from_expr(item, sources, root_id)?);
         }
     }
 
@@ -983,9 +987,10 @@ fn extract_equi_keys_from_expr(
 unsafe fn try_extract_one_equi_key(
     op: *mut pg_sys::OpExpr,
     sources: &[SourceContext],
+    root_id: PlannerRootId,
 ) -> Option<JoinKeyPair> {
     let valid_rtis: Vec<pg_sys::Index> = sources.iter().map(|s| s.heap_rti).collect();
-    try_extract_equi_key(op, &valid_rtis)
+    try_extract_equi_key(op, &valid_rtis, root_id)
 }
 
 /// Walk the WHERE clause quals and attach equi-join keys to the appropriate
@@ -1016,7 +1021,7 @@ fn extract_equi_keys_from_quals(
     sources: &[SourceContext],
     plan: &mut RelNode,
 ) -> Result<(), String> {
-    let mut keys = extract_equi_keys_from_expr(quals, sources)?;
+    let mut keys = extract_equi_keys_from_expr(quals, sources, PlannerRootId::from(root))?;
     if keys.is_empty() {
         return Ok(());
     }
@@ -1186,15 +1191,21 @@ fn and_pg_expressions(a: JoinLevelExpr, b: JoinLevelExpr) -> JoinLevelExpr {
         JoinLevelExpr::PgExpression {
             pg_node_string: a_string,
             mut input_vars,
+            root_id: a_root_id,
         },
         JoinLevelExpr::PgExpression {
             pg_node_string: b_string,
             input_vars: b_vars,
+            root_id: b_root_id,
         },
     ) = (a, b)
     else {
         unreachable!("join_filter_rtis admits only PgExpression filters");
     };
+    assert_eq!(
+        a_root_id, b_root_id,
+        "ANDed expressions should always come from the same root"
+    );
     let pg_node_string = unsafe {
         let mut list = PgList::<pg_sys::Expr>::new();
         for string in [a_string, b_string] {
@@ -1214,6 +1225,7 @@ fn and_pg_expressions(a: JoinLevelExpr, b: JoinLevelExpr) -> JoinLevelExpr {
     JoinLevelExpr::PgExpression {
         pg_node_string,
         input_vars,
+        root_id: a_root_id,
     }
 }
 
@@ -1520,6 +1532,7 @@ unsafe fn classify_path_restrictinfo(
     info: &mut PathRestrictInfo,
 ) {
     let restrict_list = PgList::<pg_sys::RestrictInfo>::from_pg(restrictinfo);
+    let root_id = PlannerRootId::from(cx.root);
 
     for ri in restrict_list.iter_ptr() {
         let clause = (*ri).clause as *mut pg_sys::Node;
@@ -1536,7 +1549,8 @@ unsafe fn classify_path_restrictinfo(
 
         // 1. Equi-join key?
         if (*clause).type_ == pg_sys::NodeTag::T_OpExpr
-            && let Some(key) = try_extract_one_equi_key(clause as *mut pg_sys::OpExpr, cx.sources)
+            && let Some(key) =
+                try_extract_one_equi_key(clause as *mut pg_sys::OpExpr, cx.sources, root_id)
         {
             let destination = match equi_key_source {
                 EquiKeySource::Ignore => None,

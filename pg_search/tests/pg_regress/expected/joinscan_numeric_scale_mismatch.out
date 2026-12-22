@@ -85,10 +85,8 @@ ANALYZE jsm_prices;
 -- =====================================================================
 -- Test 1 — Postgres ground truth (all custom scans off, including
 -- AggregateScan: a bare `COUNT(*)` over this join is otherwise
--- intercepted by AggregateScan, which has the same unfixed
--- unscaled-Int64 comparison bug this test is not exercising here).
--- NUMERIC equality is scale-agnostic, so every item matches exactly
--- one price row: expect 5.
+-- intercepted by AggregateScan). NUMERIC equality is scale-agnostic, so
+-- every item matches exactly one price row: expect 5.
 -- =====================================================================
 SET paradedb.enable_custom_scan           TO off;
 SET paradedb.enable_join_custom_scan      TO off;
@@ -121,7 +119,7 @@ EXPLAIN (COSTS OFF, TIMING OFF) SELECT COUNT(*) FROM (
   ORDER BY i.id
   LIMIT 1000
 ) sub;
-WARNING:  JoinScan not used: join conditions compare NUMERIC columns with an unresolvable or mismatched representation (tables: i, p)
+WARNING:  JoinScan not used: join key NUMERIC columns use incompatible scales (tables: i, p)
                                                                                  QUERY PLAN                                                                                 
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -149,7 +147,7 @@ SELECT COUNT(*) AS joinscan_result FROM (
   ORDER BY i.id
   LIMIT 1000
 ) sub;
-WARNING:  JoinScan not used: join conditions compare NUMERIC columns with an unresolvable or mismatched representation (tables: i, p)
+WARNING:  JoinScan not used: join key NUMERIC columns use incompatible scales (tables: i, p)
  joinscan_result 
 -----------------
                5
@@ -238,7 +236,7 @@ EXPLAIN (COSTS OFF, TIMING OFF) SELECT COUNT(*) FROM (
   ORDER BY i.id
   LIMIT 1000
 ) sub;
-WARNING:  JoinScan not used: join conditions compare NUMERIC columns with an unresolvable or mismatched representation (tables: i, p)
+WARNING:  JoinScan not used: join keys use incompatible representations (tables: i, p)
                                                                                  QUERY PLAN                                                                                 
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -266,7 +264,7 @@ SELECT COUNT(*) AS unbounded_scale_result FROM (
   ORDER BY i.id
   LIMIT 1000
 ) sub;
-WARNING:  JoinScan not used: join conditions compare NUMERIC columns with an unresolvable or mismatched representation (tables: i, p)
+WARNING:  JoinScan not used: join keys use incompatible representations (tables: i, p)
  unbounded_scale_result 
 ------------------------
                       5
@@ -306,7 +304,7 @@ EXPLAIN (COSTS OFF, TIMING OFF) SELECT COUNT(*) FROM (
   ORDER BY i.id
   LIMIT 1000
 ) sub;
-WARNING:  JoinScan not used: join conditions compare NUMERIC columns with an unresolvable or mismatched representation (tables: i, p)
+WARNING:  JoinScan not used: join keys use incompatible representations (tables: i, p)
                                                                                  QUERY PLAN                                                                                 
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -334,7 +332,7 @@ SELECT COUNT(*) AS numeric_bytes_samescale_result FROM (
   ORDER BY i.id
   LIMIT 1000
 ) sub;
-WARNING:  JoinScan not used: join conditions compare NUMERIC columns with an unresolvable or mismatched representation (tables: i, p)
+WARNING:  JoinScan not used: join keys use incompatible representations (tables: i, p)
  numeric_bytes_samescale_result 
 --------------------------------
                               5

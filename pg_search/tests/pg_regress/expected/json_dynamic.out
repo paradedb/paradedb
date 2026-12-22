@@ -355,7 +355,7 @@ INSERT INTO jd_options VALUES
     (3, '{"body": "database query", "plain": "database query"}');
 CREATE INDEX jd_options_idx ON jd_options USING paradedb (id, (attrs::pdb.json_dynamic(
     'match_key(body)=simple(k1=0,bitmap_postings=false)')));
-SELECT name, fast FROM paradedb.schema('jd_options_idx') WHERE name = 'attrs';
+SELECT name, fast FROM pdb.schema('jd_options_idx') WHERE name = 'attrs';
  name  | fast 
 -------+------
  attrs | f
@@ -450,7 +450,7 @@ DROP TABLE jd_inferred;
 CREATE TABLE jd_alias AS SELECT * FROM jd;
 CREATE INDEX jd_alias_idx ON jd_alias USING paradedb (id, attrs,
     (attrs::pdb.json_dynamic('match_key(*_int)=i64', 'alias=attrs_typed')));
-SELECT name, field_type FROM paradedb.schema('jd_alias_idx') WHERE name LIKE 'attrs%' ORDER BY name;
+SELECT name, field_type FROM pdb.schema('jd_alias_idx') WHERE name LIKE 'attrs%' ORDER BY name;
     name     | field_type 
 -------------+------------
  attrs       | JsonObject
@@ -506,7 +506,7 @@ ERROR:  `b` is not supported inside a `pdb.json_dynamic` rule at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(x)=simple(bitmap_postings=maybe)')));
 ERROR:  Cannot parse value of 'bitmap_postings=maybe' at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(x)=simple(unknown=true)')));
-ERROR:  Invalid option: 'unknown'. Allowed options: alias, alpha_num_only, ascii_folding, b, bitmap_postings, columnar, fieldnorms, k1, lowercase, normalizer, pnorms, remove_long, remove_short, stemmer, stopwords, stopwords_language, trim. at character 55
+ERROR:  Invalid option: 'unknown'. Allowed options: alias, alpha_num_only, ascii_folding, b, bitmap_postings, columnar, expand_dots, fieldnorms, k1, lowercase, normalizer, pnorms, record, remove_long, remove_short, stemmer, stopwords, stopwords_language, trim. at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('match_key(x)=simple(columnar=true)')));
 ERROR:  `columnar` is not supported inside a `pdb.json_dynamic` rule at character 55
 CREATE INDEX jd_bad ON jd USING paradedb (id, (attrs::pdb.json_dynamic('alias=1')));

@@ -133,7 +133,7 @@ INSERT INTO jd_options VALUES
     (3, '{"body": "database query", "plain": "database query"}');
 CREATE INDEX jd_options_idx ON jd_options USING paradedb (id, (attrs::pdb.json_dynamic(
     'match_key(body)=simple(k1=0,bitmap_postings=false)')));
-SELECT name, fast FROM paradedb.schema('jd_options_idx') WHERE name = 'attrs';
+SELECT name, fast FROM pdb.schema('jd_options_idx') WHERE name = 'attrs';
 SELECT id, round(pdb.score(id)::numeric, 4) AS score FROM jd_options
 WHERE (attrs -> 'body') ||| 'search' ORDER BY pdb.score(id) DESC, id;
 SELECT id, round(pdb.score(id)::numeric, 4) AS score FROM jd_options
@@ -174,7 +174,7 @@ DROP TABLE jd_inferred;
 CREATE TABLE jd_alias AS SELECT * FROM jd;
 CREATE INDEX jd_alias_idx ON jd_alias USING paradedb (id, attrs,
     (attrs::pdb.json_dynamic('match_key(*_int)=i64', 'alias=attrs_typed')));
-SELECT name, field_type FROM paradedb.schema('jd_alias_idx') WHERE name LIKE 'attrs%' ORDER BY name;
+SELECT name, field_type FROM pdb.schema('jd_alias_idx') WHERE name LIKE 'attrs%' ORDER BY name;
 -- only the aliased field types "30" as an integer
 SELECT id FROM jd_alias WHERE id @@@ pdb.parse('attrs_typed.count_int:[10 TO 40]') ORDER BY id;
 SELECT id FROM jd_alias WHERE ((attrs -> 'count_int')::pdb.alias('attrs_typed.count_int')) @@@ pdb.range('[10,40]'::int4range) ORDER BY id;

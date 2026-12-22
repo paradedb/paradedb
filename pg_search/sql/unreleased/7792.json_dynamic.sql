@@ -3,7 +3,7 @@
 /* <begin connected objects> */
 -- pg_search/src/api/tokenizers/definitions.rs:860
 -- pg_search::api::tokenizers::definitions::json_dynamic_typmod_in
-CREATE  FUNCTION "json_dynamic_typmod_in"(
+CREATE  FUNCTION pdb."json_dynamic_typmod_in"(
 	"typmod_parts" cstring[] /* Array < '_, & '_ CStr > */
 ) RETURNS INT /* i32 */
 IMMUTABLE STRICT PARALLEL SAFE
@@ -24,7 +24,7 @@ CREATE TYPE pdb.json_dynamic;
 CREATE  FUNCTION pdb."json_dynamic_in"(
 	"s" cstring /* & std :: ffi :: CStr */
 ) RETURNS pdb.json_dynamic /* GenericTypeWrapper < JsonDynamic, JsonDynamicTextMarker > */
-IMMUTABLE STRICT PARALLEL SAFE 
+IMMUTABLE STRICT PARALLEL SAFE
 LANGUAGE c /* Rust */
 AS 'MODULE_PATHNAME', 'json_dynamic_in_wrapper';
 /* </end connected objects> */
@@ -37,7 +37,7 @@ AS 'MODULE_PATHNAME', 'json_dynamic_in_wrapper';
 CREATE  FUNCTION pdb."tokenize_json_dynamic"(
 	"s" pdb.json_dynamic /* JsonDynamic */
 ) RETURNS TEXT[] /* Vec < String > */
-IMMUTABLE STRICT PARALLEL SAFE 
+IMMUTABLE STRICT PARALLEL SAFE
 LANGUAGE c /* Rust */
 AS 'MODULE_PATHNAME', 'tokenize_json_dynamic_wrapper';
 /* </end connected objects> */
@@ -50,7 +50,7 @@ AS 'MODULE_PATHNAME', 'tokenize_json_dynamic_wrapper';
 CREATE  FUNCTION pdb."varchar_array_to_json_dynamic"(
 	"arr" varchar[] /* GenericTypeWrapper < Vec < String > , VarcharArrayMarker > */
 ) RETURNS pdb.json_dynamic /* GenericTypeWrapper < JsonDynamic, JsonDynamicVarcharArrayMarker > */
-IMMUTABLE STRICT PARALLEL SAFE 
+IMMUTABLE STRICT PARALLEL SAFE
 LANGUAGE c /* Rust */
 AS 'MODULE_PATHNAME', 'varchar_array_to_json_dynamic_wrapper';
 /* </end connected objects> */
@@ -63,7 +63,7 @@ AS 'MODULE_PATHNAME', 'varchar_array_to_json_dynamic_wrapper';
 CREATE  FUNCTION pdb."jsonb_to_json_dynamic"(
 	"jsonb" jsonb /* GenericTypeWrapper < pgrx :: JsonB, JsonbMarker > */
 ) RETURNS pdb.json_dynamic /* GenericTypeWrapper < JsonDynamic, JsonDynamicJsonbMarker > */
-IMMUTABLE STRICT PARALLEL SAFE 
+IMMUTABLE STRICT PARALLEL SAFE
 LANGUAGE c /* Rust */
 AS 'MODULE_PATHNAME', 'jsonb_to_json_dynamic_wrapper';
 /* </end connected objects> */
@@ -76,7 +76,7 @@ AS 'MODULE_PATHNAME', 'jsonb_to_json_dynamic_wrapper';
 CREATE  FUNCTION pdb."text_array_to_json_dynamic"(
 	"arr" text[] /* GenericTypeWrapper < Vec < String > , TextArrayMarker > */
 ) RETURNS pdb.json_dynamic /* GenericTypeWrapper < JsonDynamic, JsonDynamicTextArrayMarker > */
-IMMUTABLE STRICT PARALLEL SAFE 
+IMMUTABLE STRICT PARALLEL SAFE
 LANGUAGE c /* Rust */
 AS 'MODULE_PATHNAME', 'text_array_to_json_dynamic_wrapper';
 /* </end connected objects> */
@@ -91,7 +91,7 @@ CREATE  FUNCTION pdb."json_dynamic_to_boost"(
 	"typmod" INT, /* i32 */
 	"is_explicit" bool /* bool */
 ) RETURNS pdb.boost /* boost :: BoostType */
-IMMUTABLE STRICT PARALLEL SAFE 
+IMMUTABLE STRICT PARALLEL SAFE
 LANGUAGE c /* Rust */
 AS 'MODULE_PATHNAME', 'json_dynamic_to_boost_wrapper';
 /* </end connected objects> */
@@ -104,7 +104,7 @@ AS 'MODULE_PATHNAME', 'json_dynamic_to_boost_wrapper';
 CREATE  FUNCTION pdb."uuid_to_json_dynamic"(
 	"uuid" uuid /* GenericTypeWrapper < pgrx :: datum :: Uuid, UuidMarker > */
 ) RETURNS pdb.json_dynamic /* GenericTypeWrapper < JsonDynamic, JsonDynamicUuidMarker > */
-IMMUTABLE STRICT PARALLEL SAFE 
+IMMUTABLE STRICT PARALLEL SAFE
 LANGUAGE c /* Rust */
 AS 'MODULE_PATHNAME', 'uuid_to_json_dynamic_wrapper';
 /* </end connected objects> */
@@ -117,7 +117,7 @@ AS 'MODULE_PATHNAME', 'uuid_to_json_dynamic_wrapper';
 CREATE  FUNCTION pdb."json_to_json_dynamic"(
 	"json" json /* GenericTypeWrapper < pgrx :: Json, JsonMarker > */
 ) RETURNS pdb.json_dynamic /* GenericTypeWrapper < JsonDynamic, JsonDynamicJsonMarker > */
-IMMUTABLE STRICT PARALLEL SAFE 
+IMMUTABLE STRICT PARALLEL SAFE
 LANGUAGE c /* Rust */
 AS 'MODULE_PATHNAME', 'json_to_json_dynamic_wrapper';
 /* </end connected objects> */
@@ -130,7 +130,7 @@ AS 'MODULE_PATHNAME', 'json_to_json_dynamic_wrapper';
 CREATE  FUNCTION pdb."json_dynamic_out"(
 	"s" pdb.json_dynamic /* JsonDynamic */
 ) RETURNS cstring /* & '_ std :: ffi :: CStr */
-IMMUTABLE STRICT PARALLEL SAFE 
+IMMUTABLE STRICT PARALLEL SAFE
 LANGUAGE c /* Rust */
 AS 'MODULE_PATHNAME', 'json_dynamic_out_wrapper';
 /* </end connected objects> */
@@ -175,7 +175,7 @@ AS 'MODULE_PATHNAME', 'json_dynamic_out_wrapper';
 --   json_dynamic_definition
 
 
-        ALTER TYPE pdb.json_dynamic SET (TYPMOD_IN = json_dynamic_typmod_in, TYPMOD_OUT = generic_typmod_out);
+        ALTER TYPE pdb.json_dynamic SET (TYPMOD_IN = pdb.json_dynamic_typmod_in, TYPMOD_OUT = pdb.generic_typmod_out);
 /* </end connected objects> */
 
 /* <begin connected objects> */
@@ -223,7 +223,7 @@ CREATE  FUNCTION pdb."json_dynamic_to_slop"(
 	"typmod" INT, /* i32 */
 	"is_explicit" bool /* bool */
 ) RETURNS pdb.slop /* slop :: SlopType */
-IMMUTABLE STRICT PARALLEL SAFE 
+IMMUTABLE STRICT PARALLEL SAFE
 LANGUAGE c /* Rust */
 AS 'MODULE_PATHNAME', 'json_dynamic_to_slop_wrapper';
 /* </end connected objects> */
@@ -249,7 +249,7 @@ CREATE  FUNCTION pdb."json_dynamic_to_fuzzy"(
 	"typmod" INT, /* i32 */
 	"is_explicit" bool /* bool */
 ) RETURNS pdb.fuzzy /* fuzzy :: FuzzyType */
-IMMUTABLE STRICT PARALLEL SAFE 
+IMMUTABLE STRICT PARALLEL SAFE
 LANGUAGE c /* Rust */
 AS 'MODULE_PATHNAME', 'json_dynamic_to_fuzzy_wrapper';
 /* </end connected objects> */
@@ -275,7 +275,7 @@ CREATE  FUNCTION pdb."json_dynamic_to_const"(
 	"typmod" INT, /* i32 */
 	"is_explicit" bool /* bool */
 ) RETURNS pdb.const /* const_score :: ConstType */
-IMMUTABLE STRICT PARALLEL SAFE 
+IMMUTABLE STRICT PARALLEL SAFE
 LANGUAGE c /* Rust */
 AS 'MODULE_PATHNAME', 'json_dynamic_to_const_wrapper';
 /* </end connected objects> */

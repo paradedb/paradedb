@@ -287,9 +287,7 @@ The `->>` operator can't reach such a key yet. `metadata->>'a.b'` searches the k
 
 ## Dynamic JSON Indexing
 
-<Note>This feature is available in version `0.28.1+`.</Note>
-
-Use `pdb.json_dynamic` to dynamically configure types and tokenizers for sub-fields by a specific key name or path.
+Use `pdb.json_dynamic` to assign types and tokenizers by key name or path. The rules also apply to keys added after you create the index.
 
 <CodeGroup>
 ```sql SQL
@@ -301,6 +299,10 @@ USING paradedb (id, (metadata::pdb.json_dynamic(
   'match_path(/metrics[.].*/)=f64',
   'fallback_tokenizer=simple(stemmer=english)'
 )));
+```
+
+```ts Prisma
+// Dynamic JSON indexing support for Prisma is coming soon.
 ```
 
 ```ts Drizzle

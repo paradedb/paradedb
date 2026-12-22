@@ -1,0 +1,369 @@
+-- =====================================================================
+-- JoinScan with LATERAL unnest(...) WITH ORDINALITY (issue #8176).
+--
+-- The ordinality column must hold each element's 1-based position within
+-- its source array, not the element itself. Every query runs twice: once
+-- through JoinScan and once with JoinScan disabled, and both result sets
+-- must match.
+--
+-- Arrays are deliberately unsorted and contain duplicates, so a position
+-- column that is really a copy of the element, or a source array that came
+-- back reordered or deduplicated, shows up as a mismatch.
+-- =====================================================================
+CREATE EXTENSION IF NOT EXISTS pg_search;
+SET max_parallel_workers_per_gather = 0;
+SET paradedb.enable_range_partitioned_join TO off;
+CREATE TABLE ord_t (
+    id SERIAL PRIMARY KEY,
+    nums INT[],
+    tags TEXT[],
+    body TEXT
+);
+INSERT INTO ord_t (nums, tags, body) VALUES
+    (ARRAY[20, 10],         ARRAY['red', 'blue'],          'body'),
+    (ARRAY[30],             ARRAY['green'],                'body'),
+    (ARRAY[5, 1, 5, 3],     ARRAY['zeta', 'alpha', 'zeta'], 'body'),
+    (ARRAY[]::INT[],        ARRAY[]::TEXT[],               'body'),
+    (NULL,                  NULL,                          'body'),
+    (ARRAY[7, 8],           ARRAY['x', 'y'],               'other');
+CREATE INDEX ord_t_idx ON ord_t
+USING paradedb (id, nums, (tags::pdb.literal), body);
+-- =====================================================================
+-- TEST 1: the reproduction from the issue (with `t.n` added to ORDER BY
+-- so rows with equal elements come out in a deterministic order)
+-- =====================================================================
+EXPLAIN (COSTS OFF)
+SELECT p.id, t.t, t.n
+FROM ord_t p CROSS JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n)
+WHERE p.body @@@ 'body'
+ORDER BY p.id, t.t, t.n LIMIT 10;
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: p CROSS JOIN LATERAL UNNEST (nums) WITH ORDINALITY
+   Limit: 10
+   Order By: p.id asc, nums asc, nums ordinality asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@2 as col_1, p_0_nums@1 as col_2, p_0_nums__ordinality@3 as col_3, ctid_0@0 as ctid_0]
+     :   SortExec: TopK(fetch=10), expr=[id@2 ASC NULLS LAST, p_0_nums@1 ASC NULLS LAST, p_0_nums__ordinality@3 ASC NULLS LAST], preserve_partitioning=[false]
+     :     UnnestExec
+     :       ProjectionExec: expr=[ctid_0@0 as ctid_0, nums@1 as p_0_nums, id@2 as id, pdb_list_ordinals(nums@1) as p_0_nums__ordinality]
+     :         CooperativeExec
+     :           PgSearchScan: table=p, segments=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(11 rows)
+
+SELECT p.id, t.t, t.n
+FROM ord_t p CROSS JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n)
+WHERE p.body @@@ 'body'
+ORDER BY p.id, t.t, t.n LIMIT 10;
+ id | t  | n 
+----+----+---
+  1 | 10 | 2
+  1 | 20 | 1
+  2 | 30 | 1
+  3 |  1 | 2
+  3 |  3 | 4
+  3 |  5 | 1
+  3 |  5 | 3
+(7 rows)
+
+SET paradedb.enable_join_custom_scan = off;
+SELECT p.id, t.t, t.n
+FROM ord_t p CROSS JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n)
+WHERE p.body @@@ 'body'
+ORDER BY p.id, t.t, t.n LIMIT 10;
+ id | t  | n 
+----+----+---
+  1 | 10 | 2
+  1 | 20 | 1
+  2 | 30 | 1
+  3 |  1 | 2
+  3 |  3 | 4
+  3 |  5 | 1
+  3 |  5 | 3
+(7 rows)
+
+RESET paradedb.enable_join_custom_scan;
+-- =====================================================================
+-- TEST 2: ORDER BY the ordinality column (duplicates in the array)
+-- =====================================================================
+EXPLAIN (COSTS OFF)
+SELECT p.id, t.n, t.t
+FROM ord_t p CROSS JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n)
+WHERE p.body @@@ 'body'
+ORDER BY p.id, t.n LIMIT 20;
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: p CROSS JOIN LATERAL UNNEST (nums) WITH ORDINALITY
+   Limit: 20
+   Order By: p.id asc, nums ordinality asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@2 as col_1, p_0_nums__ordinality@3 as col_2, p_0_nums@1 as col_3, ctid_0@0 as ctid_0]
+     :   SortExec: TopK(fetch=20), expr=[id@2 ASC NULLS LAST, p_0_nums__ordinality@3 ASC NULLS LAST], preserve_partitioning=[false]
+     :     UnnestExec
+     :       ProjectionExec: expr=[ctid_0@0 as ctid_0, nums@1 as p_0_nums, id@2 as id, pdb_list_ordinals(nums@1) as p_0_nums__ordinality]
+     :         CooperativeExec
+     :           PgSearchScan: table=p, segments=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(11 rows)
+
+SELECT p.id, t.n, t.t
+FROM ord_t p CROSS JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n)
+WHERE p.body @@@ 'body'
+ORDER BY p.id, t.n LIMIT 20;
+ id | n | t  
+----+---+----
+  1 | 1 | 20
+  1 | 2 | 10
+  2 | 1 | 30
+  3 | 1 |  5
+  3 | 2 |  1
+  3 | 3 |  5
+  3 | 4 |  3
+(7 rows)
+
+SET paradedb.enable_join_custom_scan = off;
+SELECT p.id, t.n, t.t
+FROM ord_t p CROSS JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n)
+WHERE p.body @@@ 'body'
+ORDER BY p.id, t.n LIMIT 20;
+ id | n | t  
+----+---+----
+  1 | 1 | 20
+  1 | 2 | 10
+  2 | 1 | 30
+  3 | 1 |  5
+  3 | 2 |  1
+  3 | 3 |  5
+  3 | 4 |  3
+(7 rows)
+
+RESET paradedb.enable_join_custom_scan;
+-- =====================================================================
+-- TEST 3: filter on the ordinality column
+-- =====================================================================
+SELECT p.id, t.t, t.n
+FROM ord_t p CROSS JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n)
+WHERE p.body @@@ 'body' AND t.n = 1
+ORDER BY p.id LIMIT 10;
+ id | t  | n 
+----+----+---
+  1 | 20 | 1
+  2 | 30 | 1
+  3 |  5 | 1
+(3 rows)
+
+SET paradedb.enable_join_custom_scan = off;
+SELECT p.id, t.t, t.n
+FROM ord_t p CROSS JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n)
+WHERE p.body @@@ 'body' AND t.n = 1
+ORDER BY p.id LIMIT 10;
+ id | t  | n 
+----+----+---
+  1 | 20 | 1
+  2 | 30 | 1
+  3 |  5 | 1
+(3 rows)
+
+RESET paradedb.enable_join_custom_scan;
+-- =====================================================================
+-- TEST 4: only the ordinality column is projected
+-- =====================================================================
+SELECT p.id, t.n
+FROM ord_t p CROSS JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n)
+WHERE p.body @@@ 'body'
+ORDER BY p.id, t.n LIMIT 20;
+ id | n 
+----+---
+  1 | 1
+  1 | 2
+  2 | 1
+  3 | 1
+  3 | 2
+  3 | 3
+  3 | 4
+(7 rows)
+
+SET paradedb.enable_join_custom_scan = off;
+SELECT p.id, t.n
+FROM ord_t p CROSS JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n)
+WHERE p.body @@@ 'body'
+ORDER BY p.id, t.n LIMIT 20;
+ id | n 
+----+---
+  1 | 1
+  1 | 2
+  2 | 1
+  3 | 1
+  3 | 2
+  3 | 3
+  3 | 4
+(7 rows)
+
+RESET paradedb.enable_join_custom_scan;
+-- =====================================================================
+-- TEST 5: LEFT JOIN LATERAL keeps empty / NULL arrays with NULL ordinality
+-- =====================================================================
+EXPLAIN (COSTS OFF)
+SELECT p.id, t.t, t.n
+FROM ord_t p LEFT JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n) ON true
+WHERE p.body @@@ 'body'
+ORDER BY p.id, t.n NULLS LAST LIMIT 20;
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: p LEFT JOIN LATERAL UNNEST (nums) WITH ORDINALITY
+   Limit: 20
+   Order By: p.id asc, nums ordinality asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@2 as col_1, p_0_nums@1 as col_2, p_0_nums__ordinality@3 as col_3, ctid_0@0 as ctid_0]
+     :   SortExec: TopK(fetch=20), expr=[id@2 ASC NULLS LAST, p_0_nums__ordinality@3 ASC NULLS LAST], preserve_partitioning=[false]
+     :     UnnestExec
+     :       ProjectionExec: expr=[ctid_0@0 as ctid_0, nums@1 as p_0_nums, id@2 as id, pdb_list_ordinals(nums@1) as p_0_nums__ordinality]
+     :         CooperativeExec
+     :           PgSearchScan: table=p, segments=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(11 rows)
+
+SELECT p.id, t.t, t.n
+FROM ord_t p LEFT JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n) ON true
+WHERE p.body @@@ 'body'
+ORDER BY p.id, t.n NULLS LAST LIMIT 20;
+ id | t  | n 
+----+----+---
+  1 | 20 | 1
+  1 | 10 | 2
+  2 | 30 | 1
+  3 |  5 | 1
+  3 |  1 | 2
+  3 |  5 | 3
+  3 |  3 | 4
+  4 |    |  
+  5 |    |  
+(9 rows)
+
+SET paradedb.enable_join_custom_scan = off;
+SELECT p.id, t.t, t.n
+FROM ord_t p LEFT JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n) ON true
+WHERE p.body @@@ 'body'
+ORDER BY p.id, t.n NULLS LAST LIMIT 20;
+ id | t  | n 
+----+----+---
+  1 | 20 | 1
+  1 | 10 | 2
+  2 | 30 | 1
+  3 |  5 | 1
+  3 |  1 | 2
+  3 |  5 | 3
+  3 |  3 | 4
+  4 |    |  
+  5 |    |  
+(9 rows)
+
+RESET paradedb.enable_join_custom_scan;
+-- =====================================================================
+-- TEST 6: text array (dictionary-encoded fast field)
+-- =====================================================================
+SELECT p.id, t.tag, t.n
+FROM ord_t p CROSS JOIN LATERAL unnest(p.tags) WITH ORDINALITY AS t(tag, n)
+WHERE p.body @@@ 'body'
+ORDER BY p.id, t.n LIMIT 20;
+ id |  tag  | n 
+----+-------+---
+  1 | red   | 1
+  1 | blue  | 2
+  2 | green | 1
+  3 | zeta  | 1
+  3 | alpha | 2
+  3 | zeta  | 3
+(6 rows)
+
+SET paradedb.enable_join_custom_scan = off;
+SELECT p.id, t.tag, t.n
+FROM ord_t p CROSS JOIN LATERAL unnest(p.tags) WITH ORDINALITY AS t(tag, n)
+WHERE p.body @@@ 'body'
+ORDER BY p.id, t.n LIMIT 20;
+ id |  tag  | n 
+----+-------+---
+  1 | red   | 1
+  1 | blue  | 2
+  2 | green | 1
+  3 | zeta  | 1
+  3 | alpha | 2
+  3 | zeta  | 3
+(6 rows)
+
+RESET paradedb.enable_join_custom_scan;
+-- =====================================================================
+-- TEST 7: DISTINCT over the ordinality column
+-- =====================================================================
+SELECT DISTINCT t.n
+FROM ord_t p CROSS JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n)
+WHERE p.body @@@ 'body'
+ORDER BY t.n LIMIT 10;
+ n 
+---
+ 1
+ 2
+ 3
+ 4
+(4 rows)
+
+SET paradedb.enable_join_custom_scan = off;
+SELECT DISTINCT t.n
+FROM ord_t p CROSS JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n)
+WHERE p.body @@@ 'body'
+ORDER BY t.n LIMIT 10;
+WARNING:  Aggregate Scan (DataFusion) not used: LATERAL unnest(...) WITH ORDINALITY is not supported (table: join)
+ n 
+---
+ 1
+ 2
+ 3
+ 4
+(4 rows)
+
+RESET paradedb.enable_join_custom_scan;
+-- =====================================================================
+-- TEST 8: plain unnest (no ordinality) is unchanged
+-- =====================================================================
+SELECT p.id, t
+FROM ord_t p CROSS JOIN LATERAL unnest(p.nums) AS t
+WHERE p.body @@@ 'body'
+ORDER BY p.id, t LIMIT 20;
+ id | t  
+----+----
+  1 | 10
+  1 | 20
+  2 | 30
+  3 |  1
+  3 |  3
+  3 |  5
+  3 |  5
+(7 rows)
+
+-- =====================================================================
+-- TEST 9: aggregate over the ordinality column. AggregateScan does not
+-- model WITH ORDINALITY and must leave the query to another plan.
+-- =====================================================================
+SET paradedb.enable_aggregate_custom_scan TO on;
+SELECT t.n, COUNT(*)
+FROM ord_t p CROSS JOIN LATERAL unnest(p.nums) WITH ORDINALITY AS t(t, n)
+WHERE p.body @@@ 'body'
+GROUP BY t.n
+ORDER BY t.n;
+WARNING:  Aggregate Scan (DataFusion) not used: LATERAL unnest(...) WITH ORDINALITY is not supported (table: join)
+ n | count 
+---+-------
+ 1 |     3
+ 2 |     2
+ 3 |     1
+ 4 |     1
+(4 rows)
+
+RESET paradedb.enable_aggregate_custom_scan;
+-- =====================================================================
+-- Cleanup
+-- =====================================================================
+DROP TABLE ord_t CASCADE;
+RESET max_parallel_workers_per_gather;
+RESET paradedb.enable_range_partitioned_join;

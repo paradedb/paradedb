@@ -36,6 +36,7 @@ mod expr_translators;
 pub mod int_arith;
 pub mod pdb_agg_udaf;
 pub mod translator;
+pub mod unnest_ordinality;
 
 /// All pg_search aggregate UDAFs, registered into SessionState so plans referencing
 /// them can resolve them by name across plan serialization and dispatch.
@@ -61,6 +62,7 @@ pub fn all_pg_search_udfs() -> Vec<Arc<ScalarUDF>> {
         float_div::float_div_udf(),
     ];
     udfs.extend(int_arith::int_arith_udfs());
+    udfs.push(unnest_ordinality::list_ordinals_udf());
     udfs
 }
 

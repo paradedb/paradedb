@@ -326,6 +326,9 @@ pub enum ChildProjection {
         function_rti: FunctionRti,
         source_rti: SourceRti,
         field_name: String,
+        /// `true` for the `WITH ORDINALITY` position column, `false` for the element.
+        #[serde(default)]
+        ordinality: bool,
     },
     /// A window function output column
     WindowAgg { agg_index: WindowAggIndex },
@@ -977,6 +980,25 @@ pub struct LateralUnnestInfo {
     pub source_attno: pg_sys::AttrNumber,
     pub field_name: String,
     pub is_left_join: bool,
+    /// `unnest(...) WITH ORDINALITY`: the function emits a second column holding
+    /// the 1-based position of each element within its source array.
+    #[serde(default)]
+    pub with_ordinality: bool,
+}
+
+/// Attribute number of the element column produced by `unnest(array)`.
+pub const UNNEST_ELEMENT_ATTNO: pg_sys::AttrNumber = 1;
+/// Attribute number of the `WITH ORDINALITY` column produced by `unnest(array)`.
+/// PostgreSQL appends it after the function's own output columns, and a
+/// single-array `unnest` has exactly one.
+pub const UNNEST_ORDINALITY_ATTNO: pg_sys::AttrNumber = 2;
+
+impl LateralUnnestInfo {
+    /// Whether the Var `attno` of this function RTE references the ordinality
+    /// column rather than the unnested element.
+    pub fn is_ordinality_attno(&self, attno: pg_sys::AttrNumber) -> bool {
+        self.with_ordinality && attno == UNNEST_ORDINALITY_ATTNO
+    }
 }
 
 /// An unnest operation applied to a relational node.
@@ -1959,11 +1981,17 @@ impl RelNode {
                 } else {
                     "CROSS JOIN LATERAL UNNEST"
                 };
+                let ordinality_str = if u.unnest_info.with_ordinality {
+                    " WITH ORDINALITY"
+                } else {
+                    ""
+                };
                 let inner = format!(
-                    "{} {} ({})",
+                    "{} {} ({}){}",
                     u.input.explain_internal(false),
                     join_str,
-                    u.unnest_info.field_name
+                    u.unnest_info.field_name,
+                    ordinality_str
                 );
                 if is_root {
                     inner
@@ -2774,6 +2802,12 @@ pub unsafe fn try_extract_lateral_unnest_from_rte(
     if funcexpr.is_null() {
         return None;
     }
+    // `unnest(array)` yields a single column; with `WITH ORDINALITY` PostgreSQL
+    // appends the position as attno `UNNEST_ORDINALITY_ATTNO`. Anything wider
+    // (e.g. a composite-returning function) has a column layout we don't model.
+    if (*rtfunc).funccolcount != 1 {
+        return None;
+    }
 
     let (stripped, found_unnest) = crate::postgres::utils::strip_unnest_and_relabel(funcexpr);
     if !found_unnest || stripped.is_null() || (*stripped).type_ != pg_sys::NodeTag::T_Var {
@@ -2803,6 +2837,7 @@ pub unsafe fn try_extract_lateral_unnest_from_rte(
         source_attno,
         field_name: resolved.field.name(),
         is_left_join: false,
+        with_ordinality: (*rte).funcordinality,
     })
 }
 

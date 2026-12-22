@@ -3323,11 +3323,18 @@ impl JoinSortExprKind {
                     .iter()
                     .find(|s| s.heap_rti == unnest_info.source_rti.0)
             {
+                // `name` is only the EXPLAIN label; the sort itself resolves
+                // `(rti, attno)` to the element or ordinality column.
+                let name = if unnest_info.is_ordinality_attno(varattno) {
+                    format!("{} ordinality", unnest_info.field_name)
+                } else {
+                    unnest_info.field_name.clone()
+                };
                 return Self::Resolved(OrderByInfo {
                     feature: OrderByFeature::Var {
                         rti: varno,
                         attno: varattno,
-                        name: Some(unnest_info.field_name.clone()),
+                        name: Some(name),
                     },
                     direction,
                 });

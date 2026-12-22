@@ -30,9 +30,11 @@ use datafusion::logical_expr::{
 use datafusion::prelude::DataFrame;
 use pgrx::pg_sys;
 
+use crate::postgres::customscan::datafusion::unnest_ordinality::list_ordinals_udf;
 use crate::postgres::customscan::joinscan::build::{
     JoinLevelExpr, JoinNode, JoinSource, JoinType as PgJoinType, LateralUnnestInfo, RelNode,
-    RelationAlias, ScoreColumn, UnnestNode, VectorScoreColumn,
+    RelationAlias, ScoreColumn, UNNEST_ELEMENT_ATTNO, UNNEST_ORDINALITY_ATTNO, UnnestNode,
+    VectorScoreColumn,
 };
 use crate::postgres::customscan::joinscan::privdat::OutputColumnInfo;
 use crate::postgres::customscan::joinscan::window_func::{
@@ -688,6 +690,14 @@ pub fn apply_relnode_unnest(df: DataFrame, unnest: &UnnestNode) -> Result<DataFr
             })
             .collect::<Vec<_>>();
         select_exprs.push(null_col);
+        if unnest.unnest_info.with_ordinality {
+            select_exprs.push(
+                lit(ScalarValue::Int64(None)).alias(unnest_ordinality_col_name(
+                    &alias,
+                    &unnest.unnest_info.field_name,
+                )),
+            );
+        }
         let df = df.select(select_exprs)?;
 
         return if unnest.unnest_info.is_left_join {
@@ -705,7 +715,13 @@ pub fn apply_relnode_unnest(df: DataFrame, unnest: &UnnestNode) -> Result<DataFr
         NullHandling::Drop
     };
     let (session_state, plan) = df.into_parts();
-    let plan = unnest_plan_column(plan, &alias, &unnest.unnest_info.field_name, null_handling)?;
+    let plan = unnest_plan_column_impl(
+        plan,
+        &alias,
+        &unnest.unnest_info.field_name,
+        null_handling,
+        unnest.unnest_info.with_ordinality,
+    )?;
     Ok(DataFrame::new(session_state, plan))
 }
 
@@ -717,30 +733,66 @@ pub fn unnest_plan_column(
     field_name: &str,
     null_handling: NullHandling,
 ) -> Result<LogicalPlan> {
+    unnest_plan_column_impl(plan, source_alias, field_name, null_handling, false)
+}
+
+/// Like [`unnest_plan_column`]; when `with_ordinality` is set, it also emits
+/// [`unnest_ordinality_col_name`] holding each element's 1-based position in
+/// its source array (PostgreSQL's `WITH ORDINALITY` column).
+///
+/// DataFusion's `Unnest` has no ordinality option, so the positions are built as
+/// a second list column `pdb_list_ordinals(arr)` = `[1, ..., len(arr)]` and both
+/// lists are unnested together. A multi-column unnest zips its lists row by row,
+/// and both lists of a row have the same length (or are both NULL), so every
+/// element lands next to its own position. `null_handling` treats the pair the
+/// same way it treats a lone array: a NULL/empty array yields no rows for
+/// `Drop`, and one row with NULL element and NULL ordinality for
+/// `PreserveAndExpandEmpty` — matching PostgreSQL's `LEFT JOIN LATERAL`.
+fn unnest_plan_column_impl(
+    plan: LogicalPlan,
+    source_alias: &str,
+    field_name: &str,
+    null_handling: NullHandling,
+    with_ordinality: bool,
+) -> Result<LogicalPlan> {
     let unnested_col_name = format!("{source_alias}_{field_name}");
-    let pre_project_exprs: Vec<Expr> = plan
-        .schema()
-        .iter()
-        .map(|(qualifier, field)| {
-            let col = Expr::Column(Column::new(qualifier.cloned(), field.name()));
-            if qualifier.as_ref().map(|q| q.to_string()).as_deref() == Some(source_alias)
-                && field.name() == field_name
-            {
-                col.alias(&unnested_col_name)
-            } else {
-                col
-            }
-        })
-        .collect();
+    let mut pre_project_exprs: Vec<Expr> = Vec::with_capacity(plan.schema().fields().len() + 1);
+    let mut array_expr = None;
+    for (qualifier, field) in plan.schema().iter() {
+        let col = Expr::Column(Column::new(qualifier.cloned(), field.name()));
+        if qualifier.as_ref().map(|q| q.to_string()).as_deref() == Some(source_alias)
+            && field.name() == field_name
+        {
+            array_expr = Some(col.clone());
+            pre_project_exprs.push(col.alias(&unnested_col_name));
+        } else {
+            pre_project_exprs.push(col);
+        }
+    }
+
+    let mut unnest_cols = vec![Column::from_name(&unnested_col_name)];
+    if with_ordinality {
+        let array_expr = array_expr.ok_or_else(|| {
+            DataFusionError::Internal(format!(
+                "array column {source_alias}.{field_name} not found for WITH ORDINALITY unnest"
+            ))
+        })?;
+        let ordinality_col_name = unnest_ordinality_col_name(source_alias, field_name);
+        pre_project_exprs.push(
+            list_ordinals_udf()
+                .call(vec![array_expr])
+                .alias(&ordinality_col_name),
+        );
+        unnest_cols.push(Column::from_name(&ordinality_col_name));
+    }
 
     let pre_unnest = LogicalPlanBuilder::from(plan)
         .project(pre_project_exprs)?
         .build()?;
 
     let unnest_options = UnnestOptions::new().with_null_handling(null_handling);
-    let unnest_col = Column::from_name(&unnested_col_name);
     LogicalPlanBuilder::from(pre_unnest)
-        .unnest_columns_with_options(vec![unnest_col], unnest_options)?
+        .unnest_columns_with_options(unnest_cols, unnest_options)?
         .build()
 }
 
@@ -856,6 +908,34 @@ pub fn make_source_unnested_col(source: &JoinSource, field_name: &str) -> Expr {
     col(format!("{}_{}", alias, field_name))
 }
 
+/// Name of the `WITH ORDINALITY` position column produced next to the
+/// unnested `{source_alias}_{field_name}` column.
+pub fn unnest_ordinality_col_name(source_alias: &str, field_name: &str) -> String {
+    format!("{source_alias}_{field_name}__ordinality")
+}
+
+/// Build a DataFusion column expression for the `WITH ORDINALITY` position
+/// column of an unnested field on the given source.
+pub fn make_source_unnested_ordinality_col(source: &JoinSource, field_name: &str) -> Expr {
+    let alias =
+        RelationAlias::new(source.scan_info.alias.as_deref()).execution(source.plan_position);
+    col(unnest_ordinality_col_name(&alias, field_name))
+}
+
+/// Column expression for output column `attno` of a lateral unnest function
+/// RTE: the position column for the `WITH ORDINALITY` attno, else the element.
+pub fn make_unnest_output_col(
+    source: &JoinSource,
+    unnest_info: &LateralUnnestInfo,
+    attno: pg_sys::AttrNumber,
+) -> Expr {
+    if unnest_info.is_ordinality_attno(attno) {
+        make_source_unnested_ordinality_col(source, &unnest_info.field_name)
+    } else {
+        make_source_unnested_col(source, &unnest_info.field_name)
+    }
+}
+
 pub struct CombinedMapper<'a> {
     pub sources: &'a [&'a JoinSource],
     pub output_columns: &'a [OutputColumnInfo],
@@ -898,11 +978,16 @@ impl<'a> CombinedMapper<'a> {
                     function_rti,
                     source_rti,
                     field_name,
+                    ordinality,
                 } => (
                     function_rti.0,
-                    1,
+                    if *ordinality {
+                        UNNEST_ORDINALITY_ATTNO
+                    } else {
+                        UNNEST_ELEMENT_ATTNO
+                    },
                     false,
-                    Some((source_rti.0, field_name.clone())),
+                    Some((source_rti.0, field_name.clone(), *ordinality)),
                 ),
                 OutputColumnInfo::WindowAgg { .. }
                 | OutputColumnInfo::Expression
@@ -912,9 +997,13 @@ impl<'a> CombinedMapper<'a> {
             (varno, varattno, false, None)
         };
 
-        if let Some((source_rti, field_name)) = unnested_info {
+        if let Some((source_rti, field_name, ordinality)) = unnested_info {
             let source = self.sources.iter().find(|s| s.contains_rti(source_rti))?;
-            return Some(make_source_unnested_col(source, &field_name));
+            return Some(if ordinality {
+                make_source_unnested_ordinality_col(source, &field_name)
+            } else {
+                make_source_unnested_col(source, &field_name)
+            });
         }
 
         if let Some(source) = self.sources.iter().find(|s| s.contains_rti(rti)) {
@@ -947,7 +1036,7 @@ impl<'a> CombinedMapper<'a> {
                 .sources
                 .iter()
                 .find(|s| s.contains_rti(unnest_info.source_rti.0))?;
-            Some(make_source_unnested_col(s, &unnest_info.field_name))
+            Some(make_unnest_output_col(s, unnest_info, attno))
         }
     }
 }

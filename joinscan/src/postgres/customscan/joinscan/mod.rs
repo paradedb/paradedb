@@ -1987,6 +1987,7 @@ impl CustomScan for JoinScan {
                         privdat::OutputColumnInfo::Unnested {
                             source_rti,
                             field_name,
+                            ordinality,
                             ..
                         } => {
                             let col_alias = format!("col_{}", out_idx + 1);
@@ -1997,13 +1998,23 @@ impl CustomScan for JoinScan {
                             {
                                 let alias = RelationAlias::new(source.scan_info.alias.as_deref())
                                     .execution(source.plan_position);
-                                let unnested_col_name = format!("{}_{}", alias, field_name);
-                                schema
-                                    .index_of(&unnested_col_name)
-                                    .ok()
-                                    .or_else(|| schema.index_of(field_name).ok())
-                            } else {
+                                let unnested_col_name = if *ordinality {
+                                    crate::postgres::customscan::datafusion::translator::unnest_ordinality_col_name(
+                                        &alias, field_name,
+                                    )
+                                } else {
+                                    format!("{}_{}", alias, field_name)
+                                };
+                                schema.index_of(&unnested_col_name).ok().or_else(|| {
+                                    // The bare field name only ever carries the element.
+                                    (!*ordinality)
+                                        .then(|| schema.index_of(field_name).ok())
+                                        .flatten()
+                                })
+                            } else if !*ordinality {
                                 schema.index_of(field_name).ok()
+                            } else {
+                                None
                             }
                         }
                         privdat::OutputColumnInfo::Expression
@@ -2165,6 +2176,7 @@ unsafe fn compute_output_columns(
                     function_rti: unnest_info.function_rti,
                     source_rti: unnest_info.source_rti,
                     field_name: unnest_info.field_name.clone(),
+                    ordinality: unnest_info.is_ordinality_attno(attno),
                 });
             } else {
                 // Var references a relation pruned by an internal Semi/Anti

@@ -146,7 +146,7 @@ impl VacuumList {
     /// # Arguments
     ///
     /// * `segment_ids` - An iterator of segment ids to write to the list.
-    pub(super) fn write_list<'s>(self, segment_ids: impl Iterator<Item = &'s SegmentId>) {
+    pub fn write_list<'s>(self, segment_ids: impl Iterator<Item = &'s SegmentId>) {
         let mut segment_ids = segment_ids.collect::<Vec<_>>();
         segment_ids.sort();
 

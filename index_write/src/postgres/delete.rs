@@ -113,15 +113,6 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
         callback(&mut ctid, callback_state)
     };
 
-    if stats.is_null() {
-        stats = unsafe {
-            PgBox::from_pg(
-                pg_sys::palloc0(std::mem::size_of::<pg_sys::IndexBulkDeleteResult>()).cast(),
-            )
-        };
-        stats.pages_deleted = 0;
-    }
-
     let mut metadata = MetaPage::open(&index_relation);
     // As soon as ambulkdelete returns, Postgres will update the visibility map
     // This can cause concurrent scans that have just read ctids, which are dead but
@@ -131,6 +122,16 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
     // Effectively, we're blocking ambulkdelete from finishing until we know that concurrent
     // scans have finished too
     metadata.with_cleanup(|metadata| delete_segments(metadata, &index_relation, &callback));
+
+    if stats.is_null() {
+        stats = unsafe {
+            PgBox::from_pg(
+                pg_sys::palloc0(std::mem::size_of::<pg_sys::IndexBulkDeleteResult>()).cast(),
+            )
+        };
+        stats.pages_deleted = 0;
+    }
+
     stats.into_pg()
 }
 
@@ -209,7 +210,8 @@ unsafe fn delete_segments(
     #[cfg(feature = "pg_test")]
     crate::postgres::storage::coordination_test::vacuum_pause();
 
-    let mut deletes = Vec::new();
+    let mut old_metas = Vec::new();
+    let mut new_metas = Vec::new();
 
     let directory = MvccSatisfies::Vacuum.directory(index_relation);
     let index = crate::index::open_index(directory.clone()).unwrap();
@@ -247,11 +249,15 @@ unsafe fn delete_segments(
         }
 
         if num_deleted == segment_reader.num_docs() {
-            deletes.push(SegmentDelete::Retire(segment_meta.clone()));
+            old_metas.push(segment_meta.clone());
         } else if num_deleted > 0 {
-            deleter
-                .commit(&index, &mut deletes)
+            let meta_change = deleter
+                .commit(&index)
                 .expect("ambulkdelete: segment deleter commit should succeed");
+            if let Some((old_meta, new_meta)) = meta_change {
+                old_metas.push(old_meta);
+                new_metas.push(new_meta);
+            }
         }
     }
     // Release our shared admission before requesting exclusive cleanup admission.
@@ -260,9 +266,9 @@ unsafe fn delete_segments(
     drop(reader_index);
     drop(cleanup_lock);
 
-    if !deletes.is_empty() {
+    if !old_metas.is_empty() {
         // Save the new delete metas entries in one atomic operation
-        save_delete_metas(&index, deletes)
+        save_delete_metas(&index, old_metas, new_metas)
             .expect("ambulkdelete: should be able to save delete metas entries");
         #[cfg(feature = "pg_test")]
         crate::postgres::storage::coordination_test::pause(
@@ -330,11 +336,6 @@ fn flush_mutable_segments(
     Ok(())
 }
 
-enum SegmentDelete {
-    Retire(SegmentMeta),
-    Replace { old: SegmentMeta, new: SegmentMeta },
-}
-
 struct SegmentDeleter {
     delete_queue: DeleteQueue,
     segment_entry: SegmentEntry,
@@ -363,7 +364,7 @@ impl SegmentDeleter {
         });
     }
 
-    fn commit(mut self, index: &Index, batch: &mut Vec<SegmentDelete>) -> Result<()> {
+    fn commit(mut self, index: &Index) -> Result<Option<(SegmentMeta, SegmentMeta)>> {
         let old_meta = self.segment_entry.meta().clone();
         let segment = index.segment(self.segment_entry.meta().clone());
         advance_deletes(segment, &mut self.segment_entry, self.opstamp + 1)?;
@@ -403,34 +404,23 @@ impl SegmentDeleter {
                 })
             );
         });
-        batch.push(SegmentDelete::Replace {
-            old: old_meta,
-            new: new_meta,
-        });
-        Ok(())
+        Ok(Some((old_meta, new_meta)))
     }
 }
 
-fn save_delete_metas(index: &Index, batch: Vec<SegmentDelete>) -> Result<()> {
-    let mut retired = Vec::with_capacity(batch.len());
-    let mut replacements = Vec::new();
-    for deletion in batch {
-        retired.push(match deletion {
-            SegmentDelete::Retire(old) => old,
-            SegmentDelete::Replace { old, new } => {
-                replacements.push(new);
-                old
-            }
-        });
-    }
+fn save_delete_metas(
+    index: &Index,
+    old_metas: Vec<SegmentMeta>,
+    new_metas: Vec<SegmentMeta>,
+) -> Result<()> {
     let current_metas = index.load_metas()?;
     let old_index_meta = IndexMeta {
-        segments: retired,
+        segments: old_metas,
         ..current_metas.clone()
     };
     let new_index_meta = IndexMeta {
-        segments: replacements,
-        ..current_metas
+        segments: new_metas.clone(),
+        ..current_metas.clone()
     };
     index
         .directory()
@@ -459,24 +449,20 @@ mod tests {
                 .unwrap()
                 .unwrap(),
         );
-        let mut metadata = MetaPage::open(&indexrel);
+        let metadata = MetaPage::open(&indexrel);
         let segments = metadata.freeze_mutable_segments();
         assert_eq!(segments.len(), 1);
 
-        metadata.with_cleanup(|metadata| {
-            let sentinel = metadata.exclude_from_merge(&[]);
-            flush_mutable_segments(&indexrel, &segments, &|_ctid| {
-                // Arm cancellation after `vacuum_delay_point()` so Tantivy's foreground merge
-                // observes `QueryCancelPending` via `MVCCDirectory::wants_cancel()`.
-                unsafe {
-                    pg_sys::QueryCancelPending = 1;
-                    pg_sys::InterruptPending = 1;
-                }
-                false
-            })
-            .unwrap();
-            (sentinel, true)
-        });
+        flush_mutable_segments(&indexrel, &segments, &|_ctid| {
+            // Arm cancellation after `vacuum_delay_point()` so Tantivy's foreground merge
+            // observes `QueryCancelPending` via `MVCCDirectory::wants_cancel()`.
+            unsafe {
+                pg_sys::QueryCancelPending = 1;
+                pg_sys::InterruptPending = 1;
+            }
+            false
+        })
+        .unwrap();
     }
 
     #[pg_test]

@@ -34,7 +34,8 @@
 // The merge block provides the merge lock and initial VACUUM pin barrier.
 // The cleanup block is retained for its block number, which identifies the
 // shared/exclusive PAGE admission lock; its buffer is no longer pinned.
-// Block zero supplies the second PAGE lock tag without locking the metapage buffer.
+// Block zero names the second PAGE admission lock. That lock is separate from the
+// metapage buffer lock.
 // ---------------------------------------------------------------
 
 // +-------------------------------------------------------------+

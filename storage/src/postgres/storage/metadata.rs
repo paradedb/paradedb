@@ -86,7 +86,6 @@ pub struct MetaPageData {
 
     /// The header block for a [`LinkedItemsList<SegmentMergeEntry>]`
     segment_meta_garbage: pg_sys::BlockNumber,
-
     ambulkdelete_epoch: u32,
 
     /// The block where our current, v2, FSM starts
@@ -114,7 +113,7 @@ pub struct MetaPageData {
     cleanup_switches: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum CleanupLock {
     Primary,
     Secondary,
@@ -162,7 +161,6 @@ const METAPAGE: pg_sys::BlockNumber = 0;
 
 /// A PAGE lock retained until the last consumer of a segment view releases it.
 #[must_use = "dropping cleanup admission releases the PAGE lock"]
-#[derive(Debug)]
 pub struct CleanupAdmission {
     tag: pg_sys::LOCKTAG,
     mode: pg_sys::LOCKMODE,

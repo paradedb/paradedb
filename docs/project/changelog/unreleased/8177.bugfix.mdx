@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Fixed a rare crash or `value should be valid utf-8` error in Top K queries with a window aggregate over a `COALESCE` default, such as `AVG(COALESCE(n, 0)) OVER ()`.

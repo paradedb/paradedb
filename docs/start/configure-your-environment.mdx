@@ -255,7 +255,7 @@ To get started, create a [Django](https://www.djangoproject.com/) project with [
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "django>=5.2" django-cte "psycopg[binary]" django-paradedb==0.22.0
+pip install "django>=5.2" django-cte "psycopg[binary]" django-paradedb==0.23.0
 python3 -m django startproject myproject .
 python3 manage.py startapp myapp
 ```
@@ -409,7 +409,7 @@ session.execute(
 </Tab>
 
 <Tab title="Rails">
-To get started, create a [Rails](https://rubyonrails.org/) app that uses Postgres. The ParadeDB integration for Rails requires Rails 7.2+ and Ruby 3.4+.
+To get started, create a [Rails](https://rubyonrails.org/) app that uses Postgres. The ParadeDB integration for Rails requires Rails 8.0+ and Ruby 3.4+.
 
 ```bash
 gem install rails --version "~> 8.1" --no-document
@@ -420,7 +420,7 @@ cd paradedb
 Add the [rails-paradedb](https://rubygems.org/gems/rails-paradedb) gem to your `Gemfile`:
 
 ```ruby Gemfile
-gem "rails-paradedb", "0.22.0", require: "parade_db"
+gem "rails-paradedb", "0.23.0", require: "parade_db"
 ```
 
 Then install it:

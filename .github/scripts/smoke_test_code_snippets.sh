@@ -188,7 +188,7 @@ if has_target django; then
 
   echo "Installing Django ParadeDB client from PyPI..."
   PIP_DISABLE_PIP_VERSION_CHECK=1 "$DJANGO_PYTHON" -m pip install --quiet --upgrade \
-    "django-paradedb==0.22.0" \
+    "django-paradedb==0.23.0" \
     "django~=6.1.0" \
     "django-cte>=2.0" \
     "psycopg[binary]"
@@ -214,7 +214,7 @@ if has_target rails; then
   echo "Installing rails-paradedb from RubyGems..."
   GEM_HOME="$RUBY_GEM_HOME" GEM_PATH="$RUBY_GEM_HOME" \
     gem install --silent --no-document --install-dir "$RUBY_GEM_HOME" \
-    "rails-paradedb:0.22.0" \
+    "rails-paradedb:0.23.0" \
     "pg" \
     "json:<3"
 

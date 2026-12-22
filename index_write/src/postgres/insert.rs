@@ -148,8 +148,8 @@ unsafe fn init_insert_state(
     use crate::postgres::fake_aminsertcleanup::{get_insert_state, push_insert_state};
 
     if index_info.ii_AmCache.is_null() {
-        // `COPY` closes the index before the cleanup of this state runs, so the state needs its
-        // own reference to the index.
+        // `COPY` and `CREATE INDEX CONCURRENTLY` close the index before the cleanup of this state
+        // runs, so the state needs its own reference to the index.
         let index_relation = PgSearchRelation::with_lock(
             (*index_relation).rd_id,
             pg_sys::AccessShareLock as pg_sys::LOCKMODE,

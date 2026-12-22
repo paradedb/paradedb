@@ -41,7 +41,7 @@ LIMIT 3;
 </Tab>
 
 <Tab title="Prisma">
-To get started, create a TypeScript project with [Prisma](https://www.prisma.io/) and [@paradedb/prisma-paradedb](https://www.npmjs.com/package/@paradedb/prisma-paradedb) installed. The ParadeDB integration for Prisma requires Node.js 22.18+ (22.x), 24.11+ (24.x), or 26 or later.
+To get started, create a TypeScript project with [Prisma](https://www.prisma.io/) and [@paradedb/prisma-paradedb](https://www.npmjs.com/package/@paradedb/prisma-paradedb) installed. The ParadeDB integration for Prisma requires Prisma 8.0.0-rc.29 and Node.js 22.18+ (22.x), 24.11+ (24.x), or 26 or later.
 
 ```bash
 npm init -y
@@ -153,7 +153,7 @@ await db.query(
 </Tab>
 
 <Tab title="Drizzle">
-To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.team/), [postgres.js](https://github.com/porsager/postgres), and [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) installed. The ParadeDB integration for Drizzle requires Node.js 22.12+.
+To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.team/), [postgres.js](https://github.com/porsager/postgres), and [@paradedb/drizzle-paradedb](https://www.npmjs.com/package/@paradedb/drizzle-paradedb) installed. The ParadeDB integration for Drizzle requires Drizzle 1.0.0-rc.6 and Node.js 22.12+.
 
 ```bash
 npm init -y
@@ -250,12 +250,12 @@ await db
 </Tab>
 
 <Tab title="Django">
-To get started, create a [Django](https://www.djangoproject.com/) project with [Psycopg](https://www.psycopg.org/) and [django-paradedb](https://pypi.org/project/django-paradedb/) installed. The ParadeDB integration for Django requires Python 3.11+.
+To get started, create a [Django](https://www.djangoproject.com/) project with [Psycopg](https://www.psycopg.org/) and [django-paradedb](https://pypi.org/project/django-paradedb/) installed. The ParadeDB integration for Django requires Django 5.2+ and Python 3.11+.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "django>=4.2" django-cte "psycopg[binary]" django-paradedb==0.22.0
+pip install "django>=5.2" django-cte "psycopg[binary]" django-paradedb==0.23.0
 python3 -m django startproject myproject .
 python3 manage.py startapp myapp
 ```
@@ -333,7 +333,7 @@ MockItem.objects.order_by("id").values_list("description", "rating", "category")
 </Tab>
 
 <Tab title="SQLAlchemy">
-To get started, install [SQLAlchemy](https://www.sqlalchemy.org/), [Psycopg](https://www.psycopg.org/), and [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/). The ParadeDB integration for SQLAlchemy requires Python 3.11+.
+To get started, install [SQLAlchemy](https://www.sqlalchemy.org/), [Psycopg](https://www.psycopg.org/), and [sqlalchemy-paradedb](https://pypi.org/project/sqlalchemy-paradedb/). The ParadeDB integration for SQLAlchemy requires SQLAlchemy 2.1+ and Python 3.11+.
 
 ```bash
 python3 -m venv .venv
@@ -409,7 +409,7 @@ session.execute(
 </Tab>
 
 <Tab title="Rails">
-To get started, create a [Rails](https://rubyonrails.org/) app that uses Postgres. The ParadeDB integration for Rails requires Ruby 3.4+.
+To get started, create a [Rails](https://rubyonrails.org/) app that uses Postgres. The ParadeDB integration for Rails requires Rails 8.0+ and Ruby 3.4+.
 
 ```bash
 gem install rails --version "~> 8.1" --no-document
@@ -420,7 +420,7 @@ cd paradedb
 Add the [rails-paradedb](https://rubygems.org/gems/rails-paradedb) gem to your `Gemfile`:
 
 ```ruby Gemfile
-gem "rails-paradedb", "0.22.0", require: "parade_db"
+gem "rails-paradedb", "0.23.0", require: "parade_db"
 ```
 
 Then install it:
@@ -471,7 +471,7 @@ MockItem.order(:id).limit(3).pluck(:description, :rating, :category)
 </Tab>
 
 <Tab title="EF Core">
-To get started, create a console app with [EF Core](https://learn.microsoft.com/en-us/ef/core/), [Npgsql.EntityFrameworkCore.PostgreSQL](https://www.nuget.org/packages/npgsql.entityframeworkcore.postgresql), and [ParadeDB.EntityFrameworkCore](https://www.nuget.org/packages/ParadeDB.EntityFrameworkCore) installed. This tutorial targets .NET 11 and requires the .NET 11 SDK or later.
+To get started, create a console app with [EF Core](https://learn.microsoft.com/en-us/ef/core/), [Npgsql.EntityFrameworkCore.PostgreSQL](https://www.nuget.org/packages/npgsql.entityframeworkcore.postgresql), and [ParadeDB.EntityFrameworkCore](https://www.nuget.org/packages/ParadeDB.EntityFrameworkCore) installed. The ParadeDB integration for EF Core requires EF Core 10.0+ and .NET 10.0+.
 
 ```bash
 dotnet new console --framework net11.0

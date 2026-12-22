@@ -4,7 +4,7 @@ title: UUID fields in new and rebuilt indexes
 ---
 
 `CREATE INDEX` and `REINDEX` store each `uuid` in 16 bytes by default.
-`pdb.schema` reports `Other` for these fields.
+`pdb.schema` reports `Other` and `pdb.index_fields` reports `Uuid` for these fields.
 
 Existing indexes keep the text layout until `REINDEX`.
 For joins on a `uuid` partition key, run `REINDEX` on both indexes to match their partition formats.

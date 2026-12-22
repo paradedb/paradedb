@@ -24,6 +24,8 @@ SELECT CASE WHEN i % 13 = 0 THEN NULL ELSE md5('u' || (i % 40))::uuid END,
 FROM generate_series(1, 500) i;
 CREATE INDEX bytes_uuid_idx ON bytes_uuid USING paradedb (id, u, tags, body);
 
+SELECT pdb.index_fields('bytes_uuid_idx') -> 'u';
+
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT id, u, tags FROM bytes_uuid WHERE body @@@ 'body' AND id IN (1, 11, 13) ORDER BY id;
 SELECT id, u, tags FROM bytes_uuid WHERE body @@@ 'body' AND id IN (1, 11, 13) ORDER BY id;

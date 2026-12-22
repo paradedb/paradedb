@@ -115,6 +115,13 @@ pub enum SearchFieldConfig {
         #[serde(default = "default_as_true")]
         fast: bool,
     },
+    /// A `uuid` column that the index stores as 16 bytes.
+    Uuid {
+        #[serde(default = "default_as_true")]
+        indexed: bool,
+        #[serde(default = "default_as_true")]
+        fast: bool,
+    },
     Facet,
     /// A vector field.
     Vector {
@@ -379,6 +386,7 @@ impl SearchFieldConfig {
         Self::from_json(json!({"Text": {}}))
     }
 
+    /// Default config for a `uuid` column stored as text.
     pub fn default_uuid() -> Self {
         let mut config = Self::from_json(json!({"Text": {}}));
         if let SearchFieldConfig::Text {
@@ -395,6 +403,14 @@ impl SearchFieldConfig {
             *fieldnorms = false;
         }
         config
+    }
+
+    /// Default config for a `uuid` column stored as 16 bytes.
+    pub fn default_uuid_bytes() -> Self {
+        Self::Uuid {
+            indexed: true,
+            fast: true,
+        }
     }
 
     pub fn default_ltree() -> Self {
@@ -711,7 +727,8 @@ impl From<SearchFieldConfig> for BytesOptions {
                 indexed,
                 fast,
                 scale: _, // Scale is metadata for ParadeDB, not used by Tantivy's BytesOptions
-            } => {
+            }
+            | SearchFieldConfig::Uuid { indexed, fast } => {
                 if fast {
                     bytes_options = bytes_options.set_fast();
                 }
@@ -721,7 +738,7 @@ impl From<SearchFieldConfig> for BytesOptions {
             }
             _ => {
                 panic!(
-                    "attempted to convert non-numeric search field config to tantivy bytes config"
+                    "attempted to convert a non-bytes search field config to tantivy bytes config"
                 )
             }
         }

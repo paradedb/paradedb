@@ -110,9 +110,8 @@ impl SearchFieldType {
                 // NB:  check `search_field_config_from_type` to make sure the tokenizer is properly represented
                 panic!("CustomText fields do not have a default config")
             }
-            SearchFieldType::Uuid(_) | SearchFieldType::UuidBytes(_) => {
-                SearchFieldConfig::default_uuid()
-            }
+            SearchFieldType::Uuid(_) => SearchFieldConfig::default_uuid(),
+            SearchFieldType::UuidBytes(_) => SearchFieldConfig::default_uuid_bytes(),
             SearchFieldType::Inet(_) => SearchFieldConfig::default_inet(),
             SearchFieldType::Ltree(_) => SearchFieldConfig::default_ltree(),
             SearchFieldType::I64(_) => SearchFieldConfig::default_numeric(),

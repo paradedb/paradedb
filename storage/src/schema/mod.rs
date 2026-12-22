@@ -472,7 +472,7 @@ impl SearchField {
     pub fn new(field: Field, options: &BM25IndexOptions, schema: &Schema) -> Self {
         let field_entry = schema.get_field_entry(field).clone();
         let field_name: FieldName = field_entry.name().into();
-        let mut field_config = options.field_config_or_default(&field_name);
+        let mut field_config = stored_field_config(options, &field_entry);
         restore_legacy_key_field_tokenizer(&field_entry, &mut field_config);
 
         // Derive field type from the tantivy schema, using PostgreSQL metadata for OID/scale.
@@ -747,6 +747,19 @@ impl SearchField {
                 self.field_entry().field_type()
             ),
         }
+    }
+}
+
+/// The config of a field of the stored schema, from the index options.
+pub fn stored_field_config(
+    options: &BM25IndexOptions,
+    field_entry: &FieldEntry,
+) -> SearchFieldConfig {
+    let config = options.field_config_or_default(&FieldName::from(field_entry.name()));
+    match (field_entry.field_type(), &config) {
+        // The options do not record that an index stores a `uuid` column as text.
+        (FieldType::Str(_), SearchFieldConfig::Uuid { .. }) => SearchFieldConfig::default_uuid(),
+        _ => config,
     }
 }
 

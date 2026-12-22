@@ -16,7 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(unsafe_op_in_unsafe_fn)]
 
-use crate::api::{CTID_FIELD_NAME, FieldName, HashMap, HashSet};
+use crate::api::{CTID_FIELD_NAME, HashMap, HashSet};
 use crate::index::directory::utils::load_index_settings;
 use crate::index::fast_fields_helper::FFType;
 use crate::index::mvcc::MvccSatisfies;
@@ -32,7 +32,9 @@ use crate::postgres::storage::metadata::MetaPage;
 use crate::postgres::utils::item_pointer_to_u64;
 use crate::query::SearchQueryInput;
 use crate::query::pdb_query::pdb as pdb_query;
-use crate::schema::{FastFieldNormalizerExt, IndexRecordOption, SearchFieldType};
+use crate::schema::{
+    FastFieldNormalizerExt, IndexRecordOption, SearchFieldType, stored_field_config,
+};
 use anyhow::{Context, Result};
 use pgrx::JsonB;
 use pgrx::datum::DatumWithOid;
@@ -141,11 +143,8 @@ pub unsafe fn index_fields(index: IndexOid) -> anyhow::Result<JsonB> {
 
     let mut name_and_config = HashMap::default();
     for (_, field_entry) in schema.fields() {
-        let field_name = field_entry.name();
-        let field_config = index
-            .options()
-            .field_config_or_default(&FieldName::from(field_name));
-        name_and_config.insert(field_name, field_config);
+        let field_config = stored_field_config(index.options(), field_entry);
+        name_and_config.insert(field_entry.name(), field_config);
     }
 
     Ok(JsonB(serde_json::to_value(name_and_config)?))

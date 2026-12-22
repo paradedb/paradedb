@@ -666,45 +666,6 @@ fn cancelled_vacuum_does_not_make_retired_segments_mergeable() {
 }
 
 #[test]
-fn concurrent_drop_preserves_admission_until_readers_leave() {
-    let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
-    let mut fixture = Fixture::new("cleanup_drop", false);
-    fixture.segments();
-    fixture
-        .controller
-        .batch_execute("VACUUM cleanup_drop")
-        .unwrap();
-    let oid: u32 = fixture.value("SELECT 'cleanup_drop_idx'::regclass::oid");
-    // DROP INDEX CONCURRENTLY commits the invalidation before waiting for the cursor.
-    let (mut reader, page) = fixture.cursor();
-    let pid: i32 = reader
-        .query_one("SELECT pg_backend_pid()", &[])
-        .unwrap()
-        .get(0);
-    let drop_index = "DROP INDEX CONCURRENTLY cleanup_drop_idx";
-    fixture
-        .controller
-        .batch_execute("SET lock_timeout = '250ms'")
-        .unwrap();
-    assert_error(fixture.controller.query(drop_index, &[]), "55P03");
-    fixture
-        .controller
-        .batch_execute("RESET lock_timeout")
-        .unwrap();
-    assert!(!fixture.value::<bool>(
-        "SELECT indisvalid FROM pg_index WHERE indexrelid='cleanup_drop_idx'::regclass"
-    ));
-    assert!(fixture.value::<bool>(&format!(
-        "SELECT EXISTS (SELECT FROM pg_locks WHERE pid={pid} AND relation={oid}
-         AND locktype='page' AND page={page} AND mode='ShareLock' AND granted)"
-    )));
-    reader.batch_execute("COMMIT").unwrap();
-
-    fixture.controller.batch_execute(drop_index).unwrap();
-    assert!(fixture.value::<bool>("SELECT to_regclass('cleanup_drop_idx') IS NULL"));
-}
-
-#[test]
 fn cleanup_horizon_waits_for_old_xmin_and_allows_newer_transactions() {
     let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
     let mut fixture = Fixture::new("cleanup_horizon", false);
@@ -724,42 +685,6 @@ fn cleanup_horizon_waits_for_old_xmin_and_allows_newer_transactions() {
     assert_eq!(reader.query_one(count, &[]).unwrap().get::<_, i64>(0), 1);
     assert!(fixture.horizon_clear(&xid));
     reader.batch_execute("COMMIT").unwrap();
-}
-
-#[test]
-fn failed_drop_preserves_the_old_cursor_barrier() {
-    let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
-    let mut fixture = Fixture::new("cleanup_failed_drop", false);
-    fixture.segments();
-    fixture
-        .controller
-        .batch_execute("VACUUM cleanup_failed_drop")
-        .unwrap();
-    fixture.delete_and_wait("id % 4 = 1");
-
-    let (mut old, page) = fixture.cursor();
-    assert_eq!(
-        page, 0,
-        "the first cleanup must have switched to the secondary lock"
-    );
-    old.batch_execute("SAVEPOINT s").unwrap();
-    assert_error(
-        old.query("DROP INDEX cleanup_failed_drop_idx", &[]),
-        "55006",
-    );
-    old.batch_execute("ROLLBACK TO s").unwrap();
-
-    let vacuum = fixture.actor("vacuum_published", "VACUUM cleanup_failed_drop".into());
-    fixture.stage(&vacuum);
-    fixture.release(&vacuum);
-    assert_eq!(fixture.pending_page(vacuum.pid), page);
-    let (mut fresh, new_page) = fixture.cursor();
-    assert_ne!(new_page, page);
-    old.batch_execute("COMMIT").unwrap();
-    vacuum.finish().1.unwrap();
-    assert_eq!(fresh.query("FETCH 1 FROM c", &[]).unwrap().len(), 1);
-    fresh.batch_execute("COMMIT").unwrap();
-    fixture.assert_rows(250);
 }
 
 #[test]

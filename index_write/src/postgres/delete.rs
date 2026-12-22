@@ -133,6 +133,8 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
     stats.into_pg()
 }
 
+/// # Safety
+/// Call from `ambulkdelete` with the index open and locked by VACUUM.
 unsafe fn delete_segments<'a>(
     metadata: &'a mut MetaPage,
     index_relation: &PgSearchRelation,

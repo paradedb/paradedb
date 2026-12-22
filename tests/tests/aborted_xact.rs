@@ -338,13 +338,13 @@ async fn vacuum_waits_for_a_parallel_view_across_rescans(database: Db) -> anyhow
             .fetch_all(&mut reader)
             .await?;
     let line = |needle: &str| plan.iter().position(|line| line.contains(needle));
-    let (nested_loop, gather, scan) = (
+    let shape = (
         line("Nested Loop"),
         line("Gather"),
         line("Parallel Custom Scan (ParadeDB Base Scan)"),
     );
     anyhow::ensure!(
-        nested_loop.is_some() && nested_loop < gather && gather < scan,
+        matches!(shape, (Some(nested_loop), Some(gather), Some(scan)) if nested_loop < gather && gather < scan),
         "the Gather must be rescanned by a nested loop: {plan:?}"
     );
 

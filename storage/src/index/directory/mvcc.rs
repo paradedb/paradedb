@@ -1516,9 +1516,8 @@ impl Directory for MVCCDirectory {
 
 /// Pins that keep a view's segment blocks from being recycled.
 #[derive(Default, Debug)]
-pub struct PinCushion {
-    buffers: HashMap<pg_sys::BlockNumber, PinnedBuffer>,
-}
+#[repr(transparent)]
+pub struct PinCushion(HashMap<pg_sys::BlockNumber, PinnedBuffer>);
 
 /// Keeps one reader's pins on its segments alive after that reader is gone.
 ///
@@ -1537,15 +1536,15 @@ pub struct SegmentPins {
 impl PinCushion {
     pub fn push(&mut self, bman: &BufferManager, entry: &SegmentMetaEntry) {
         let blockno = entry.pintest_blockno();
-        self.buffers.insert(blockno, bman.pinned_buffer(blockno));
+        self.0.insert(blockno, bman.pinned_buffer(blockno));
     }
 
     pub fn remove(&mut self, blockno: pg_sys::BlockNumber) {
-        self.buffers.remove(&blockno);
+        self.0.remove(&blockno);
     }
 
     pub fn clear(&mut self) {
-        self.buffers.clear();
+        self.0.clear();
     }
 }
 

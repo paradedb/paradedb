@@ -4,8 +4,9 @@ description: Add JSON and JSONB types to the index
 canonical: https://www.paradedb.com/docs/reference/indexing/field-types/json
 ---
 
-When indexing JSON, ParadeDB automatically indexes all sub-fields of the JSON object. The type of each sub-field is also inferred automatically.
-For example, consider the following statement where `metadata` is `JSONB`:
+## Index the Entire JSON
+
+Include a JSON column by name to index all its sub-fields. In this example, `metadata` is a `jsonb` column.
 
 <CodeGroup>
 ```sql SQL
@@ -70,15 +71,20 @@ modelBuilder.Entity<MockItem>()
 
 </CodeGroup>
 
-A single `metadata` JSON may look like:
+At indexing time, ParadeDB will automatically infer the types of JSON subfields. For instance, if a single `metadata` JSON looks like:
 
 ```json
 { "color": "Silver", "location": "United States" }
 ```
 
-ParadeDB will automatically index both `metadata.color` and `metadata.location` as text.
+ParadeDB will automatically index both `metadata.color` and `metadata.location` as text. The type inference rules are:
 
-By default, all text sub-fields of a JSON object use the same tokenizer. The tokenizer can be configured the same way as text fields:
+- RFC 3339 formatted timestamp strings (e.g. `"2025-01-01T00:00:00Z"`) are indexed as timestamps
+- Unquoted integers and floats are indexed as integers/floats
+- `true`/`false` are indexed as boolean
+- All other values are indexed as text, with the `unicode_words` tokenizer
+
+To change the default text tokenizer:
 
 <CodeGroup>
 ```sql SQL
@@ -154,8 +160,9 @@ modelBuilder.Entity<MockItem>()
 
 </CodeGroup>
 
-Instead of indexing the entire JSON, sub-fields of the JSON can be indexed individually. This allows for configuring separate tokenizers
-within a larger JSON:
+## Index a JSON Subpath
+
+Instead of indexing the entire JSON, sub-fields of the JSON can be indexed individually.
 
 <CodeGroup>
 ```sql SQL
@@ -237,3 +244,142 @@ modelBuilder.Entity<MockItem>()
 ```
 
 </CodeGroup>
+<<<<<<< HEAD
+=======
+
+## Keys with Dots
+
+By default, a dot in a key splits the key into a path, so `{"a.b": "x"}` is indexed like `{"a": {"b": "x"}}`.
+To index a key with dots as one key, add `expand_dots=false` to the tokenizer cast:
+
+```sql
+CREATE INDEX search_idx ON mock_items
+USING paradedb (id, (metadata::pdb.unicode_words('expand_dots=false')));
+```
+
+To search such a key, escape its dots in a query string, such as `metadata @@@ 'a\.b:x'`.
+The `->>` operator can't reach such a key yet. `metadata->>'a.b'` searches the key `b` inside the key `a` instead.
+
+## Dynamic JSON Indexing
+
+Use `pdb.json_dynamic` to assign types and tokenizers by key name or path. The rules also apply to keys added after you create the index.
+
+<CodeGroup>
+```sql SQL
+CREATE INDEX search_idx ON mock_items
+USING paradedb (id, (metadata::pdb.json_dynamic(
+  'match_key(*_count)=i64',
+  'match_key(/.*_(code|sku)/)=literal',
+  'match_path(inventory.*.id)=u64',
+  'match_path(/metrics[.].*/)=f64',
+  'fallback_tokenizer=simple(stemmer=english)'
+)));
+```
+
+```ts Prisma
+// Dynamic JSON indexing support for Prisma is coming soon.
+```
+
+```ts Drizzle
+// Dynamic JSON indexing support for Drizzle is coming soon.
+```
+
+```python Django
+# Dynamic JSON indexing support for Django is coming soon.
+```
+
+```python SQLAlchemy
+# Dynamic JSON indexing support for SQLAlchemy is coming soon.
+```
+
+```ruby Rails
+# Dynamic JSON indexing support for Rails is coming soon.
+```
+
+```cs EF Core
+// Dynamic JSON indexing support for EF Core is coming soon.
+```
+
+</CodeGroup>
+
+Each entry in `pdb.json_dynamic` is a string formatted as shown below.
+
+```text
+pdb.json_dynamic(
+  '<match_pattern>=<match_type>',
+  '<match_pattern>=<match_type>',
+  ...
+)
+```
+
+If a JSON key matches multiple rules, the one listed first in `pdb.json_dynamic` wins.
+
+### Match Patterns
+
+The left-hand side of the string accepts a match pattern.
+
+<ParamField body="match_key(<pattern>)=<type>">
+  Compares the pattern with the final key in a JSON path at any depth. For
+  example, given `inventory.east.id`, it matches against `id`.
+
+- `match_key(color)` matches the exact key `color` at any depth.
+- `match_key(*_count)` matches any key ending in `_count` at any depth.
+- `match_key(/.*_(code|sku)/)` matches the Rust regex pattern. See [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax).
+
+</ParamField>
+
+<ParamField body="match_path(<pattern>)=<type>">
+  Like `match_key`, but considers the full dotted path from the root of the JSON value.
+
+- `match_path(inventory.east.id)` selects that exact path.
+- `match_path(inventory.*.id)` selects paths such as `inventory.east.id` and `inventory.east.reserve.id`. The `*` wildcard can span dots between path segments.
+- `match_path(/metrics[.].*/)` matches `metrics.weight` and `metrics.size.width`. The `[.]` matches a literal dot. See [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax).
+
+</ParamField>
+
+<ParamField body="fallback_tokenizer=<tokenizer>">
+  Configures values that remain strings after type inference and match neither a key rule nor a path rule.
+  For example, `fallback_tokenizer=simple(stemmer=english)` applies English stemming to the description in the example.
+
+`fallback_tokenizer` must be the last rule in `pdb.json_dynamic`. Only `alias` may follow it.
+
+</ParamField>
+
+<ParamField body="alias=<alias_name>">
+  Names the indexed field, as for the [tokenizer
+  casts](/reference/tokenizers/multiple-per-field). See
+  [aliasing](/reference/tokenizers/multiple-per-field) for more details.
+</ParamField>
+
+### Match Types
+
+The right-hand side of the string specifies how the value in the matched JSON subpath should be indexed. It accepts the following values:
+
+<ParamField body="i64">
+  64-bit signed integer. Integer strings such as `"-30"` are parsed.
+</ParamField>
+
+<ParamField body="u64">
+  64-bit unsigned integer. Nonnegative integer strings such as `"30"` are
+  parsed.
+</ParamField>
+
+<ParamField body="f64">
+  64-bit floating-point number. Numeric strings such as `"30.5"` are parsed.
+</ParamField>
+
+<ParamField body="bool">
+  Booleans. The strings `true` and `false` are parsed.
+</ParamField>
+
+<ParamField body="date">
+  Timestamps. Strings are parsed the way Postgres parses `timestamptz`.
+</ParamField>
+
+<ParamField body="<tokenizer>">
+  Text, tokenized with the specified tokenizer. Use the same tokenizer name and options as in a SQL cast, omitting the `pdb.`
+  prefix and the quotes around option arguments, so `pdb.simple('stemmer=english')`
+  becomes `simple(stemmer=english)`. See the [tokenizer reference](/reference/tokenizers/overview).
+
+</ParamField>
+>>>>>>> 1757e2b (feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o… (#7792))

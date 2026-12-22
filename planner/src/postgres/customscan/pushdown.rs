@@ -29,7 +29,7 @@ use crate::postgres::deparse::deparse_expr;
 use crate::postgres::node::NodeExt;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::types::TantivyValue;
-use crate::postgres::utils::is_a;
+use crate::postgres::utils::{convert_value_node_for_field, is_a};
 use crate::postgres::var::VarContext;
 use crate::schema::{SearchField, SearchFieldType};
 use pgrx::pg_sys::NodeTag::T_Const;
@@ -354,6 +354,8 @@ pub unsafe fn try_build_pushdown_qual(
 
             // The `opexpr` is one we can push down.
             if pushdown.varno() == rti {
+                let maybe_value =
+                    convert_value_node_for_field(maybe_value, search_field.field_type())?;
                 let pushed_down_funcexpr = make_opexpr(
                     &pushdown.attname(),
                     opexpr,

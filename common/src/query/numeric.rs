@@ -24,12 +24,13 @@
 //! The module consolidates all numeric conversion logic to avoid duplication
 //! and provide consistent error handling.
 
+use std::cmp::Ordering;
 use std::ops::Bound;
 use std::str::FromStr;
 
 use crate::api::version::{Version, VersionInfo};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
-use crate::postgres::types::is_datetime_type;
+use crate::postgres::types::{TantivyValue, is_datetime_type};
 use crate::schema::SearchFieldType;
 use anyhow::Result;
 use decimal_bytes::{Decimal, Decimal64NoScale};
@@ -416,6 +417,24 @@ pub fn is_outside_int_domain(value: &PdbOwnedValue, field_type: &SearchFieldType
         clamp_to_int_domain(value, field_type),
         Some(Clamped::Below(_) | Clamped::Above(_))
     )
+}
+
+// ============================================================================
+// Float Fields
+// ============================================================================
+
+/// The index stores `0.1::float4` as `0.1`, but Postgres compares it as `0.10000000149011612`.
+/// Returns the `float8` that compares with each stored `float4` as `value` does in Postgres.
+pub fn float8_for_float4_field(value: f64) -> Result<f64> {
+    let nearest = value as f32;
+    let stored = f64::try_from(TantivyValue::try_from(nearest)?)?;
+    // No `float4` lies between `value` and `nearest`, and the stored values of two `float4`
+    // neighbors are more than one `float8` step apart.
+    Ok(match f64::from(nearest).partial_cmp(&value) {
+        Some(Ordering::Less) => stored.next_up(),
+        Some(Ordering::Greater) => stored.next_down(),
+        _ => stored,
+    })
 }
 
 // ============================================================================
@@ -975,5 +994,34 @@ mod tests {
     #[case::off_grid(text("12.345"))]
     fn convert_value_for_field_rejects_non_values_of_numeric64(#[case] value: PdbOwnedValue) {
         assert!(convert_value_for_field(value, &numeric64(2), None).is_err());
+    }
+
+    #[rstest]
+    #[case::a_float4(0.25)]
+    #[case::below_its_nearest_float4(0.1)]
+    #[case::above_its_nearest_float4(16777217.0)]
+    #[case::beyond_float4(1e300)]
+    #[case::infinity(f64::INFINITY)]
+    fn float8_for_float4_field_keeps_the_order(#[case] value: f64) {
+        let for_field = float8_for_float4_field(value).unwrap();
+        let float4s = [
+            f32::NEG_INFINITY,
+            -0.1,
+            0.099999994,
+            0.1,
+            0.25,
+            16777216.0,
+            16777218.0,
+            f32::MAX,
+            f32::INFINITY,
+        ];
+        for float4 in float4s {
+            let stored = f64::try_from(TantivyValue::try_from(float4).unwrap()).unwrap();
+            assert_eq!(
+                stored.partial_cmp(&for_field),
+                f64::from(float4).partial_cmp(&value),
+                "{float4} and {value}"
+            );
+        }
     }
 }

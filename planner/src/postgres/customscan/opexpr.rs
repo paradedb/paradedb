@@ -67,6 +67,8 @@ impl TantivyOperatorExt for TantivyOperator {
 }
 
 pub const TEXT_TYPE_PAIRS: &[[&str; 2]] = &[["text", "text"], ["uuid", "uuid"]];
+// A cross-type pair needs an arm in `convert_value_node_for_field` when the index stores
+// its two types in different forms.
 pub const NUMERIC_TYPE_PAIRS: &[[&str; 2]] = &[
     // integers
     ["int2", "int2"],

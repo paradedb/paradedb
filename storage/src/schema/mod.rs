@@ -551,17 +551,21 @@ impl SearchField {
         self.is_sortable(SearchNormalizer::Lowercase)
     }
 
-    pub fn is_fast(&self) -> bool {
-        self.field_entry.is_fast()
+    /// Dynamic rules can coerce or omit values, and a fallback column only stores strings.
+    pub fn has_dynamic_json_values(&self) -> bool {
+        self.json_dynamic.is_some()
+            || matches!(
+                self.field_config,
+                SearchFieldConfig::Json {
+                    fast_inferred_strings: true,
+                    ..
+                }
+            )
     }
 
-    pub fn has_complete_fast_field_for_path(&self, path: Option<&str>) -> bool {
-        match self.field_entry.field_type() {
-            FieldType::JsonObject(options) => options
-                .fast_field_for_path(path.unwrap_or_default())
-                .covers_all_values(),
-            _ => self.is_fast(),
-        }
+    /// Whether the field is columnar for SQL expressions on the original values.
+    pub fn is_fast(&self) -> bool {
+        self.field_entry.is_fast() && !self.has_dynamic_json_values()
     }
 
     /// returns the search field type only if that type is numeric

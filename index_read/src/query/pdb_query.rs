@@ -1958,20 +1958,29 @@ fn range(
     let search_field = schema
         .search_field(field.root())
         .ok_or(QueryError::NonIndexedField(field.clone()))?;
-    // A `pdb.json_dynamic` path's bounds are converted to its rule's type when the terms are
-    // built.
-    let (lower_bound, upper_bound) = if search_field
-        .json_path_leaf(field.path().as_deref())
-        .is_some()
-    {
-        (lower_bound, upper_bound)
-    } else {
-        canonicalize_range_bounds_for_field(
+    let typeoid = search_field.field_type().typeoid().value();
+    let (lower_bound, upper_bound) = match search_field.json_path_leaf(field.path().as_deref()) {
+        Some(JsonDynamicLeaf::I64 | JsonDynamicLeaf::U64)
+            if lower_bound == Bound::Unbounded && upper_bound == Bound::Unbounded =>
+        {
+            return Ok(Box::new(ExistsQuery::for_field(
+                field.to_string(),
+                schema.tantivy_schema(),
+            )?));
+        }
+        Some(JsonDynamicLeaf::I64) => {
+            clamp_int_bounds(&SearchFieldType::I64(typeoid), lower_bound, upper_bound)?
+        }
+        Some(JsonDynamicLeaf::U64) => {
+            clamp_int_bounds(&SearchFieldType::U64(typeoid), lower_bound, upper_bound)?
+        }
+        Some(_) => (lower_bound, upper_bound),
+        None => canonicalize_range_bounds_for_field(
             &search_field,
             index_created_by_version,
             lower_bound,
             upper_bound,
-        )?
+        )?,
     };
 
     range_query_from_bounds(

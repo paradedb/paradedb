@@ -330,6 +330,11 @@ USING paradedb (id, (metadata::pdb.json_dynamic(
 Each entry in `pdb.json_dynamic` is a string formatted `<match_pattern>=<match_type>`.
 If a JSON key matches multiple rules, the one listed first in `pdb.json_dynamic` wins.
 
+SQL filters, `COUNT`, and `GROUP BY` on a dynamic JSON path read the original JSON values.
+For example, an `i64` rule indexes `"01"` and `1` as the same integer and skips `"oops"`.
+`GROUP BY metadata ->> 'item_count'` keeps all three values distinct.
+Use `pdb.range` or `pdb.agg` to query the indexed integers.
+
 ### Match Patterns
 
 The left-hand side of the string accepts a match pattern.

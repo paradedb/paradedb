@@ -33,6 +33,9 @@ SELECT id FROM jd WHERE (attrs -> 'large_int') @@@ pdb.term(9.21e18::float8) ORD
 SELECT id FROM jd WHERE (attrs -> 'count_int') @@@ pdb.term_set(ARRAY['abc', '30']) ORDER BY id;
 SELECT id FROM jd WHERE (attrs -> 'count_int') @@@ pdb.term_set(ARRAY['abc']) ORDER BY id;
 SELECT id FROM jd WHERE (attrs -> 'count_int') @@@ pdb.range('[10,12.5]'::numrange) ORDER BY id;
+SELECT id FROM jd WHERE (attrs -> 'count_int') @@@ pdb.range('(5,12)'::numrange) ORDER BY id;
+SELECT id FROM jd WHERE (attrs -> 'count_int') @@@ pdb.range('[5.5,30)'::numrange) ORDER BY id;
+SELECT id FROM jd WHERE (attrs -> 'count_int') @@@ pdb.range('(,)'::numrange) ORDER BY id;
 SELECT id FROM jd WHERE (attrs -> 'nested' -> 'deep_int') === '7' ORDER BY id;
 SELECT id FROM jd WHERE (attrs -> 'tags' -> 'n_int') === '2' ORDER BY id;
 SELECT id FROM jd WHERE id @@@ pdb.parse('attrs.count_int:[10 TO 40]') ORDER BY id;
@@ -103,6 +106,9 @@ CREATE INDEX jd2_idx ON jd2 USING paradedb (id, (attrs::pdb.json_dynamic(
 -- match_path(user.id): only that path
 SELECT id FROM jd2 WHERE (attrs -> 'user' -> 'id') === '10' ORDER BY id;
 SELECT id FROM jd2 WHERE (attrs -> 'user' -> 'id') @@@ pdb.range('[10,11]'::int4range) ORDER BY id;
+SELECT id FROM jd2 WHERE (attrs -> 'user' -> 'id') @@@ pdb.range('[-1,11]'::int4range) ORDER BY id;
+SELECT id FROM jd2 WHERE (attrs -> 'user' -> 'id') @@@ pdb.range('(10.5,18446744073709551616)'::numrange) ORDER BY id;
+SELECT id FROM jd2 WHERE (attrs -> 'user' -> 'id') @@@ pdb.range('(,-1]'::numrange) ORDER BY id;
 -- match_key(id): an `id` leaf at any depth that no earlier rule took
 SELECT id FROM jd2 WHERE (attrs -> 'id') === '2' ORDER BY id;
 SELECT id FROM jd2 WHERE (attrs -> 'deep' -> 'x' -> 'id') === '20' ORDER BY id;
@@ -165,7 +171,34 @@ SELECT id FROM jd_inferred WHERE id @@@ pdb.parse('attrs.label:[Apple TO Apple]'
 SELECT id FROM jd_inferred WHERE (attrs -> 'other') @@@ pdb.range('[40,50]'::int4range) ORDER BY id;
 SELECT pdb.agg('{"avg":{"field":"attrs.other"}}') FROM jd_inferred WHERE id @@@ pdb.all();
 SELECT id FROM jd_inferred WHERE (attrs -> 'other') @@@ pdb.exists() ORDER BY id;
+SET paradedb.planner_warnings = off;
+SELECT count(attrs ->> 'other') FROM jd_inferred WHERE id @@@ pdb.all();
 DROP TABLE jd_inferred;
+
+-- SQL predicates and aggregates use the original JSON, including values skipped by a rule.
+CREATE TABLE jd_sql (id int, attrs jsonb);
+INSERT INTO jd_sql VALUES
+    (1, '{"body":"running shoes", "n":"01", "v":"abc"}'),
+    (2, '{"body":"running", "n":1, "v":42}'),
+    (3, '{"n":"oops", "v":true}'),
+    (4, '{"n":null, "v":"42"}'),
+    (5, '{"n":2, "v":42.5}');
+CREATE INDEX jd_sql_idx ON jd_sql USING paradedb (id, (attrs::pdb.json_dynamic(
+    'match_key(body)=simple(stemmer=english)', 'match_key(n)=i64', 'fallback_tokenizer=literal')));
+SELECT id FROM jd_sql WHERE id @@@ pdb.all() AND attrs ->> 'body' = 'run' ORDER BY id;
+SELECT id FROM jd_sql WHERE id @@@ pdb.all() AND attrs ->> 'body' IN ('running', 'shoes') ORDER BY id;
+SELECT id FROM jd_sql WHERE id @@@ pdb.all() AND attrs ->> 'n' = '1' ORDER BY id;
+SELECT id FROM jd_sql WHERE id @@@ pdb.all() AND attrs ->> 'n' <> '1' ORDER BY id;
+SELECT id FROM jd_sql WHERE id @@@ pdb.all() AND (attrs ->> 'n') COLLATE "C" < '1' ORDER BY id;
+SELECT id FROM jd_sql WHERE id @@@ pdb.all() AND attrs ->> 'n' IS NULL ORDER BY id;
+SELECT count(attrs ->> 'v') FROM jd_sql WHERE id @@@ pdb.all();
+SELECT count(attrs ->> 'n') FROM jd_sql WHERE id @@@ pdb.all();
+SELECT attrs ->> 'n' AS n, count(*) FROM jd_sql WHERE id @@@ pdb.all() GROUP BY 1 ORDER BY 1;
+SELECT id, pdb.score(id) > 0 AS scored FROM jd_sql
+WHERE (attrs -> 'body') ||| 'run' AND attrs ->> 'n' IS NOT NULL ORDER BY id;
+RESET paradedb.planner_warnings;
+SELECT id FROM jd_sql WHERE (attrs -> 'n') === '1' ORDER BY id;
+DROP TABLE jd_sql;
 
 --
 -- `alias=<name>` names the field, so the column can also be indexed without the rules. Like other

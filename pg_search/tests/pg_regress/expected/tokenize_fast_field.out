@@ -63,9 +63,9 @@ LIMIT 5;
                                                                QUERY PLAN                                                               
 ----------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: description, (pdb.agg_fn('COUNT(*)'::text))
+   Output: description, (count(*))
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.mock_items
-         Output: description, pdb.agg_fn('COUNT(*)'::text)
+         Output: description, (count(*))
          Index: search_idx
          Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
            Applies to Aggregates: COUNT(*)
@@ -189,9 +189,9 @@ LIMIT 5;
                                                                 QUERY PLAN                                                                 
 -------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: ((metadata ->> 'color'::text)), (pdb.agg_fn('COUNT(*)'::text))
+   Output: ((metadata ->> 'color'::text)), (count(*))
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.mock_items
-         Output: (metadata ->> 'color'::text), pdb.agg_fn('COUNT(*)'::text)
+         Output: ((metadata ->> 'color'::text)), (count(*))
          Index: search_idx
          Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
            Applies to Aggregates: COUNT(*)

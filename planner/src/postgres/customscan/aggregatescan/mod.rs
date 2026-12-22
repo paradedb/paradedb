@@ -30,11 +30,9 @@ pub mod targetlist;
 
 pub use aggregate_type::AggregateType;
 pub use groupby::{GroupByClause, GroupingColumn};
-pub use targetlist::TargetListEntry;
 
 use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;
-use crate::postgres::customscan::explainer::Explainer;
 use crate::postgres::customscan::pullup::SourceContext;
 
 /// Why AggregateScan cannot preserve PostgreSQL's grouping semantics.
@@ -106,23 +104,5 @@ pub trait CustomScanClause {
 
     fn explain_output(&self) -> Box<dyn Iterator<Item = (String, String)>> {
         Box::new(std::iter::empty())
-    }
-
-    fn add_to_explainer(&self, explainer: &mut Explainer) {
-        for (key, value) in self.explain_output() {
-            explainer.add_text(&format!("  {}", key), &value);
-        }
-    }
-
-    fn build<CS: CustomScan<Args = Self::Args>>(
-        builder: CustomPathBuilder<CS>,
-        context: &SourceContext,
-    ) -> Result<(CustomPathBuilder<CS>, Self), CustomScanBuildError>
-    where
-        Self: Sized,
-    {
-        let clause = Self::from_pg(builder.args(), context)?;
-        let builder = clause.add_to_custom_path(builder);
-        Ok((builder, clause))
     }
 }

@@ -87,8 +87,9 @@
 //! `dynamic_filter_pushdown_<strategy>` (`TermSetQuery`) and
 //! `dynamic_filter_pushdown_hash_<strategy>` (`TermPredicateQuery`), and batch-level
 //! pre-filtering via `rows_pruned` and `rows_scanned` (`rows_pruned > 0` confirms
-//! pre-filtering ran). The `dynamic_filters=N` annotation in the non-ANALYZE plan shows
-//! how many dynamic filters were attached to the scan.
+//! pre-filtering ran), and its `dynamic_filters=[...]` annotation lists the dynamic filters
+//! attached to it with the values they ended with (`DynamicFilter [ empty ]` if a producer never
+//! published one). A plain `EXPLAIN` shows how many are attached, `dynamic_filters=N`.
 
 use std::borrow::Cow;
 use std::ops::Bound;
@@ -740,7 +741,7 @@ pub fn collect_filters(
         try_extract_score_threshold(expr, score_col_schema_idx),
         &score_threshold,
     ) {
-        (Some(new), Some(existing)) => Some(new.min(*existing)),
+        (Some(new), Some(existing)) => Some(new.max(*existing)),
         (Some(new), None) => Some(new),
         (None, Some(existing)) => Some(*existing),
         (None, None) => None,
@@ -779,7 +780,7 @@ fn expr_always_false(expr: &Arc<dyn PhysicalExpr>, score_col_schema_idx: usize) 
 /// Attempt to extract a minimum score threshold from the expression. Bounds propagate as:
 /// - `score > t`  => `t`
 /// - `score = t`  => `t.next_down()` (rows at exactly `t` must survive)
-/// - `AND`        => the minimum of the bounds from either side (so it holds for the whole conjunction)
+/// - `AND`        => the maximum of the bounds from either side (both conjuncts must hold, so the tighter bound holds)
 /// - `OR`  
 ///     - If both sides contain a bound, keep the minimum. If one side has a bound, use
 ///       it only in the case the other side always evaluates to false. Any OR with a
@@ -827,7 +828,7 @@ fn try_extract_score_threshold(
                 try_extract_score_threshold(binary_expr.left(), Some(score_col_schema_idx)),
                 try_extract_score_threshold(binary_expr.right(), Some(score_col_schema_idx)),
             ) {
-                (Some(left), Some(right)) => Some(left.min(right)),
+                (Some(left), Some(right)) => Some(left.max(right)),
                 (Some(v), None) | (None, Some(v)) => Some(v),
                 (None, None) => None,
             }
@@ -858,7 +859,7 @@ fn try_extract_score_threshold(
 /// Helper to centrally identify string, bytes, dictionary, and deferred string columns. A
 /// deferred column is a `UInt64` of term ordinals that string literals compare against once
 /// `try_rewrite_binary` has translated them, so it counts as a string here.
-fn is_string_like_field(field: &Field) -> bool {
+pub(crate) fn is_string_like_field(field: &Field) -> bool {
     is_deferred_field(field)
         || matches!(
             field.data_type(),
@@ -2353,7 +2354,7 @@ pub fn try_dynamic_filter_pushdown(
             .map(|q| (Occur::Must, q))
             .collect();
         let boolean_query = BooleanQuery::new(combined_musts);
-        reader.inject_and_query(Box::new(boolean_query));
+        reader.inject_filter(Box::new(boolean_query));
     }
 
     outcome
@@ -2455,6 +2456,26 @@ mod tests {
             try_extract_score_threshold(&expr, Some(SCORE_IDX)),
             Some(1.5f32)
         );
+
+        // Two ANDed bounds must tighten to their maximum; two ORed bounds relax to their minimum.
+        let both_and = bin(
+            bin(score(), Operator::Gt, f32_lit(1.5)),
+            Operator::And,
+            bin(score(), Operator::Gt, f32_lit(3.0)),
+        );
+        assert_eq!(
+            try_extract_score_threshold(&both_and, Some(SCORE_IDX)),
+            Some(3.0f32)
+        );
+        let both_or = bin(
+            bin(score(), Operator::Gt, f32_lit(1.5)),
+            Operator::Or,
+            bin(score(), Operator::Gt, f32_lit(3.0)),
+        );
+        assert_eq!(
+            try_extract_score_threshold(&both_or, Some(SCORE_IDX)),
+            Some(1.5f32)
+        );
     }
 
     #[test]
@@ -2537,6 +2558,22 @@ mod tests {
         .unwrap();
         assert_eq!(filters.len(), 1);
         assert_eq!(filters[0].required_columns, vec![ID_IDX]);
+
+        // Multiple ANDed score thresholds collected into `collect_filters` must tighten to max.
+        let multi_thresh = bin(
+            bin(score(), Operator::Gt, f32_lit(1.5)),
+            Operator::And,
+            bin(score(), Operator::Gt, f32_lit(3.0)),
+        );
+        collect_filters(
+            &multi_thresh,
+            &schema,
+            &mut filters,
+            Some(SCORE_IDX),
+            &mut threshold,
+        )
+        .unwrap();
+        assert_eq!(threshold, Some(3.0f32));
 
         // An out-of-bounds physical column index must return an internal error.
         let oob_col = Arc::new(Column::new("missing", 99)) as Arc<dyn PhysicalExpr>;

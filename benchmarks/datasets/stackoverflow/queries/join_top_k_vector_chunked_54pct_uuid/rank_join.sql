@@ -1,0 +1,14 @@
+-- @query_set vector
+SET work_mem TO '4GB'; SET paradedb.enable_join_custom_scan TO on; SET paradedb.vector_adaptive_probing TO on; SET paradedb.vector_router_rerank_factor TO 2; SET paradedb.vector_router_min_beam_fraction TO 0.5; SET paradedb.vector_router_aps TO on; SET paradedb.enable_rank_join TO on; SET paradedb.rank_join_min_rows TO 1; SET paradedb.vector_rank_join_unscored_selectivity_threshold TO 0.0; SELECT
+    c.post_uuid,
+    MIN(c.embedding <=> bench_query_vector('python_pandas_merge')) AS distance
+FROM comments c
+JOIN stackoverflow_posts p ON c.post_uuid = p.post_uuid
+JOIN users u ON p.owner_user_id = u.id
+WHERE p.id @@@ pdb.all()
+  AND p.score >= 1
+  AND u.id @@@ pdb.all()
+  AND c.embedding IS NOT NULL
+GROUP BY c.post_uuid
+ORDER BY distance, c.post_uuid
+LIMIT 100;

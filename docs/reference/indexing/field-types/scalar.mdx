@@ -19,12 +19,20 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, description, rating);
 ```
 
-```ts Drizzle
-import { indexing } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  "description",
+  "rating",
+]);
+```
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(mockItems.id, mockItems.description, mockItems.rating);
+```ts Drizzle
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(table.id, table.description, table.rating),
+);
 ```
 
 ```python Django
@@ -74,10 +82,13 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Rating);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField(e => e.Rating)
+);
 ```
 
 </CodeGroup>
@@ -100,19 +111,30 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.unicode_words('columnar=true')), rating);
 ```
 
-```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField(
+    "description",
+    tokenizer.unicodeWords({ columnar: true }),
+  ),
+  "rating",
+]);
+```
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      mockItems.description,
-      tokenizer.unicodeWords({ columnar: true }),
+```ts Drizzle
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(
+        table.description,
+        tokenizer.unicodeWords({ columnar: true }),
+      ),
+      table.rating,
     ),
-    mockItems.rating,
-  );
+);
 ```
 
 ```python Django
@@ -172,10 +194,13 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description, Tokenizer.Unicode(new() { ["columnar"] = true }))
-    .HasField(e => e.Rating);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description, Tokenizer.Unicode(new() { ["columnar"] = true }))
+        .HasField(e => e.Rating)
+);
 ```
 
 </CodeGroup>

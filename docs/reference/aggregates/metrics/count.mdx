@@ -15,9 +15,16 @@ SELECT pdb.agg('{"filter": "*"}') FROM mock_items
 WHERE id @@@ pdb.all();
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select(() => ({ agg: facets.count() }))
+    .where((f) => search.all(f.id))
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     agg: search.agg({ filter: "*" }),
@@ -36,7 +43,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -45,8 +51,7 @@ stmt = (
     .where(search.all(MockItem.id))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -56,10 +61,10 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.All(item.Id))
     .Select(item => EF.Functions.Agg(new { filter = "*" }))
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -82,9 +87,16 @@ SELECT pdb.agg('{"value_count": {"field": "rating"}}') FROM mock_items
 WHERE id @@@ pdb.all();
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select(() => ({ agg: facets.valueCount("rating") }))
+    .where((f) => search.all(f.id))
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     agg: search.agg({ value_count: { field: "rating" } }),
@@ -103,7 +115,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, pdb, search
 
 stmt = (
@@ -112,8 +123,7 @@ stmt = (
     .where(search.all(MockItem.id))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -123,10 +133,10 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.All(item.Id))
     .Select(item => EF.Functions.Agg(new { value_count = new { field = "rating" } }))
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

@@ -56,8 +56,8 @@ use datafusion::physical_plan::{
     DisplayAs, DisplayFormatType, ExecutionPlan, Partitioning, PlanProperties,
 };
 use datafusion_distributed::{
-    DesiredTaskCountEvent, DesiredTaskCountEventResponse, ScaleUpLeafNodeEvent,
-    ScaleUpLeafNodeEventResponse,
+    DesiredTaskCountEvent, DesiredTaskCountEventResponse, FloatGaugeMetricExt, MaxFloatGaugeMetric,
+    ScaleUpLeafNodeEvent, ScaleUpLeafNodeEventResponse,
 };
 use datafusion_proto::physical_plan::{
     PhysicalExtensionCodec, PhysicalPlanDecodeContext, PhysicalProtoConverterExtension,
@@ -65,7 +65,7 @@ use datafusion_proto::physical_plan::{
 use futures::Stream;
 use pgrx::pg_sys;
 use tantivy::Score;
-use tantivy::vector::VectorFilterStrategy;
+use tantivy::vector::{Nulls, VectorFilterStrategy};
 
 use crate::api::{HashMap, OrderByFeature, OrderByInfo};
 use crate::index::fast_fields_helper::FFHelper;
@@ -776,26 +776,28 @@ impl PgSearchScanPlan {
         })
     }
 
+    /// Total document count across the opened index reader (falling back to
+    /// `planner_estimated_rows` if execution state is uninitialized or consumed).
+    pub fn total_docs(&self) -> u64 {
+        let state_guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &*state_guard {
+            ExecutionState::Shared { scan_state, .. }
+            | ExecutionState::RangePartitioned { scan_state, .. } => {
+                crate::postgres::customscan::mpp::run_on_main_thread(|token| {
+                    scan_state.get(token).reader.total_docs()
+                })
+            }
+            ExecutionState::Consumed | ExecutionState::Uninitialized => self.planner_estimated_rows,
+        }
+    }
+
     /// Estimated fraction `[0.0, 1.0]` of index documents matched by this scan
     /// (`planner_estimated_rows / total_docs`).
     pub fn estimated_selectivity(&self) -> TopKSelectivity {
-        let total_docs = {
-            let state_guard = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            match &*state_guard {
-                ExecutionState::Shared { scan_state, .. }
-                | ExecutionState::RangePartitioned { scan_state, .. } => {
-                    crate::postgres::customscan::mpp::run_on_main_thread(|token| {
-                        scan_state.get(token).reader.total_docs()
-                    })
-                }
-                ExecutionState::Consumed | ExecutionState::Uninitialized => {
-                    self.planner_estimated_rows
-                }
-            }
-        };
+        let total_docs = self.total_docs();
         if total_docs == 0 {
             TopKSelectivity::ALL
         } else {
@@ -1674,7 +1676,7 @@ fn strategy_name(strategy: tantivy::query::StrategyTag) -> &'static str {
 }
 
 impl DisplayAs for PgSearchScanPlan {
-    fn fmt_as(&self, _t: DisplayFormatType, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+    fn fmt_as(&self, t: DisplayFormatType, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         if let Some(ref partition_segments) = self.partition_segments {
             write!(
                 f,
@@ -1745,7 +1747,10 @@ impl DisplayAs for PgSearchScanPlan {
             ..
         }) = self.vector_order_by().map(|order_by| &order_by.feature)
         {
-            write!(f, ", distinct_by={key}")?;
+            write!(f, ", distinct_by={}", key.field)?;
+            if key.nulls == Nulls::Exclude {
+                write!(f, " (excludes nulls)")?;
+            }
         }
         // Only a projected deferred column leaves the scan as ordinals; a string column the
         // plan did not defer is decoded here whatever the setting says.
@@ -1768,7 +1773,23 @@ impl DisplayAs for PgSearchScanPlan {
             write!(f, ", eager=[{}]", self.eager_fields.join(", "))?;
         }
         if !self.dynamic_filters.is_empty() {
-            write!(f, ", dynamic_filters={}", self.dynamic_filters.len())?;
+            match t {
+                // EXPLAIN ANALYZE displays the plan in `Verbose`: each filter with the value it
+                // ended with, or `DynamicFilter [ empty ]` if its producer (e.g. a `HashJoinExec`
+                // build side or a `SortExec` Top K) never published one. Long `IN` lists are
+                // shortened.
+                DisplayFormatType::Verbose => write!(
+                    f,
+                    ", dynamic_filters={}",
+                    crate::scan::dynamic_filter_display::display_dynamic_filters(
+                        &self.dynamic_filters
+                    )
+                )?,
+                // Before execution (plain EXPLAIN), every filter is still empty: count them.
+                DisplayFormatType::Default | DisplayFormatType::TreeRender => {
+                    write!(f, ", dynamic_filters={}", self.dynamic_filters.len())?
+                }
+            }
         }
         // A deferred check is already named by the `VisibilityFilterExec` that
         // runs it. A scan that checks itself has no such witness, so only that
@@ -2250,7 +2271,8 @@ impl PushdownMetricChannel {
 pub(super) struct FilterStepMetrics {
     inlist: PushdownMetricChannel,
     hash: PushdownMetricChannel,
-    score_pushdown_metric_recorded: bool,
+    /// The highest score threshold pushed into the scorer, registered once one is pushed.
+    score_threshold: Option<MaxFloatGaugeMetric>,
     flushed_rows_scanned: usize,
     flushed_rows_pruned: usize,
 }
@@ -2290,7 +2312,7 @@ impl FilterStepMetrics {
                 outcome.hash,
                 hash_sink,
             ),
-            score_pushdown_metric_recorded: false,
+            score_threshold: None,
             flushed_rows_scanned: 0,
             flushed_rows_pruned: 0,
         }
@@ -2316,8 +2338,8 @@ impl FilterStepMetrics {
         self.inlist.flush(plan_metrics, target_partition, exhausted);
         self.hash.flush(plan_metrics, target_partition, exhausted);
 
-        if scanner.score_threshold_pushed && !self.score_pushdown_metric_recorded {
-            self.record_score_metric(plan_metrics, target_partition);
+        if let Some(threshold) = scanner.max_pushed_score_threshold {
+            self.record_score_threshold(plan_metrics, target_partition, threshold);
         }
 
         if let Some(counter) = rows_scanned {
@@ -2343,11 +2365,11 @@ impl FilterStepMetrics {
         target_partition: usize,
         rows_scanned: &Option<Count>,
         rows_pruned: &Option<Count>,
-        ra_score_pushed: bool,
+        ra_score_threshold: Option<Score>,
     ) {
         self.inlist.flush_ra(plan_metrics, target_partition);
-        if ra_score_pushed && !self.score_pushdown_metric_recorded {
-            self.record_score_metric(plan_metrics, target_partition);
+        if let Some(threshold) = ra_score_threshold {
+            self.record_score_threshold(plan_metrics, target_partition, threshold);
         }
         self.flush(
             scanner,
@@ -2359,15 +2381,22 @@ impl FilterStepMetrics {
         );
     }
 
-    fn record_score_metric(
+    /// Records `threshold` in `dynamic_filter_pushdown_score`, which displays the highest score
+    /// threshold that a Top K dynamic filter pushed into the scorer. Thresholds only rise, so
+    /// that is the last one.
+    fn record_score_threshold(
         &mut self,
         plan_metrics: &ExecutionPlanMetricsSet,
         target_partition: usize,
+        threshold: Score,
     ) {
-        MetricBuilder::new(plan_metrics)
-            .counter("dynamic_filter_pushdown_score", target_partition)
-            .add(1);
-        self.score_pushdown_metric_recorded = true;
+        self.score_threshold
+            .get_or_insert_with(|| {
+                MetricBuilder::new(plan_metrics)
+                    .with_partition(target_partition)
+                    .max_float_gauge("dynamic_filter_pushdown_score")
+            })
+            .set_max(f64::from(threshold));
     }
 }
 

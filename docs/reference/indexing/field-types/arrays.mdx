@@ -6,24 +6,204 @@ canonical: https://www.paradedb.com/docs/reference/indexing/field-types/arrays
 
 The ParadeDB index accepts arrays of type `text[]` or `varchar[]`.
 
+Create and populate the sample table once:
+
+<Tabs>
+<Tab title="SQL">
+
 ```sql
 CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);
 INSERT INTO array_demo (categories) VALUES
-    ('{"food","groceries and produce"}'),
-    ('{"electronics","computers"}'),
-    ('{"books","fiction","mystery"}');
+    (ARRAY['food', 'groceries and produce']),
+    (ARRAY['electronics', 'computers']),
+    (ARRAY['books', 'fiction', 'mystery']);
 ```
+
+</Tab>
+
+<Tab title="Prisma">
+
+```ts
+await db.execute(
+  db.raw.sql`
+    CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    INSERT INTO array_demo (categories) VALUES
+        (ARRAY['food', 'groceries and produce']),
+        (ARRAY['electronics', 'computers']),
+        (ARRAY['books', 'fiction', 'mystery']);
+  `
+    .affectedCount()
+    .build(),
+);
+```
+
+</Tab>
+
+<Tab title="Drizzle">
+
+```ts
+await db.execute(sql`
+  CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);
+`);
+
+await db.execute(sql`
+  INSERT INTO array_demo (categories) VALUES
+      (ARRAY['food', 'groceries and produce']),
+      (ARRAY['electronics', 'computers']),
+      (ARRAY['books', 'fiction', 'mystery']);
+`);
+```
+
+Map the table in the same REPL:
+
+```ts
+var arrayDemo = pgTable("array_demo", {
+  id: serial("id").primaryKey(),
+  categories: text("categories").array(),
+});
+```
+
+</Tab>
+
+<Tab title="Django">
+
+```python
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("""
+        CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);
+        INSERT INTO array_demo (categories) VALUES
+            (ARRAY['food', 'groceries and produce']),
+            (ARRAY['electronics', 'computers']),
+            (ARRAY['books', 'fiction', 'mystery']);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
+from django.contrib.postgres.fields import ArrayField
+from django.db import models
+
+class ArrayDemo(models.Model):
+    id = models.AutoField(primary_key=True)
+    categories = ArrayField(models.TextField())
+    class Meta:
+        app_label = "myapp"
+        db_table = "array_demo"
+        managed = False
+```
+
+</Tab>
+
+<Tab title="SQLAlchemy">
+
+```python
+with engine.begin() as conn:
+    conn.exec_driver_sql("""
+        CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);
+        INSERT INTO array_demo (categories) VALUES
+            (ARRAY['food', 'groceries and produce']),
+            (ARRAY['electronics', 'computers']),
+            (ARRAY['books', 'fiction', 'mystery']);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
+from models import Base
+from sqlalchemy import Integer, Text
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.orm import Mapped, mapped_column
+
+class ArrayDemo(Base):
+    __tablename__ = "array_demo"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    categories: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+```
+
+</Tab>
+
+<Tab title="Rails">
+
+```ruby
+ActiveRecord::Base.connection.execute(<<~SQL)
+  CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);
+  INSERT INTO array_demo (categories) VALUES
+      (ARRAY['food', 'groceries and produce']),
+      (ARRAY['electronics', 'computers']),
+      (ARRAY['books', 'fiction', 'mystery']);
+SQL
+```
+
+</Tab>
+
+<Tab title="EF Core">
+
+Replace the query block in `Program.cs` with the following code and run `dotnet run`:
+
+```cs
+await dbContext.Database.ExecuteSqlRawAsync(
+    """
+    CREATE TABLE array_demo (id SERIAL PRIMARY KEY, categories TEXT[]);
+    INSERT INTO array_demo (categories) VALUES
+        (ARRAY['food', 'groceries and produce']),
+        (ARRAY['electronics', 'computers']),
+        (ARRAY['books', 'fiction', 'mystery']);
+    """
+);
+```
+
+Save the mapping in `ArrayDemo.cs` next to `Program.cs`:
+
+```cs ArrayDemo.cs
+using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+
+public sealed partial class AppDbContext
+{
+    public DbSet<ArrayDemo> ArrayDemos => Set<ArrayDemo>();
+}
+
+[Table("array_demo")]
+public sealed class ArrayDemo
+{
+    [Column("id")]
+    public int Id { get; set; }
+    [Column("categories")]
+    public string[]? Categories { get; set; }
+}
+```
+
+</Tab>
+</Tabs>
 
 <CodeGroup>
 ```sql SQL
-CREATE INDEX search_idx ON array_demo
+CREATE INDEX array_search_idx ON array_demo
 USING paradedb (id, categories);
 ```
 
-```ts Drizzle
-import { indexing } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await indexing.createIndex(db, "array_demo", "array_search_idx", [
+  "id",
+  "categories",
+]);
+```
 
-indexing.paradedbIndex("search_idx").on(arrayDemo.id, arrayDemo.categories);
+```ts Drizzle
+await indexing.createIndex(db, arrayDemo, (table) =>
+  indexing.paradedbIndex("array_search_idx").on(table.id, table.categories),
+);
 ```
 
 ```python Django
@@ -38,7 +218,7 @@ with connection.schema_editor() as schema_editor:
                 "id": {},
                 "categories": {},
             },
-            name="search_idx",
+            name="array_search_idx",
         ),
     )
 ```
@@ -48,7 +228,7 @@ from sqlalchemy import Index
 from paradedb.sqlalchemy import indexing
 
 idx = Index(
-    "search_idx",
+    "array_search_idx",
     indexing.ParadeDBField(ArrayDemo.id),
     indexing.ParadeDBField(ArrayDemo.categories),
     postgresql_using="paradedb",
@@ -65,14 +245,16 @@ ActiveRecord::Base.connection.add_paradedb_index(
     id: {},
     categories: {}
   },
-  name: :search_idx
+  name: :array_search_idx
 )
 ```
 
 ```cs EF Core
-modelBuilder.Entity<ArrayDemo>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Categories);
+await dbContext.Database.CreateParadeDbIndexAsync<ArrayDemo>(
+    "array_search_idx",
+    e => e.Id,
+    index => index.HasField(e => e.Categories)
+);
 ```
 
 </CodeGroup>
@@ -91,23 +273,32 @@ SELECT * FROM array_demo WHERE categories === 'food';
 (1 row)
 ```
 
+Drop `array_search_idx` before trying the next definition.
+
 Text arrays can be [tokenized](/reference/tokenizers/overview) and [filtered](/reference/token-filters/overview) in the same way as text fields:
 
 <CodeGroup>
 ```sql SQL
-CREATE INDEX search_idx ON array_demo
+CREATE INDEX array_search_idx ON array_demo
 USING paradedb (id, (categories::pdb.literal));
 ```
 
-```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await indexing.createIndex(db, "array_demo", "array_search_idx", [
+  "id",
+  indexing.paradedbField("categories", tokenizer.literal()),
+]);
+```
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    arrayDemo.id,
-    indexing.paradedbField(arrayDemo.categories, tokenizer.literal()),
-  );
+```ts Drizzle
+await indexing.createIndex(db, arrayDemo, (table) =>
+  indexing
+    .paradedbIndex("array_search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(table.categories, tokenizer.literal()),
+    ),
+);
 ```
 
 ```python Django
@@ -123,7 +314,7 @@ with connection.schema_editor() as schema_editor:
                 "id": {},
                 "categories": {"tokenizer": Tokenizer.literal()},
             },
-            name="search_idx",
+            name="array_search_idx",
         ),
     )
 ```
@@ -133,7 +324,7 @@ from sqlalchemy import Index
 from paradedb.sqlalchemy import indexing, tokenizer
 
 idx = Index(
-    "search_idx",
+    "array_search_idx",
     indexing.ParadeDBField(ArrayDemo.id),
     indexing.ParadeDBField(ArrayDemo.categories, tokenizer=tokenizer.literal()),
     postgresql_using="paradedb",
@@ -150,14 +341,16 @@ ActiveRecord::Base.connection.add_paradedb_index(
     id: {},
     categories: { tokenizer: ParadeDB::Tokenizer.literal() }
   },
-  name: :search_idx
+  name: :array_search_idx
 )
 ```
 
 ```cs EF Core
-modelBuilder.Entity<ArrayDemo>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Categories, Tokenizer.Literal());
+await dbContext.Database.CreateParadeDbIndexAsync<ArrayDemo>(
+    "array_search_idx",
+    e => e.Id,
+    index => index.HasField(e => e.Categories, Tokenizer.Literal())
+);
 ```
 
 </CodeGroup>

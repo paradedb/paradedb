@@ -8,12 +8,12 @@ This directory contains schemas, indexes, and queries for benchmarking ParadeDB 
 
 ParadeDB allows one index per table, so each layout is a separate `--index` over the same heap. Each layout has its own label, index cache entry and runner.
 
-| `--index`              | `stackoverflow_posts` and `comments`             | `users` and `badges` | Queries       |
-| ---------------------- | ------------------------------------------------ | -------------------- | ------------- |
-| `bm25`                 | no `embedding`, partitioned by join key          | partitioned by key   | `default` set |
-| `vector_by_join_key`   | text and `embedding`, partitioned by join key    | `users.about_me`     | `vector` set  |
-| `vector_by_embedding`  | text and `embedding`, partitioned by `embedding` | `users.about_me`     | `vector` set  |
-| `vector_unpartitioned` | text and `embedding`, no partition key           | `users.about_me`     | `vector` set  |
+| `--index`              | `stackoverflow_posts` and `comments`                                                           | `users` and `badges` | Queries       |
+| ---------------------- | ---------------------------------------------------------------------------------------------- | -------------------- | ------------- |
+| `bm25`                 | no `embedding`, partitioned by join key                                                        | partitioned by key   | `default` set |
+| `vector_by_join_key`   | text and `embedding`, partitioned by join key with `paradedb.vector_allow_scalar_partition` on | `users.about_me`     | `vector` set  |
+| `vector_by_embedding`  | text and `embedding`, partitioned by `embedding`                                               | `users.about_me`     | `vector` set  |
+| `vector_unpartitioned` | text and `embedding`, no partition key                                                         | `users.about_me`     | `vector` set  |
 
 A vector layout indexes only the columns that the `vector` set reads. `vector_by_embedding` is what an index with a vector field gets when `partition_by` is not set. The vector layouts run the same queries, so a difference between them comes from the partition key or the segment count.
 
@@ -21,20 +21,36 @@ The vector layouts use the index options of the HN and Cohere suites, which are 
 
 ## Vector Queries
 
-- `join_hybrid_comments_posts_low_selectivity`: the hybrid search query of a RAG application, with posts as documents and comments as chunks.
-- `join_hybrid_comments_posts_high_selectivity`: that query with a narrow filter, for which `RankJoinRule` picks a different join strategy.
-- `join_hybrid_comments_posts_low_selectivity_uuid` and `join_hybrid_comments_posts_high_selectivity_uuid`: those two queries with UUID keys.
+- `join_hybrid_comments_posts_03pct`: the hybrid search query of a RAG application with a narrow filter (`p.score >= 10`, ~3% of posts), for which `VectorDistinctRule` (via `RankJoinRule`'s heuristics) picks a hash-join probe strategy.
+- `join_hybrid_comments_posts_12pct`: that query with an intermediate filter (`p.score >= 4`, ~12% of posts) below `paradedb.vector_rank_join_unscored_selectivity_threshold` (40%) on INT keys and above the large string-key cap (`paradedb.rank_join_unscored_selectivity_threshold`, 8%) on 20M UUID keys.
+- `join_hybrid_comments_posts_25pct`: that query with a ~25% filter (`p.post_type_id = 2 AND p.score <= 0`), with posts as documents and comments as chunks.
+- `join_hybrid_comments_posts_55pct`: that query with a broad filter (`p.score >= 1`, ~55% of posts) where `RankJoinExec` outperforms scanning and broadcasting the build-side hash table.
+- `join_hybrid_comments_posts_{03pct,12pct,25pct,55pct}_uuid`: those four queries with UUID keys.
 - `top_k_vector`: the vector scan of those queries alone, with no join and no filter.
 - `top_k_vector_chunked`: ranks the top 100 posts by their closest embedded comment.
-- `join_top_k_vector_chunked_low_selectivity`: applies the post-to-author join and full-text filters from `join_top_k_score_desc_low_selectivity` before ranking the top 100 posts by their closest embedded comment.
+- `join_top_k_vector_chunked_{00.5pct,14pct,30pct,54pct}{,_uuid}`: 3-table chunked vector joins (`comments -> posts -> users`) without a `lexical` CTE across ~0.5%, ~13.5%, ~30%, and ~54% selectivities (both INT and UUID `post_uuid` join keys), each with `default.sql`, forced `lazy_topk.sql` (`paradedb.enable_rank_join = off`), and forced `rank_join.sql` (`paradedb.vector_rank_join_unscored_selectivity_threshold = 0.0`) variants to track heuristic crossover behavior cleanly.
 
-A hybrid query has one variant per fusion method. `rrf.sql` is reciprocal rank fusion.
+A hybrid query has one variant per fusion method (`rrf.sql` is reciprocal rank fusion, running with default planner heuristics).
 
 Each query has a `README.md` that says why it is in the set. It says which workload the query models, and which code path no other query measures. A new query needs the same.
 
-The queries pin the four vector search settings of the HN suite at their defaults, so a new default of those does not change what they measure. `paradedb.vector_cluster_max_probe` is not pinned, so the queries run at its default. The benchmark log has the `EXPLAIN ANALYZE` of each query.
+The queries pin the four vector search settings of the HN suite at their defaults, so a new default of those does not change what they measure. Untagged queries use the default `paradedb.vector_cluster_max_probe`. The benchmark log has the `EXPLAIN ANALYZE` of each query.
 
 See [benchmarks/stackoverflow/README.md](../../stackoverflow/README.md) for the embeddings, the query vectors in `query_fixtures/vector.sql`, and how to measure how hard a query is.
+
+## Recall Sweeps
+
+Vector benchmark jobs use pdbench to sweep `paradedb.vector_cluster_max_probe`
+for selected queries marked with `-- @recall <k>`. The job takes fresh latency
+samples at the selected probe for R90, R95, and R99 and publishes mean latency
+as `query@r90`, `query@r95`, and `query@r99`. Each row includes the achieved
+recall and probe. The job summary also lists any targets that could not be
+reached. The recall artifact contains the query plans and full reports.
+
+Each sweep uses a published fixture under `ground-truth/<size>/` in the dataset's
+S3 prefix. The fixture manifest must match the restored heap backup and the query
+file's checksum and recall cutoff. The job skips workloads without a matching
+fixture or a plan that pushes vector search into the index.
 
 ## Comparison Strategy
 

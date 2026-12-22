@@ -52,6 +52,24 @@ pub fn generic_typmod_in(typmod_parts: Array<&CStr>) -> i32 {
     save_typmod(typmod_parts.iter()).unwrap_or_else(|e| e.report())
 }
 
+// Check new casts only. Existing indexes may contain repeated keys from older versions.
+fn reject_repeated_keys(parts: &[String]) {
+    let mut seen = std::collections::HashSet::new();
+    for part in parts {
+        let Some((key, _)) = part.split_once('=') else {
+            continue;
+        };
+        if !seen.insert(key) {
+            ErrorReport::new(
+                PgSqlErrorCode::ERRCODE_SYNTAX_ERROR,
+                format!("Option '{key}' is given more than once"),
+                function_name!(),
+            )
+            .report(PgLogLevel::ERROR);
+        }
+    }
+}
+
 #[pg_extern(schema = "pdb", immutable, parallel_safe)]
 pub fn generic_typmod_out(typmod: i32) -> CString {
     let parsed = load_typmod(typmod).unwrap_or_else(|e| e.report());
@@ -750,6 +768,8 @@ pub fn save_typmod<'a>(typmod: impl Iterator<Item = Option<&'a CStr>>) -> Result
                 .map(|e| e.to_str().unwrap().to_string())
         })
         .collect::<Result<Vec<_>>>()?;
+
+    reject_repeated_keys(&as_text);
 
     // Not held across SPI, for the same reason as in `load_typmod`.
     let cache = SAVE_CACHE.get_or_init(Default::default);

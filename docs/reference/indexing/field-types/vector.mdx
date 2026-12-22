@@ -19,9 +19,15 @@ ParadeDB provides `pdb.vector(N)` for single-precision float vectors.
 SELECT '[1,2,3]'::pdb.vector;
 ```
 
-```ts Drizzle
-import { sql } from "drizzle-orm";
+```ts Prisma
+await db.query(
+  db.raw.sql`SELECT '[1,2,3]'::pdb.vector::text AS embedding`
+    .returnsRow({ embedding: "pg/text@1" })
+    .build(),
+);
+```
 
+```ts Drizzle
 await db.execute(sql`SELECT '[1,2,3]'::pdb.vector`);
 ```
 
@@ -30,13 +36,13 @@ from django.db import connection
 
 with connection.cursor() as cursor:
     cursor.execute("SELECT '[1,2,3]'::pdb.vector")
+    cursor.fetchone()
 ```
 
 ```python SQLAlchemy
 from sqlalchemy import text
 
-with engine.connect() as conn:
-    conn.execute(text("SELECT '[1,2,3]'::pdb.vector"))
+session.scalar(text("SELECT '[1,2,3]'::pdb.vector"))
 ```
 
 ```ruby Rails
@@ -44,7 +50,9 @@ ActiveRecord::Base.connection.execute("SELECT '[1,2,3]'::pdb.vector")
 ```
 
 ```cs EF Core
-await dbContext.Database.ExecuteSqlRawAsync("SELECT '[1,2,3]'::pdb.vector");
+PrintResults(await dbContext.Database
+    .SqlQueryRaw<string>("SELECT '[1,2,3]'::pdb.vector::text")
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -57,11 +65,17 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, description, category, embedding pdb.vector_cosine_ops);
 ```
 
-```ts Drizzle
-import { indexing } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  "description",
+  "category",
+  indexing.vectorField("embedding", "cosine"),
+]);
+```
 
-// In the pgTable definition:
-(table) => [
+```ts Drizzle
+await indexing.createIndex(db, mockItems, (table) =>
   indexing
     .paradedbIndex("search_idx")
     .on(
@@ -70,7 +84,7 @@ import { indexing } from "@paradedb/drizzle-paradedb";
       table.category,
       indexing.vectorField(table.embedding, "cosine"),
     ),
-];
+);
 ```
 
 ```python Django
@@ -123,11 +137,14 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Category)
-    .HasField(e => e.Embedding, VectorMetric.Cosine);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField(e => e.Category)
+        .HasField(e => e.Embedding, VectorMetric.Cosine)
+);
 ```
 
 </CodeGroup>
@@ -141,16 +158,23 @@ embedding pdb.vector_cosine_ops  -- cosine
 embedding pdb.vector_ip_ops      -- inner product
 ```
 
+```ts Prisma
+indexing.vectorField("embedding", "l2"); // L2 (default)
+indexing.vectorField("embedding", "cosine"); // cosine
+indexing.vectorField("embedding", "ip"); // inner product
+```
+
 ```ts Drizzle
-indexing.vectorField(mockItems.embedding, "l2"); // L2 (default)
-indexing.vectorField(mockItems.embedding, "cosine"); // cosine
-indexing.vectorField(mockItems.embedding, "ip"); // inner product
+// Inside the pgTable callback:
+indexing.vectorField(table.embedding, "l2"); // L2 (default)
+indexing.vectorField(table.embedding, "cosine"); // cosine
+indexing.vectorField(table.embedding, "ip"); // inner product
 ```
 
 ```python Django
-"embedding": {"metric": "l2"}      # L2 (default)
-"embedding": {"metric": "cosine"}  # cosine
-"embedding": {"metric": "ip"}      # inner product
+{"embedding": {"metric": "l2"}}      # L2 (default)
+{"embedding": {"metric": "cosine"}}  # cosine
+{"embedding": {"metric": "ip"}}      # inner product
 ```
 
 ```python SQLAlchemy
@@ -190,7 +214,10 @@ embedding: { metric: :ip }      # inner product
 </Note>
 
 If `pgvector` is installed, its standard `vector(N)` type and vector opclasses work
-directly with ParadeDB:
+directly with ParadeDB.
+
+<Tabs>
+<Tab title="SQL">
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -202,13 +229,14 @@ CREATE INDEX pgvector_items_search ON pgvector_items
 USING paradedb (id, embedding vector_cosine_ops);
 ```
 
-Other `pgvector` types like `halfvec`, `sparsevec`, `bit` are not yet supported but are on the roadmap.
+</Tab>
+<Tab title="Prisma">
 
-### ORM Compatibility
+Use `indexing.pgvector({ dimensions: 3 })` for an existing pgvector column and
+`indexing.vector({ dimensions: 3 })` for a native `pdb.vector` column.
 
-If you define your schema in an ORM, use the mapping for your column type.
+</Tab>
 
-<Tabs>
 <Tab title="Drizzle">
 
 Use `indexing.pgvector` for an existing pgvector column. Use `indexing.vector`
@@ -243,6 +271,8 @@ with the number of dimensions.
 </Tab>
 </Tabs>
 
+Other `pgvector` types like `halfvec`, `sparsevec`, `bit` are not yet supported but are on the roadmap.
+
 ### Moving a Workload from `pgvector`
 
 The literal format, the distance operators, and the [`ORDER BY ... LIMIT` query shape](/reference/vector/querying#requirements) are the same. The index and recall settings differ.
@@ -275,19 +305,34 @@ USING paradedb (id, description, category, embedding pdb.vector_cosine_ops)
 WITH (target_leaf_size=200);
 ```
 
-```ts Drizzle
-import { indexing } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await indexing.createIndex(
+  db,
+  "mock_items",
+  "search_idx",
+  [
+    "id",
+    "description",
+    "category",
+    indexing.vectorField("embedding", "cosine"),
+  ],
+  { targetLeafSize: 200 },
+);
+```
 
-indexing
-  .paradedbIndex("search_idx", {
-    targetLeafSize: 200,
-  })
-  .on(
-    mockItems.id,
-    mockItems.description,
-    mockItems.category,
-    indexing.vectorField(mockItems.embedding, "cosine"),
-  );
+```ts Drizzle
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx", {
+      targetLeafSize: 200,
+    })
+    .on(
+      table.id,
+      table.description,
+      table.category,
+      indexing.vectorField(table.embedding, "cosine"),
+    ),
+);
 ```
 
 ```python Django
@@ -338,12 +383,15 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Category)
-    .HasField(e => e.Embedding, VectorMetric.Cosine)
-    .HasTargetLeafSize(200);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField(e => e.Category)
+        .HasField(e => e.Embedding, VectorMetric.Cosine)
+        .HasTargetLeafSize(200)
+);
 ```
 
 </CodeGroup>
@@ -384,6 +432,7 @@ REINDEX INDEX search_idx;
 ## Limits
 
 - A ParadeDB index can include only one vector column.
+- An index with a vector column is partitioned by that column, unless `partition_by = ''` turns partitioning off. Any other `partition_by` needs `paradedb.vector_allow_scalar_partition` on when the index is built: recall then holds for queries that filter to one partition (for example `tenant_id = 42`), and queries that span partitions lose recall.
 - The column must declare its dimensions, as in `pdb.vector(1536)`. Vectors can have 1 to 16,000 dimensions.
 - A row with a `NULL` vector is indexed for its other columns and is never returned by a query ordered by distance.
 - `pdb.vector` has distance and comparison operators and casts to and from `real[]`. It has no arithmetic, aggregate, or normalization functions.

@@ -200,6 +200,12 @@ where
         block_on(async { self.execute_async(connection).await })
     }
 
+    /// Use after changing planner settings when repeating the same query.
+    /// SQLx caches prepared statements, and SET alone can leave the old plan in use.
+    fn execute_and_discard_plans(self, connection: &mut PgConnection) {
+        format!("{}; DISCARD PLANS;", self.as_ref()).execute(connection);
+    }
+
     #[allow(async_fn_in_trait)]
     async fn execute_async(self, connection: &mut PgConnection) {
         connection

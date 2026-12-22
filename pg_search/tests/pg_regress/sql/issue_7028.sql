@@ -140,15 +140,21 @@ FROM issue_7028_logs WHERE description @@@ 'error';
 SELECT length(now()::text) > 0, current_setting('server_version_num')::int > 0, COUNT(*)
 FROM issue_7028_logs WHERE description @@@ 'error';
 
--- A volatile expression must be evaluated per row by PostgreSQL, not by the scan.
-EXPLAIN (COSTS OFF)
+-- A volatile expression is evaluated per output row by PostgreSQL's ExecProject.
+EXPLAIN (COSTS OFF, VERBOSE)
 SELECT random() < 2, COUNT(*)
 FROM issue_7028_logs WHERE description @@@ 'error';
 
--- A column-dependent expression that is not a grouping column does not take the path.
-EXPLAIN (COSTS OFF)
+SELECT random() < 2, COUNT(*)
+FROM issue_7028_logs WHERE description @@@ 'error';
+
+-- Expressions over a grouping column are evaluated by PostgreSQL's ExecProject.
+EXPLAIN (COSTS OFF, VERBOSE)
 SELECT score + 1, COUNT(*)
-FROM issue_7028_logs WHERE description @@@ 'error' GROUP BY score;
+FROM issue_7028_logs WHERE description @@@ 'error' GROUP BY score ORDER BY score;
+
+SELECT score + 1, COUNT(*)
+FROM issue_7028_logs WHERE description @@@ 'error' GROUP BY score ORDER BY score;
 
 -- A constant next to a GROUP BY key that is not selected (the key is a resjunk target entry).
 EXPLAIN (COSTS OFF, VERBOSE)

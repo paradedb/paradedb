@@ -29,7 +29,7 @@ use pgrx::{
 };
 
 pub use aggregate::{
-    MvccVisibility, agg_fn_oid, agg_funcoid, agg_funcoids, combine_agg_funcoid, is_agg_funcoid,
+    MvccVisibility, agg_funcoid, agg_funcoids, combine_agg_funcoid, is_agg_funcoid,
     is_combine_agg_funcoid, pdb_agg_spec, visibility_from_agg_arg,
 };
 pub use rustc_hash::FxHashMap as HashMap;
@@ -39,6 +39,7 @@ use std::ffi::CStr;
 use std::fmt::{Debug, Display, Formatter};
 use std::ops::Deref;
 use tantivy::json_utils::split_json_path;
+use tantivy::vector::Nulls;
 
 use crate::postgres::customscan::expr_eval::PreparedPgExpr;
 use crate::postgres::customscan::parameterized_value::fetch_extern_param;
@@ -469,6 +470,12 @@ impl ScoreOrderExpr {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct VectorDistinctKey {
+    pub field: FieldName,
+    pub nulls: Nulls,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum OrderByFeature {
     Score {
         rti: u32,
@@ -497,7 +504,12 @@ pub enum OrderByFeature {
         metric: VectorMetric,
         /// A fast field the search keeps one hit per value of: each value's nearest document.
         /// `LIMIT` and `OFFSET` then count values.
-        distinct_by: Option<FieldName>,
+        distinct_by: Option<VectorDistinctKey>,
+    },
+    /// A JoinScan `SELECT DISTINCT` sort key that is a selected expression: the
+    /// DISTINCT computes it as output column `col_{index + 1}`.
+    DistinctExpr {
+        index: usize,
     },
 }
 
@@ -527,6 +539,7 @@ impl std::fmt::Display for OrderByFeature {
             Self::VectorDistance { name, metric, .. } => {
                 write!(f, "{name} {} vector", metric.operator())
             }
+            Self::DistinctExpr { index } => write!(f, "col_{}", index + 1),
         }
     }
 }

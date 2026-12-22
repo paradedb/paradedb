@@ -123,6 +123,10 @@ runs:
         cache_prefix_key: "v2-benchmarks-rust-cache"
         cache_save: "true"
 
+    - name: Configure PGDG APT Repository
+      if: inputs.snapshot_format == 'pgbackrest'
+      uses: ./.github/actions/setup-postgres/pgdg
+
     - name: Install Benchmark Dependencies
       if: inputs.snapshot_format == 'pgbackrest'
       uses: paradedb/actions/apt-install@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14

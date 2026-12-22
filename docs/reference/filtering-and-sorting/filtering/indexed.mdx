@@ -18,10 +18,21 @@ FROM mock_items
 WHERE description ||| 'running shoes' AND rating > 2;
 ```
 
-```ts Drizzle
-import { and, gt } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.gt(f.rating, 2),
+      ),
+    )
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     description: mockItems.description,
@@ -48,7 +59,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -56,8 +66,7 @@ stmt = (
     .where(search.match_any(MockItem.description, "running shoes"), MockItem.rating > 2)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -68,12 +77,12 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "running shoes") && item.Rating > 2
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -163,16 +172,26 @@ Suppose we have a text filter that looks for an exact string match like `categor
 
 <CodeGroup>
 ```sql SQL
-SET paradedb.planner_warnings = 'off';
 SELECT description, rating, category
 FROM mock_items
 WHERE description === 'shoes' AND category = 'Footwear';
 ```
 
-```ts Drizzle
-import { and, eq } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f, fn) =>
+      fn.and(
+        search.term(f.description, "shoes"),
+        fn.eq(f.category, "Footwear"),
+      ),
+    )
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     description: mockItems.description,
@@ -199,7 +218,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -207,8 +225,7 @@ stmt = (
     .where(search.term(MockItem.description, "shoes"), MockItem.category == "Footwear")
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -219,15 +236,18 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Term(item.Description, "shoes") && item.Category == "Footwear"
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
+
+With the tutorial index, you may see a warning that the index doesn't cover the `category` filter.
+This applies to both `=` and `IN`. ParadeDB checks the full category string on each matching row.
 
 To push down the `category = 'Footwear'` filter, `category` must be indexed using the [literal](/reference/tokenizers/available-tokenizers/literal) tokenizer:
 
@@ -240,16 +260,26 @@ Pushdown of set filters over text columns also requires the literal tokenizer:
 
 <CodeGroup>
 ```sql SQL
-SET paradedb.planner_warnings = 'off';
 SELECT description, rating, category
 FROM mock_items
 WHERE description === 'shoes' AND category IN ('Footwear', 'Apparel');
 ```
 
-```ts Drizzle
-import { and, inArray } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f, fn) =>
+      fn.and(
+        search.term(f.description, "shoes"),
+        fn.in(f.category, ["Footwear", "Apparel"]),
+      ),
+    )
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     description: mockItems.description,
@@ -276,7 +306,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -284,8 +313,7 @@ stmt = (
     .where(search.term(MockItem.description, "shoes"), MockItem.category.in_(["Footwear", "Apparel"]))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -296,13 +324,13 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Term(item.Description, "shoes")
         && new[] { "Footwear", "Apparel" }.Contains(item.Category)
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

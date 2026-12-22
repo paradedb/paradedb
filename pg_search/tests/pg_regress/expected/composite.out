@@ -1706,7 +1706,7 @@ ORDER BY count DESC, category;
                                                                              QUERY PLAN                                                                              
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Sort Key: (pdb.agg_fn('COUNT(*)'::text)) DESC, category
+   Sort Key: (count(*)) DESC, category
    ->  Custom Scan (ParadeDB Aggregate Scan) on smoke_test
          Index: smoke_idx
          Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}

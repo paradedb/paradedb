@@ -1,0 +1,19 @@
+---
+title: "0.28.2"
+description: "ParadeDB release notes for 0.28.2"
+noindex: true
+---
+
+See GitHub release: [v0.28.2](https://github.com/paradedb/paradedb/releases/tag/v0.28.2)
+
+## Stability Improvements 💪 {#stability-improvements}
+
+- Added an `ALTER EXTENSION pg_search UPDATE` migration path from `0.27.2` to `0.28.x`.
+
+- Fixed incorrect results when casting a `GROUP BY` key. Aggregate Scan now uses the DataFusion backend or falls back to PostgreSQL for casts that the Tantivy backend cannot evaluate.
+
+- Fixed an issue where pushing a join filter into a search scan could change `pdb.score()` and return different top results.
+
+- Fixed wrong results from Aggregate Scan for a `GROUP BY` without a matching `ORDER BY` under a node that needs sorted input, such as `INTERSECT`, a merge join, a window function, or an `ORDER BY` outside a grouped subquery. The scan declared `GROUP BY` pathkeys on its path instead of matching `sort_pathkeys`, so PostgreSQL omitted a needed Sort (#6616).
+
+- Fixed errors when wrapping aggregates in expressions that return arrays, composites, enums, or `bytea` (such as `ARRAY[COUNT(*)::text]`), when using `SELECT DISTINCT` or window functions over aggregates (such as `SELECT DISTINCT COUNT(*)` or `SUM(COUNT(*)) OVER ()`, #6617), and when running `GROUP BY UNNEST(...)` on tables with `NULL` arrays. Expressions and casts over `GROUP BY` columns now run directly in Aggregate Scan, and `EXPLAIN VERBOSE` prints the actual SQL expressions instead of `pdb.agg_fn(...)` placeholders.

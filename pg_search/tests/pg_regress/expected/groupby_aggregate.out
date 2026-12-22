@@ -42,7 +42,7 @@ ORDER BY category;
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, pdb.agg_fn('COUNT(*)'::text)
+   Output: category, (count(*))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: COUNT(*)
@@ -71,7 +71,7 @@ ORDER BY category;
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, pdb.agg_fn('SUM'::text)
+   Output: category, (sum(price))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: SUM(price)
@@ -100,7 +100,7 @@ ORDER BY category;
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, pdb.agg_fn('AVG'::text)
+   Output: category, (avg(price))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: AVG(price)
@@ -129,7 +129,7 @@ ORDER BY category;
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, pdb.agg_fn('MIN'::text), pdb.agg_fn('MAX'::text)
+   Output: category, (min(price)), (max(price))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: MIN(price), MAX(price)
@@ -163,7 +163,7 @@ ORDER BY category;
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('SUM'::text), pdb.agg_fn('AVG'::text), pdb.agg_fn('MIN'::text), pdb.agg_fn('MAX'::text)
+   Output: category, (count(*)), (sum(price)), (avg(price)), (min(price)), (max(price))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: COUNT(*), SUM(price), AVG(price), MIN(price), MAX(price)
@@ -197,7 +197,7 @@ ORDER BY rating;
                                                                                                                        QUERY PLAN                                                                                                                       
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: rating, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('SUM'::text), pdb.agg_fn('AVG'::text)
+   Output: rating, (count(*)), (sum(price)), (avg(price))
    Index: products_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: COUNT(*), SUM(price), AVG(price)
@@ -229,7 +229,7 @@ ORDER BY category, rating;
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, rating, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('AVG'::text)
+   Output: category, rating, (count(*)), (avg(price))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: COUNT(*), AVG(price)
@@ -255,7 +255,7 @@ SELECT COUNT(*), category FROM products WHERE description ||| 'laptop' GROUP BY 
                                                                                              QUERY PLAN                                                                                             
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: pdb.agg_fn('COUNT(*)'::text), category
+   Output: (count(*)), category
    Index: products_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: COUNT(*)
@@ -275,7 +275,7 @@ SELECT category, COUNT(*) FROM products WHERE description ||| 'laptop' GROUP BY 
                                                                                              QUERY PLAN                                                                                             
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, pdb.agg_fn('COUNT(*)'::text)
+   Output: category, (count(*))
    Index: products_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: COUNT(*)
@@ -302,7 +302,7 @@ GROUP BY category;
                                                                                                             QUERY PLAN                                                                                                             
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('SUM'::text), pdb.agg_fn('AVG'::text)
+   Output: category, (count(*)), (sum(price)), (avg(price))
    Index: products_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"nonexistent","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: COUNT(*), SUM(price), AVG(price)
@@ -328,7 +328,7 @@ ORDER BY category, rating;
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: pdb.agg_fn('COUNT(*)'::text), category, pdb.agg_fn('AVG'::text), rating, pdb.agg_fn('SUM'::text)
+   Output: (count(*)), category, (avg(price)), rating, (sum(price))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: COUNT(*), AVG(price), SUM(price)
@@ -357,7 +357,7 @@ GROUP BY category;
                                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                                       
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('SUM'::text), pdb.agg_fn('AVG'::text)
+   Output: category, (count(*)), (sum(price)), (avg(rating))
    Index: products_idx
    Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"boolean":{"must":["all"],"must_not":[{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}]}}}},{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: COUNT(*), SUM(price), AVG(rating)
@@ -384,7 +384,7 @@ GROUP BY category;
                                                                                                                                                                                                                        QUERY PLAN                                                                                                                                                                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('SUM'::text), pdb.agg_fn('AVG'::text)
+   Output: category, (count(*)), (sum(price)), (avg(rating))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"boolean":{"must":["all"],"must_not":[{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}]}}}},{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: COUNT(*), SUM(price), AVG(rating)
@@ -435,7 +435,7 @@ ORDER BY text_val;
                                                                                                                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                                                                                                                      
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.type_test
-   Output: text_val, pdb.agg_fn('SUM'::text), pdb.agg_fn('AVG'::text), pdb.agg_fn('MIN'::text), pdb.agg_fn('MAX'::text)
+   Output: text_val, (sum(int_val)), (avg(numeric_val)), (min(float_val)), (max(bigint_val))
    Index: type_test_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"text_val","value":"test1","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"text_val","value":"test2","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"text_val","value":"test3","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: SUM(int_val), AVG(numeric_val), MIN(float_val), MAX(bigint_val)
@@ -505,7 +505,7 @@ GROUP BY rating;
                                                                                                             QUERY PLAN                                                                                                            
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: rating, pdb.agg_fn('SUM'::text), pdb.agg_fn('MAX'::text)
+   Output: rating, (sum(price)), (max(rating))
    Index: products_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: SUM(price), MAX(rating)
@@ -534,7 +534,7 @@ GROUP BY category;
                                                                                                                                     QUERY PLAN                                                                                                                                    
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, pdb.agg_fn('MIN'::text), pdb.agg_fn('MAX'::text), pdb.agg_fn('SUM'::text)
+   Output: category, (min(rating)), (max(rating)), (sum(price))
    Index: products_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: MIN(rating), MAX(rating), SUM(price)
@@ -565,7 +565,7 @@ ORDER BY category;
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, pdb.agg_fn('SUM'::text)
+   Output: category, (sum(price))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: SUM(price)
@@ -594,7 +594,7 @@ ORDER BY category;
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, rating, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('AVG'::text)
+   Output: category, rating, (count(*)), (avg(price))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: COUNT(*), AVG(price)
@@ -628,7 +628,7 @@ ORDER BY rating;
                                                                                                                                                                                                                                                                                                                                                             QUERY PLAN                                                                                                                                                                                                                                                                                                                                                            
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: rating, pdb.agg_fn('SUM'::text), pdb.agg_fn('COUNT(*)'::text)
+   Output: rating, (sum(price)), (count(*))
    Index: products_idx
    Tantivy Query: {"boolean":{"must":[{"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},{"boolean":{"should":[{"range":{"field":"rating","lower_bound":{"included":4},"upper_bound":null}},{"with_index":{"query":{"match":{"field":"category","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}]}}
      Applies to Aggregates: SUM(price), COUNT(*)
@@ -658,7 +658,7 @@ ORDER BY category;
                                                                                                                                                                                                                                                                                                          QUERY PLAN                                                                                                                                                                                                                                                                                                         
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, pdb.agg_fn('AVG'::text), pdb.agg_fn('MIN'::text), pdb.agg_fn('MAX'::text)
+   Output: category, (avg(price)), (min(rating)), (max(rating))
    Index: products_idx
    Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"match":{"field":"category","value":"Electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}]}}
      Applies to Aggregates: AVG(price), MIN(rating), MAX(rating)
@@ -726,10 +726,10 @@ ORDER BY COUNT(category) DESC;
                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                       
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: category, (pdb.agg_fn('COUNT'::text))
-   Sort Key: (pdb.agg_fn('COUNT'::text)) DESC
+   Output: category, (count(category))
+   Sort Key: (count(products.category)) DESC
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.products
-         Output: category, pdb.agg_fn('COUNT'::text)
+         Output: category, (count(category))
          Index: products_idx
          Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
            Applies to Aggregates: COUNT(category)
@@ -758,10 +758,10 @@ ORDER BY SUM(price) DESC;
                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                       
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: category, (pdb.agg_fn('SUM'::text))
-   Sort Key: (pdb.agg_fn('SUM'::text)) DESC
+   Output: category, (sum(price))
+   Sort Key: (sum(products.price)) DESC
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.products
-         Output: category, pdb.agg_fn('SUM'::text)
+         Output: category, (sum(price))
          Index: products_idx
          Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
            Applies to Aggregates: SUM(price)
@@ -790,10 +790,10 @@ ORDER BY AVG(price) ASC;
                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                       
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: category, (pdb.agg_fn('AVG'::text))
-   Sort Key: (pdb.agg_fn('AVG'::text))
+   Output: category, (avg(price))
+   Sort Key: (avg(products.price))
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.products
-         Output: category, pdb.agg_fn('AVG'::text)
+         Output: category, (avg(price))
          Index: products_idx
          Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
            Applies to Aggregates: AVG(price)
@@ -822,10 +822,10 @@ ORDER BY MIN(price) DESC;
                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                       
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: category, (pdb.agg_fn('MIN'::text)), (pdb.agg_fn('MAX'::text))
-   Sort Key: (pdb.agg_fn('MIN'::text)) DESC
+   Output: category, (min(price)), (max(price))
+   Sort Key: (min(products.price)) DESC
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.products
-         Output: category, pdb.agg_fn('MIN'::text), pdb.agg_fn('MAX'::text)
+         Output: category, (min(price)), (max(price))
          Index: products_idx
          Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
            Applies to Aggregates: MIN(price), MAX(price)
@@ -854,10 +854,10 @@ ORDER BY COUNT(*) DESC, category ASC;
                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                       
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: category, (pdb.agg_fn('COUNT(*)'::text)), (pdb.agg_fn('SUM'::text))
-   Sort Key: (pdb.agg_fn('COUNT(*)'::text)) DESC, products.category
+   Output: category, (count(*)), (sum(price))
+   Sort Key: (count(*)) DESC, products.category
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.products
-         Output: category, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('SUM'::text)
+         Output: category, (count(*)), (sum(price))
          Index: products_idx
          Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
            Applies to Aggregates: COUNT(*), SUM(price)
@@ -963,10 +963,10 @@ ORDER BY COUNT(category) DESC;
                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                       
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: category, (pdb.agg_fn('COUNT'::text))
-   Sort Key: (pdb.agg_fn('COUNT'::text)) DESC
+   Output: category, (count(category))
+   Sort Key: (count(products.category)) DESC
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.products
-         Output: category, pdb.agg_fn('COUNT'::text)
+         Output: category, (count(category))
          Index: products_idx
          Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
            Applies to Aggregates: COUNT(category)
@@ -995,10 +995,10 @@ ORDER BY SUM(price) DESC;
                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                       
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: category, (pdb.agg_fn('SUM'::text))
-   Sort Key: (pdb.agg_fn('SUM'::text)) DESC
+   Output: category, (sum(price))
+   Sort Key: (sum(products.price)) DESC
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.products
-         Output: category, pdb.agg_fn('SUM'::text)
+         Output: category, (sum(price))
          Index: products_idx
          Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
            Applies to Aggregates: SUM(price)
@@ -1027,10 +1027,10 @@ ORDER BY COUNT(*) DESC, category ASC;
                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                       
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: category, (pdb.agg_fn('COUNT(*)'::text))
-   Sort Key: (pdb.agg_fn('COUNT(*)'::text)) DESC, products.category
+   Output: category, (count(*))
+   Sort Key: (count(*)) DESC, products.category
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.products
-         Output: category, pdb.agg_fn('COUNT(*)'::text)
+         Output: category, (count(*))
          Index: products_idx
          Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
            Applies to Aggregates: COUNT(*)
@@ -1059,10 +1059,10 @@ ORDER BY COUNT(*) DESC, category ASC;
                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                       
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: (pdb.agg_fn('COUNT(*)'::text)), category
-   Sort Key: (pdb.agg_fn('COUNT(*)'::text)) DESC, products.category
+   Output: (count(*)), category
+   Sort Key: (count(*)) DESC, products.category
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.products
-         Output: pdb.agg_fn('COUNT(*)'::text), category
+         Output: (count(*)), category
          Index: products_idx
          Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
            Applies to Aggregates: COUNT(*)
@@ -1091,10 +1091,10 @@ ORDER BY cnt DESC, avg_price ASC;
                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                       
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: category, (pdb.agg_fn('COUNT(*)'::text)), (pdb.agg_fn('AVG'::text))
-   Sort Key: (pdb.agg_fn('COUNT(*)'::text)) DESC, (pdb.agg_fn('AVG'::text))
+   Output: category, (count(*)), (avg(price))
+   Sort Key: (count(*)) DESC, (avg(products.price))
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.products
-         Output: category, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('AVG'::text)
+         Output: category, (count(*)), (avg(price))
          Index: products_idx
          Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
            Applies to Aggregates: COUNT(*), AVG(price)
@@ -1209,7 +1209,7 @@ ORDER BY category, rating ASC;
                                                                                                                                                                                                    QUERY PLAN                                                                                                                                                                                                    
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.products
-   Output: category, rating, pdb.agg_fn('AVG'::text)
+   Output: category, rating, (avg(price))
    Index: products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: AVG(price)
@@ -1238,10 +1238,10 @@ ORDER BY COUNT(*) DESC;
                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                       
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: (pdb.agg_fn('COUNT(*)'::text))
-   Sort Key: (pdb.agg_fn('COUNT(*)'::text)) DESC
+   Output: (count(*))
+   Sort Key: (count(*)) DESC
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.products
-         Output: pdb.agg_fn('COUNT(*)'::text)
+         Output: (count(*))
          Index: products_idx
          Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
            Applies to Aggregates: COUNT(*)
@@ -1267,10 +1267,10 @@ ORDER BY count DESC;
                                                                                                 QUERY PLAN                                                                                                
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: category, ((pdb.agg_fn('COUNT(*)'::text))::integer)
-   Sort Key: ((pdb.agg_fn('COUNT(*)'::text))::integer) DESC
+   Output: category, (((count(*)))::integer)
+   Sort Key: (((count(*)))::integer) DESC
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.products d
-         Output: category, (pdb.agg_fn('COUNT(*)'::text))::integer
+         Output: category, ((count(*)))::integer
          Index: products_idx
          Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            Applies to Aggregates: COUNT(*)

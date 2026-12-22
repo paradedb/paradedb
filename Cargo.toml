@@ -36,7 +36,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.28.0"
+version = "0.28.3"
 edition = "2024"
 license = "AGPL-3.0"
 
@@ -95,7 +95,7 @@ pgrx-tests = "=0.20.1"
 
 # Keep the Git revisions for `tantivy`, `tantivy-common`, and the crates.io
 # patches in sync.
-tantivy = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy", rev = "be36b0eb267367d2c137dfc08ab33f20755787a0", features = [
+tantivy = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy", rev = "30e610f42d43ab81ea901a56104251aee529bdd4", features = [
   "columnar-zstd-compression",
   "lz4-compression",
   "paradedb",
@@ -104,7 +104,7 @@ tantivy = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy"
   "stemmer",
   "stopwords",
 ], default-features = false }
-tantivy-common = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-common", rev = "be36b0eb267367d2c137dfc08ab33f20755787a0" }
+tantivy-common = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-common", rev = "30e610f42d43ab81ea901a56104251aee529bdd4" }
 tantivy-jieba = "0.21.0"
 
 async-trait = "0.1.92"
@@ -180,7 +180,7 @@ bytes = { version = "1", features = ["serde"] }
 # both point to the same datafusion ref.
 datafusion = { git = "https://github.com/paradedb/datafusion.git", branch = "paradedb.branch-56", default-features = false }
 datafusion-proto = { git = "https://github.com/paradedb/datafusion.git", branch = "paradedb.branch-56", default-features = false }
-datafusion-distributed = { git = "https://github.com/paradedb/datafusion-distributed.git", ref = "snapshot-main-2026-12-09-191636", default-features = false, features = [
+datafusion-distributed = { git = "https://github.com/paradedb/datafusion-distributed.git", tag = "snapshot-main-2026-12-15-174800", default-features = false, features = [
   "grpc",
 ] }
 futures = "0.3.34"
@@ -190,8 +190,8 @@ rstest = "0.29.0"
 postgres = "0.19.14"
 
 [patch.crates-io]
-tantivy-common = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-common", rev = "be36b0eb267367d2c137dfc08ab33f20755787a0" }
-tantivy-tokenizer-api = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-tokenizer-api", rev = "be36b0eb267367d2c137dfc08ab33f20755787a0" }
+tantivy-common = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-common", rev = "30e610f42d43ab81ea901a56104251aee529bdd4" }
+tantivy-tokenizer-api = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-tokenizer-api", rev = "30e610f42d43ab81ea901a56104251aee529bdd4" }
 
 [workspace.lints.cargo]
 missing_lints_inheritance = "deny"

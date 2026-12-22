@@ -8,6 +8,8 @@ canonical: https://www.paradedb.com/docs/operate/deploy/upgrading
 
 ParadeDB ships its functionality packaged as a Postgres extension, `pg_search`. To upgrade, first install the new extension binary, then update the extension in the Postgres catalog.
 
+If you see warnings about deprecated SQL after upgrading, see [Migrating from the V1 API](/operate/deploy/migrate-v1).
+
 ## Getting the Current Version
 
 To inspect the current version of the extension, run the following command.
@@ -36,7 +38,7 @@ If `pg_extension` is greater than `pdb.version_info()`, it means that the extens
 
 ## Getting the Latest Version
 
-The latest version of `pg_search` is `0.28.0`. The list of available `pg_search` versions can be found on our [GitHub releases page](https://github.com/paradedb/paradedb/releases).
+The latest version of `pg_search` is `0.28.3`. The list of available `pg_search` versions can be found on our [GitHub releases page](https://github.com/paradedb/paradedb/releases).
 
 ## Upgrading the ParadeDB Binary
 
@@ -86,7 +88,7 @@ To upgrade the ParadeDB Docker image while preserving your data volume:
 2. Run the following command to pull a specific version of the Docker image. You can find the full list of available tags on [Docker Hub](https://hub.docker.com/r/paradedb/paradedb/tags).
 
 ```bash
-docker pull paradedb/paradedb:0.28.0
+docker pull paradedb/paradedb:0.28.3
 ```
 
 3. Start the new ParadeDB Docker image via `docker run paradedb`.
@@ -108,7 +110,7 @@ To upgrade the extension running in a self-managed Postgres:
 After the ParadeDB binary has been upgraded, connect to it and run the following command in all databases that `pg_search` is installed in. This step is required regardless of the environment that ParadeDB is installed in.
 
 ```sql
-ALTER EXTENSION pg_search UPDATE TO '0.28.0';
+ALTER EXTENSION pg_search UPDATE TO '0.28.3';
 ```
 
 ## Verifying the Upgrade

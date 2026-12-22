@@ -45,11 +45,10 @@
 //! Blind spots: `fraction` is exact for sorted scans, approximate for unsorted; a write-heavy
 //! index's mutable-segment open cost and phrase `size_hint` under-counts are not modeled.
 
-use super::vector_cost::VectorWork;
 use super::*;
 use crate::postgres::customscan::parallel::{ScanParallelStructure, parallel_scan_is_cheaper};
 pub(super) use crate::postgres::customscan::parallel::{WorkerDecisionReason, parallel_divisor};
-use tantivy::vector::{PostFilterStage, VectorFilterStrategy};
+use planner::postgres::customscan::vector_cost::{VectorParallelInputs, vector_parallel_wins};
 
 fn cpu_index_tuple_cost() -> f64 {
     unsafe { pg_sys::cpu_index_tuple_cost }
@@ -84,33 +83,20 @@ pub(super) enum WorkerPathPolicy {
 
 impl WorkerPathPolicy {
     pub(super) fn for_vector_topk(
-        strategy: VectorFilterStrategy,
+        match_all: bool,
+        inputs: Option<&VectorParallelInputs>,
         workers: usize,
-        work: Option<VectorWork>,
         leader_participates: bool,
     ) -> Self {
         let reason = WorkerDecisionReason::VectorWork;
         let Some(nworkers) = NonZeroUsize::new(workers) else {
             return Self::SerialOnly { reason };
         };
-        let parallel = match strategy {
-            VectorFilterStrategy::Post {
-                stage: PostFilterStage::AfterQuantizedScoring,
-                ..
-            } => false,
-            VectorFilterStrategy::Pre {
-                uses_fast_fields: true,
-            } => true,
-            VectorFilterStrategy::Pre {
-                uses_fast_fields: false,
-            }
-            | VectorFilterStrategy::Post {
-                stage: PostFilterStage::BeforeQuantizedScoring,
-                ..
-            } => work.is_some_and(|work| {
-                work.parallel_wins(parallel_divisor(nworkers, leader_participates))
-            }),
-        };
+        let parallel = vector_parallel_wins(
+            match_all,
+            inputs,
+            parallel_divisor(nworkers, leader_participates),
+        );
         if parallel {
             Self::ParallelOnly { nworkers, reason }
         } else {
@@ -535,7 +521,7 @@ pub(super) fn estimate_path_cost(
 
 #[cfg(test)]
 mod vector_filter_tests {
-    use super::WorkerPathPolicy;
+    use super::{VectorParallelInputs, WorkerPathPolicy};
     use tantivy::vector::{PostFilterStage, VectorFilterStrategy};
 
     #[test]
@@ -570,10 +556,13 @@ mod vector_filter_tests {
                 ),
             ] {
                 let serialized = serde_json::to_string(&strategy).unwrap();
-                let restored = serde_json::from_str(&serialized).unwrap();
+                let inputs = VectorParallelInputs {
+                    strategy: serde_json::from_str(&serialized).unwrap(),
+                    work: None,
+                };
                 assert_eq!(
                     matches!(
-                        WorkerPathPolicy::for_vector_topk(restored, workers, None, true),
+                        WorkerPathPolicy::for_vector_topk(false, Some(&inputs), workers, true),
                         WorkerPathPolicy::ParallelOnly { .. }
                     ),
                     parallel

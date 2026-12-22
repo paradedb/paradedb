@@ -164,8 +164,8 @@ FROM fn_wrapped_agg_logs
 WHERE description ||| 'error';
 
 -- Test 11: Mixed wrapped and unwrapped aggregates in same SELECT
--- This is critical: if we don't replace ALL placeholders with Const nodes,
--- ExecProject will try to execute the unwrapped pdb.agg_fn() and fail.
+-- Both raw and wrapped pdb.agg() expressions read their native values from
+-- custom_scan_tlist and are projected by PostgreSQL's ExecProject.
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT
     pdb.agg('{"value_count": {"field": "score"}}') as raw_count,
@@ -209,6 +209,135 @@ SELECT
 FROM fn_wrapped_agg_logs
 WHERE description ||| 'error';
 
+-- Test 15: Aggregates wrapped in expressions returning non-TantivyValue, array,
+-- composite, enum, bytea, uuid, and timestamptz types (non-empty and empty sets,
+-- ungrouped and grouped), plus multi-aggregate and deduplicated projections.
+SET timezone = 'UTC';
+CREATE TYPE fn_wrapped_agg_status AS ENUM ('empty', 'nonempty');
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT
+    ARRAY[(COUNT(*))::text] AS count_text_arr,
+    ARRAY[(SUM(score))::bigint] AS sum_int8_arr,
+    jsonb_build_object('c', COUNT(*), 's', SUM(score)) AS summary_jsonb,
+    to_timestamp(COUNT(*)::double precision) AS count_ts,
+    convert_to((COUNT(*))::text, 'UTF8') AS count_bytes,
+    ROW(COUNT(*), SUM(score)) AS count_sum_row,
+    CASE WHEN COUNT(*) > 0 THEN 'nonempty'::fn_wrapped_agg_status ELSE 'empty'::fn_wrapped_agg_status END AS status,
+    md5((COUNT(*))::text)::uuid AS count_uuid,
+    COUNT(*) + COALESCE(SUM(score), 0) AS combined,
+    COUNT(*) * 2 AS doubled_count
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error';
+
+SELECT
+    ARRAY[(COUNT(*))::text] AS count_text_arr,
+    ARRAY[(SUM(score))::bigint] AS sum_int8_arr,
+    jsonb_build_object('c', COUNT(*), 's', SUM(score)) AS summary_jsonb,
+    to_timestamp(COUNT(*)::double precision) AS count_ts,
+    convert_to((COUNT(*))::text, 'UTF8') AS count_bytes,
+    ROW(COUNT(*), SUM(score)) AS count_sum_row,
+    CASE WHEN COUNT(*) > 0 THEN 'nonempty'::fn_wrapped_agg_status ELSE 'empty'::fn_wrapped_agg_status END AS status,
+    md5((COUNT(*))::text)::uuid AS count_uuid,
+    COUNT(*) + COALESCE(SUM(score), 0) AS combined,
+    COUNT(*) * 2 AS doubled_count
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error';
+
+-- Empty result set through AggregateScan (ungrouped):
+SELECT
+    ARRAY[(COUNT(*))::text] AS count_text_arr,
+    ARRAY[(SUM(score))::bigint] AS sum_int8_arr,
+    jsonb_build_object('c', COUNT(*), 's', SUM(score)) AS summary_jsonb,
+    to_timestamp(COUNT(*)::double precision) AS count_ts,
+    convert_to((COUNT(*))::text, 'UTF8') AS count_bytes,
+    ROW(COUNT(*), SUM(score)) AS count_sum_row,
+    CASE WHEN COUNT(*) > 0 THEN 'nonempty'::fn_wrapped_agg_status ELSE 'empty'::fn_wrapped_agg_status END AS status,
+    md5((COUNT(*))::text)::uuid AS count_uuid,
+    COUNT(*) + COALESCE(SUM(score), 0) AS combined,
+    COUNT(*) * 2 AS doubled_count
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'nomatch';
+
+-- Grouped wrapped projections (non-empty and empty):
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT
+    ARRAY[category] AS cat_arr,
+    ARRAY[(COUNT(*))::text, COALESCE((SUM(score))::text, 'none')] AS metrics_arr,
+    COUNT(*) + COALESCE(SUM(score), 0) AS combined
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error'
+GROUP BY category
+ORDER BY category;
+
+SELECT
+    ARRAY[category] AS cat_arr,
+    ARRAY[(COUNT(*))::text, COALESCE((SUM(score))::text, 'none')] AS metrics_arr,
+    COUNT(*) + COALESCE(SUM(score), 0) AS combined
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error'
+GROUP BY category
+ORDER BY category;
+
+SELECT
+    ARRAY[category] AS cat_arr,
+    ARRAY[(COUNT(*))::text, COALESCE((SUM(score))::text, 'none')] AS metrics_arr
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'nomatch'
+GROUP BY category
+ORDER BY category;
+
+-- Test 16: Upper plan nodes above ungrouped AggregateScan (Issue #6617).
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT DISTINCT COUNT(*)
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error';
+
+SELECT DISTINCT COUNT(*)
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error';
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT COUNT(*), SUM(COUNT(*)) OVER ()
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error';
+
+SELECT COUNT(*), SUM(COUNT(*)) OVER ()
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error';
+
+-- Test 17: GROUPING() declines Tantivy AggregateScan cleanly.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT category, GROUPING(category), COUNT(*)
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error'
+GROUP BY category
+ORDER BY category;
+
+SELECT category, GROUPING(category), COUNT(*)
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'error'
+GROUP BY category
+ORDER BY category;
+
+-- Control results with AggregateScan disabled:
+SET paradedb.enable_aggregate_custom_scan TO off;
+SELECT
+    ARRAY[(COUNT(*))::text] AS count_text_arr,
+    ARRAY[(SUM(score))::bigint] AS sum_int8_arr,
+    jsonb_build_object('c', COUNT(*), 's', SUM(score)) AS summary_jsonb,
+    to_timestamp(COUNT(*)::double precision) AS count_ts,
+    convert_to((COUNT(*))::text, 'UTF8') AS count_bytes,
+    ROW(COUNT(*), SUM(score)) AS count_sum_row,
+    CASE WHEN COUNT(*) > 0 THEN 'nonempty'::fn_wrapped_agg_status ELSE 'empty'::fn_wrapped_agg_status END AS status,
+    md5((COUNT(*))::text)::uuid AS count_uuid,
+    COUNT(*) + COALESCE(SUM(score), 0) AS combined,
+    COUNT(*) * 2 AS doubled_count
+FROM fn_wrapped_agg_logs
+WHERE description ||| 'nomatch';
+
+DROP TYPE fn_wrapped_agg_status;
+RESET timezone;
 RESET paradedb.enable_aggregate_custom_scan;
 
 -- Test 14: A `VARIADIC` call around a window aggregate

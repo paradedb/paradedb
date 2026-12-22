@@ -27,6 +27,7 @@ use super::GroupingShape;
 use super::datafusion_build::{
     FilterExprBuildContext, collect_join_agg_sources, resolve_source_field,
 };
+use super::groupby::validate_grouping_casts;
 use super::pdb_agg::{PdbAggFieldRef, PdbAggRequest};
 use super::privdat::FilterExpr;
 use crate::api::{OrderByFeature, OrderByInfo, SortDirection, pdb_agg_spec};
@@ -39,8 +40,9 @@ use crate::postgres::customscan::joinscan::build::{
 pub use crate::postgres::customscan::joinscan::window_func::SupportedWindowAggType;
 use crate::postgres::customscan::orderby::{SortExpressionType, extract_vector_distance};
 use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
+use crate::postgres::customscan::qual_inspect::is_vector_not_null;
 use crate::postgres::node::{NodeExt, WalkControl};
-use crate::postgres::utils::strip_relabel;
+use crate::postgres::utils::{strip_relabel, strip_unnest_and_relabel};
 use crate::postgres::var::{VarContext, find_one_fieldname, find_one_var};
 use crate::schema::SearchFieldType;
 use crate::vector::metric::VectorMetric;
@@ -52,7 +54,8 @@ use pgrx::pg_sys::{
     F_MAX_NUMERIC, F_MAX_TEXT, F_MAX_TIME, F_MAX_TIMESTAMP, F_MAX_TIMESTAMPTZ, F_MAX_TIMETZ,
     F_MIN_DATE, F_MIN_FLOAT4, F_MIN_FLOAT8, F_MIN_INT2, F_MIN_INT4, F_MIN_INT8, F_MIN_MONEY,
     F_MIN_NUMERIC, F_MIN_TEXT, F_MIN_TIME, F_MIN_TIMESTAMP, F_MIN_TIMESTAMPTZ, F_MIN_TIMETZ,
-    F_SUM_FLOAT4, F_SUM_FLOAT8, F_SUM_INT2, F_SUM_INT4, F_SUM_INT8, F_SUM_NUMERIC,
+    F_SUM_FLOAT4, F_SUM_FLOAT8, F_SUM_INT2, F_SUM_INT4, F_SUM_INT8, F_SUM_NUMERIC, Node,
+    RestrictInfo, find_base_rel,
 };
 
 /// Look up a join source by RTI, returning a uniform error message that
@@ -815,6 +818,7 @@ pub unsafe fn extract_aggregate_targetlist(
 pub struct SourceVectorOrdering {
     pub plan_position: usize,
     pub order_by: OrderByInfo,
+    pub ann_null_tests: Vec<*mut Node>,
 }
 
 /// `MIN(vec <op> query)` over an indexed vector column. Returns the aggregate entry, reading the source's vector score, and the vector ordering the
@@ -884,11 +888,22 @@ unsafe fn extract_vector_distance_aggregate(
             },
             direction: SortDirection::AscNullsLast,
         };
+        let ann_null_tests = unsafe {
+            let rel = find_base_rel(context.root, source.heap_rti as i32);
+            PgList::<RestrictInfo>::from_pg((*rel).baserestrictinfo)
+                .iter_ptr()
+                .filter(|&ri| {
+                    is_vector_not_null(ri, context.root, source.heap_rti, (*var).varattno)
+                })
+                .map(|ri| (*ri).clause.cast())
+                .collect()
+        };
         return Ok(Some((
             entry,
             SourceVectorOrdering {
                 plan_position,
                 order_by,
+                ann_null_tests,
             },
         )));
     }
@@ -1053,80 +1068,91 @@ unsafe fn extract_raw_group_column(
         node = var.cast();
         transform = GroupingTransform::TimestampToDate;
     }
-    let (var, attno, field_name, plan_position, numeric_source) = if (*node).type_
-        == pg_sys::NodeTag::T_Var
-    {
-        let var = node.cast::<pg_sys::Var>();
-        let resolved = resolve_var_source(
-            context,
-            (*var).varno as pg_sys::Index,
-            (*var).varattno,
-            &label,
-        )?;
-        (
-            var,
-            resolved.attno,
-            resolved.field_name,
-            resolved.plan_position,
-            Some(resolved.source),
-        )
-    } else {
-        let GroupColumnOrigin::Clause { position } = origin else {
-            unreachable!("output columns that are not keys are plain Vars by construction");
-        };
-        assert!(
-            !context.shape.is_distinct(),
-            "DISTINCT group expressions are plain columns by construction"
-        );
-        // The field holds the column's value, not the value of a cast of it.
-        if let Some(coerce) = nodecast!(CoerceViaIO, strip_relabel(expr))
-            && nodecast!(Var, strip_relabel((*coerce).arg.cast())).is_some()
-        {
-            return Err(format!(
-                "GROUP BY item {position} is a cast of a column; only plain columns and indexed \
-                 expressions are pushed down"
-            ));
-        }
-        let unsupported = || {
-            format!(
-                "GROUP BY item {position} is an unsupported expression; only plain columns \
-                 and indexed expressions are pushed down"
-            )
-        };
-        let var_context = VarContext::from_planner(context.root);
-        let var = find_one_var(var_context, expr).ok_or_else(unsupported)?;
-        let rti = (*var).varno as pg_sys::Index;
-        let attno = (*var).varattno;
-        let plan_position = context
-            .plan
-            .plan_position(context.outer_root_id, rti, attno)
-            .ok_or_else(|| {
-                format!(
-                    "GROUP BY expression at RTI {rti} (attno={attno}) does not resolve to a \
-                     unique output-visible source in the plan tree"
-                )
-            })?;
-
-        if let Ok(source) = find_source_by_rti(context.sources, rti, "GROUP BY expression") {
-            let field_name = source
-                .resolve_fast_field(ResTarget::Expr(expr), Access::Scalar)
-                .map(|r| r.field.name())
-                .or_else(|| find_one_fieldname(var_context, expr).map(|f| f.into_inner()))
-                .ok_or_else(unsupported)?;
+    let (var, attno, field_name, plan_position, numeric_source) =
+        if (*node).type_ == pg_sys::NodeTag::T_Var {
+            let var = node.cast::<pg_sys::Var>();
+            let resolved = resolve_var_source(
+                context,
+                (*var).varno as pg_sys::Index,
+                (*var).varattno,
+                &label,
+            )?;
             (
                 var,
-                attno,
-                field_name,
-                plan_position,
-                find_source_by_rti(context.sources, rti, "GROUP BY expression").ok(),
+                resolved.attno,
+                resolved.field_name,
+                resolved.plan_position,
+                Some(resolved.source),
             )
         } else {
-            let field_name = find_one_fieldname(var_context, expr)
-                .map(|f| f.into_inner())
-                .ok_or_else(unsupported)?;
-            (var, attno, field_name, plan_position, None)
-        }
-    };
+            let GroupColumnOrigin::Clause { position } = origin else {
+                unreachable!("output columns that are not keys are plain Vars by construction");
+            };
+            assert!(
+                !context.shape.is_distinct(),
+                "DISTINCT group expressions are plain columns by construction"
+            );
+            // The field holds the column's value, not the value of a cast of it. Only an
+            // indexed expression holds the value of the cast. A cast directly over a column
+            // declines before the lookup, because the scan reads the column, not the
+            // indexed expression.
+            let (stripped, _) = strip_unnest_and_relabel(expr);
+            let is_cast = validate_grouping_casts(expr, stripped, |_, _| false).is_err();
+            let cast = || {
+                format!(
+                    "GROUP BY item {position} is a cast; only plain columns and indexed \
+                 expressions are pushed down"
+                )
+            };
+            if is_cast && nodecast!(Var, stripped).is_some() {
+                return Err(cast());
+            }
+            let unsupported = || {
+                format!(
+                    "GROUP BY item {position} is an unsupported expression; only plain columns \
+                 and indexed expressions are pushed down"
+                )
+            };
+            let var_context = VarContext::from_planner(context.root);
+            let var = find_one_var(var_context, expr).ok_or_else(unsupported)?;
+            let rti = (*var).varno as pg_sys::Index;
+            let attno = (*var).varattno;
+            let plan_position = context
+                .plan
+                .plan_position(context.outer_root_id, rti, attno)
+                .ok_or_else(|| {
+                    format!(
+                        "GROUP BY expression at RTI {rti} (attno={attno}) does not resolve to a \
+                     unique output-visible source in the plan tree"
+                    )
+                })?;
+
+            if let Ok(source) = find_source_by_rti(context.sources, rti, "GROUP BY expression") {
+                let field_name =
+                    match source.resolve_fast_field(ResTarget::Expr(expr), Access::Scalar) {
+                        Some(resolved) => resolved.field.name(),
+                        None if is_cast => return Err(cast()),
+                        None => find_one_fieldname(var_context, expr)
+                            .map(|f| f.into_inner())
+                            .ok_or_else(unsupported)?,
+                    };
+                (
+                    var,
+                    attno,
+                    field_name,
+                    plan_position,
+                    find_source_by_rti(context.sources, rti, "GROUP BY expression").ok(),
+                )
+            } else {
+                if is_cast {
+                    return Err(cast());
+                }
+                let field_name = find_one_fieldname(var_context, expr)
+                    .map(|f| f.into_inner())
+                    .ok_or_else(unsupported)?;
+                (var, attno, field_name, plan_position, None)
+            }
+        };
     // A columnar read of an array cannot tell an empty array from NULL, and
     // it has no NULL elements. Check the underlying Var for both plain keys
     // and expressions: an array subscript can have a scalar result type.
@@ -1375,6 +1401,18 @@ unsafe fn extract_raw_aggregate_entry(
             "{agg_kind} uses a collation whose ordering cannot be pushed down"
         ));
     }
+
+    // PostgreSQL's group pathkeys can include sort keys from one aggregate.
+    // Check each aggregate's DISTINCT keys directly.
+    for clause in PgList::<pg_sys::SortGroupClause>::from_pg((*aggref).aggdistinct).iter_ptr() {
+        let expr = pg_sys::get_sortgroupclause_expr(clause, (*aggref).args);
+        if !collation_supports(pg_sys::exprCollation(expr), CollationOperation::Equality) {
+            return Err(
+                "aggregate DISTINCT uses a collation whose equality cannot be pushed down".into(),
+            );
+        }
+    }
+
     let is_string_agg = matches!(agg_kind, AggKind::StringAgg(_));
     if is_string_agg {
         agg_kind = AggKind::StringAgg(extract_string_agg_separator(aggref).ok_or(
@@ -1382,8 +1420,15 @@ unsafe fn extract_raw_aggregate_entry(
         )?);
     }
     let field_refs = extract_aggref_field_refs(context, aggref, is_string_agg)?;
-    let order_by =
-        extract_aggref_order_by(aggref, context.sources, context.plan, context.outer_root_id)?;
+    // Only these aggregates use the ORDER BY keys during DataFusion execution.
+    let uses_ordering = is_string_agg || matches!(agg_kind, AggKind::ArrayAgg);
+    let order_by = extract_aggref_order_by(
+        aggref,
+        context.sources,
+        context.plan,
+        context.outer_root_id,
+        uses_ordering,
+    )?;
     let numeric = numeric_agg_field_type(&agg_kind, &field_refs, has_distinct)?;
     Ok(JoinAggregateEntry {
         func_oid: aggfnoid,
@@ -1613,6 +1658,7 @@ unsafe fn extract_aggref_order_by(
     sources: &[SourceContext],
     plan: &crate::postgres::customscan::joinscan::build::RelNode,
     outer_root_id: crate::postgres::customscan::joinscan::build::PlannerRootId,
+    uses_ordering: bool,
 ) -> Result<Vec<AggOrderByEntry>, String> {
     if (*aggref).aggorder.is_null() {
         return Ok(Vec::new());
@@ -1642,6 +1688,17 @@ unsafe fn extract_aggref_order_by(
 
         let var = unwrap_to_var((*te).expr as *mut pg_sys::Node)
             .ok_or("ORDER BY within aggregate must reference a direct column")?;
+
+        if uses_ordering
+            && !collation_supports(
+                pg_sys::exprCollation((*te).expr.cast()),
+                CollationOperation::Ordering,
+            )
+        {
+            return Err(
+                "aggregate ORDER BY uses a collation whose ordering cannot be pushed down".into(),
+            );
+        }
 
         let rti = (*var).varno as pg_sys::Index;
         let attno = (*var).varattno;

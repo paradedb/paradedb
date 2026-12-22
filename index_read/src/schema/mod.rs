@@ -18,6 +18,7 @@
 pub use storage::schema::*;
 
 use crate::query::{QueryError, SearchQueryInput, pdb_query::pdb};
+use tokenizers::SearchTokenizer;
 
 pub trait SearchIndexSchemaQueryExt {
     fn null_guard(&self, query: &SearchQueryInput) -> Option<SearchQueryInput>;
@@ -65,22 +66,101 @@ impl SearchIndexSchemaQueryExt for SearchIndexSchema {
 
 pub trait SearchFieldQueryExt: Sized {
     fn with_positions(self) -> Result<Self, QueryError>;
+    fn with_phrase_positions(self, needs_positions: bool) -> Result<Self, QueryError>;
 }
 
 impl SearchFieldQueryExt for SearchField {
     fn with_positions(self) -> Result<Self, QueryError> {
         if self.supports_positions() {
-            Ok(self)
-        } else {
-            let tokenizer = self
+            return Ok(self);
+        }
+
+        let record_has_positions = self
+            .field_entry()
+            .field_type()
+            .get_index_record_option()
+            .is_some_and(|record| record.has_positions());
+        if !record_has_positions {
+            return Err(QueryError::PositionsRequired {
+                field: self.field_name().clone(),
+            });
+        }
+
+        let tokenizer = self
+            .field_config()
+            .tokenizer()
+            .map(|t| t.name().to_string());
+        Err(QueryError::TokenizerDoesNotSupportQueryType {
+            field: self.field_name().clone(),
+            tokenizer,
+        })
+    }
+
+    /// Single-token tokenizers (`literal`, `literal_normalized`, `keyword`) default to
+    /// `record = basic` without positions. A single-term phrase executes as a `TermQuery` (or
+    /// single-term prefix range) and needs no positions, while a multi-term phrase requires real
+    /// indexed positions.
+    fn with_phrase_positions(self, needs_positions: bool) -> Result<Self, QueryError> {
+        if !needs_positions
+            && (self.is_text() || self.is_json())
+            && self
                 .field_config()
                 .tokenizer()
-                .map(|t| t.name().to_string());
-
-            Err(QueryError::TokenizerDoesNotSupportQueryType {
-                field: self.field_name().clone(),
-                tokenizer,
-            })
+                .is_some_and(SearchTokenizer::is_single_token)
+        {
+            return Ok(self);
         }
+        self.with_positions()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pgrx::pg_sys;
+    use tantivy::schema::TextOptions;
+
+    fn make_text_field(text_json: serde_json::Value) -> SearchField {
+        let field_config = SearchFieldConfig::text_from_json(text_json).unwrap();
+        let opts: TextOptions = field_config.clone().into();
+        let mut builder = tantivy::schema::Schema::builder();
+        let field = builder.add_text_field("body", opts);
+        let schema = builder.build();
+        SearchField::for_testing(
+            field,
+            &schema,
+            SearchFieldType::Text(pg_sys::TEXTOID),
+            field_config,
+        )
+    }
+
+    #[test]
+    fn keyword_allows_only_single_term_phrases_without_positions() {
+        let field = make_text_field(serde_json::json!({ "tokenizer": { "type": "keyword" } }));
+        assert!(field.clone().with_phrase_positions(false).is_ok());
+        assert!(matches!(
+            field.with_phrase_positions(true),
+            Err(QueryError::PositionsRequired { .. })
+        ));
+    }
+
+    #[test]
+    fn non_literal_fields_still_reject_single_term_phrase_without_positions() {
+        let simple_basic = make_text_field(serde_json::json!({
+            "tokenizer": { "type": "default" },
+            "record": "basic"
+        }));
+        assert!(matches!(
+            simple_basic.with_phrase_positions(false),
+            Err(QueryError::PositionsRequired { .. })
+        ));
+
+        let ngram_no_pos = make_text_field(serde_json::json!({
+            "tokenizer": { "type": "ngram", "min_gram": 3, "max_gram": 3, "prefix_only": false }
+        }));
+        assert!(matches!(
+            ngram_no_pos.with_phrase_positions(false),
+            Err(QueryError::TokenizerDoesNotSupportQueryType { .. })
+        ));
     }
 }

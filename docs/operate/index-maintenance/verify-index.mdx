@@ -21,9 +21,11 @@ The `pdb.verify_index` function performs structural integrity checks on a Parade
 SELECT * FROM pdb.verify_index('search_idx');
 ```
 
-```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await diagnostics.verifyIndex(db, "search_idx");
+```
 
+```ts Drizzle
 await db.execute(diagnostics.verifyIndex("search_idx"));
 ```
 
@@ -44,7 +46,7 @@ ParadeDB.paradedb_verify_index("search_idx")
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex("search_idx").ToListAsync();
+PrintResults(await dbContext.Database.VerifyIndex("search_idx").ToListAsync());
 ```
 
 </CodeGroup>
@@ -70,20 +72,22 @@ This returns a table with three columns:
 
 ## Heap Reference Validation
 
-To verify that all indexed entries still exist in the heap table, use the `heapallindexed` option:
+To verify that every row in the table is present in the index, use the `heapallindexed` option:
 
 <CodeGroup>
 ```sql SQL
 SELECT * FROM pdb.verify_index('search_idx', heapallindexed := true);
 ```
 
-```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await diagnostics.verifyIndex(db, "search_idx", {
+  heapAllIndexed: true,
+});
+```
 
+```ts Drizzle
 await db.execute(
-  diagnostics.verifyIndex("search_idx", {
-    heapAllIndexed: true,
-  }),
+  diagnostics.verifyIndex("search_idx", { heapAllIndexed: true }),
 );
 ```
 
@@ -96,41 +100,42 @@ paradedb_verify_index("search_idx", heapallindexed=True)
 ```python SQLAlchemy
 from paradedb.sqlalchemy import diagnostics
 
-diagnostics.paradedb_verify_index(
-    engine,
-    "search_idx",
-    heapallindexed=True,
-)
+diagnostics.paradedb_verify_index(engine, "search_idx", heapallindexed=True)
 ```
 
 ```ruby Rails
-ParadeDB.paradedb_verify_index(
-  "search_idx",
-  heapallindexed: true
-)
+ParadeDB.paradedb_verify_index("search_idx", heapallindexed: true)
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions { HeapAllIndexed = true }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
 
-This adds an additional check that validates every indexed `ctid` (tuple identifier) references a valid row in the table.
-This is particularly useful for detecting index entries that reference deleted or non-existent rows.
+Like the `heapallindexed` option of Postgres' [amcheck](https://www.postgresql.org/docs/current/amcheck.html), this
+scans the table and checks that every row visible to the current snapshot has an index entry with its `ctid` (tuple
+identifier). This detects rows that are missing from the index, which would make searches silently miss them.
+
+Index entries for deleted, updated, or aborted rows that `VACUUM` has not yet cleaned up are expected and are not
+reported.
 
 <Warning>
-  The `heapallindexed` option can be slow on large indexes as it must verify
-  every document. Consider using `sample_rate` for quick spot checks on large
-  indexes.
+  The `heapallindexed` option can be slow on large tables as it must scan the
+  whole table. Like amcheck, it fingerprints the indexed `ctid`s into a Bloom
+  filter of at most `maintenance_work_mem` (and at least 1 MB), with a new
+  random seed each run. Every row it reports missing is missing, but it can miss
+  some missing rows, more likely the larger the index is relative to
+  `maintenance_work_mem`. Consider using `sample_rate` for quick spot checks on
+  large indexes.
 </Warning>
 
 ### Sampling for Large Indexes
 
-For large indexes, you can check a random sample of documents instead of all documents:
+For large indexes, you can check a deterministic sample of rows instead of all rows:
 
 <CodeGroup>
 ```sql SQL
@@ -141,9 +146,14 @@ SELECT * FROM pdb.verify_index('search_idx',
 );
 ```
 
-```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await diagnostics.verifyIndex(db, "search_idx", {
+  heapAllIndexed: true,
+  sampleRate: 0.1,
+});
+```
 
+```ts Drizzle
 await db.execute(
   diagnostics.verifyIndex("search_idx", {
     heapAllIndexed: true,
@@ -182,14 +192,14 @@ ParadeDB.paradedb_verify_index(
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions
     {
         HeapAllIndexed = true,
         SampleRate = 0.1,
     }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -208,9 +218,14 @@ SELECT * FROM pdb.verify_index('search_idx',
 );
 ```
 
-```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await diagnostics.verifyIndex(db, "search_idx", {
+  heapAllIndexed: true,
+  reportProgress: true,
+});
+```
 
+```ts Drizzle
 await db.execute(
   diagnostics.verifyIndex("search_idx", {
     heapAllIndexed: true,
@@ -249,14 +264,14 @@ ParadeDB.paradedb_verify_index(
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions
     {
         HeapAllIndexed = true,
         ReportProgress = true,
     }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -276,9 +291,15 @@ SELECT * FROM pdb.verify_index('search_idx',
 );
 ```
 
-```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await diagnostics.verifyIndex(db, "search_idx", {
+  heapAllIndexed: true,
+  reportProgress: true,
+  verbose: true,
+});
+```
 
+```ts Drizzle
 await db.execute(
   diagnostics.verifyIndex("search_idx", {
     heapAllIndexed: true,
@@ -321,7 +342,7 @@ ParadeDB.paradedb_verify_index(
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions
     {
@@ -329,7 +350,7 @@ await dbContext.Database.VerifyIndex(
         ReportProgress = true,
         Verbose = true,
     }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -343,14 +364,14 @@ To stop verification immediately when the first error is found (similar to `pg_a
 SELECT * FROM pdb.verify_index('search_idx', on_error_stop := true);
 ```
 
-```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await diagnostics.verifyIndex(db, "search_idx", {
+  onErrorStop: true,
+});
+```
 
-await db.execute(
-  diagnostics.verifyIndex("search_idx", {
-    onErrorStop: true,
-  }),
-);
+```ts Drizzle
+await db.execute(diagnostics.verifyIndex("search_idx", { onErrorStop: true }));
 ```
 
 ```python Django
@@ -362,25 +383,18 @@ paradedb_verify_index("search_idx", on_error_stop=True)
 ```python SQLAlchemy
 from paradedb.sqlalchemy import diagnostics
 
-diagnostics.paradedb_verify_index(
-    engine,
-    "search_idx",
-    on_error_stop=True,
-)
+diagnostics.paradedb_verify_index(engine, "search_idx", on_error_stop=True)
 ```
 
 ```ruby Rails
-ParadeDB.paradedb_verify_index(
-  "search_idx",
-  on_error_stop: true
-)
+ParadeDB.paradedb_verify_index("search_idx", on_error_stop: true)
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions { OnErrorStop = true }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -392,6 +406,12 @@ For very large indexes, you can distribute verification across multiple database
 by specifying which segments each connection should check using the `segment_ids` parameter.
 This allows you to utilize multiple CPU cores by running verification in parallel processes.
 
+<Note>
+  `segment_ids` limits the segment checks only. A row can be indexed in any
+  segment, so the `heapallindexed` check always scans the whole table against
+  all segments, even when `segment_ids` is set.
+</Note>
+
 ### Listing Segments
 
 First, list all segments in the index:
@@ -401,9 +421,11 @@ First, list all segments in the index:
 SELECT * FROM pdb.index_segments('search_idx');
 ```
 
-```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await diagnostics.indexSegments(db, "search_idx");
+```
 
+```ts Drizzle
 await db.execute(diagnostics.indexSegments("search_idx"));
 ```
 
@@ -424,7 +446,7 @@ ParadeDB.paradedb_index_segments("search_idx")
 ```
 
 ```cs EF Core
-await dbContext.Database.IndexSegments("search_idx").ToListAsync();
+PrintResults(await dbContext.Database.IndexSegments("search_idx").ToListAsync());
 ```
 
 </CodeGroup>
@@ -460,34 +482,30 @@ SELECT * FROM pdb.verify_index('search_idx',
 
 ```
 
+```ts Prisma
+// Worker 1: Verify even segments
+await diagnostics.verifyIndex(db, "search_idx", {
+  heapAllIndexed: true,
+  segmentIds: [0, 2],
+});
+
+// Worker 2: Verify odd segments
+await diagnostics.verifyIndex(db, "search_idx", {
+  heapAllIndexed: true,
+  segmentIds: [1, 3],
+});
+```
+
 ```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
-const segments = await db.execute(diagnostics.indexSegments("search_idx"));
-const evenSegments = segments
-  .map((row) => row.segment_idx)
-  .filter((segmentIdx) => segmentIdx % 2 === 0);
-const oddSegments = segments
-  .map((row) => row.segment_idx)
-  .filter((segmentIdx) => segmentIdx % 2 === 1);
-
 // Worker 1: Verify even segments
 await db.execute(
-  diagnostics.verifyIndex("search_idx", {
-    heapAllIndexed: true,
-    segmentIds: evenSegments,
-  }),
+  diagnostics.verifyIndex("search_idx", { heapAllIndexed: true, segmentIds: [0, 2] }),
 );
 
 // Worker 2: Verify odd segments
-if (oddSegments.length) {
-  await db.execute(
-    diagnostics.verifyIndex("search_idx", {
-      heapAllIndexed: true,
-      segmentIds: oddSegments,
-    }),
-  );
-}
+await db.execute(
+  diagnostics.verifyIndex("search_idx", { heapAllIndexed: true, segmentIds: [1, 3] }),
+);
 ```
 
 ```python Django
@@ -545,36 +563,17 @@ ParadeDB.paradedb_verify_index(
 ```
 
 ```cs EF Core
-var segments = await dbContext.Database.IndexSegments("search_idx").ToListAsync();
-var evenSegments = segments
-    .Select(segment => segment.SegmentIdx)
-    .Where(segmentIdx => segmentIdx % 2 == 0)
-    .ToArray();
-var oddSegments = segments
-    .Select(segment => segment.SegmentIdx)
-    .Where(segmentIdx => segmentIdx % 2 == 1)
-    .ToArray();
-
-await dbContext.Database.VerifyIndex(
+// Worker 1: Verify even segments
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
-    new VerifyIndexOptions
-    {
-        HeapAllIndexed = true,
-        SegmentIds = evenSegments,
-    }
-).ToListAsync();
+    new VerifyIndexOptions { HeapAllIndexed = true, SegmentIds = [0, 2] }
+).ToListAsync());
 
-if (oddSegments.Length > 0)
-{
-    await dbContext.Database.VerifyIndex(
-        "search_idx",
-        new VerifyIndexOptions
-        {
-            HeapAllIndexed = true,
-            SegmentIds = oddSegments,
-        }
-    ).ToListAsync();
-}
+// Worker 2: Verify odd segments
+PrintResults(await dbContext.Database.VerifyIndex(
+    "search_idx",
+    new VerifyIndexOptions { HeapAllIndexed = true, SegmentIds = [1, 3] }
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -606,17 +605,26 @@ SELECT * FROM pdb.verify_index('search_idx',
 
 ```
 
-```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+var segments = await diagnostics.indexSegments(db, "search_idx");
 
-const segments = await db.execute(diagnostics.indexSegments("search_idx"));
+await diagnostics.verifyIndex(db, "search_idx", {
+  heapAllIndexed: true,
+  segmentIds: segments
+    .map((row) => row.segment_idx)
+    .filter((segmentIdx) => segmentIdx % 4 === 0),
+});
+```
+
+```ts Drizzle
+var segments = await db.execute(diagnostics.indexSegments("search_idx"), "objects");
 
 await db.execute(
   diagnostics.verifyIndex("search_idx", {
     heapAllIndexed: true,
     segmentIds: segments
-      .map((row) => row.segment_idx)
-      .filter((segmentIdx) => segmentIdx % 4 === 0),
+      .map((row) => Number(row.segment_idx))
+      .filter((id) => id % 4 === 0),
   }),
 );
 ```
@@ -662,7 +670,7 @@ ParadeDB.paradedb_verify_index(
 ```cs EF Core
 var segments = await dbContext.Database.IndexSegments("search_idx").ToListAsync();
 
-await dbContext.Database.VerifyIndex(
+PrintResults(await dbContext.Database.VerifyIndex(
     "search_idx",
     new VerifyIndexOptions
     {
@@ -672,7 +680,7 @@ await dbContext.Database.VerifyIndex(
             .Where(segmentIdx => segmentIdx % 4 == 0)
             .ToArray(),
     }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -688,9 +696,11 @@ To verify all ParadeDB indexes in the database at once:
 SELECT * FROM pdb.verify_all_indexes();
 ```
 
-```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await diagnostics.verifyAllIndexes(db);
+```
 
+```ts Drizzle
 await db.execute(diagnostics.verifyAllIndexes());
 ```
 
@@ -711,7 +721,7 @@ ParadeDB.paradedb_verify_all_indexes()
 ```
 
 ```cs EF Core
-await dbContext.Database.VerifyAllIndexes().ToListAsync();
+PrintResults(await dbContext.Database.VerifyAllIndexes().ToListAsync());
 ```
 
 </CodeGroup>
@@ -738,28 +748,37 @@ SELECT * FROM pdb.verify_all_indexes(
 );
 ```
 
-```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
-
+```ts Prisma
 // Verify indexes in the 'public' schema only
-await db.execute(
-  diagnostics.verifyAllIndexes({
-    schemaPattern: "public",
-  }),
-);
+await diagnostics.verifyAllIndexes(db, {
+  schemaPattern: "public",
+});
 
 // Verify indexes matching a name pattern
-await db.execute(
-  diagnostics.verifyAllIndexes({
-    indexPattern: "search_%",
-  }),
-);
+await diagnostics.verifyAllIndexes(db, {
+  indexPattern: "search_%",
+});
+
+// Combine filters
+await diagnostics.verifyAllIndexes(db, {
+  schemaPattern: "app_%",
+  indexPattern: "%_idx",
+  heapAllIndexed: true,
+});
+```
+
+```ts Drizzle
+// Verify indexes in the 'public' schema only
+await db.execute(diagnostics.verifyAllIndexes({ schemaPattern: "public" }));
+
+// Verify indexes matching a name pattern
+await db.execute(diagnostics.verifyAllIndexes({ indexPattern: "search_%" }));
 
 // Combine filters
 await db.execute(
   diagnostics.verifyAllIndexes({
-    schemaPattern: "public",
-    indexPattern: "search_%",
+    schemaPattern: "app_%",
+    indexPattern: "%_idx",
     heapAllIndexed: true,
   }),
 );
@@ -786,16 +805,10 @@ paradedb_verify_all_indexes(
 from paradedb.sqlalchemy import diagnostics
 
 # Verify indexes in the 'public' schema only
-diagnostics.paradedb_verify_all_indexes(
-    engine,
-    schema_pattern="public",
-)
+diagnostics.paradedb_verify_all_indexes(engine, schema_pattern="public")
 
 # Verify indexes matching a name pattern
-diagnostics.paradedb_verify_all_indexes(
-    engine,
-    index_pattern="search_%",
-)
+diagnostics.paradedb_verify_all_indexes(engine, index_pattern="search_%")
 
 # Combine filters
 diagnostics.paradedb_verify_all_indexes(
@@ -823,24 +836,24 @@ ParadeDB.paradedb_verify_all_indexes(
 
 ```cs EF Core
 // Verify indexes in the 'public' schema only
-await dbContext.Database.VerifyAllIndexes(
+PrintResults(await dbContext.Database.VerifyAllIndexes(
     new VerifyAllIndexesOptions { SchemaPattern = "public" }
-).ToListAsync();
+).ToListAsync());
 
 // Verify indexes matching a name pattern
-await dbContext.Database.VerifyAllIndexes(
+PrintResults(await dbContext.Database.VerifyAllIndexes(
     new VerifyAllIndexesOptions { IndexPattern = "search_%" }
-).ToListAsync();
+).ToListAsync());
 
 // Combine filters
-await dbContext.Database.VerifyAllIndexes(
+PrintResults(await dbContext.Database.VerifyAllIndexes(
     new VerifyAllIndexesOptions
     {
-        SchemaPattern = "public",
-        IndexPattern = "search_%",
+        SchemaPattern = "app_%",
+        IndexPattern = "%_idx",
         HeapAllIndexed = true,
     }
-).ToListAsync();
+).ToListAsync());
 ```
 
 </CodeGroup>
@@ -856,9 +869,11 @@ To see all ParadeDB indexes in the database with summary statistics:
 SELECT * FROM pdb.indexes();
 ```
 
-```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await diagnostics.indexes(db);
+```
 
+```ts Drizzle
 await db.execute(diagnostics.indexes());
 ```
 
@@ -879,17 +894,7 @@ ParadeDB.paradedb_indexes()
 ```
 
 ```cs EF Core
-await dbContext.Database
-    .Indexes()
-    .Select(index => new
-    {
-        index.SchemaName,
-        index.TableName,
-        index.IndexName,
-        index.NumSegments,
-        index.TotalDocs,
-    })
-    .ToListAsync();
+PrintResults(await dbContext.Database.Indexes().ToListAsync());
 ```
 
 </CodeGroup>
@@ -906,9 +911,40 @@ await dbContext.Database
 
 To see when the index was built:
 
+<CodeGroup>
 ```sql SQL
 SELECT pdb.index_created_at('search_idx');
 ```
+
+```ts Prisma
+await diagnostics.indexCreatedAt(db, "search_idx");
+```
+
+```ts Drizzle
+await db.execute(diagnostics.indexCreatedAt("search_idx"));
+```
+
+```python Django
+from paradedb import paradedb_index_created_at
+
+paradedb_index_created_at("search_idx")
+```
+
+```python SQLAlchemy
+from paradedb.sqlalchemy import diagnostics
+
+diagnostics.paradedb_index_created_at(engine, "search_idx")
+```
+
+```ruby Rails
+ParadeDB.paradedb_index_created_at("search_idx")
+```
+
+```cs EF Core
+PrintResults(await dbContext.Database.IndexCreatedAt("search_idx").SingleAsync());
+```
+
+</CodeGroup>
 
 ```ini
        index_created_at
@@ -928,15 +964,15 @@ Verifies a single ParadeDB index.
 
 **Parameters**
 
-| Parameter         | Type     | Default    | Description                                                |
-| ----------------- | -------- | ---------- | ---------------------------------------------------------- |
-| `index`           | regclass | (required) | The index to verify                                        |
-| `heapallindexed`  | boolean  | `false`    | Check that all indexed ctids exist in the heap             |
-| `sample_rate`     | float    | `NULL`     | Fraction of documents to check (0.0-1.0). NULL = check all |
-| `report_progress` | boolean  | `false`    | Emit progress messages                                     |
-| `verbose`         | boolean  | `false`    | Emit detailed segment-level progress and resume hints      |
-| `on_error_stop`   | boolean  | `false`    | Stop on first error found                                  |
-| `segment_ids`     | int[]    | `NULL`     | Specific segment indices to check. NULL = all segments     |
+| Parameter         | Type     | Default    | Description                                            |
+| ----------------- | -------- | ---------- | ------------------------------------------------------ |
+| `index`           | regclass | (required) | The index to verify                                    |
+| `heapallindexed`  | boolean  | `false`    | Check that every visible row in the table is indexed   |
+| `sample_rate`     | float    | `NULL`     | Fraction of rows to check (0.0-1.0). NULL = check all  |
+| `report_progress` | boolean  | `false`    | Emit progress messages                                 |
+| `verbose`         | boolean  | `false`    | Emit detailed segment-level progress and resume hints  |
+| `on_error_stop`   | boolean  | `false`    | Stop on first error found                              |
+| `segment_ids`     | int[]    | `NULL`     | Specific segment indices to check. NULL = all segments |
 
 **Return Columns**
 
@@ -952,14 +988,14 @@ Verifies all ParadeDB indexes in the database.
 
 **Parameters**
 
-| Parameter         | Type    | Default | Description                                                |
-| ----------------- | ------- | ------- | ---------------------------------------------------------- |
-| `schema_pattern`  | text    | `NULL`  | Filter by schema name (SQL LIKE pattern). NULL = all       |
-| `index_pattern`   | text    | `NULL`  | Filter by index name (SQL LIKE pattern). NULL = all        |
-| `heapallindexed`  | boolean | `false` | Check that all indexed ctids exist in the heap             |
-| `sample_rate`     | float   | `NULL`  | Fraction of documents to check (0.0-1.0). NULL = check all |
-| `report_progress` | boolean | `false` | Emit progress messages                                     |
-| `on_error_stop`   | boolean | `false` | Stop on first error found                                  |
+| Parameter         | Type    | Default | Description                                           |
+| ----------------- | ------- | ------- | ----------------------------------------------------- |
+| `schema_pattern`  | text    | `NULL`  | Filter by schema name (SQL LIKE pattern). NULL = all  |
+| `index_pattern`   | text    | `NULL`  | Filter by index name (SQL LIKE pattern). NULL = all   |
+| `heapallindexed`  | boolean | `false` | Check that every visible row in the table is indexed  |
+| `sample_rate`     | float   | `NULL`  | Fraction of rows to check (0.0-1.0). NULL = check all |
+| `report_progress` | boolean | `false` | Emit progress messages                                |
+| `on_error_stop`   | boolean | `false` | Stop on first error found                             |
 
 **Return Columns**
 

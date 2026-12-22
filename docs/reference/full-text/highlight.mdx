@@ -28,9 +28,17 @@ WHERE description ||| 'shoes'
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({ id: f.id, snippet: search.snippet(f.description) }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .limit(5)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -53,7 +61,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -62,24 +69,23 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
-        .with_snippet(:description)
         .select(:id)
+        .with_snippet(:description)
         .limit(5)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
     .Select(item => new { item.Id, Snippet = EF.Functions.Snippet(item.Description) })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -105,9 +111,23 @@ WHERE description ||| 'shoes'
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippet: search.snippet(f.description, {
+        startTag: "<i>",
+        endTag: "</i>",
+      }),
+    }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .limit(5)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -133,7 +153,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -149,22 +168,21 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
-        .with_snippet(:description, start_tag: "<i>", end_tag: "</i>")
         .select(:id)
+        .with_snippet(:description, start_tag: "<i>", end_tag: "</i>")
         .limit(5)
 ```
 
 ```cs EF Core
 var snippetOptions = new SnippetOptions { StartTag = "<i>", EndTag = "</i>" };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
     .Select(item => new
     {
@@ -172,7 +190,7 @@ await dbContext
         Snippet = EF.Functions.Snippet(item.Description, snippetOptions)
     })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -189,9 +207,20 @@ WHERE description ||| 'artistic vase'
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippets: search.snippets(f.description, { maxNumChars: 15 }),
+    }))
+    .where((f) => search.matchAny(f.description, "artistic vase"))
+    .limit(5)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -214,7 +243,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -223,22 +251,21 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_any("artistic vase")
-        .with_snippets(:description, max_chars: 15)
         .select(:id)
+        .with_snippets(:description, max_chars: 15)
         .limit(5)
 ```
 
 ```cs EF Core
 var snippetsOptions = new SnippetsOptions { MaxNumChars = 15 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "artistic vase"))
     .Select(item => new
     {
@@ -246,7 +273,7 @@ await dbContext
         Snippets = EF.Functions.Snippets(item.Description, snippetsOptions)
     })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -295,9 +322,20 @@ WHERE description ||| 'running'
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippets: search.snippets(f.description, { maxNumChars: 15, limit: 1 }),
+    }))
+    .where((f) => search.matchAny(f.description, "running"))
+    .limit(5)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -323,7 +361,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -332,22 +369,21 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_any("running")
-        .with_snippets(:description, max_chars: 15, limit: 1)
         .select(:id)
+        .with_snippets(:description, max_chars: 15, limit: 1)
         .limit(5)
 ```
 
 ```cs EF Core
 var snippetsOptions = new SnippetsOptions { MaxNumChars = 15, Limit = 1 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "running"))
     .Select(item => new
     {
@@ -355,7 +391,7 @@ await dbContext
         Snippets = EF.Functions.Snippets(item.Description, snippetsOptions)
     })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -370,9 +406,24 @@ WHERE description ||| 'running'
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippets: search.snippets(f.description, {
+        maxNumChars: 15,
+        limit: 1,
+        offset: 1,
+      }),
+    }))
+    .where((f) => search.matchAny(f.description, "running"))
+    .limit(5)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -399,7 +450,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -411,22 +461,21 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_any("running")
-        .with_snippets(:description, max_chars: 15, limit: 1, offset: 1)
         .select(:id)
+        .with_snippets(:description, max_chars: 15, limit: 1, offset: 1)
         .limit(5)
 ```
 
 ```cs EF Core
 var snippetsOptions = new SnippetsOptions { MaxNumChars = 15, Limit = 1, Offset = 1 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "running"))
     .Select(item => new
     {
@@ -434,7 +483,7 @@ await dbContext
         Snippets = EF.Functions.Snippets(item.Description, snippetsOptions)
     })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -453,9 +502,23 @@ WHERE description ||| 'artistic vase'
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippets: search.snippets(f.description, {
+        maxNumChars: 15,
+        sortBy: "position",
+      }),
+    }))
+    .where((f) => search.matchAny(f.description, "artistic vase"))
+    .limit(5)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -481,7 +544,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -493,22 +555,21 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_any("artistic vase")
-        .with_snippets(:description, max_chars: 15, sort_by: :position)
         .select(:id)
+        .with_snippets(:description, max_chars: 15, sort_by: :position)
         .limit(5)
 ```
 
 ```cs EF Core
 var snippetsOptions = new SnippetsOptions { MaxNumChars = 15, SortBy = "position" };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "artistic vase"))
     .Select(item => new
     {
@@ -516,7 +577,7 @@ await dbContext
         Snippets = EF.Functions.Snippets(item.Description, snippetsOptions)
     })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -535,9 +596,24 @@ WHERE description ||| 'shoes'
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      snippet: search.snippet(f.description),
+      snippetPositions: search.snippetPositions(f.description, {
+        limit: 1,
+        offset: 0,
+      }),
+    }))
+    .where((f) => search.matchAny(f.description, "shoes"))
+    .limit(5)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -565,7 +641,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -578,21 +653,20 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_any("shoes")
+        .select(:id)
         .with_snippet(:description)
         .with_snippet_positions(:description, limit: 1, offset: 0)
-        .select(:id)
         .limit(5)
 ```
 
 ```cs EF Core
-await dbContext
+var rows = await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "shoes"))
     .Select(item => new
     {
@@ -602,6 +676,13 @@ await dbContext
     })
     .Take(5)
     .ToListAsync();
+
+PrintResults(rows.Select(row => new
+{
+    row.Id,
+    row.Snippet,
+    SnippetPositions = row.SnippetPositions?.Cast<int>().Chunk(2)
+}));
 ```
 
 </CodeGroup>

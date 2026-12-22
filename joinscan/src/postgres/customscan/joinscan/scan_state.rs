@@ -322,6 +322,10 @@ pub struct JoinScanState {
 
     /// Retained executed physical plan for EXPLAIN ANALYZE metrics extraction.
     pub physical_plan: Option<Arc<dyn ExecutionPlan>>,
+    /// The `TaskContext` `physical_plan` executed with. Under MPP, EXPLAIN ANALYZE needs it to
+    /// rewrite the plan with the dynamic filters its workers reported. Its session holds DSM
+    /// stream references, so it is dropped together with `physical_plan`.
+    pub physical_task_ctx: Option<Arc<TaskContext>>,
 
     /// Runtime MPP lifecycle for this scan (#5667: the plan comes first; workers spawn only after
     /// it exists). Initialized from `PrivateData.parallel_mode_ok` and transitions to `Disabled`
@@ -418,6 +422,7 @@ impl JoinScanState {
         self.current_batch = None;
         self.batch_index = 0;
         self.physical_plan = None;
+        self.physical_task_ctx = None;
         self.runtime = None;
         self.output_batch_col_indices.clear();
 
@@ -1183,11 +1188,19 @@ impl<'a> TopKAggSelectedExpressions<'a> {
                 let expr = s
                     .expr
                     .transform(|e| {
-                        let Expr::Column(_) = &e else {
+                        let Expr::Column(column) = &e else {
                             return Ok(Transformed::no(e));
                         };
                         if let Some(mapped) = projected.get(&e) {
                             return Ok(Transformed::yes(mapped.clone()));
+                        }
+                        // A DISTINCT expression key already names its payload column.
+                        if self
+                            .payload_names
+                            .iter()
+                            .any(|name| name.0 == column.relation && name.1 == column.name)
+                        {
+                            return Ok(Transformed::no(e));
                         }
                         if self.join_clause.has_distinct {
                             return internal_err!("ORDER BY column {e} is not a DISTINCT key");
@@ -1711,6 +1724,7 @@ fn resolve_orderby_feature(
         OrderByFeature::NullTest { .. } => {
             unreachable!("NullTest is handled by apply_sort directly")
         }
+        OrderByFeature::DistinctExpr { index } => Ok(col(format!("col_{}", index + 1))),
         OrderByFeature::VectorDistance { rti, .. } => join_clause
             .plan
             .output_sources()
@@ -2283,7 +2297,8 @@ fn build_source_df<'a>(
                     }
                     OrderByFeature::Score { .. }
                     | OrderByFeature::ScoreSum { .. }
-                    | OrderByFeature::VectorDistance { .. } => {}
+                    | OrderByFeature::VectorDistance { .. }
+                    | OrderByFeature::DistinctExpr { .. } => {}
                     OrderByFeature::NullTest { inner, .. } => match inner.as_ref() {
                         OrderByFeature::Field { name, rti } if source.contains_rti(*rti) => {
                             insert_field_name_required_early(

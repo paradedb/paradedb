@@ -44,9 +44,40 @@ WHERE description === 'shose'::pdb.fuzzy(2)
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+// Fuzzy match disjunction
+await db.query(
+  items
+    .select("id", "description")
+    .where((f) =>
+      search.matchAny(f.description, search.fuzzy("runing shose", 2)),
+    )
+    .limit(5)
+    .build(),
+);
 
+// Fuzzy match conjunction
+await db.query(
+  items
+    .select("id", "description")
+    .where((f) =>
+      search.matchAll(f.description, search.fuzzy("runing shose", 2)),
+    )
+    .limit(5)
+    .build(),
+);
+
+// Fuzzy term
+await db.query(
+  items
+    .select("id", "description")
+    .where((f) => search.term(f.description, search.fuzzy("shose", 2)))
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
 // Fuzzy match disjunction
 await db
   .select({
@@ -99,36 +130,31 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 # Fuzzy match disjunction
-fuzzy_or_stmt = (
+stmt = (
     select(MockItem.id, MockItem.description)
     .where(search.match_any(MockItem.description, search.fuzzy("runing shose", 2)))
     .limit(5)
 )
+session.execute(stmt).all()
 
 # Fuzzy match conjunction
-fuzzy_and_stmt = (
+stmt = (
     select(MockItem.id, MockItem.description)
     .where(search.match_all(MockItem.description, search.fuzzy("runing shose", 2)))
     .limit(5)
 )
+session.execute(stmt).all()
 
 # Fuzzy term
-fuzzy_term_stmt = (
+stmt = (
     select(MockItem.id, MockItem.description)
     .where(search.term(MockItem.description, search.fuzzy("shose", 2)))
     .limit(5)
 )
-
-with Session(engine) as session:
-    {
-        "or_rows": session.execute(fuzzy_or_stmt).all(),
-        "and_rows": session.execute(fuzzy_and_stmt).all(),
-        "term_rows": session.execute(fuzzy_term_stmt).all(),
-    }
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -153,29 +179,29 @@ MockItem.search(:description)
 
 ```cs EF Core
 // Fuzzy match disjunction
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, Pdb.Fuzzy("runing shose", 2))
     )
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 
 // Fuzzy match conjunction
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAll(item.Description, Pdb.Fuzzy("runing shose", 2))
     )
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 
 // Fuzzy term
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Term(item.Description, Pdb.Fuzzy("shose", 2)))
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -215,9 +241,17 @@ WHERE description === 'rann'::pdb.fuzzy(1, t)
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select("id", "description")
+    .where((f) => search.term(f.description, search.fuzzy("rann", 1, true)))
+    .limit(5)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -238,7 +272,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -247,8 +280,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -259,11 +291,11 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Term(item.Description, Pdb.Fuzzy("rann", 1, true)))
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -283,9 +315,19 @@ WHERE description &&& 'slee rann'::pdb.fuzzy(1, t)
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select("id", "description")
+    .where((f) =>
+      search.matchAll(f.description, search.fuzzy("slee rann", 1, true)),
+    )
+    .limit(5)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -308,7 +350,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -317,8 +358,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -329,13 +369,13 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAll(item.Description, Pdb.Fuzzy("slee rann", 1, true))
     )
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -353,9 +393,19 @@ WHERE description === 'shose'::pdb.fuzzy(1, f, t)
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select("id", "description")
+    .where((f) =>
+      search.term(f.description, search.fuzzy("shose", 1, false, true)),
+    )
+    .limit(5)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -378,7 +428,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -387,8 +436,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -399,13 +447,13 @@ MockItem.search(:description)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.Term(item.Description, Pdb.Fuzzy("shose", 1, false, true))
     )
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

@@ -15,7 +15,7 @@ SELECT count(*) FROM tbl_inet WHERE ip @@@ pdb.parse_with_field('192.168.0.1');
                                                                     QUERY PLAN                                                                     
 ---------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.tbl_inet
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: idx_inet
    Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"ip","query_string":"192.168.0.1","lenient":null,"conjunction_mode":null}}}}
      Applies to Aggregates: COUNT(*)

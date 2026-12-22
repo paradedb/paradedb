@@ -19,10 +19,11 @@ CODEGROUP_PATTERN = re.compile(r"<CodeGroup[ >].*?</CodeGroup>", re.DOTALL)
 FENCE_PATTERN = re.compile(r"^```([^\n]*)\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
 TARGET_SUFFIXES = {
     "sql": "sql",
-    "django": "py",
-    "rails": "rb",
-    "sqlalchemy": "py",
+    "prisma": "ts",
     "drizzle": "ts",
+    "django": "py",
+    "sqlalchemy": "py",
+    "rails": "rb",
     "efcore": "cs",
 }
 EXECUTABLE_LANGUAGES = {
@@ -50,26 +51,31 @@ IGNORED_CODEGROUPS = {
         "covered by the runnable vector index examples."
     ),
 }
-EXTERNAL_INDEXES = (
-    "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-"
-)
 SYNONYMS = "reference__full-text__synonyms__"
-SYNONYM_SETUP = SYNONYMS + "getting-started__group-001"
-SYNONYM_INDEX = SYNONYMS + "getting-started__group-002"
-# SQL prerequisites can come from standalone fences or a CodeGroup's SQL tab.
-CODEGROUP_SETUP = {
-    "reference__filtering-and-sorting__filtering__external-indexes__group-001": [
-        EXTERNAL_INDEXES + "001"
-    ],
-    "reference__filtering-and-sorting__filtering__external-indexes__group-002": [
-        EXTERNAL_INDEXES + "012"
-    ],
+EXTERNAL = "reference__filtering-and-sorting__filtering__external-indexes__"
+# Setup tabs create the tables and define mappings used by later examples.
+MODEL_GROUPS = {
+    SYNONYMS + "getting-started__group-001": ("ShopSynonym", "shop_synonyms"),
+    "reference__vector__chunked-search__group-001": (
+        "DocumentChunk",
+        "document_chunks",
+    ),
+    "reference__full-text__score__group-003": ("Order", "orders"),
+    EXTERNAL + "group-001": ("MockItemGeo", "mock_items_geo"),
+    EXTERNAL + "group-003": ("MockItemPath", "mock_items_paths"),
+    "reference__indexing__field-types__arrays__group-001": ("ArrayDemo", "array_demo"),
+}
+MODEL_PAGES = {
+    name.split("__group-")[0].replace("__", "/") + ".mdx" for name in MODEL_GROUPS
 }
 SCRIPT_DIR = Path(__file__).resolve().parent
 DOCS_ROOT = SCRIPT_DIR.parent.parent / "docs"
 OUTPUT_ROOT = SCRIPT_DIR / "verify"
 COVERAGE_PATH = SCRIPT_DIR / "docs_snippet_coverage.json"
 DOCS_JSON_PATH = DOCS_ROOT / "docs.json"
+ENVIRONMENT_PAGE = "start/configure-your-environment.mdx"
+INDEX_PAGE = "start/create-your-first-index.mdx"
+SETUP_PAGES = (ENVIRONMENT_PAGE, INDEX_PAGE)
 
 
 @cache
@@ -99,10 +105,11 @@ def classify(info):
     if info.lower().startswith("sql"):
         return "sql"
     for target, language in (
+        ("prisma", "ts"),
+        ("drizzle", "ts"),
         ("django", "python"),
         ("sqlalchemy", "python"),
         ("rails", "ruby"),
-        ("drizzle", "ts"),
         ("efcore", "cs"),
     ):
         if info.lower().startswith(language) and target in parts:
@@ -110,31 +117,12 @@ def classify(info):
     return ""
 
 
-def prepare_drizzle_snippet(source):
-    """Capture complete index-builder expressions so the harness can migrate them."""
-    pattern = re.compile(r"^indexing(?=\s*\.paradedbIndex)[\s\S]*?;", re.MULTILINE)
-
-    def capture_index(match):
-        expression = match.group()[:-1]
-        tables = set(re.findall(r"\b(mockItems|arrayDemo)\.", expression))
-        if len(tables) != 1:
-            raise ValueError("Drizzle index must reference exactly one fixture table")
-        table = {"mockItems": "mock_items", "arrayDemo": "array_demo"}[tables.pop()]
-        expression = re.sub(r"\b(?:mockItems|arrayDemo)\.", "docsTable.", expression)
-        return (
-            f'docsIndexes.push({{ table: "{table}", '
-            f"build: (docsTable) => {expression} }});"
-        )
-
-    return pattern.sub(capture_index, source)
-
-
 def codegroup_name(path, index):
     """Build a stable identity for a page CodeGroup."""
     return path.with_suffix("").as_posix().replace("/", "__") + f"__group-{index:03d}"
 
 
-def extract_snippets(codegroup):
+def extract_snippets(codegroup, targets=tuple(TARGET_SUFFIXES)):
     """Require exactly one executable example for each supported target."""
     snippets = {}
     for info, body in FENCE_PATTERN.findall(codegroup):
@@ -144,7 +132,7 @@ def extract_snippets(codegroup):
         if target in snippets:
             raise ValueError(f"Duplicate {target} fence in CodeGroup")
         snippets[target] = body.rstrip("\n") + "\n"
-    missing = set(TARGET_SUFFIXES) - snippets.keys()
+    missing = set(targets) - snippets.keys()
     if missing:
         raise ValueError(f"CodeGroup is missing variants: {', '.join(sorted(missing))}")
     return snippets
@@ -159,6 +147,11 @@ def inventory(docs_root=DOCS_ROOT):
             continue  # Historical API examples are not current-client contracts.
         text = doc.read_text()
         spans = list(CODEGROUP_PATTERN.finditer(text))
+        if rel.as_posix() in MODEL_PAGES:
+            spans.extend(
+                re.finditer(r'<Tabs>\s*<Tab title="SQL">.*?</Tabs>', text, re.DOTALL)
+            )
+            spans.sort(key=lambda span: span.start())
         for index, group in enumerate(spans, 1):
             groups[codegroup_name(rel, index)] = group.group()
         for index, fence in enumerate(FENCE_PATTERN.finditer(text), 1):
@@ -216,7 +209,7 @@ def resolve_coverage(outside, exceptions):
     for key, fence in outside.items():
         if key in coverage:
             continue
-        if key.startswith("start/configure-your-environment.mdx::"):
+        if key.partition("::")[0] in SETUP_PAGES:
             mode = "setup"
         elif fence["info"].split()[0].lower() == "sql":
             mode = "sql"
@@ -233,7 +226,44 @@ def resolve_coverage(outside, exceptions):
     return coverage
 
 
-def write_standalone_snippets(outputs, outside, coverage):
+def sql_sources(outside, setups):
+    """Read the tutorial setup and page-specific fixtures from the documentation."""
+    sources = {table: setups[name]["sql"] for name, (_, table) in MODEL_GROUPS.items()}
+    for page in SETUP_PAGES:
+        sources[page] = "".join(
+            fence["body"]
+            for key, fence in outside.items()
+            if key.partition("::")[0] == page and fence["info"] == "sql"
+        )
+        if not sources[page]:
+            raise ValueError(f"Missing SQL setup in {page}")
+    if not any(
+        key.startswith("reference/joins/overview.mdx::")
+        and fence["body"].strip() == sources["orders"].strip()
+        for key, fence in outside.items()
+    ):
+        raise ValueError(
+            "The joins and joined scores examples must use the same orders setup"
+        )
+    return sources
+
+
+def snippet_setup(sql, sources):
+    """Start from clean tables, leaving index creation to DDL examples."""
+    setup = f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
+    setup += sources[ENVIRONMENT_PAGE]
+    if not re.search(r"CREATE INDEX\b[^;]*\bON\s+mock_items\b", sql, re.IGNORECASE):
+        setup += sources[INDEX_PAGE]
+    for _, table in MODEL_GROUPS.values():
+        if (
+            re.search(rf"\b{table}(?:_idx)?\b", sql, re.IGNORECASE)
+            and sql.strip() != sources[table].strip()
+        ):
+            setup += sources[table]
+    return setup
+
+
+def write_standalone_snippets(outputs, outside, coverage, sources):
     """Emit SQL scenarios with their prerequisites and expected warnings."""
     count = 0
     for key, entry in coverage.items():
@@ -256,12 +286,9 @@ def write_standalone_snippets(outputs, outside, coverage):
                 + body
                 + "\nROLLBACK;\n"
             )
-        # Standalone SQL runs with isolated fixtures, not whatever the previous example left behind.
-        prefix = f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
-        if "CREATE INDEX" not in body:
-            prefix += f"\\i {SCRIPT_DIR / 'create_code_snippet_indexes.sql'}\n"
         filename = key.replace("/", "__").replace(".mdx::", "__") + ".sql"
-        (outputs["sql"] / filename).write_text(prefix + body + "\n")
+        setup = snippet_setup(body, sources)
+        (outputs["sql"] / filename).write_text(setup + body + "\n")
         if entry.get("warning"):
             (outputs["sql"] / filename).with_suffix(".warning").write_text(
                 entry["warning"] + "\n"
@@ -316,57 +343,123 @@ def main():
     return extract()
 
 
-def prepare_synonym_snippet(name, target, body, sources):
-    """Isolate synonym examples and map their reader-supplied file to a fixture."""
-    if target == "sql":
-        setup = ""
-        if name != SYNONYM_SETUP:
-            setup += sources[SYNONYM_SETUP]
-        if name not in (SYNONYM_SETUP, SYNONYM_INDEX):
-            setup += sources[SYNONYM_INDEX]
-        body = (
-            f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
-            f"\\i {SCRIPT_DIR / 'create_code_snippet_indexes.sql'}\n" + setup + body
-        )
-    body = body.replace(
-        "synonyms.txt", (OUTPUT_ROOT / "fixtures/synonyms.txt").as_posix()
-    )
-    if name == SYNONYM_SETUP:
-        # Keep documented model declarations separate from shared fixture models.
-        if target == "drizzle":
-            body = body.replace("const shopSynonyms =", "const docsShopSynonyms =")
-        elif target == "rails":
-            body = body.replace(
-                "class ShopSynonym < ApplicationRecord",
-                "class DocsShopSynonym < ActiveRecord::Base",
-            )
-        elif target == "sqlalchemy":
-            body = body.replace(
-                "from models import Base",
-                "from sqlalchemy.orm import DeclarativeBase\n\n"
-                "class Base(DeclarativeBase):\n    pass",
-            )
-        elif target == "efcore":
-            body = body.replace("class ShopSynonym", "class DocsShopSynonym")
-    if target == "efcore":
-        body = re.sub(r"^using [^\n]+;\n", "", body, flags=re.MULTILINE)
-    return body
+def efcore_program(example, program):
+    """Replace the query block in the tutorial program."""
+    before, query = program.split("// Start of query block")
+    _, after = query.split("// End of query block")
+    return before + example + after
 
 
-def write_synonym_fixtures(sources):
-    """Derive rule-table fixtures from the quickstart's executable SQL tabs."""
+def write_tutorial_fixtures():
+    """Use the same model files and bindings readers create during setup."""
     fixtures = OUTPUT_ROOT / "fixtures"
     shutil.rmtree(fixtures, ignore_errors=True)
-    fixtures.mkdir(parents=True)
-    drop_synonyms = "DROP TABLE IF EXISTS shop_synonyms, synonyms CASCADE;\n"
-    (fixtures / "synonyms-drop.sql").write_text(drop_synonyms)
-    (fixtures / "synonyms-table.sql").write_text(drop_synonyms + sources[SYNONYM_SETUP])
-    (fixtures / "synonyms.sql").write_text(
-        drop_synonyms + sources[SYNONYM_SETUP] + sources[SYNONYM_INDEX]
-    )
+    fixtures.mkdir()
     (fixtures / "synonyms.txt").write_text(
         "tv, television\n# comment\n\nfoo\\,bar, baz\n"
     )
+    config = (DOCS_ROOT / ENVIRONMENT_PAGE).read_text()
+    setup = dict(FENCE_PATTERN.findall(config))
+    for title in ("Prisma", "Drizzle"):
+        tab = config.split(f'<Tab title="{title}">', 1)[1].split("</Tab>", 1)[0]
+        fences = FENCE_PATTERN.findall(tab)
+        project = fixtures / title.lower()
+        project.mkdir()
+        install = next(body for info, body in fences if info == "bash")
+        (project / "install.sh").write_text(install)
+        for info, body in fences:
+            if info == "ts REPL":
+                (project / "bindings.ts").write_text(body)
+            elif info == "ts db.ts":
+                source = body.replace(
+                    '"postgres://postgres:<PASSWORD>@localhost:5432/paradedb"',
+                    "process.env.DATABASE_URL!",
+                )
+                (project / "db.ts").write_text(source)
+
+    (fixtures / "models.py").write_text(setup["python models.py"])
+    (fixtures / "mock_item.rb").write_text(setup["ruby app/models/mock_item.rb"])
+    (fixtures / "myapp").mkdir()
+    (fixtures / "myapp/__init__.py").touch()
+    (fixtures / "myapp/models.py").write_text(setup["python myapp/models.py"])
+    return setup["cs Program.cs"].replace(
+        '"Host=localhost;Port=5432;Database=paradedb;Username=postgres;Password=<PASSWORD>"',
+        'Environment.GetEnvironmentVariable("DOCS_CONNECTION_STRING")!',
+    )
+
+
+def validate_setup(name, commands):
+    """Compare the SQL in each client, including Drizzle's separate statements."""
+    if set(commands) != set(TARGET_SUFFIXES):
+        raise ValueError(f"Missing or unknown setup tabs in {name}")
+    expected = commands["sql"].split()
+    for target, command in commands.items():
+        statements = re.findall(
+            r"(?:CREATE |DROP |INSERT |ALTER |CALL ).*?;", command, re.DOTALL
+        )
+        if " ".join(statements).split() != expected:
+            raise ValueError(f"{name}: {target} setup differs from SQL")
+
+
+def setup_examples(groups):
+    """Run each client setup independently and reuse its mapping in query examples."""
+    setups, models = {}, {}
+    for name, (model, _) in MODEL_GROUPS.items():
+        tabs = re.findall(r'<Tab title="([^"]+)">(.*?)</Tab>', groups[name], re.DOTALL)
+        commands, mappings = {}, {}
+        for title, content in tabs:
+            target = title.lower().replace(" ", "")
+            if target in commands:
+                raise ValueError(f"Duplicate {title} tab in {name}")
+            (_, command), *mapping = FENCE_PATTERN.findall(content)
+            commands[target] = command
+            if target == "sql" or (
+                model == "ArrayDemo" and target in {"rails", "prisma"}
+            ):
+                if mapping:
+                    raise ValueError(f"Unexpected mapping in {name} ({title})")
+                continue
+            ((info, body),) = mapping
+            if target == "efcore":
+                if info != f"cs {model}.cs":
+                    raise ValueError(f"Expected {model}.cs in {name}")
+                (OUTPUT_ROOT / "fixtures" / f"{model}.cs").write_text(body)
+            else:
+                mappings[target] = body
+                commands[target] += "\n" + body
+        validate_setup(name, commands)
+        setups[name], models[model] = commands, mappings
+    return setups, models
+
+
+TYPESCRIPT_TABLES = {
+    "ArrayDemo": "arrayDemo",
+    "Order": "orders",
+    "MockItemGeo": "mockItemsGeo",
+    "MockItemPath": "mockItemsPaths",
+    "ShopSynonym": "shopSynonyms",
+    "DocumentChunk": "documentChunks",
+}
+
+
+def with_models(target, body, models):
+    """Load only the declarations referenced by this example."""
+    for model, definitions in models.items():
+        variable = (
+            TYPESCRIPT_TABLES.get(model) if target in {"prisma", "drizzle"} else model
+        )
+        if target in definitions and variable and re.search(rf"\b{variable}\b", body):
+            body = definitions[target] + "\n" + body
+    return body
+
+
+def prepare_outputs():
+    """Clear previously extracted examples for each client."""
+    outputs = {target: OUTPUT_ROOT / target for target in TARGET_SUFFIXES}
+    for path in outputs.values():
+        shutil.rmtree(path, ignore_errors=True)
+        path.mkdir(parents=True, exist_ok=True)
+    return outputs
 
 
 def extract():
@@ -374,17 +467,12 @@ def extract():
     groups, outside = inventory()
     if not groups:
         raise ValueError("No documentation CodeGroups found")
-    coverage = resolve_coverage(outside, json.loads(COVERAGE_PATH.read_text()))
-    sources = {key: fence["body"] for key, fence in outside.items()}
-    sources.update(
-        (name, extract_snippets(group)["sql"])
-        for name, group in groups.items()
-        if name.startswith(SYNONYMS)
-    )
-    outputs = {target: OUTPUT_ROOT / target for target in TARGET_SUFFIXES}
-    for path in outputs.values():
-        shutil.rmtree(path, ignore_errors=True)
-        path.mkdir(parents=True, exist_ok=True)
+    exceptions = json.loads(COVERAGE_PATH.read_text())
+    coverage = resolve_coverage(outside, exceptions)
+    outputs = prepare_outputs()
+    program = write_tutorial_fixtures()
+    setups, models = setup_examples(groups)
+    sources = sql_sources(outside, setups)
     counts = Counter()
     for name, group in groups.items():
         if name in IGNORED_CODEGROUPS or not any(
@@ -392,24 +480,28 @@ def extract():
         ):
             continue
         try:
-            snippets = extract_snippets(group)
+            snippets = setups[name] if name in setups else extract_snippets(group)
         except ValueError as error:
             raise ValueError(f"{name}: {error}") from error
+        (OUTPUT_ROOT / "fixtures" / f"{name}.sql").write_text(
+            snippet_setup(snippets["sql"], sources)
+        )
         for target, body in snippets.items():
             if name.startswith(SYNONYMS):
-                body = prepare_synonym_snippet(name, target, body, sources)
-            if target == "sql" and name in CODEGROUP_SETUP:
-                body = (
-                    f"\\i {SCRIPT_DIR / 'bootstrap_code_snippet_tables.sql'}\n"
-                    + "".join(sources[key] for key in CODEGROUP_SETUP[name])
-                    + body
+                body = body.replace(
+                    "synonyms.txt", str(OUTPUT_ROOT / "fixtures/synonyms.txt")
                 )
-            if target == "drizzle":
-                body = prepare_drizzle_snippet(body)
+            if name not in setups:
+                body = with_models(target, body, models)
+            if target == "efcore":
+                body = efcore_program(body, program)
             (outputs[target] / f"{name}.{TARGET_SUFFIXES[target]}").write_text(body)
             counts[target] += 1
-    counts["sql"] += write_standalone_snippets(outputs, outside, coverage)
-    write_synonym_fixtures(sources)
+    for name, warning in exceptions["group_warnings"].items():
+        if not (outputs["sql"] / f"{name}.sql").is_file():
+            raise ValueError(f"Unknown SQL CodeGroup: {name}")
+        (outputs["sql"] / f"{name}.warning").write_text(warning + "\n")
+    counts["sql"] += write_standalone_snippets(outputs, outside, coverage, sources)
     for target in TARGET_SUFFIXES:
         if not counts[target]:
             raise ValueError(f"No snippets extracted for {target}")

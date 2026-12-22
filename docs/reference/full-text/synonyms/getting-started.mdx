@@ -6,20 +6,74 @@ canonical: https://www.paradedb.com/docs/reference/full-text/synonyms/getting-st
 
 <Note>Synonyms are available in ParadeDB versions `0.27.0` and above.</Note>
 
-First, create a table defining synonym rules, which use the `pdb.synonym_rule` type and follow the Solr syntax.
+Run the setup for your client once to create, populate, and index the synonym table. Each rule uses the `pdb.synonym_rule` type and follows Apache Solr syntax.
 
-<CodeGroup>
-```sql SQL
+<Tabs>
+<Tab title="SQL">
+
+```sql
 CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
 INSERT INTO shop_synonyms (rule) VALUES
-    ('couch, sofa, divan'), -- all three are synonyms
-    ('sneakers => running shoes'); -- replace sneakers with "running shoes"
+    ('couch, sofa, divan'),
+    ('sneakers => running shoes');
+
+CREATE INDEX shop_synonyms_idx ON shop_synonyms
+USING paradedb (rule);
 ```
 
-```ts Drizzle
-import { sql } from "drizzle-orm";
-import { pgTable, serial, text } from "drizzle-orm/pg-core";
+</Tab>
 
+<Tab title="Prisma">
+
+```ts
+await db.execute(
+  db.raw.sql`
+    CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    INSERT INTO shop_synonyms (rule) VALUES
+        ('couch, sofa, divan'),
+        ('sneakers => running shoes');
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    CREATE INDEX shop_synonyms_idx ON shop_synonyms
+    USING paradedb (rule);
+  `
+    .affectedCount()
+    .build(),
+);
+```
+
+Map the table in the same REPL:
+
+```ts
+var synonymDb = postgres(
+  withModels({
+    ShopSynonym: model("ShopSynonym", {
+      fields: {
+        rule: field.column(rawColumn(sql`pdb.synonym_rule`)),
+      },
+    }).sql({ table: "shop_synonyms" }),
+  }),
+);
+var shopSynonyms = synonymDb.sql.public.shop_synonyms;
+```
+
+</Tab>
+
+<Tab title="Drizzle">
+
+```ts
 await db.execute(sql`
   CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
 `);
@@ -30,88 +84,138 @@ await db.execute(sql`
       ('sneakers => running shoes');
 `);
 
-const shopSynonyms = pgTable("shop_synonyms", {
+await db.execute(sql`
+  CREATE INDEX shop_synonyms_idx ON shop_synonyms
+  USING paradedb (rule);
+`);
+```
+
+Map the table in the same REPL:
+
+```ts
+var shopSynonyms = pgTable("shop_synonyms", {
   id: serial("id").primaryKey(),
   rule: text("rule").notNull(),
 });
 ```
 
-```python Django
-from django.db import connection, models
+</Tab>
+
+<Tab title="Django">
+
+```python
+from django.db import connection
 
 with connection.cursor() as cursor:
     cursor.execute("""
         CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
-    """)
-    cursor.execute("""
         INSERT INTO shop_synonyms (rule) VALUES
             ('couch, sofa, divan'),
             ('sneakers => running shoes');
+
+        CREATE INDEX shop_synonyms_idx ON shop_synonyms
+        USING paradedb (rule);
     """)
+```
+
+Map the table in the same shell:
+
+```python
+from django.db import models
 
 class ShopSynonym(models.Model):
     id = models.AutoField(primary_key=True)
     rule = models.TextField()
-
     class Meta:
         app_label = 'myapp'
         db_table = 'shop_synonyms'
         managed = False
 ```
 
-```python SQLAlchemy
-from sqlalchemy import Integer, Text, text
-from sqlalchemy.orm import Mapped, mapped_column
-from models import Base
+</Tab>
 
+<Tab title="SQLAlchemy">
+
+```python
 with engine.begin() as conn:
-    conn.execute(text("""
+    conn.exec_driver_sql("""
         CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
-    """))
-    conn.execute(text("""
         INSERT INTO shop_synonyms (rule) VALUES
             ('couch, sofa, divan'),
             ('sneakers => running shoes');
-    """))
+
+        CREATE INDEX shop_synonyms_idx ON shop_synonyms
+        USING paradedb (rule);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
+from models import Base
+from sqlalchemy import Integer, Text
+from sqlalchemy.orm import Mapped, mapped_column
 
 class ShopSynonym(Base):
     __tablename__ = "shop_synonyms"
-
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    rule: Mapped[str] = mapped_column(Text, nullable=False)
+    rule: Mapped[str] = mapped_column(Text)
 ```
 
-```ruby Rails
-ActiveRecord::Base.connection.execute <<~SQL
-  CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
-SQL
+</Tab>
 
-ActiveRecord::Base.connection.execute <<~SQL
+<Tab title="Rails">
+
+```ruby
+ActiveRecord::Base.connection.execute(<<~SQL)
+  CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
   INSERT INTO shop_synonyms (rule) VALUES
       ('couch, sofa, divan'),
       ('sneakers => running shoes');
-SQL
 
+  CREATE INDEX shop_synonyms_idx ON shop_synonyms
+  USING paradedb (rule);
+SQL
+```
+
+Map the table in the same console:
+
+```ruby
 class ShopSynonym < ApplicationRecord
-  self.table_name = "shop_synonyms"
 end
 ```
 
-```cs EF Core
-using System.ComponentModel.DataAnnotations.Schema;
-using Microsoft.EntityFrameworkCore;
+</Tab>
 
-await dbContext.Database.ExecuteSqlRawAsync("""
+<Tab title="EF Core">
+
+Replace the query block in `Program.cs` with the following code and run `dotnet run`:
+
+```cs
+await dbContext.Database.ExecuteSqlRawAsync(
+    """
     CREATE TABLE shop_synonyms (id serial PRIMARY KEY, rule pdb.synonym_rule NOT NULL);
-    """);
-
-await dbContext.Database.ExecuteSqlRawAsync("""
     INSERT INTO shop_synonyms (rule) VALUES
         ('couch, sofa, divan'),
         ('sneakers => running shoes');
-    """);
 
-// Add to AppDbContext: public DbSet<ShopSynonym> ShopSynonyms => Set<ShopSynonym>();
+    CREATE INDEX shop_synonyms_idx ON shop_synonyms
+    USING paradedb (rule);
+    """
+);
+```
+
+Save the mapping in `ShopSynonym.cs` next to `Program.cs`:
+
+```cs ShopSynonym.cs
+using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+
+public sealed partial class AppDbContext
+{
+    public DbSet<ShopSynonym> ShopSynonyms => Set<ShopSynonym>();
+}
+
 [Table("shop_synonyms")]
 public sealed class ShopSynonym
 {
@@ -123,62 +227,8 @@ public sealed class ShopSynonym
 }
 ```
 
-</CodeGroup>
-
-Next, create an index over the synonym rules.
-
-<CodeGroup>
-```sql SQL
-CREATE INDEX shop_synonyms_idx ON shop_synonyms
-USING paradedb (rule);
-```
-
-```ts Drizzle
-import { sql } from "drizzle-orm";
-
-await db.execute(sql`
-  CREATE INDEX shop_synonyms_idx ON shop_synonyms
-  USING paradedb (rule);
-`);
-```
-
-```python Django
-from django.db import connection
-
-with connection.cursor() as cursor:
-    cursor.execute("""
-        CREATE INDEX shop_synonyms_idx ON shop_synonyms
-        USING paradedb (rule);
-    """)
-```
-
-```python SQLAlchemy
-from sqlalchemy import text
-
-with engine.begin() as conn:
-    conn.execute(text("""
-        CREATE INDEX shop_synonyms_idx ON shop_synonyms
-        USING paradedb (rule);
-    """))
-```
-
-```ruby Rails
-ActiveRecord::Base.connection.execute <<~SQL
-  CREATE INDEX shop_synonyms_idx ON shop_synonyms
-  USING paradedb (rule);
-SQL
-```
-
-```cs EF Core
-using Microsoft.EntityFrameworkCore;
-
-await dbContext.Database.ExecuteSqlRawAsync("""
-    CREATE INDEX shop_synonyms_idx ON shop_synonyms
-    USING paradedb (rule);
-    """);
-```
-
-</CodeGroup>
+</Tab>
+</Tabs>
 
 Finally, run a query searching for all defined synonyms of `couch`:
 
@@ -188,9 +238,21 @@ SELECT description FROM mock_items
 WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select("description")
+    .where((f) =>
+      search.matchAny(
+        f.description,
+        search.expand("couch", shopSynonyms, "rule"),
+      ),
+    )
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({ description: mockItems.description })
   .from(mockItems)
@@ -205,15 +267,13 @@ await db
 ```python Django
 from paradedb import Expand, MatchAny, ParadeDB
 
-results = MockItem.objects.filter(
+MockItem.objects.filter(
     description=ParadeDB(MatchAny(Expand('couch', ShopSynonym, 'rule')))
 ).values('description')
-list(results)
 ```
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 rules = search.expand("couch", ShopSynonym.rule)
@@ -223,19 +283,17 @@ stmt = (
     .where(search.match_any(MockItem.description, rules))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_any(ParadeDB.expand("couch", ShopSynonym, :rule))
         .select(:description)
-        .to_a
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(
             item.Description,
@@ -243,7 +301,7 @@ await dbContext
         )
     )
     .Select(item => new { item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -259,7 +317,7 @@ This returns `Classic leather sofa`, even though its description doesn't contain
 
 ## Synonym Rules
 
-Every rule must be parseable Solr syntax, otherwise the `INSERT` will fail.
+If a rule uses invalid Apache Solr syntax, the `INSERT` will fail.
 
 - `couch, sofa, divan` is an equivalence rule. A search for any of these words finds all of them.
 - `sneakers => running shoes` is a directed rule. A search for `sneakers` looks for `running shoes` instead.
@@ -274,49 +332,58 @@ Every rule must be parseable Solr syntax, otherwise the `INSERT` will fail.
 
 ## Load a Synonym File
 
-In `psql`, use `\copy` with a delimiter and a quote character that don't exist in the file. The ORM tabs
-insert each line as one rule. Both approaches preserve backslashes and allow blank lines and comments in the rules.
+Load each line as a separate rule. The examples preserve backslashes, blank lines, and comments.
 
 <CodeGroup>
 ```sql SQL
+-- In psql, choose a delimiter and a quote character that don't appear in the file.
 \copy shop_synonyms (rule) FROM 'synonyms.txt' WITH (FORMAT csv, DELIMITER E'\x01', QUOTE E'\x02', FORCE_NOT_NULL (rule))
 ```
 
-```ts Drizzle
-import { createReadStream } from "node:fs";
-import { createInterface } from "node:readline";
-import { sql } from "drizzle-orm";
+```ts Prisma
+var { createReadStream } = await import("node:fs");
+var { createInterface } = await import("node:readline");
 
-const lines = createInterface({
+var lines = createInterface({
   input: createReadStream("synonyms.txt"),
   crlfDelay: Infinity,
 });
 
-for await (const rule of lines) {
-  await db.execute(sql`INSERT INTO shop_synonyms (rule) VALUES (${rule})`);
+var rules = await Array.fromAsync(lines, (rule) => ({ rule }));
+if (rules.length) {
+  await synonymDb.execute(shopSynonyms.insert(rules).build());
+}
+```
+
+```ts Drizzle
+var { createReadStream } = await import("node:fs");
+var { createInterface } = await import("node:readline");
+
+var lines = createInterface({
+  input: createReadStream("synonyms.txt"),
+  crlfDelay: Infinity,
+});
+
+var rules = await Array.fromAsync(lines, (rule) => ({ rule }));
+if (rules.length) {
+  await db.insert(shopSynonyms).values(rules);
 }
 ```
 
 ```python Django
-from django.db import connection
-
-with open('synonyms.txt') as rules, connection.cursor() as cursor:
-    cursor.executemany(
-        'INSERT INTO shop_synonyms (rule) VALUES (%s)',
-        [(line.rstrip('\r\n'),) for line in rules],
+with open("synonyms.txt") as rules:
+    ShopSynonym.objects.bulk_create(
+        ShopSynonym(rule=line.rstrip("\r\n")) for line in rules
     )
 ```
 
 ```python SQLAlchemy
-from sqlalchemy import text
+from sqlalchemy import insert
 
-with open('synonyms.txt') as rules, engine.begin() as conn:
-    rows = [{'rule': line.rstrip('\r\n')} for line in rules]
+with open("synonyms.txt") as rules, engine.begin() as conn:
+    rows = [{"rule": line.rstrip("\r\n")} for line in rules]
     if rows:
-        conn.execute(
-            text('INSERT INTO shop_synonyms (rule) VALUES (:rule)'),
-            rows,
-        )
+        conn.execute(insert(ShopSynonym), rows)
 ```
 
 ```ruby Rails
@@ -325,14 +392,9 @@ ShopSynonym.insert_all(rules.map { |rule| { rule: rule } })
 ```
 
 ```cs EF Core
-using Microsoft.EntityFrameworkCore;
-
-foreach (var rule in File.ReadLines("synonyms.txt"))
-{
-    await dbContext.Database.ExecuteSqlInterpolatedAsync(
-        $"INSERT INTO shop_synonyms (rule) VALUES ({rule})"
-    );
-}
+var rules = File.ReadLines("synonyms.txt");
+dbContext.ShopSynonyms.AddRange(rules.Select(rule => new ShopSynonym { Rule = rule }));
+await dbContext.SaveChangesAsync();
 ```
 
 </CodeGroup>
@@ -346,58 +408,10 @@ the synonym index.
 For example, if the field `description` is configured to use `pdb.simple('stemmer=english')`, the synonym rule should be
 indexed using that same tokenizer.
 
-<CodeGroup>
-```sql SQL
+```sql
 CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
 USING paradedb ((rule::pdb.simple('stemmer=english')));
 ```
-
-```ts Drizzle
-import { sql } from "drizzle-orm";
-
-await db.execute(sql`
-  CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
-  USING paradedb ((rule::pdb.simple('stemmer=english')));
-`);
-```
-
-```python Django
-from django.db import connection
-
-with connection.cursor() as cursor:
-    cursor.execute("""
-        CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
-        USING paradedb ((rule::pdb.simple('stemmer=english')));
-    """)
-```
-
-```python SQLAlchemy
-from sqlalchemy import text
-
-with engine.begin() as conn:
-    conn.execute(text("""
-        CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
-        USING paradedb ((rule::pdb.simple('stemmer=english')));
-    """))
-```
-
-```ruby Rails
-ActiveRecord::Base.connection.execute <<~SQL
-  CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
-  USING paradedb ((rule::pdb.simple('stemmer=english')));
-SQL
-```
-
-```cs EF Core
-using Microsoft.EntityFrameworkCore;
-
-await dbContext.Database.ExecuteSqlRawAsync("""
-    CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
-    USING paradedb ((rule::pdb.simple('stemmer=english')));
-    """);
-```
-
-</CodeGroup>
 
 If your queries require different tokenizers for different fields, create one synonym index for each tokenizer on the same table.
 

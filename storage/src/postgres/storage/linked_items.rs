@@ -344,26 +344,9 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
     }
 
     /// Visit each entry, without mutating entries or the list structure.
-    ///
-    /// # Safety
-    /// The relation must stay open and the callback must not modify the list
-    /// or request a conflicting lock on its header or current page.
-    pub unsafe fn for_each(&mut self, f: impl FnMut(&mut BufferManager, T)) {
-        unsafe { self.for_each_after_lock(|| {}, f) };
-    }
-
-    /// Run `start` under the shared header lock, even for an empty list.
-    ///
-    /// # Safety
-    /// Both callbacks must meet [`Self::for_each`]'s requirements.
-    pub(crate) unsafe fn for_each_after_lock(
-        &mut self,
-        start: impl FnOnce(),
-        mut f: impl FnMut(&mut BufferManager, T),
-    ) {
+    pub unsafe fn for_each(&mut self, mut f: impl FnMut(&mut BufferManager, T)) {
         // Hold header lock for iteration safety. See comment in `list()`.
         let (_header_lock, mut blockno) = self.get_header_and_start_blockno();
-        start();
         while blockno != pg_sys::InvalidBlockNumber {
             let buffer = self.bman().get_buffer(blockno);
             let page = buffer.page();

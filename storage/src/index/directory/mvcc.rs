@@ -343,7 +343,8 @@ impl SegmentView {
 /// an index has many (thousands!) of segments.
 #[derive(Debug, PartialEq, Eq)]
 pub enum MvccSatisfies {
-    /// Replay exactly the given view; see [`SegmentView`].
+    /// Replay the published [`SegmentView`]. The publisher must keep its cleanup
+    /// lock until replay ends because a worker can open on the other lock.
     ParallelWorker(SegmentView),
     /// Read only the largest segment visible to the active snapshot (preferring non-empty
     /// persisted segments over mutable segments), for estimates.
@@ -442,73 +443,6 @@ struct NewFile {
     total_bytes: Arc<AtomicUsize>,
     checkpoint: SharedCheckpoint,
 }
-
-#[derive(Debug)]
-enum Access {
-    Independent,
-    Reader(OnceLock<Arc<CleanupAdmission>>),
-}
-
-#[derive(Debug)]
-struct DirectoryPins {
-    buffers: Mutex<PinCushion>,
-    access: Access,
-}
-
-/// Keeps the index view protected until workers and fast-field readers release it.
-#[derive(Clone)]
-pub struct ReaderDirectory {
-    directory: MVCCDirectory,
-    admission: Arc<CleanupAdmission>,
-}
-
-impl std::ops::Deref for ReaderDirectory {
-    type Target = MVCCDirectory;
-
-    fn deref(&self) -> &Self::Target {
-        &self.directory
-    }
-}
-
-impl ReaderDirectory {
-    /// Acquire cleanup admission before reading the live segment list, even if it is empty.
-    pub fn open(
-        indexrel: &PgSearchRelation,
-        mvcc: MvccSatisfies,
-        io_stats: Option<Trace>,
-    ) -> tantivy::Result<(Self, tantivy::Index)> {
-        let mut directory = MVCCDirectory::new(indexrel, mvcc, Access::Reader(OnceLock::new()));
-        directory.io_stats = io_stats;
-        let index = crate::index::open_index(directory.clone())?;
-        let admission = match &directory.pins.access {
-            Access::Reader(cell) => cell.get(),
-            Access::Independent => None,
-        }
-        .ok_or_else(|| TantivyError::InternalError("index opened without reader admission".into()))?
-        .clone();
-        Ok((
-            Self {
-                directory,
-                admission,
-            },
-            index,
-        ))
-    }
-
-    /// Share this view's admission with a consumer that can outlive the reader.
-    pub fn admission(&self) -> Arc<CleanupAdmission> {
-        self.admission.clone()
-    }
-
-    /// Take over this directory's pins on the segments it loaded. See [`SegmentPins`].
-    pub fn segment_pins(&self) -> SegmentPins {
-        SegmentPins {
-            _pins: self.pins.clone(),
-            _mutable_entries: self.all_entries.clone(),
-        }
-    }
-}
-
 /// Tantivy Directory trait implementation over block storage
 /// This Directory implementation respects Postgres MVCC visibility rules
 /// and should back all Tantivy Indexes used in insert and scan operations
@@ -533,7 +467,7 @@ pub struct MVCCDirectory {
     // answer
     loaded_metas: Arc<OnceLock<tantivy::Result<IndexMeta>>>,
     pub(crate) all_entries: Arc<Mutex<HashMap<SegmentId, LoadedSegmentMetaEntry>>>,
-    pins: Arc<DirectoryPins>,
+    pin_cushion: Arc<Mutex<Option<PinCushion>>>,
     total_segment_count: Arc<AtomicUsize>,
     total_docs: Arc<AtomicUsize>,
     heap_fetch_state: Arc<OnceLock<HeapFetchState>>,
@@ -553,10 +487,6 @@ impl MVCCDirectory {
     }
 
     pub fn with_mvcc_style(index_relation: &PgSearchRelation, mvcc_style: MvccSatisfies) -> Self {
-        Self::new(index_relation, mvcc_style, Access::Independent)
-    }
-
-    fn new(index_relation: &PgSearchRelation, mvcc_style: MvccSatisfies, access: Access) -> Self {
         Self {
             io_stats: None,
             indexrel: Clone::clone(index_relation),
@@ -565,10 +495,7 @@ impl MVCCDirectory {
             readers: Default::default(),
             new_files: Default::default(),
             loaded_metas: Default::default(),
-            pins: Arc::new(DirectoryPins {
-                buffers: Mutex::default(),
-                access,
-            }),
+            pin_cushion: Default::default(),
             all_entries: Default::default(),
             total_segment_count: Default::default(),
             total_docs: Default::default(),
@@ -577,16 +504,13 @@ impl MVCCDirectory {
         }
     }
 
-    /// Keep the first admission. VACUUM can switch locks between the live and garbage lists.
-    pub(super) fn admit_under_header(&self, metadata: &MetaPage) {
-        if let Access::Reader(cell) = &self.pins.access {
-            cell.get_or_init(|| Arc::new(metadata.admit_under_header()));
+    /// Take over this directory's pins on the segments it loaded. See [`SegmentPins`].
+    pub fn segment_pins(&self, cleanup_admission: Arc<CleanupAdmission>) -> SegmentPins {
+        SegmentPins {
+            _pin_cushion: self.pin_cushion.clone(),
+            _mutable_entries: self.all_entries.clone(),
+            _cleanup_admission: cleanup_admission,
         }
-    }
-
-    /// Transfer ownership to the directory before exposing any segment metadata.
-    pub(super) fn install_pins(&self, pins: PinCushion) {
-        *self.pins.buffers.lock() = pins;
     }
 
     /// A short name for the visibility style, for diagnostics that must not print a whole
@@ -866,7 +790,10 @@ impl MVCCDirectory {
         // Lock `readers` first, as `get_file_handle` does.
         let mut readers = self.readers.lock();
         let mut all_entries = self.all_entries.lock();
-        let mut pin_cushion = self.pins.buffers.lock();
+        let mut pin_cushion = self.pin_cushion.lock();
+        let pin_cushion = pin_cushion
+            .as_mut()
+            .expect("pin_cushion should have been initialized by now");
         let mut dropped_mutable_ids = HashSet::default();
         for segment_id in segment_ids {
             let entry = all_entries.remove(segment_id).ok_or_else(|| {
@@ -923,7 +850,10 @@ impl MVCCDirectory {
         let all_entries = self.all_entries.lock();
 
         let pintest_blockno = all_entries.get(segment_id)?.pintest_blockno();
-        self.pins.buffers.lock().remove(pintest_blockno);
+        let mut pin_cushion = self.pin_cushion.lock();
+        let pin_cushion = pin_cushion.as_mut()?;
+
+        pin_cushion.remove(pintest_blockno);
         Some(())
     }
 
@@ -958,8 +888,8 @@ impl MVCCDirectory {
             })
     }
 
-    /// Returns the [`AtomicUsize`] where the number of segments that survive [`Directory::load_metas()`]'
-    /// visibility checking gets stored once [`Directory::load_metas()`] has actually been called.
+    /// Returns the [`AtomicUsize`] where the number of segments that survive [`load_metas()`]'
+    /// visibility checking gets stored once [`load_metas()`] has actually been called.
     ///
     /// An implementation detail behind the value calculation is that there's special casing for
     /// [`MvccSatisfies::LargestSegment`] in that it will use the count of **all** "Snapshot"-visible
@@ -1252,8 +1182,9 @@ impl Directory for MVCCDirectory {
             .map(|stats| stats.external("Metadata"));
         let loaded_metas = self.loaded_metas.get_or_init(|| unsafe {
             match load_metas(
-                self,
+                &self.indexrel,
                 inventory,
+                &self.mvcc_style,
                 self.indexrel
                     .schema()
                     .unwrap_or_else(|e| panic!("{e}"))
@@ -1419,6 +1350,7 @@ impl Directory for MVCCDirectory {
                         }
                     }
 
+                    *self.pin_cushion.lock() = Some(loaded.pin_cushion);
                     self.total_segment_count
                         .store(loaded.total_segments, Ordering::Relaxed);
                     self.total_docs.store(loaded.total_docs, Ordering::Relaxed);
@@ -1523,13 +1455,14 @@ pub struct PinCushion(HashMap<pg_sys::BlockNumber, PinnedBuffer>);
 /// A merge marks the segments it consumed as deleted and leaves their blocks in place;
 /// [`SegmentMetaEntry::recyclable`] then reports them recyclable as soon as nothing pins them, and
 /// a [`MvccSatisfies::ParallelWorker`] replay skips a recyclable segment. So a scan that replaces
-/// its reader while the shared work queue still hands out those segments holds this until the
-/// replacement reader has taken its own pins. Dropping it releases them.
+/// its reader keeps these pins and the original cleanup admission until the last replay ends.
 #[must_use]
 pub struct SegmentPins {
     // Held for its `Drop`, never read: releasing the `PinnedBuffer`s is the whole point.
-    _pins: Arc<DirectoryPins>,
+    _pin_cushion: Arc<Mutex<Option<PinCushion>>>,
     _mutable_entries: Arc<Mutex<HashMap<SegmentId, LoadedSegmentMetaEntry>>>,
+    // A replayer's own admission can be on the other cleanup lock.
+    _cleanup_admission: Arc<CleanupAdmission>,
 }
 
 impl PinCushion {

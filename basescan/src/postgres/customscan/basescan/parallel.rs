@@ -20,7 +20,6 @@
 //! shared work assignment / telemetry IPC.
 
 use std::cell::RefCell;
-use std::mem::DropGuard;
 use std::os::raw::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -111,17 +110,6 @@ struct BaseScanDsmDetach {
     runtime_shutdown: Rc<RefCell<Option<PgTokioRuntimeShutdownHandle>>>,
 }
 
-fn register_detach<T>(payload: Box<T>, register: impl FnOnce(*mut T)) {
-    // We intentionally do NOT use `impl_safe_drop!` here because the box must be reclaimed
-    // on unwind if on_dsm_detach fails. Its fields guard their own PostgreSQL cleanup.
-    let pending = DropGuard::new(Box::into_raw(payload), |ptr| {
-        // SAFETY: until registration succeeds this guard owns the only raw box.
-        unsafe { drop(Box::from_raw(ptr)) };
-    });
-    register(*pending);
-    let _ = DropGuard::dismiss(pending);
-}
-
 // LIMIT can shut down the leader scan before its workers; collect after Gather joins them.
 // On abnormal transaction/subtransaction abort (`!IsTransactionState()`), `AtEOXact_Parallel` /
 // `AtEOSubXact_Parallel` detaches `Gather`'s DSM segment before `AtSubAbort_Portals` and
@@ -200,13 +188,11 @@ impl ParallelQueryCapable for BaseScan {
                     trace: state.custom_state().io_trace.clone(),
                     runtime_shutdown,
                 });
-                register_detach(callback, |ptr| {
-                    pg_sys::on_dsm_detach(
-                        (*pcxt).seg,
-                        Some(on_basescan_dsm_detach),
-                        pg_sys::Datum::from(ptr),
-                    );
-                });
+                pg_sys::on_dsm_detach(
+                    (*pcxt).seg,
+                    Some(on_basescan_dsm_detach),
+                    pg_sys::Datum::from(Box::into_raw(callback)),
+                );
             }
 
             // The leader owns the bitmap build: build in this scan's own DSA area,
@@ -370,29 +356,5 @@ unsafe fn leader_publish_bitmap(
         && let Some(source) = state.custom_state().bitmap_exec.as_ref().unwrap().source()
     {
         cell.fill(source);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::register_detach;
-    use std::rc::Rc;
-
-    #[test]
-    fn detach_registration_transfers_ownership_only_on_success() {
-        let view = Rc::new(());
-        let failed = std::panic::catch_unwind(|| {
-            register_detach(Box::new(view.clone()), |_| panic!("registration failed"));
-        });
-        assert!(failed.is_err());
-        assert_eq!(Rc::strong_count(&view), 1);
-
-        let mut installed = None;
-        register_detach(Box::new(view.clone()), |ptr| installed = Some(ptr));
-        assert_eq!(Rc::strong_count(&view), 2);
-        let ptr = installed.expect("callback installed");
-        // SAFETY: the test stands in for the sole detach callback.
-        unsafe { drop(Box::from_raw(ptr)) };
-        assert_eq!(Rc::strong_count(&view), 1);
     }
 }

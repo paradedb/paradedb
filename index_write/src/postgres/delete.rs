@@ -25,12 +25,13 @@
 //! yield CTIDs that PostgreSQL is about to reuse.
 
 use crate::api::{CTID_FIELD_NAME, HashMap};
-use crate::index::mvcc::{MvccSatisfies, ReaderDirectory};
+use crate::index::mvcc::MvccSatisfies;
 use crate::index::writer::index::{Mergeable, SearchIndexMerger};
 use crate::postgres::locks::AdvisoryLock;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::SegmentMetaEntry;
-use crate::postgres::storage::metadata::{MetaPage, VacuumPublication};
+use crate::postgres::storage::merge::VacuumSentinel;
+use crate::postgres::storage::metadata::MetaPage;
 use crate::postgres::utils::vacuum_delay_point;
 use common::dst;
 
@@ -135,13 +136,12 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
 
 /// # Safety
 /// Call from `ambulkdelete` with the index open and locked by VACUUM.
-unsafe fn delete_segments<'a>(
-    metadata: &'a mut MetaPage,
+unsafe fn delete_segments(
+    metadata: &MetaPage,
     index_relation: &PgSearchRelation,
     callback: &impl Fn(u64) -> bool,
-) -> VacuumPublication<'a> {
+) -> (VacuumSentinel, bool) {
     // Signal background merge workers via an advisory lock so they yield between candidates.
-    // Open metadata before taking the signal to keep the lock window small.
     let signal = Rc::new(RefCell::new(Some(
         VacuumSignal::new(index_relation.oid()).lock(),
     )));
@@ -183,9 +183,10 @@ unsafe fn delete_segments<'a>(
     #[cfg(feature = "pg_test")]
     crate::postgres::storage::coordination_test::vacuum_setup_pause();
 
-    let (reader_directory, reader_index) =
-        ReaderDirectory::open(index_relation, MvccSatisfies::Vacuum, None)
-            .expect("ambulkdelete: should be able to open index for reading");
+    let cleanup_lock = metadata.cleanup_lock_for_reader();
+    let reader_directory = MvccSatisfies::Vacuum.directory(index_relation);
+    let reader_index = crate::index::open_index(reader_directory)
+        .expect("ambulkdelete: should be able to open index for reading");
     let reader: IndexReader = reader_index
         .reader_builder()
         .reload_policy(ReloadPolicy::Manual)
@@ -257,7 +258,7 @@ unsafe fn delete_segments<'a>(
     drop(searcher);
     drop(reader);
     drop(reader_index);
-    drop(reader_directory);
+    drop(cleanup_lock);
 
     if !deletes.is_empty() {
         // Save the new delete metas entries in one atomic operation
@@ -269,7 +270,7 @@ unsafe fn delete_segments<'a>(
             c"pg_search.test_vacuum_after_delete_gate",
         );
     } else if mutable_segments.is_empty() {
-        return VacuumPublication::Empty(vacuum_sentinel);
+        return (vacuum_sentinel, false);
     }
 
     drop(index);
@@ -278,7 +279,7 @@ unsafe fn delete_segments<'a>(
     flush_mutable_segments(index_relation, &mutable_segments, callback)
         .expect("ambulkdelete: should be able to flush mutable segments");
 
-    VacuumPublication::Published(vacuum_sentinel)
+    (vacuum_sentinel, true)
 }
 
 fn flush_mutable_segments(
@@ -474,7 +475,7 @@ mod tests {
                 false
             })
             .unwrap();
-            VacuumPublication::Published(sentinel)
+            (sentinel, true)
         });
     }
 
@@ -531,7 +532,7 @@ mod tests {
             let sentinel = metadata.exclude_from_merge(&[]);
             flush_mutable_segments(&indexrel, &segments, &|ctid| ctids[4..8].contains(&ctid))
                 .unwrap();
-            VacuumPublication::Published(sentinel)
+            (sentinel, true)
         });
         assert_eq!(
             MetaPage::open(&indexrel).ambulkdelete_epoch(),

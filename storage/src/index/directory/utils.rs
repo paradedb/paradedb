@@ -17,7 +17,7 @@
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
 use crate::api::{HashMap, HashSet};
-use crate::index::mvcc::{MVCCDirectory, MvccSatisfies, PinCushion};
+use crate::index::mvcc::{MvccSatisfies, PinCushion};
 use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{
@@ -365,68 +365,26 @@ pub unsafe fn save_new_metas(
     Ok(())
 }
 
-/// Visible segment metadata. Keep the pins alive while using the entries.
-pub(super) struct LoadedMetas {
+pub struct LoadedMetas {
     pub entries: Vec<SegmentMetaEntry>,
     pub meta: IndexMeta,
+    pub pin_cushion: PinCushion,
     pub total_segments: usize,
     pub total_docs: usize,
 }
 
-/// Count visible segments for planning without taking cleanup admission.
-///
-/// # Safety
-/// Keep the index open and pass its schema.
-pub unsafe fn visible_segment_count(
-    indexrel: &PgSearchRelation,
-    schema: &Schema,
-) -> tantivy::Result<usize> {
-    Ok(read_metas(
-        indexrel,
-        &SegmentMetaInventory::default(),
-        &MvccSatisfies::LargestSegment,
-        schema,
-        &mut PinCushion::default(),
-        |_| {},
-    )?
-    .total_segments)
-}
-
-/// Capture the visible segments and the pins that keep them available.
-///
-/// # Safety
-/// The index must remain open and the schema must belong to it.
-pub(super) unsafe fn load_metas(
-    directory: &MVCCDirectory,
-    inventory: &SegmentMetaInventory,
-    tantivy_schema: &Schema,
-) -> tantivy::Result<LoadedMetas> {
-    let mut pins = PinCushion::default();
-    let metas = read_metas(
-        directory.indexrel(),
-        inventory,
-        &directory.mvcc_style,
-        tantivy_schema,
-        &mut pins,
-        |metadata| directory.admit_under_header(metadata),
-    )?;
-    directory.install_pins(pins);
-    Ok(metas)
-}
-
-unsafe fn read_metas(
+pub unsafe fn load_metas(
     indexrel: &PgSearchRelation,
     inventory: &SegmentMetaInventory,
     solve_mvcc: &MvccSatisfies,
     tantivy_schema: &Schema,
-    pin_cushion: &mut PinCushion,
-    admit_under_header: impl Fn(&MetaPage),
 ) -> tantivy::Result<LoadedMetas> {
     let mut total_segments = 0;
     let mut total_docs = 0usize;
     let mut alive_segments = vec![];
     let mut alive_entries = vec![];
     let mut opstamp = None;
+    let mut pin_cushion = PinCushion::default();
 
     // Collect segments from each relevant list.
     let metapage = MetaPage::open(indexrel);
@@ -444,10 +402,7 @@ unsafe fn read_metas(
 
     loop {
         // Find all relevant segments in this list.
-        let admit = || {
-            admit_under_header(&metapage);
-        };
-        segment_metas.for_each_after_lock(admit, |bman, mut entry| {
+        segment_metas.for_each(|bman, mut entry| {
             // Skip unrelated segments before recycling checks touch their pin-test buffers.
             if matches!(solve_mvcc, MvccSatisfies::ParallelWorker(_))
                 && !replay_ids.contains(&entry.segment_id())
@@ -609,6 +564,7 @@ unsafe fn read_metas(
             // Older segments can lack these optional components; readers fall back when absent.
             persisted_custom_extensions: vec![STATS_EXT.to_string(), CTID_MAP_EXT.to_string()],
         },
+        pin_cushion,
         total_segments,
         total_docs,
     })

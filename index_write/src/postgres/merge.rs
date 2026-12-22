@@ -1033,8 +1033,7 @@ mod tests {
             .merge_list()
             .add_segment_ids(ids[..6].iter(), xid)
             .unwrap();
-        let mut vacuum = MetaPage::open(&index);
-        let vacuum_sentinel = vacuum.exclude_from_merge(&ids[6..8]);
+        let vacuum_sentinel = metadata.exclude_from_merge(&ids[6..8]);
         let merger = SearchIndexMerger::open(&index, MvccSatisfies::Mergeable).unwrap();
         let layers = IndexLayerSizes::from(&index);
         assert_eq!(layers.visible_segment_count, ids.len());

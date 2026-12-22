@@ -188,40 +188,31 @@ impl Fixture {
         self.delete_and_wait("id % 2 = 0");
     }
 
-    fn delete_where(&mut self, predicate: &str) -> String {
+    fn delete_and_wait(&mut self, predicate: &str) {
         let mut tx = self.controller.transaction().unwrap();
         let sql = format!("DELETE FROM {} WHERE {predicate}", self.table);
         assert!(tx.execute(&sql, &[]).unwrap() > 0);
-        let xid = tx
+        let deletion_xid: String = tx
             .query_one("SELECT pg_current_xact_id()::xid::text", &[])
             .unwrap()
             .get(0);
         tx.commit().unwrap();
-        xid
-    }
 
-    fn horizon_clear(&mut self, deletion_xid: &str) -> bool {
-        // Include our own xmin. An open XID in another database can hold back a new cursor's xmin.
-        self.controller
-            .query_one(
-                "SELECT NOT EXISTS (
-                    SELECT FROM pg_stat_activity
-                    WHERE datname = current_database()
-                      AND (age(backend_xid) >= age($1::text::xid)
-                        OR age(backend_xmin) >= age($1::text::xid))
-                )",
-                &[&deletion_xid],
-            )
-            .unwrap()
-            .get(0)
-    }
-
-    fn delete_and_wait(&mut self, predicate: &str) {
-        let xid = self.delete_where(predicate);
-        // VACUUM skips the index while a snapshot older than the DELETE exists, and the pauses
-        // are in `ambulkdelete`. Autovacuum holds such a snapshot while it analyzes a catalog.
+        // An older snapshot can prevent VACUUM from reaching the pauses in ambulkdelete.
+        // Include our own xmin so the next cursor cannot hold back the deletion.
         wait_until("the removal horizon to pass the DELETE", || {
-            self.horizon_clear(&xid)
+            self.controller
+                .query_one(
+                    "SELECT NOT EXISTS (
+                        SELECT FROM pg_stat_activity
+                        WHERE datname = current_database()
+                          AND (age(backend_xid) >= age($1::text::xid)
+                            OR age(backend_xmin) >= age($1::text::xid))
+                    )",
+                    &[&deletion_xid],
+                )
+                .unwrap()
+                .get(0)
         });
     }
 
@@ -666,33 +657,11 @@ fn cancelled_vacuum_does_not_make_retired_segments_mergeable() {
 }
 
 #[test]
-fn cleanup_horizon_waits_for_old_xmin_and_allows_newer_transactions() {
-    let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
-    let mut fixture = Fixture::new("cleanup_horizon", false);
-    fixture.insert_segments(2, 1);
-    let mut reader = connect();
-    let begin = "BEGIN ISOLATION LEVEL REPEATABLE READ";
-    let count = "SELECT count(*) FROM cleanup_horizon";
-    reader.batch_execute(begin).unwrap();
-    assert_eq!(reader.query_one(count, &[]).unwrap().get::<_, i64>(0), 2);
-    let xid = fixture.delete_where("id = 1");
-    assert!(!fixture.horizon_clear(&xid));
-    reader.batch_execute("COMMIT").unwrap();
-
-    wait_until("the old snapshot to clear", || fixture.horizon_clear(&xid));
-    reader.batch_execute(begin).unwrap();
-    reader.simple_query("SELECT pg_current_xact_id()").unwrap();
-    assert_eq!(reader.query_one(count, &[]).unwrap().get::<_, i64>(0), 1);
-    assert!(fixture.horizon_clear(&xid));
-    reader.batch_execute("COMMIT").unwrap();
-}
-
-#[test]
 fn vacuum_cannot_switch_while_a_reader_is_choosing_its_lock() {
     let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
     let mut fixture = Fixture::new("cleanup_admit", false);
     fixture.segments();
-    // The deletion itself also locks the header. Finish it before testing the switch.
+    // Finish the deletion before testing the switch.
     let vacuum = fixture.actor("vacuum_after_delete", "VACUUM cleanup_admit".into());
     fixture.stage(&vacuum);
     // The reader stops after reading the selector and before taking the lock it names.

@@ -27,6 +27,7 @@ use crate::postgres::composite::CompositeSlotValues;
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::node::{MutateControl, NodeExt};
 use crate::postgres::types::{TantivyValue, TantivyValueError};
+use crate::query::numeric::float8_for_float4_field;
 
 use crate::schema::{CategorizedFieldData, SearchFieldType};
 use anyhow::Result;
@@ -894,6 +895,73 @@ pub unsafe fn unwrap_alias_datum(datum: pg_sys::Datum, pg_type: PgOid) -> pg_sys
     } else {
         datum
     }
+}
+
+/// The index stores some types in different forms, like `float4` and `float8`. Returns `value`
+/// in the form that the index stores for `field_type`, or `None` if it cannot convert `value`.
+pub unsafe fn convert_value_node_for_field(
+    value: *mut pg_sys::Node,
+    field_type: SearchFieldType,
+) -> Option<*mut pg_sys::Node> {
+    let (value_type, is_array) = resolve_base_type(PgOid::from(pg_sys::exprType(value)))?;
+    match (field_type, value_type.value()) {
+        (SearchFieldType::F64(pg_sys::FLOAT8OID), pg_sys::FLOAT4OID) => {
+            cast_value_node(value, pg_sys::FLOAT8OID, is_array)
+        }
+        // Most `float8` values have no equal `float4`, so the value stays a `float8`.
+        (SearchFieldType::F64(pg_sys::FLOAT4OID), pg_sys::FLOAT8OID) => {
+            map_float8_const_node(value, is_array, float8_for_float4_field)
+        }
+        _ => Some(value),
+    }
+}
+
+unsafe fn cast_value_node(
+    value: *mut pg_sys::Node,
+    element_type: pg_sys::Oid,
+    is_array: bool,
+) -> Option<*mut pg_sys::Node> {
+    let target_type = if is_array {
+        pg_sys::get_array_type(element_type)
+    } else {
+        element_type
+    };
+    let cast = pg_sys::coerce_to_target_type(
+        std::ptr::null_mut(),
+        value,
+        pg_sys::exprType(value),
+        target_type,
+        -1,
+        pg_sys::CoercionContext::COERCION_IMPLICIT,
+        pg_sys::CoercionForm::COERCE_EXPLICIT_CAST,
+        -1,
+    );
+    (!cast.is_null()).then_some(cast)
+}
+
+unsafe fn map_float8_const_node(
+    value: *mut pg_sys::Node,
+    is_array: bool,
+    convert: impl Fn(f64) -> Result<f64>,
+) -> Option<*mut pg_sys::Node> {
+    // A value that the planner did not fold still has the cast of a literal as a function call.
+    // The fold returns a copy, so the node of the caller does not change.
+    let folded = pg_sys::eval_const_expressions(std::ptr::null_mut(), value);
+    let constant = nodecast!(Const, folded)?;
+    let (datum, is_null) = ((*constant).constvalue, (*constant).constisnull);
+    (*constant).constvalue = if is_array {
+        Vec::<Option<f64>>::from_datum(datum, is_null)?
+            .into_iter()
+            .map(|element| element.map(&convert).transpose())
+            .collect::<Result<Vec<_>>>()
+            .ok()?
+            .into_datum()?
+    } else {
+        convert(f64::from_datum(datum, is_null)?)
+            .ok()?
+            .into_datum()?
+    };
+    Some(constant.cast())
 }
 
 pub fn convert_pg_date_string(typeoid: PgOid, date_string: &str) -> PostgresDateTime {

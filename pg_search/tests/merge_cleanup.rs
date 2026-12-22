@@ -688,6 +688,29 @@ fn cleanup_horizon_waits_for_old_xmin_and_allows_newer_transactions() {
 }
 
 #[test]
+fn vacuum_cannot_switch_while_a_reader_is_choosing_its_lock() {
+    let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
+    let mut fixture = Fixture::new("cleanup_admit", false);
+    fixture.segments();
+    // The deletion itself also locks the header. Finish it before testing the switch.
+    let vacuum = fixture.actor("vacuum_after_delete", "VACUUM cleanup_admit".into());
+    fixture.stage(&vacuum);
+    // The reader stops after reading the selector and before taking the lock it names.
+    let reader = fixture.actor(
+        "admit",
+        "SELECT count(*) FROM cleanup_admit WHERE body @@@ 'alpha'".into(),
+    );
+    fixture.stage(&reader);
+    fixture.release(&vacuum);
+    fixture.waiting(&vacuum, EXCLUSIVE_LOCK_WAIT);
+    assert!(fixture.value::<bool>("SELECT paradedb.test_vacuum_active('cleanup_admit_idx')"));
+    fixture.release(&reader);
+    assert_eq!(reader.finish().1.unwrap()[0].get::<_, i64>(0), 500);
+    vacuum.finish().1.unwrap();
+    fixture.assert_rows(500);
+}
+
+#[test]
 fn cancellation_between_last_write_and_switch_still_requires_a_drain() {
     let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
     let mut fixture = Fixture::new("cleanup_gap", false);

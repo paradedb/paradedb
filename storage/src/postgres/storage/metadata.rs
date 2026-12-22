@@ -498,6 +498,13 @@ impl MetaPage {
     /// Waiting for a PAGE lock here would block publication.
     pub(crate) fn admit_under_header(&self) -> CleanupAdmission {
         let tag = self.cleanup_tag(CleanupLock::active(self.current_cleanup_switches()));
+        #[cfg(feature = "pg_test")]
+        unsafe {
+            crate::postgres::storage::coordination_test::pause(
+                c"pg_search.test_admit_ready",
+                c"pg_search.test_admit_gate",
+            );
+        }
         let mode = pg_sys::ShareLock as _;
         let owner = crate::postgres::resowner::ResourceOwnerStamp::current();
         let result = unsafe { pg_sys::LockAcquire(&tag, mode, false, true) };

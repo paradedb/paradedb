@@ -16,7 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 use rstest::*;
-use sqlx::{Executor, PgConnection};
+use sqlx::{Connection, Executor, PgConnection};
 use tests::fixtures::*;
 
 #[rstest]
@@ -101,12 +101,11 @@ async fn cleanup_lock_wait_cancelled_then_retried(database: Db) -> anyhow::Resul
             CREATE TABLE cleanup_wait (id INT PRIMARY KEY, body TEXT);
             INSERT INTO cleanup_wait SELECT g, 'hello world' FROM generate_series(1, 5000) g;
             CREATE INDEX cleanup_wait_idx ON cleanup_wait USING paradedb (id, body);
-            DELETE FROM cleanup_wait WHERE id <= 100;
             "#,
         )
         .await?;
 
-    wait_for_vacuum_horizon(&mut reader).await?;
+    delete_and_wait_for_vacuum(&mut reader, "DELETE FROM cleanup_wait WHERE id <= 100").await?;
 
     // An open search holds cleanup admission, so VACUUM waits until the timeout cancels it.
     reader.execute("BEGIN").await?;
@@ -159,10 +158,11 @@ async fn vacuum_waits_only_for_readers_of_the_previous_view(database: Db) -> any
             .execute(&mut observer)
             .await?;
     }
-    observer
-        .execute("DELETE FROM cleanup_admission WHERE id<=100")
-        .await?;
-    wait_for_vacuum_horizon(&mut reader).await?;
+    delete_and_wait_for_vacuum(
+        &mut observer,
+        "DELETE FROM cleanup_admission WHERE id <= 100",
+    )
+    .await?;
     reader.execute("SET statement_timeout='10s'; BEGIN; DECLARE c CURSOR FOR SELECT id FROM cleanup_admission WHERE id @@@ pdb.all()::pdb.const(0); FETCH 1 FROM c").await?;
     let held_page = "SELECT page FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='page'
                      AND relation='cleanup_admission_idx'::regclass AND mode='ShareLock' AND granted";
@@ -309,10 +309,11 @@ async fn vacuum_waits_for_a_parallel_view_across_rescans(database: Db) -> anyhow
             .execute(&mut observer)
             .await?;
     }
-    observer
-        .execute("DELETE FROM rescan_admission WHERE id<=100")
-        .await?;
-    wait_for_vacuum_horizon(&mut reader).await?;
+    delete_and_wait_for_vacuum(
+        &mut observer,
+        "DELETE FROM rescan_admission WHERE id <= 100",
+    )
+    .await?;
 
     // The nested loop rescans the Gather once per outer row. Each gate stops the outer side,
     // so the test can act between two scans of the same published view.
@@ -412,27 +413,44 @@ async fn vacuum_waits_for_a_parallel_view_across_rescans(database: Db) -> anyhow
     Ok(())
 }
 
-async fn wait_for_vacuum_horizon(conn: &mut PgConnection) -> anyhow::Result<()> {
+async fn delete_and_wait_for_vacuum(
+    conn: &mut PgConnection,
+    delete: &'static str,
+) -> anyhow::Result<()> {
     use std::time::{Duration, Instant};
 
-    // A cursor must not retain an xmin older than the fixture's committed deletions.
-    let after_setup: String =
-        sqlx::query_scalar("SELECT pg_snapshot_xmax(pg_current_snapshot())::text")
-            .fetch_one(&mut *conn)
-            .await?;
+    // Sampling xmax after commit can include newer transactions.
+    let mut tx = conn.begin().await?;
+    anyhow::ensure!(
+        tx.execute(delete).await?.rows_affected() > 0,
+        "fixture deleted no rows"
+    );
+    let deletion_xid: String = sqlx::query_scalar("SELECT pg_current_xact_id()::xid::text")
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+
+    // A read-only transaction can retain an old snapshot without an assigned XID.
+    // Include our own xmin so opening the cursor cannot pin the deletion.
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        let ready: bool =
-            sqlx::query_scalar("SELECT pg_snapshot_xmin(pg_current_snapshot()) >= $1::text::xid8")
-                .bind(&after_setup)
-                .fetch_one(&mut *conn)
-                .await?;
+        let ready: bool = sqlx::query_scalar(
+            "SELECT NOT EXISTS (
+                SELECT FROM pg_stat_activity
+                WHERE datname = current_database()
+                  AND (age(backend_xid) >= age($1::text::xid)
+                    OR age(backend_xmin) >= age($1::text::xid))
+            )",
+        )
+        .bind(&deletion_xid)
+        .fetch_one(&mut *conn)
+        .await?;
         if ready {
             return Ok(());
         }
         anyhow::ensure!(
             Instant::now() < deadline,
-            "old snapshots prevented fixture rows from becoming vacuumable"
+            "VACUUM horizon did not advance past DELETE transaction {deletion_xid}"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }

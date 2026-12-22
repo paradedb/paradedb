@@ -919,17 +919,12 @@ impl MVCCDirectory {
         }
     }
 
-    /// Release the pin for a segment excluded from the merge.
-    ///
-    /// # Safety
-    /// The merger must not access the segment after releasing its pin.
-    pub(crate) unsafe fn drop_pin(&mut self, segment_id: &SegmentId) -> tantivy::Result<()> {
+    pub unsafe fn drop_pin(&mut self, segment_id: &SegmentId) -> Option<()> {
         let all_entries = self.all_entries.lock();
-        let entry = all_entries.get(segment_id).ok_or_else(|| {
-            TantivyError::SystemError(format!("missing directory entry for segment {segment_id}"))
-        })?;
-        self.pins.buffers.lock().remove(entry.pintest_blockno());
-        Ok(())
+
+        let pintest_blockno = all_entries.get(segment_id)?.pintest_blockno();
+        self.pins.buffers.lock().remove(pintest_blockno);
+        Some(())
     }
 
     pub fn all_entries(&self) -> HashMap<SegmentId, SegmentMetaEntry> {

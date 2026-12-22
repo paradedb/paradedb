@@ -42,11 +42,12 @@ unsafe fn test_merge_index(index: PgRelation) -> i64 {
         .max()
         .expect("fixture must have segments");
     let before: HashSet<SegmentId> = before.iter().map(SegmentMetaEntry::segment_id).collect();
-    let selection = metadata.pin_and_lock_merge();
+    let merge_pins = metadata.pin_merge();
+    let merge_lock = metadata.acquire_merge_lock();
     let merger = SearchIndexMerger::open(&index, MvccSatisfies::Mergeable).unwrap();
     selection_pause();
     let mut policy = LayeredMergePolicy::new(vec![layer_size]);
-    policy.set_mergeable_segment_entries(&metadata, selection.lock(), &merger);
+    policy.set_mergeable_segment_entries(&metadata, &merge_lock, &merger);
     let (candidates, _, _) = policy.simulate_supported(&merger).unwrap();
     let selected: HashSet<SegmentId> = candidates
         .iter()
@@ -56,7 +57,8 @@ unsafe fn test_merge_index(index: PgRelation) -> i64 {
         &index,
         merger,
         &candidates,
-        selection,
+        merge_lock,
+        merge_pins,
         MergeMode::Foreground,
         pg_sys::GetCurrentFullTransactionId(),
         pg_sys::ReadNextFullTransactionId(),
@@ -92,13 +94,13 @@ unsafe fn test_live_docs(index: PgRelation) -> i64 {
 unsafe fn test_hold_merger(index: PgRelation, fail: bool) -> i32 {
     let index = PgSearchRelation::with_lock(index.oid(), pg_sys::AccessShareLock as _);
     let metadata = MetaPage::open(&index);
-    metadata.pin_and_lock_merge().with_pins(|| {
-        merge_pause();
-        if fail {
-            pgrx::error!("injected merge-pin ERROR");
-        }
-        pg_sys::InterruptHoldoffCount as i32
-    })
+    let _merge_pins = metadata.pin_merge();
+    drop(metadata.acquire_merge_lock());
+    merge_pause();
+    if fail {
+        pgrx::error!("injected merge-pin ERROR");
+    }
+    pg_sys::InterruptHoldoffCount as i32
 }
 
 #[pgrx::pg_schema]

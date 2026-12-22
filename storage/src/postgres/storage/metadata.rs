@@ -349,7 +349,7 @@ impl MetaPage {
     }
 
     /// Retains both VACUUM barriers before a merger can load segment metadata.
-    fn pin_merge(&self) -> MergePins {
+    pub fn pin_merge(&self) -> MergePins {
         // A merger waiting for admission must not hold pins that VACUUM needs.
         let admission = self.cleanup_lock_for_reader();
         assert!(block_number_is_valid(self.data.merge_lock));
@@ -359,25 +359,12 @@ impl MetaPage {
         }
     }
 
-    /// Hold the selection lock and both VACUUM barriers for a foreground or worker merge.
-    ///
-    /// # Safety
-    /// The index must stay open through the merge.
-    pub unsafe fn pin_and_lock_merge(&self) -> MergeSelection {
-        let pins = self.pin_merge();
-        let lock = self.acquire_merge_lock();
-        MergeSelection { lock, pins }
-    }
-
     /// Returns `None` if the merge lock is busy.
     /// Only the merge lock is conditional. A busy list header can still make the caller wait.
-    ///
-    /// # Safety
-    /// Keep the index open while the returned pins and merge lock are in use.
-    pub unsafe fn try_pin_and_lock_merge(&self) -> Option<MergeSelection> {
+    pub unsafe fn try_pin_and_lock_merge(&self) -> Option<(MergePins, MergeLock)> {
         let pins = self.pin_merge();
         let lock = MergeLock::try_acquire(self.bman.buffer_access().rel(), self.data.merge_lock)?;
-        Some(MergeSelection { lock, pins })
+        Some((pins, lock))
     }
 
     pub fn vacuum_list(&self) -> VacuumList {
@@ -455,30 +442,9 @@ impl MetaPage {
     }
 }
 
-/// Protects merge candidates from VACUUM while the merger reserves them.
-#[must_use]
-pub struct MergeSelection {
-    lock: MergeLock,
-    pins: MergePins,
-}
-
-impl MergeSelection {
-    /// Borrow the lock while choosing and reserving segments.
-    pub fn lock(&self) -> &MergeLock {
-        &self.lock
-    }
-
-    /// Run the merge without the selection lock, retaining both barriers through publication.
-    pub fn with_pins<T>(self, merge: impl FnOnce() -> T) -> T {
-        let Self { lock, pins: _pins } = self;
-        drop(lock);
-        merge()
-    }
-}
-
 /// Barriers a merger holds until publication. VACUUM waits on the merge-page pin before
 /// selecting segments and on cleanup admission before deactivating its exclusion list.
-struct MergePins {
+pub struct MergePins {
     _merge_barrier: PinnedBuffer,
     _cleanup_admission: CleanupAdmission,
 }

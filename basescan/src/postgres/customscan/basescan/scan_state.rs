@@ -26,7 +26,6 @@ use crate::customscan::CustomScanState;
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::reader::index::SearchIndexReader;
 use crate::index::reader::vector_scan_stats::{VectorScanStats, VectorScanSummary};
-use crate::postgres::ParallelScanState;
 use crate::postgres::customscan::basescan::cost::WorkerDecisionReason;
 use crate::postgres::customscan::basescan::exec_methods::ExecMethod;
 use crate::postgres::customscan::basescan::parallel::{ParallelRole, ParallelScanHandle};
@@ -43,6 +42,7 @@ use crate::postgres::customscan::solve_expr::SolvePostgresExpressions;
 use crate::postgres::heap::{HeapFetchState, VisibilityChecker};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::u64_to_item_pointer;
+use crate::postgres::{ParallelScanArgs, ParallelScanState};
 use crate::query::SearchQueryInput;
 use crate::query::tid_bitmap_stream::BitmapCell;
 use std::ptr::NonNull;
@@ -285,6 +285,22 @@ impl BaseScanState {
 
     pub fn query_to_json(&self) -> serde_json::Result<serde_json::Value> {
         serde_json::to_value(&self.base_search_query_input)
+    }
+
+    pub fn parallel_scan_args(&self) -> ParallelScanArgs {
+        let segment_view = self
+            .search_reader
+            .as_ref()
+            .expect("search reader must be initialized to build parallel serialization data")
+            .segment_view_for_parallel_workers();
+
+        let with_aggregates = !self.window_aggregates.is_empty();
+
+        ParallelScanArgs {
+            all_sources: vec![segment_view],
+            with_aggregates,
+            with_segment_info: true,
+        }
     }
 
     #[inline(always)]

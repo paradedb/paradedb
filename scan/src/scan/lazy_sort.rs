@@ -25,7 +25,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::hash_map::Entry;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use arrow_array::RecordBatch;
@@ -43,7 +42,7 @@ use futures::Stream;
 use tantivy::aggregation::intermediate_agg_result::IntermediateAggregationResults;
 use tantivy::index::SegmentId;
 
-use crate::api::{OrderByFeature, OrderByInfo};
+use crate::api::{HashSet, OrderByFeature, OrderByInfo};
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::reader::index::{
     MultiSegmentSearchResults, RaLookupWeights, SearchIndexReader, TopKAuxiliaryCollector,
@@ -61,6 +60,7 @@ use crate::postgres::customscan::parallel::checkout_segment_for_source;
 use crate::postgres::heap::{TopKRetryState, VisibilityChecker};
 use crate::query::SearchQueryInput;
 use crate::scan::Scanner;
+use crate::scan::dynamic_segment_pruner::DynamicSegmentPruner;
 use crate::scan::execution_plan::{
     FilterStepMetrics, ScanState, ScanStreamContext, ScannerConfig, build_filters,
 };
@@ -314,8 +314,9 @@ enum LazySegmentTarget {
     Dynamic {
         parallel_state: Option<*mut ParallelScanState>,
         source_idx: Option<usize>,
-        claimed_segments: Rc<RefCell<Vec<SegmentId>>>,
-        all_segments_claimed: Rc<Cell<bool>>,
+        claimed_segments: RefCell<Vec<SegmentId>>,
+        all_segments_claimed: Cell<bool>,
+        segment_pruner: Option<DynamicSegmentPruner>,
     },
 }
 
@@ -339,8 +340,54 @@ impl LazySegmentTarget {
             Self::Dynamic {
                 parallel_state,
                 source_idx,
-                claimed_segments: Rc::new(RefCell::new(Vec::new())),
-                all_segments_claimed: Rc::new(Cell::new(false)),
+                claimed_segments: RefCell::new(if parallel_state.is_none() {
+                    reader.segment_ids()
+                } else {
+                    Vec::new()
+                }),
+                all_segments_claimed: Cell::new(parallel_state.is_none()),
+                segment_pruner: None,
+            }
+        }
+    }
+
+    /// Drops the segments `pruner` rules out and returns how many. Segments still to be claimed
+    /// from a `ParallelScanState` are checked as they are claimed instead.
+    ///
+    /// `pruner` must not be refreshed afterwards: `TopKWindowCursor` offsets count the rows of
+    /// earlier windows, so the segment set has to stay the same across pulls.
+    fn prune(&mut self, reader: &SearchIndexReader, pruner: DynamicSegmentPruner) -> usize {
+        match self {
+            Self::RangePartitioned { target } => {
+                let (segments, _) = target.as_mut();
+                let rejected = rejected_segments(
+                    reader,
+                    &pruner,
+                    segments
+                        .included
+                        .iter()
+                        .chain(&segments.partially_included)
+                        .copied(),
+                );
+                segments.included.retain(|id| !rejected.contains(id));
+                segments
+                    .partially_included
+                    .retain(|id| !rejected.contains(id));
+                rejected.len()
+            }
+            Self::Dynamic {
+                parallel_state: None,
+                claimed_segments,
+                ..
+            } => {
+                let mut segments = claimed_segments.borrow_mut();
+                let rejected = rejected_segments(reader, &pruner, segments.iter().copied());
+                segments.retain(|id| !rejected.contains(id));
+                rejected.len()
+            }
+            Self::Dynamic { segment_pruner, .. } => {
+                *segment_pruner = Some(pruner);
+                0
             }
         }
     }
@@ -363,12 +410,14 @@ impl LazySegmentTarget {
         }
     }
 
+    /// Adds the segments rejected while claiming to `segments_pruned`.
     fn search_window(
         &self,
         reader: &SearchIndexReader,
         lazy_sort: &LazySortConfig,
         pull: &WindowPull,
         routing: &VectorRouting,
+        segments_pruned: &mut usize,
     ) -> TopKSearch {
         match self {
             Self::RangePartitioned { target } => {
@@ -394,6 +443,7 @@ impl LazySegmentTarget {
                 source_idx,
                 claimed_segments,
                 all_segments_claimed,
+                segment_pruner,
             } => {
                 let aux_collector = if pull.is_first_pull {
                     lazy_sort.telemetry.as_ref().and_then(|t| {
@@ -425,6 +475,8 @@ impl LazySegmentTarget {
                     source_idx.unwrap_or(0),
                     claimed_segments,
                     all_segments_claimed,
+                    segment_pruner.as_ref(),
+                    segments_pruned,
                 );
                 if let Some(ref orderby_info) = lazy_sort.orderby_info {
                     reader.search_top_k_in_segments(
@@ -447,7 +499,6 @@ impl LazySegmentTarget {
                     {
                         res.aggregation_results = Some(Self::collect_unordered_aux_aggregation(
                             reader,
-                            *parallel_state,
                             claimed_segments,
                             aux,
                         ));
@@ -458,71 +509,53 @@ impl LazySegmentTarget {
         }
     }
 
-    fn dynamic_segment_iter(
-        reader: &SearchIndexReader,
+    fn dynamic_segment_iter<'a>(
+        reader: &'a SearchIndexReader,
         parallel_state: Option<*mut ParallelScanState>,
         claim_source_idx: usize,
-        claimed_segments: &Rc<RefCell<Vec<SegmentId>>>,
-        all_segments_claimed: &Rc<Cell<bool>>,
-    ) -> Box<dyn Iterator<Item = SegmentId>> {
-        match parallel_state {
-            None => Box::new(
-                reader
-                    .segment_ids()
-                    .into_iter()
-                    .take_while(|_| !check_for_interrupts_or_cancel()),
-            ),
-            Some(ps) => {
-                let already_claimed = claimed_segments.borrow().clone();
-                let claimed_for_iter = Rc::clone(claimed_segments);
-                let done_for_iter = Rc::clone(all_segments_claimed);
-                Box::new(
-                    already_claimed
-                        .into_iter()
-                        .take_while(|_| !check_for_interrupts_or_cancel())
-                        .chain(std::iter::from_fn(move || {
-                            if done_for_iter.get() || check_for_interrupts_or_cancel() {
-                                return None;
-                            }
-                            let maybe_seg =
-                                unsafe { checkout_segment_for_source(ps, claim_source_idx) };
-                            match maybe_seg {
-                                Some(seg_id) => {
-                                    claimed_for_iter.borrow_mut().push(seg_id);
-                                    Some(seg_id)
-                                }
-                                None => {
-                                    done_for_iter.set(true);
-                                    None
-                                }
-                            }
-                        })),
-                )
-            }
-        }
+        claimed_segments: &'a RefCell<Vec<SegmentId>>,
+        all_segments_claimed: &'a Cell<bool>,
+        segment_pruner: Option<&'a DynamicSegmentPruner>,
+        segments_pruned: &'a mut usize,
+    ) -> impl Iterator<Item = SegmentId> + 'a {
+        let already_claimed = claimed_segments.borrow().clone();
+        already_claimed
+            .into_iter()
+            .take_while(|_| !check_for_interrupts_or_cancel())
+            .chain(std::iter::from_fn(move || {
+                let ps = parallel_state?;
+                loop {
+                    if all_segments_claimed.get() || check_for_interrupts_or_cancel() {
+                        return None;
+                    }
+                    let Some(segment_id) =
+                        (unsafe { checkout_segment_for_source(ps, claim_source_idx) })
+                    else {
+                        all_segments_claimed.set(true);
+                        return None;
+                    };
+                    if segment_pruner.is_some_and(|pruner| {
+                        !rejected_segments(reader, pruner, std::iter::once(segment_id)).is_empty()
+                    }) {
+                        *segments_pruned += 1;
+                        continue;
+                    }
+                    claimed_segments.borrow_mut().push(segment_id);
+                    return Some(segment_id);
+                }
+            }))
     }
 
     fn collect_unordered_aux_aggregation(
         reader: &SearchIndexReader,
-        parallel_state: Option<*mut ParallelScanState>,
-        claimed_segments: &Rc<RefCell<Vec<SegmentId>>>,
+        claimed_segments: &RefCell<Vec<SegmentId>>,
         aux: TopKAuxiliaryCollector,
     ) -> IntermediateAggregationResults {
-        let segs_for_agg: Box<dyn Iterator<Item = SegmentId>> = match parallel_state {
-            None => Box::new(
-                reader
-                    .segment_ids()
-                    .into_iter()
-                    .take_while(|_| !check_for_interrupts_or_cancel()),
-            ),
-            Some(_) => Box::new(
-                claimed_segments
-                    .borrow()
-                    .clone()
-                    .into_iter()
-                    .take_while(|_| !check_for_interrupts_or_cancel()),
-            ),
-        };
+        let segs_for_agg = claimed_segments
+            .borrow()
+            .clone()
+            .into_iter()
+            .take_while(|_| !check_for_interrupts_or_cancel());
         if let Some(vischeck) = aux.vischeck {
             reader.collect_segments(
                 segs_for_agg,
@@ -534,6 +567,36 @@ impl LazySegmentTarget {
         } else {
             reader.collect_segments(segs_for_agg, aux.aggregation_collector)
         }
+    }
+}
+
+/// The segments of `ids` that `pruner` rules out. Empty and statically pruned segments are
+/// dropped by the search itself: leave them to it, so they are not read or counted here.
+fn rejected_segments(
+    reader: &SearchIndexReader,
+    pruner: &DynamicSegmentPruner,
+    ids: impl Iterator<Item = SegmentId>,
+) -> HashSet<SegmentId> {
+    let snapshot = reader.segment_stats_snapshot();
+    let (ids, ordinals): (Vec<_>, Vec<_>) = ids
+        .filter_map(|id| Some((id, snapshot.segment_ordinal(id)?)))
+        .filter(|(_, ordinal)| reader.is_candidate(*ordinal))
+        .unzip();
+    ids.into_iter()
+        .zip(pruner.prune(reader, &ordinals))
+        .filter_map(|(id, keep)| (!keep).then_some(id))
+        .collect()
+}
+
+fn record_segments_pruned(
+    plan_metrics: &ExecutionPlanMetricsSet,
+    target_partition: usize,
+    segments_pruned: usize,
+) {
+    if segments_pruned > 0 {
+        MetricBuilder::new(plan_metrics)
+            .counter("segments_pruned_dynamic", target_partition)
+            .add(segments_pruned);
     }
 }
 
@@ -804,6 +867,13 @@ impl LazySortStreamState {
             .as_ref()
             .filter(|_| !dynamic_filters.is_empty())
             .map(|_| reader.clone());
+        // Before pushdown rewrites the pushed filters to `true`.
+        let segment_pruner = DynamicSegmentPruner::new(
+            &dynamic_filters,
+            &schema,
+            &scanner_config.which_fast_fields,
+            &reader,
+        );
         let filter_metrics = FilterStepMetrics::init(
             &mut reader,
             &schema,
@@ -827,7 +897,7 @@ impl LazySortStreamState {
                     .map_err(|e| DataFusionError::External(e.into_boxed_dyn_error()))?,
             );
         }
-        let segment_target = LazySegmentTarget::new(
+        let mut segment_target = LazySegmentTarget::new(
             &reader,
             range_boundaries.as_ref(),
             assigned_partition_segments,
@@ -868,6 +938,11 @@ impl LazySortStreamState {
                     DynamicFilterTracking::Watching(_)
                 )
             });
+        if !is_rank_join_leaf && let Some(mut pruner) = segment_pruner {
+            pruner.refresh();
+            let segments_pruned = segment_target.prune(&sa_reader, pruner);
+            record_segments_pruned(&plan_metrics, target_partition, segments_pruned);
+        }
         let effective_initial_window = if !is_rank_join_leaf
             && lazy_sort.unpushed_join_selectivity.0 < 1.0
             && has_unpushed_join_filter(any_pushed, &dynamic_filters)
@@ -1071,12 +1146,15 @@ impl LazySortStreamState {
         });
 
         let (next_batch, exhausted) = loop {
+            let mut segments_pruned = 0;
             let mut top_k_search = self.segment_target.search_window(
                 &self.sa_reader,
                 &self.lazy_sort,
                 &pull,
                 &self.vector_routing,
+                &mut segments_pruned,
             );
+            record_segments_pruned(&self.plan_metrics, self.target_partition, segments_pruned);
             check_for_cancel()?;
             if let Some((metrics, stats)) = &mut self.vector {
                 stats.extend(std::mem::take(&mut top_k_search.vector_stats));
@@ -1278,7 +1356,21 @@ pub(super) fn build_lazy_sort_stream(
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use arrow_array::cast::AsArray;
+    use arrow_array::types::Int64Type;
+    use datafusion::common::config::ConfigOptions;
+    use datafusion::execution::TaskContext;
+    use datafusion::logical_expr::Operator;
+    use datafusion::physical_expr::PhysicalExpr;
+    use datafusion::physical_expr::expressions::{
+        BinaryExpr, Column, DynamicFilterPhysicalExpr, lit,
+    };
+    use datafusion::physical_plan::ExecutionPlan;
+    use datafusion::physical_plan::filter_pushdown::{
+        ChildFilterPushdownResult, ChildPushdownResult, FilterPushdownPhase,
+    };
     use datafusion::physical_plan::metrics::Count;
+    use futures::StreamExt;
     use pgrx::prelude::*;
     use tantivy::index::SegmentId;
     use tantivy::vector::ProbeStats;
@@ -1287,8 +1379,19 @@ mod tests {
         LazyParallelMode, LazySegmentTarget, LazySortConfig, LazySortTelemetryState,
         TopKSelectivity, record_pull_telemetry,
     };
-    use crate::index::reader::index::TopKSearch;
+    use crate::api::{FieldName, OrderByFeature, OrderByInfo, SortDirection};
+    use crate::index::fast_fields_helper::{FFHelper, WhichFastField, build_arrow_schema};
+    use crate::index::mvcc::MvccSatisfies;
+    use crate::index::reader::index::{SearchIndexReader, TopKSearch};
+    use crate::postgres::customscan::mpp::interrupt::PgTokioRuntime;
     use crate::postgres::customscan::mpp::{MainThread, run_on_main_thread};
+    use crate::postgres::heap::VisibilityChecker;
+    use crate::postgres::rel::PgSearchRelation;
+    use crate::postgres::test_support::parallel_state_for_view;
+    use crate::query::SearchQueryInput;
+    use crate::scan::execution_plan::{PgSearchScanPlan, ScanState, ScannerConfig};
+    use crate::scan::range_partitioning::RangeSplitPoints;
+    use crate::schema::SearchFieldType;
 
     /// Pulls that search a segment before telemetry is drained add their statistics.
     #[pg_test]
@@ -1309,6 +1412,7 @@ mod tests {
             source_idx: None,
             claimed_segments: Default::default(),
             all_segments_claimed: Default::default(),
+            segment_pruner: None,
         };
         let segment = SegmentId::from_bytes([1; 16]);
         let queries = Count::new();
@@ -1330,5 +1434,181 @@ mod tests {
         });
         assert_eq!(info[&segment]["candidates_scored"], 17);
         assert_eq!(queries.value(), 2);
+    }
+
+    /// Windows re-run the search with one offset over all segments, so a filter that tightens
+    /// between windows must not remove a segment that earlier windows already counted.
+    #[pg_test]
+    fn filter_tightening_between_windows_keeps_rows() {
+        Spi::run(
+            "CREATE TABLE tighten (id bigint, grp bigint) WITH (autovacuum_enabled = false);
+             CREATE INDEX tighten_idx ON tighten USING paradedb (id, grp)
+             WITH (target_segment_count = 8, background_layer_sizes = '0');
+             SET LOCAL paradedb.global_mutable_segment_rows = 0;",
+        )
+        .unwrap();
+        // One segment per statement. The first window (ids 1, 2, 3) takes rows from both.
+        Spi::run("INSERT INTO tighten VALUES (1, 1), (4, 1), (7, 1)").unwrap();
+        Spi::run(
+            "INSERT INTO tighten SELECT g, 100 FROM generate_series(1, 20) g
+             WHERE g NOT IN (1, 4, 7)",
+        )
+        .unwrap();
+        let second_segment: Vec<i64> = (1..=20).filter(|id| ![1, 4, 7].contains(id)).collect();
+
+        for source in [Source::Serial, Source::WorkerPool, Source::Range] {
+            // Tightened after the first window: no row of the second segment is lost.
+            let (ids, _) = run_tightening_scan(source, false);
+            assert_eq!(ids[..3], [1, 2, 3], "{source:?}");
+            let kept: Vec<i64> = ids
+                .iter()
+                .copied()
+                .filter(|id| second_segment.contains(id))
+                .collect();
+            assert_eq!(kept, second_segment, "{source:?}");
+
+            // Final before the first window, as a hash join's filter is: the first segment is
+            // skipped, and counted once across all windows.
+            let (ids, pruned) = run_tightening_scan(source, true);
+            assert_eq!(ids, second_segment, "{source:?}");
+            assert_eq!(pruned, 1, "{source:?}");
+        }
+    }
+
+    /// How the lazy scan finds its segments.
+    #[derive(Clone, Copy, Debug)]
+    enum Source {
+        Serial,
+        WorkerPool,
+        Range,
+    }
+
+    /// Scans `tighten` by `id` in windows starting at 3 rows, tightening its dynamic filter to
+    /// `grp >= 100` before the first window or after it. Returns the ids and the segments pruned.
+    fn run_tightening_scan(source: Source, before_first_window: bool) -> (Vec<i64>, usize) {
+        let oid = |name: &str| {
+            Spi::get_one::<pg_sys::Oid>(&format!("SELECT '{name}'::regclass::oid"))
+                .unwrap()
+                .unwrap()
+        };
+        let (heap_oid, index_oid) = (oid("tighten"), oid("tighten_idx"));
+        let heap_rel = PgSearchRelation::open(heap_oid);
+        let reader = SearchIndexReader::open(
+            &PgSearchRelation::open(index_oid),
+            Arc::new(SearchQueryInput::All),
+            false,
+            MvccSatisfies::Snapshot,
+        )
+        .unwrap();
+        assert_eq!(reader.segment_readers().len(), 2);
+
+        let bigint =
+            |name: &str| WhichFastField::eager_scalar(name, SearchFieldType::I64(pg_sys::INT8OID));
+        let fields = vec![bigint("id"), bigint("grp")];
+        let ffhelper: Arc<FFHelper> = FFHelper::with_fields(&reader, &fields).into();
+        let snapshot = unsafe {
+            pg_sys::CommandCounterIncrement();
+            pg_sys::PushActiveSnapshot(pg_sys::GetTransactionSnapshot());
+            pg_sys::GetActiveSnapshot()
+        };
+        let visibility = VisibilityChecker::with_rel_and_snap(&heap_rel, snapshot)
+            .with_ffhelper(Arc::clone(&ffhelper));
+        let parallel_state = matches!(source, Source::WorkerPool)
+            .then(|| parallel_state_for_view(reader.segment_view_for_parallel_workers()));
+        let state = ScanState {
+            source_idx: Some(0),
+            planner_estimated_rows: 20,
+            scanner_config: ScannerConfig {
+                which_fast_fields: fields.clone(),
+                heap_relid: heap_oid.into(),
+                batch_size_hint: None,
+                score_needed: false,
+                scan_mode: crate::scan::ScanMode::all(),
+            },
+            ffhelper,
+            visibility: Box::new(visibility),
+            reader,
+        };
+        let plan = PgSearchScanPlan::new(
+            Some(state),
+            build_arrow_schema(&fields),
+            Arc::new(SearchQueryInput::All),
+            Vec::new(),
+            None,
+            index_oid.into(),
+            None,
+            1,
+            parallel_state,
+            matches!(source, Source::Range).then(|| RangeSplitPoints {
+                partition_by: FieldName::from("id"),
+                points: vec![],
+            }),
+        )
+        .with_lazy_sort(LazySortConfig {
+            orderby_info: Some(vec![OrderByInfo {
+                feature: OrderByFeature::Field {
+                    name: FieldName::from("id"),
+                    rti: 0,
+                },
+                direction: SortDirection::AscNullsLast,
+            }]),
+            ordering: None,
+            initial_window: 3.0,
+            unpushed_join_selectivity: TopKSelectivity::ALL,
+            parallel_mode: LazyParallelMode::WorkerPool,
+            telemetry: None,
+        });
+
+        let grp: Arc<dyn PhysicalExpr> = Arc::new(Column::new("grp", 1));
+        let filter = Arc::new(DynamicFilterPhysicalExpr::new(
+            vec![Arc::clone(&grp)],
+            lit(true),
+        ));
+        let plan = plan
+            .handle_child_pushdown_result(
+                FilterPushdownPhase::Post,
+                ChildPushdownResult {
+                    parent_filters: vec![ChildFilterPushdownResult {
+                        filter: Arc::clone(&filter) as _,
+                        child_results: vec![],
+                    }],
+                    self_filters: vec![],
+                },
+                &ConfigOptions::default(),
+            )
+            .unwrap()
+            .updated_node
+            .expect("the scan accepts the dynamic filter");
+        let tighten = || {
+            filter
+                .update(Arc::new(BinaryExpr::new(
+                    Arc::clone(&grp),
+                    Operator::GtEq,
+                    lit(100i64),
+                )))
+                .unwrap()
+        };
+
+        if before_first_window {
+            tighten();
+        }
+        let mut stream = plan.execute(0, Arc::new(TaskContext::default())).unwrap();
+        let mut ids = Vec::new();
+        PgTokioRuntime::new().unwrap().block_on(async {
+            while let Some(batch) = stream.next().await {
+                let first_batch = ids.is_empty();
+                let batch = batch.unwrap();
+                ids.extend_from_slice(batch.column(0).as_primitive::<Int64Type>().values());
+                if first_batch && !before_first_window {
+                    tighten();
+                }
+            }
+        });
+        let pruned = plan
+            .metrics()
+            .and_then(|metrics| metrics.sum_by_name("segments_pruned_dynamic"))
+            .map_or(0, |value| value.as_usize());
+        unsafe { pg_sys::PopActiveSnapshot() };
+        (ids, pruned)
     }
 }

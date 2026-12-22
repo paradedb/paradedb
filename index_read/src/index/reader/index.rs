@@ -1614,7 +1614,9 @@ impl SearchIndexReader {
         )
     }
 
-    fn is_candidate(&self, ord: SegmentOrdinal) -> bool {
+    /// Whether a search would visit `ord`: it has live docs and the static `pruning_query`
+    /// does not exclude it.
+    pub fn is_candidate(&self, ord: SegmentOrdinal) -> bool {
         *self.candidate_segments[ord as usize].get_or_init(|| {
             self.segment_num_docs(self.searcher.segment_reader(ord)) > 0
                 && self

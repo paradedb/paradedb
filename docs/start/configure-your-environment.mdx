@@ -250,12 +250,12 @@ await db
 </Tab>
 
 <Tab title="Django">
-To get started, create a [Django](https://www.djangoproject.com/) project with [Psycopg](https://www.psycopg.org/) and [django-paradedb](https://pypi.org/project/django-paradedb/) installed. The ParadeDB integration for Django requires Django 4.2+ and Python 3.11+.
+To get started, create a [Django](https://www.djangoproject.com/) project with [Psycopg](https://www.psycopg.org/) and [django-paradedb](https://pypi.org/project/django-paradedb/) installed. The ParadeDB integration for Django requires Django 5.2+ and Python 3.11+.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "django>=4.2" django-cte "psycopg[binary]" django-paradedb==0.22.0
+pip install "django>=5.2" django-cte "psycopg[binary]" django-paradedb==0.22.0
 python3 -m django startproject myproject .
 python3 manage.py startapp myapp
 ```

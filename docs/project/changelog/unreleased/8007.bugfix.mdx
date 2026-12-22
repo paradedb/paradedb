@@ -2,4 +2,4 @@
 header: stability
 ---
 
-- `pdb.agg()` now reads a `visibility` passed as a query parameter. It was ignored once a prepared statement switched to a generic plan. A `visibility` that is an expression is now an error.
+- `pdb.agg()` now reads a `visibility` passed as a query parameter. It was ignored once a prepared statement switched to a generic plan. For prepared statements, pass `visibility` as a literal or a bare parameter such as `$1`. An expression that works with a custom plan can fail when PostgreSQL switches to a generic plan.

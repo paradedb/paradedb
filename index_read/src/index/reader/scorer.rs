@@ -116,6 +116,12 @@ impl DeferredScorer {
         })
     }
 
+    fn is_exhausted(&self) -> bool {
+        self.scorer
+            .get()
+            .is_some_and(|scorer| scorer.doc() == tantivy::TERMINATED)
+    }
+
     fn set_threshold(&mut self, threshold: Score) {
         if let Some(scorer) = self.scorer.get_mut() {
             scorer.set_threshold(threshold);
@@ -187,6 +193,11 @@ impl ScorerIter {
 
     pub fn set_threshold(&mut self, threshold: Score) {
         self.deferred.set_threshold(threshold);
+    }
+
+    /// Whether every doc has been yielded. Never opens the scorer.
+    pub fn is_exhausted(&self) -> bool {
+        self.deferred.is_exhausted()
     }
 
     /// Returns an upper bound on the number of documents this iterator can yield starting from

@@ -1547,18 +1547,6 @@ fn plan_contains_filter_id(plan: &Arc<dyn ExecutionPlan>, target_id: Option<u64>
         .any(|c| plan_contains_filter_id(c, Some(target_id)))
 }
 
-/// When dropped, sets the value of `filter` to `reset_value`
-struct ResetLookupFilterOnDrop {
-    filter: Arc<dyn PhysicalExpr>,
-    reset_value: Arc<dyn PhysicalExpr>,
-}
-/// We intentionally do NOT use `impl_safe_drop!` here because this is all purely DataFusion code
-impl Drop for ResetLookupFilterOnDrop {
-    fn drop(&mut self) {
-        let _ = update_lookup_filter(&self.filter, Arc::clone(&self.reset_value));
-    }
-}
-
 fn update_lookup_filter(
     filter: &Arc<dyn PhysicalExpr>,
     new_expr: Arc<dyn PhysicalExpr>,
@@ -1567,27 +1555,6 @@ fn update_lookup_filter(
         dyn_filter.update(new_expr)?;
     }
     Ok(())
-}
-
-/// Sets the filter to the value of `new_expr`, until the returned
-/// `ResetLookupFilterOnDrop` guard is ,dropped at which point it will
-/// try to set it to the value of `reset_expr`.
-fn update_lookup_filter_until_drop(
-    filter: &Arc<dyn PhysicalExpr>,
-    new_expr: Arc<dyn PhysicalExpr>,
-    reset_expr: Arc<dyn PhysicalExpr>,
-) -> Result<ResetLookupFilterOnDrop> {
-    let reset_guard = ResetLookupFilterOnDrop {
-        filter: Arc::clone(filter),
-        reset_value: reset_expr,
-    };
-    if let Some(dyn_filter) = reset_guard
-        .filter
-        .downcast_ref::<DynamicFilterPhysicalExpr>()
-    {
-        dyn_filter.update(new_expr)?;
-    }
-    Ok(reset_guard)
 }
 
 fn current_lookup_filter(filter: &Arc<dyn PhysicalExpr>) -> Option<Arc<dyn PhysicalExpr>> {
@@ -2874,9 +2841,10 @@ impl RankJoinStream {
         let lookup_expr = Arc::new(
             RankLookupPhysicalExpr::new(key_exprs, scalars).with_score_threshold(score_threshold),
         );
-        let reset_guard = update_lookup_filter_until_drop(&lookup_filter, lookup_expr, lit(true))?;
+        update_lookup_filter(&lookup_filter, lookup_expr)?;
+
         let next_res = self.cursor_mut(side).stream.next().await;
-        drop(reset_guard);
+        let _ = update_lookup_filter(&lookup_filter, lit(true));
 
         match next_res {
             Some(Err(e)) => Err(e),
@@ -2932,21 +2900,16 @@ impl RankJoinStream {
             if unprobed_target_keys.is_empty() {
                 let _ = update_lookup_filter(&active_pf, lit(true));
             } else {
-                let reset_guard = if target_thresh != lookup.score_threshold()
+                if target_thresh != lookup.score_threshold()
                     || unprobed_target_keys.len() != lookup.keys().len()
                 {
                     let target_lookup: Arc<dyn PhysicalExpr> = Arc::new(
                         lookup.with_keys_and_threshold(unprobed_target_keys, target_thresh),
                     );
-                    update_lookup_filter_until_drop(&active_pf, target_lookup, lit(true))?
-                } else {
-                    ResetLookupFilterOnDrop {
-                        filter: active_pf,
-                        reset_value: lit(true),
-                    }
-                };
+                    let _ = update_lookup_filter(&active_pf, target_lookup);
+                }
                 let next_res = self.cursor_mut(target_side).stream.next().await;
-                drop(reset_guard);
+                let _ = update_lookup_filter(&active_pf, lit(true));
                 match next_res {
                     Some(Err(e)) => return Err(e),
                     None => {

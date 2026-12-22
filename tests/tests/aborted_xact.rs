@@ -277,6 +277,141 @@ async fn vacuum_waits_only_for_readers_of_the_previous_view(database: Db) -> any
     Ok(())
 }
 
+#[rstest]
+#[tokio::test]
+async fn vacuum_waits_for_a_parallel_view_across_rescans(database: Db) -> anyhow::Result<()> {
+    use std::time::{Duration, Instant};
+
+    async fn wait_until(conn: &mut PgConnection, what: &str, query: String) -> anyhow::Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(query.clone()))
+            .fetch_one(&mut *conn)
+            .await?
+        {
+            anyhow::ensure!(Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
+    }
+
+    let mut observer = database.connection().await;
+    let mut reader = database.connection().await;
+    let mut vacuum = database.connection().await;
+    observer.execute(
+        "CREATE EXTENSION IF NOT EXISTS pg_search; \
+         CREATE TABLE rescan_admission (id int PRIMARY KEY, body text) WITH (autovacuum_enabled=false); \
+         CREATE INDEX rescan_admission_idx ON rescan_admission USING paradedb (id,body) \
+         WITH (mutable_segment_rows=0, layer_sizes='0', background_layer_sizes='0')",
+    ).await?;
+    for start in (1..=5000).step_by(1000) {
+        sqlx::query("INSERT INTO rescan_admission SELECT g, 'hello world' FROM generate_series($1::int, $1+999) g")
+            .bind(start)
+            .execute(&mut observer)
+            .await?;
+    }
+    observer
+        .execute("DELETE FROM rescan_admission WHERE id<=100")
+        .await?;
+    wait_for_vacuum_horizon(&mut reader).await?;
+
+    // The nested loop rescans the Gather once per outer row. Each gate stops the outer side,
+    // so the test can act between two scans of the same published view.
+    observer
+        .execute("SELECT pg_advisory_lock(77), pg_advisory_lock(78)")
+        .await?;
+    reader
+        .execute(
+            "SET statement_timeout='20s'; SET paradedb.enable_aggregate_custom_scan=false; \
+         SET paradedb.enable_join_custom_scan=false; SET max_parallel_workers_per_gather=2; \
+         SET parallel_setup_cost=0; SET parallel_tuple_cost=0; SET min_parallel_table_scan_size=0; \
+         SET min_parallel_index_scan_size=0; SET paradedb.min_rows_per_worker=0; \
+         SET enable_hashjoin=off; SET enable_mergejoin=off; SET enable_material=off",
+        )
+        .await?;
+    let query = "SELECT count(*) FROM generate_series(1,3) g, rescan_admission r \
+                 WHERE r.id @@@ pdb.all()::pdb.const(0) \
+                 AND CASE g WHEN 2 THEN pg_advisory_xact_lock_shared(77)::text IS NOT NULL \
+                            WHEN 3 THEN pg_advisory_xact_lock_shared(78)::text IS NOT NULL \
+                            ELSE true END";
+    let plan: Vec<String> =
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN (COSTS OFF) {query}")))
+            .fetch_all(&mut reader)
+            .await?;
+    let line = |needle: &str| plan.iter().position(|line| line.contains(needle));
+    let (nested_loop, gather, scan) = (
+        line("Nested Loop"),
+        line("Gather"),
+        line("Parallel Custom Scan (ParadeDB Base Scan)"),
+    );
+    anyhow::ensure!(
+        nested_loop.is_some() && nested_loop < gather && gather < scan,
+        "the Gather must be rescanned by a nested loop: {plan:?}"
+    );
+
+    let reader_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut reader)
+        .await?;
+    let reader_task = tokio::spawn(async move {
+        sqlx::query_scalar::<_, i64>(query)
+            .fetch_one(&mut reader)
+            .await
+    });
+    let blocked_on = |gate: i32| {
+        format!(
+            "SELECT EXISTS (SELECT FROM pg_locks WHERE pid={reader_pid} AND locktype='advisory' \
+             AND objid={gate} AND NOT granted)"
+        )
+    };
+    wait_until(&mut observer, "the first scan", blocked_on(77)).await?;
+    let old_page: i32 = sqlx::query_scalar(
+        "SELECT page FROM pg_locks WHERE pid=$1 AND locktype='page' AND mode='ShareLock' \
+         AND granted AND relation='rescan_admission_idx'::regclass",
+    )
+    .bind(reader_pid)
+    .fetch_one(&mut observer)
+    .await?;
+
+    vacuum.execute("SET statement_timeout='20s'").await?;
+    let vacuum_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut vacuum)
+        .await?;
+    let vacuum_task = tokio::spawn(async move { vacuum.execute("VACUUM rescan_admission").await });
+    let vacuum_queued = format!(
+        "SELECT EXISTS (SELECT FROM pg_locks WHERE pid={vacuum_pid} AND locktype='page' \
+         AND page={old_page} AND mode='ExclusiveLock' AND NOT granted \
+         AND relation='rescan_admission_idx'::regclass)"
+    );
+    wait_until(&mut observer, "VACUUM to queue", vacuum_queued).await?;
+
+    // The rescan relaunches the workers and reopens the leader's reader. They take the lock
+    // VACUUM switched to, but still replay the view from before its deletions.
+    observer.execute("SELECT pg_advisory_unlock(77)").await?;
+    wait_until(&mut observer, "the second scan", blocked_on(78)).await?;
+    let pages: Vec<i32> = sqlx::query_scalar(
+        "SELECT DISTINCT page FROM pg_locks WHERE pid=$1 AND locktype='page' AND mode='ShareLock' \
+         AND granted AND relation='rescan_admission_idx'::regclass ORDER BY page",
+    )
+    .bind(reader_pid)
+    .fetch_all(&mut observer)
+    .await?;
+    assert!(
+        pages.contains(&old_page) && pages.len() == 2,
+        "the leader must keep page {old_page} after reopening on the other lock: {pages:?}"
+    );
+    assert!(
+        !vacuum_task.is_finished(),
+        "VACUUM returned while the query can still rescan its published view"
+    );
+
+    observer.execute("SELECT pg_advisory_unlock(78)").await?;
+    assert_eq!(reader_task.await??, 3 * 4900);
+    vacuum_task.await??;
+    let locks: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE locktype='page' AND relation='rescan_admission_idx'::regclass")
+        .fetch_one(&mut observer).await?;
+    assert_eq!(locks, 0);
+    Ok(())
+}
+
 async fn wait_for_vacuum_horizon(conn: &mut PgConnection) -> anyhow::Result<()> {
     use std::time::{Duration, Instant};
 

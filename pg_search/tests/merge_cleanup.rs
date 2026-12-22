@@ -396,6 +396,23 @@ impl Fixture {
         page.unwrap()
     }
 
+    fn assert_empty_retry_drains(&mut self, mut old: Client, page: i32) {
+        let retry = self.actor("vacuum", format!("VACUUM {}", self.table));
+        self.stage(&retry);
+        let (mut during, same_page) = self.cursor();
+        assert_eq!(same_page, page);
+        self.release(&retry);
+        assert_eq!(self.pending_page(retry.pid), page);
+        let (mut fresh, new_page) = self.cursor();
+        assert_ne!(new_page, page);
+        old.batch_execute("COMMIT").unwrap();
+        assert_eq!(self.pending_page(retry.pid), page);
+        during.batch_execute("COMMIT").unwrap();
+        retry.finish().1.unwrap();
+        assert_eq!(fresh.query("FETCH 1 FROM c", &[]).unwrap().len(), 1);
+        fresh.batch_execute("COMMIT").unwrap();
+    }
+
     fn cleanup_round(&mut self, expected: i64, cancellations: usize) -> (i32, i32) {
         let live_docs = format!("SELECT paradedb.test_live_docs('{}')", self.index);
         let before = self.value::<i64>(&live_docs);
@@ -745,6 +762,30 @@ fn failed_drop_preserves_the_old_cursor_barrier() {
     fixture.assert_rows(250);
 }
 
+#[test]
+fn cancellation_between_last_write_and_switch_still_requires_a_drain() {
+    let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
+    let mut fixture = Fixture::new("cleanup_gap", false);
+    fixture.insert_segments(100, 6);
+    fixture.delete_and_wait("id = 597");
+    let (old, page) = fixture.cursor();
+    let vacuum = fixture.actor("vacuum_after_delete", "VACUUM cleanup_gap".into());
+    fixture.stage(&vacuum);
+    assert_eq!(
+        fixture.value::<i64>("SELECT paradedb.test_live_docs('cleanup_gap_idx')"),
+        599
+    );
+    assert_eq!(
+        fixture.cursor().1,
+        page,
+        "admission switched before cleanup finished"
+    );
+    fixture.cancel(&vacuum, false);
+    assert_vacuum_error(vacuum);
+    fixture.assert_empty_retry_drains(old, page);
+    fixture.assert_rows(599);
+}
+
 fn cancel_after_first_deletion() -> (Fixture, Client, i32) {
     let mut fixture = Fixture::new("cleanup_partial", false);
     fixture.insert_segments(100, 6);
@@ -768,7 +809,7 @@ fn cancel_after_first_deletion() -> (Fixture, Client, i32) {
         .unwrap();
     fixture.delete_and_wait("id = 597");
     let (old, page) = fixture.cursor();
-    let vacuum = fixture.actor("vacuum_partial", "VACUUM cleanup_partial".into());
+    let vacuum = fixture.actor("vacuum_after_delete", "VACUUM cleanup_partial".into());
     fixture.stage(&vacuum);
     fixture.cancel(&vacuum, false);
     assert_vacuum_error(vacuum);
@@ -788,21 +829,8 @@ fn cancel_after_first_deletion() -> (Fixture, Client, i32) {
 #[test]
 fn cancelled_partial_publication_still_drains_after_a_foreground_merge() {
     let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
-    let (mut fixture, mut old, page) = cancel_after_first_deletion();
-    let retry = fixture.actor("vacuum", "VACUUM cleanup_partial".into());
-    fixture.stage(&retry);
-    let (mut during, same_page) = fixture.cursor();
-    assert_eq!(same_page, page);
-    fixture.release(&retry);
-    assert_eq!(fixture.pending_page(retry.pid), page);
-    let (mut fresh, new_page) = fixture.cursor();
-    assert_ne!(new_page, page);
-    old.batch_execute("COMMIT").unwrap();
-    assert_eq!(fixture.pending_page(retry.pid), page);
-    during.batch_execute("COMMIT").unwrap();
-    retry.finish().1.unwrap();
-    assert_eq!(fresh.query("FETCH 1 FROM c", &[]).unwrap().len(), 1);
-    fresh.batch_execute("COMMIT").unwrap();
+    let (mut fixture, old, page) = cancel_after_first_deletion();
+    fixture.assert_empty_retry_drains(old, page);
     fixture.assert_rows(3100);
 }
 
@@ -834,7 +862,7 @@ fn retry_with_new_deletions_drains_a_reader_admitted_after_cancellation() {
 }
 
 #[test]
-fn cleanup_switches_at_publication_and_reuses_only_drained_pages() {
+fn cleanup_switches_after_publication_and_reuses_only_drained_pages() {
     let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
     let mut fixture = Fixture::new("cleanup_rotation", false);
     fixture.segments();

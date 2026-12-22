@@ -337,23 +337,6 @@ impl SegmentView {
     }
 }
 
-/// Only the last VACUUM write switches cleanup locks.
-#[derive(Debug, PartialEq, Eq)]
-pub enum VacuumBatch {
-    Intermediate,
-    Final,
-}
-
-impl VacuumBatch {
-    /// The iterator must exclude the batch being published.
-    pub fn before_remaining(batches: &impl ExactSizeIterator) -> Self {
-        match batches.len() {
-            0 => Self::Final,
-            _ => Self::Intermediate,
-        }
-    }
-}
-
 /// Describes how a `MVCCDirectory` should resolve segment visibility.  Note that
 /// this enum is purposely non-cloneable.  Wrap it with an [`Arc`] if you need that.  Because of
 /// the [`MvccSatisfies::ParallelWorker`] variant, cloning could be incredibly expensive when
@@ -373,12 +356,9 @@ pub enum MvccSatisfies {
     /// Read all non-retired segments, regardless of snapshot visibility,
     /// so VACUUM can find dead CTIDs.
     Vacuum,
-    /// Like [`MvccSatisfies::Vacuum`], for the directory that publishes VACUUM's deletions.
-    VacuumDelete(VacuumBatch),
     /// Materialize and merge frozen mutable segments using only the CTIDs that
     /// survived VACUUM's deletion callback, without fetching dead heap tuples.
     VacuumMerge {
-        batch: VacuumBatch,
         live_ctids: HashMap<SegmentId, Vec<u64>>,
     },
     /// Read non-retired segments eligible for merging. Mutable segments must be
@@ -616,7 +596,7 @@ impl MVCCDirectory {
             MvccSatisfies::ParallelWorker(_) => "parallel-worker replay",
             MvccSatisfies::LargestSegment => "largest segment",
             MvccSatisfies::Snapshot => "snapshot",
-            MvccSatisfies::Vacuum | MvccSatisfies::VacuumDelete(_) => "vacuum",
+            MvccSatisfies::Vacuum => "vacuum",
             MvccSatisfies::VacuumMerge { .. } => "vacuum merge",
             MvccSatisfies::Mergeable => "mergeable",
         }
@@ -1257,8 +1237,14 @@ impl Directory for MVCCDirectory {
         };
         unsafe {
             crate::postgres::storage::log_snapshot_conflict(&self.indexrel, horizon);
-            save_new_metas(self, meta, previous_meta, payload, &deferred_ctids)
-                .map_err(|err| tantivy::TantivyError::InternalError(err.to_string()))?;
+            save_new_metas(
+                &self.indexrel,
+                meta,
+                previous_meta,
+                payload,
+                &deferred_ctids,
+            )
+            .map_err(|err| tantivy::TantivyError::InternalError(err.to_string()))?;
         }
 
         Ok(())
@@ -1585,7 +1571,7 @@ fn index_memory_segment(
     let mvcc_style = &*mvcc.mvcc_style;
     let directory = RamDirectory::create();
     let ctids = match (mvcc_style, range) {
-        (MvccSatisfies::VacuumMerge { live_ctids, .. }, _) => {
+        (MvccSatisfies::VacuumMerge { live_ctids }, _) => {
             Cow::Borrowed(live_ctids[&segment.segment_id()].as_slice())
         }
         (_, Some(range)) => Cow::Owned(

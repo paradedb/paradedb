@@ -20,12 +20,12 @@
 //! publishes an exclusion list so other segments can still merge while deletion proceeds.
 //!
 //! A cancelled VACUUM can leave readers on both cleanup locks. Each pass drains the
-//! inactive lock before directing new readers and mergers there at final publication.
+//! inactive lock before cleaning the index, then switches admission after all writes.
 //! VACUUM then waits for everyone admitted before the switch. Their views may still
 //! yield CTIDs that PostgreSQL is about to reuse.
 
 use crate::api::{CTID_FIELD_NAME, HashMap};
-use crate::index::mvcc::{MvccSatisfies, ReaderDirectory, VacuumBatch};
+use crate::index::mvcc::{MvccSatisfies, ReaderDirectory};
 use crate::index::writer::index::{Mergeable, SearchIndexMerger};
 use crate::postgres::locks::AdvisoryLock;
 use crate::postgres::rel::PgSearchRelation;
@@ -208,9 +208,7 @@ unsafe fn delete_segments<'a>(
 
     let mut deletes = Vec::new();
 
-    let batches = mutable_segments.chunks(2);
-    let directory = MvccSatisfies::VacuumDelete(VacuumBatch::before_remaining(&batches))
-        .directory(index_relation);
+    let directory = MvccSatisfies::Vacuum.directory(index_relation);
     let index = crate::index::open_index(directory.clone()).unwrap();
     let searchable_segment_metas = index.searchable_segment_metas().unwrap();
 
@@ -264,12 +262,10 @@ unsafe fn delete_segments<'a>(
         save_delete_metas(&index, deletes)
             .expect("ambulkdelete: should be able to save delete metas entries");
         #[cfg(feature = "pg_test")]
-        if !mutable_segments.is_empty() {
-            crate::postgres::storage::coordination_test::pause(
-                c"pg_search.test_vacuum_partial_ready",
-                c"pg_search.test_vacuum_partial_gate",
-            );
-        }
+        crate::postgres::storage::coordination_test::pause(
+            c"pg_search.test_vacuum_after_delete_ready",
+            c"pg_search.test_vacuum_after_delete_gate",
+        );
     } else if mutable_segments.is_empty() {
         return VacuumPublication::Empty(vacuum_sentinel);
     }
@@ -277,7 +273,7 @@ unsafe fn delete_segments<'a>(
     drop(index);
     drop(directory);
 
-    flush_mutable_segments(index_relation, batches, callback)
+    flush_mutable_segments(index_relation, &mutable_segments, callback)
         .expect("ambulkdelete: should be able to flush mutable segments");
 
     VacuumPublication::Published(vacuum_sentinel)
@@ -285,10 +281,10 @@ unsafe fn delete_segments<'a>(
 
 fn flush_mutable_segments(
     indexrel: &PgSearchRelation,
-    mut batches: std::slice::Chunks<'_, SegmentMetaEntry>,
+    segments: &[SegmentMetaEntry],
     callback: &impl Fn(u64) -> bool,
 ) -> Result<()> {
-    while let Some(batch) = batches.next() {
+    for batch in segments.chunks(2) {
         let mut live_ctids = HashMap::default();
         let mut segment_ids = Vec::with_capacity(batch.len());
         for segment in batch {
@@ -310,13 +306,8 @@ fn flush_mutable_segments(
             segment_ids.push(segment_id);
             live_ctids.insert(segment_id, ctids);
         }
-        let mut merger = SearchIndexMerger::open(
-            indexrel,
-            MvccSatisfies::VacuumMerge {
-                live_ctids,
-                batch: VacuumBatch::before_remaining(&batches),
-            },
-        )?;
+        let mut merger =
+            SearchIndexMerger::open(indexrel, MvccSatisfies::VacuumMerge { live_ctids })?;
         if let Err(error) = merger.merge_segments(&segment_ids) {
             // `merge_segments` returns `Err` on cancellation so `merge_index` can clean up its
             // `MergeEntry` before unwinding (see https://github.com/paradedb/paradedb/issues/6962).
@@ -471,7 +462,7 @@ mod tests {
 
         metadata.with_cleanup(|metadata| {
             let sentinel = metadata.exclude_from_merge(&[]);
-            flush_mutable_segments(&indexrel, segments.chunks(2), &|_ctid| {
+            flush_mutable_segments(&indexrel, &segments, &|_ctid| {
                 // Arm cancellation after `vacuum_delay_point()` so Tantivy's foreground merge
                 // observes `QueryCancelPending` via `MVCCDirectory::wants_cancel()`.
                 unsafe {
@@ -536,10 +527,8 @@ mod tests {
         let epoch = metadata.ambulkdelete_epoch();
         metadata.with_cleanup(|metadata| {
             let sentinel = metadata.exclude_from_merge(&[]);
-            flush_mutable_segments(&indexrel, segments.chunks(2), &|ctid| {
-                ctids[4..8].contains(&ctid)
-            })
-            .unwrap();
+            flush_mutable_segments(&indexrel, &segments, &|ctid| ctids[4..8].contains(&ctid))
+                .unwrap();
             VacuumPublication::Published(sentinel)
         });
         assert_eq!(

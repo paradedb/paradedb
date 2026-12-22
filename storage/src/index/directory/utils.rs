@@ -17,7 +17,7 @@
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
 use crate::api::{HashMap, HashSet};
-use crate::index::mvcc::{MVCCDirectory, MvccSatisfies, PinCushion, VacuumBatch};
+use crate::index::mvcc::{MVCCDirectory, MvccSatisfies, PinCushion};
 use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{
@@ -60,37 +60,16 @@ pub fn save_settings(indexrel: &PgSearchRelation, tantivy_settings: &IndexSettin
     Ok(())
 }
 
-/// Publish a batch of segment changes to readers atomically.
-///
-/// # Safety
-/// Keep the index open. VACUUM must drain the inactive lock before switching to it.
-pub(super) unsafe fn save_new_metas(
-    directory: &MVCCDirectory,
+pub unsafe fn save_new_metas(
+    indexrel: &PgSearchRelation,
     new_meta: &IndexMeta,
     prev_meta: &IndexMeta,
     directory_entries: &mut HashMap<PathBuf, FileEntry>,
     deferred_ctids: &[u64],
 ) -> Result<()> {
-    let indexrel = directory.indexrel();
-    let switch_cleanup_lock = match &*directory.mvcc_style {
-        MvccSatisfies::Vacuum => {
-            anyhow::bail!("cannot publish segment changes through a VACUUM scan");
-        }
-        MvccSatisfies::VacuumDelete(batch) | MvccSatisfies::VacuumMerge { batch, .. } => {
-            match batch {
-                VacuumBatch::Intermediate => false,
-                VacuumBatch::Final => true,
-            }
-        }
-        MvccSatisfies::ParallelWorker(_)
-        | MvccSatisfies::LargestSegment
-        | MvccSatisfies::Snapshot
-        | MvccSatisfies::Mergeable => false,
-    };
     // in order to ensure that all of our mutations to the list of segments appear atomically on
     // physical replicas, we atomically operate on a deep copy of the list.
-    let mut metapage = MetaPage::open(indexrel);
-    let mut segment_metas_linked_list = metapage.segment_metas();
+    let mut segment_metas_linked_list = MetaPage::open(indexrel).segment_metas();
     let mut linked_list = segment_metas_linked_list.atomically();
 
     let incoming_segments = new_meta
@@ -381,11 +360,7 @@ pub(super) unsafe fn save_new_metas(
     }
 
     // atomically replace the SegmentMetaEntry list, and then mark any orphaned files deleted.
-    if switch_cleanup_lock {
-        linked_list.commit_with(|| metapage.publish_cleanup());
-    } else {
-        linked_list.commit();
-    }
+    linked_list.commit();
 
     Ok(())
 }
@@ -494,9 +469,9 @@ unsafe fn read_metas(
                 matches!(solve_mvcc, MvccSatisfies::ParallelWorker(_) if replay_ids.contains(&entry.segment_id()))
 
                     // vacuum sees all non-retired segments
-                    || (matches!(solve_mvcc, MvccSatisfies::Vacuum | MvccSatisfies::VacuumDelete(_)) && entry.xmax() == pg_sys::InvalidTransactionId)
+                    || (matches!(solve_mvcc, MvccSatisfies::Vacuum) && entry.xmax() == pg_sys::InvalidTransactionId)
 
-                    || (matches!(solve_mvcc, MvccSatisfies::VacuumMerge { live_ctids, .. } if live_ctids.contains_key(&entry.segment_id()))
+                    || (matches!(solve_mvcc, MvccSatisfies::VacuumMerge { live_ctids } if live_ctids.contains_key(&entry.segment_id()))
                         && entry.xmax() == pg_sys::InvalidTransactionId)
 
                     // a snapshot or ::LargestSegment can see any that are visible in its snapshot
@@ -533,7 +508,7 @@ unsafe fn read_metas(
             }
 
             let mut tantivy_meta = entry.as_tantivy();
-            if let MvccSatisfies::VacuumMerge { live_ctids, .. } = solve_mvcc {
+            if let MvccSatisfies::VacuumMerge { live_ctids } = solve_mvcc {
                 let live_ctids = &live_ctids[&entry.segment_id()];
                 assert!(entry.is_mutable() && entry.is_mergeable(indexrel));
                 assert!(live_ctids.len() <= entry.num_docs());

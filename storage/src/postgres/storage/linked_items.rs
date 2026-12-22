@@ -687,17 +687,7 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> DerefMut for AtomicGuard<'_
 }
 
 impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> AtomicGuard<'_, T> {
-    /// Publish all edits together so readers see a complete list.
-    pub fn commit(self) {
-        self.commit_inner(drop);
-    }
-
-    /// Publish the list and run `published` before releasing the header lock.
-    pub(crate) fn commit_with(self, published: impl FnOnce()) {
-        self.commit_inner(|header| header.finish_before_unlock(published));
-    }
-
-    fn commit_inner(mut self, finish_header: impl FnOnce(BufferMut)) {
+    pub fn commit(mut self) {
         let (original, mut original_header_lock) =
             self.original.take().expect("Cannot commit twice!");
 
@@ -738,7 +728,7 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> AtomicGuard<'_, T> {
             // Here we replace the original header with the cloned header and drop the original header lock
             // ensuring it is written to disk, which includes the WAL.
             *original_metadata = cloned_header_metadata;
-            finish_header(original_header_lock);
+            std::mem::drop(original_header_lock);
 
             original_start_blockno
         };

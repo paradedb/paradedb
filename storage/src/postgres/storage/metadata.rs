@@ -181,7 +181,7 @@ pub struct VacuumSentinel<'a> {
 pub enum VacuumPublication<'a> {
     /// No batch was written. A cancelled pass may already have removed every dead CTID.
     Empty(VacuumSentinel<'a>),
-    /// The final batch switched admission under the live list header.
+    /// At least one batch of segment changes was published.
     Published(VacuumSentinel<'a>),
 }
 
@@ -561,29 +561,16 @@ impl MetaPage {
         &mut self,
         delete: impl for<'a> FnOnce(&'a mut Self) -> VacuumPublication<'a>,
     ) {
-        let switches = self.current_cleanup_switches();
-        let active = CleanupLock::active(switches);
-        // A merger left on the inactive lock after cancellation may need the merge lock to finish.
+        let active = CleanupLock::active(self.current_cleanup_switches());
+        // An interrupted pass may have left a merger here that still needs the merge lock.
         self.drain_cleanup(active.other());
-        let (vacuum_sentinel, deleted) = match delete(self) {
-            VacuumPublication::Empty(sentinel) => {
-                let metadata = &mut *sentinel.metadata;
-                let _header = metadata.bman.get_buffer_mut(metadata.segment_header());
-                assert_eq!(
-                    metadata.current_cleanup_switches(),
-                    switches,
-                    "cleanup already published"
-                );
-                metadata.publish_cleanup();
-                (sentinel, false)
-            }
+        let (sentinel, published) = match delete(self) {
+            VacuumPublication::Empty(sentinel) => (sentinel, false),
             VacuumPublication::Published(sentinel) => (sentinel, true),
         };
-        // `assert!` keeps the message exact for the test that expects this error.
-        assert!(
-            vacuum_sentinel.metadata.current_cleanup_switches() == switches.wrapping_add(1),
-            "expected one VACUUM cleanup switch"
-        );
+
+        // Even an empty pass must cover deletions published by a cancelled predecessor.
+        sentinel.metadata.switch_cleanup_lock();
         #[cfg(feature = "pg_test")]
         unsafe {
             crate::postgres::storage::coordination_test::pause(
@@ -591,18 +578,18 @@ impl MetaPage {
                 c"pg_search.test_vacuum_published_gate",
             );
         }
-        vacuum_sentinel.metadata.drain_cleanup(active);
-        if deleted {
+        sentinel.metadata.drain_cleanup(active);
+        if published {
             // An epoch change tells scans that a cleanup removed CTIDs.
-            vacuum_sentinel.metadata.increment_ambulkdelete_epoch();
+            sentinel.metadata.increment_ambulkdelete_epoch();
         }
 
-        // we're done, no need to hold onto the sentinel any longer
-        drop(vacuum_sentinel);
+        drop(sentinel);
     }
 
-    /// Switch admission after the final batch, before releasing the exclusive list header.
-    pub(crate) fn publish_cleanup(&mut self) {
+    // Exclude admission between reading the selector and acquiring a share.
+    fn switch_cleanup_lock(&mut self) {
+        let _header = self.bman.get_buffer_mut(self.segment_header());
         let mut buffer = self.bman.get_buffer_mut(METAPAGE);
         let mut page = buffer.page_mut();
         let metadata = page.contents_mut::<MetaPageData>();
@@ -775,21 +762,6 @@ mod tests {
     use super::*;
     use pgrx::datum::TimestampWithTimeZone;
     use pgrx::prelude::*;
-
-    #[pg_test(error = "expected one VACUUM cleanup switch")]
-    fn cleanup_rejects_a_missing_publication() {
-        Spi::run(
-            "CREATE TABLE no_publication (id bigint, body text);
-             CREATE INDEX no_publication_idx ON no_publication USING paradedb (id, body);",
-        )
-        .unwrap();
-        let oid = Spi::get_one::<pg_sys::Oid>("SELECT 'no_publication_idx'::regclass::oid")
-            .unwrap()
-            .unwrap();
-        let indexrel = PgSearchRelation::open(oid);
-        MetaPage::open(&indexrel)
-            .with_cleanup(|meta| VacuumPublication::Published(meta.exclude_from_merge(&[])));
-    }
 
     #[pg_test]
     fn empty_cleanup_switches_on_wraparound_and_keeps_the_epoch() {

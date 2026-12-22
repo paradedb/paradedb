@@ -322,38 +322,25 @@ async fn vacuum_waits_for_a_parallel_view_across_rescans(database: Db) -> anyhow
         .await?;
     reader
         .execute(
-            "SET statement_timeout='20s'; SET paradedb.enable_aggregate_custom_scan=false; \
+            "SET statement_timeout='20s'; SET parallel_leader_participation=on; \
          SET paradedb.enable_join_custom_scan=false; SET max_parallel_workers_per_gather=2; \
          SET parallel_setup_cost=0; SET parallel_tuple_cost=0; SET min_parallel_table_scan_size=0; \
          SET min_parallel_index_scan_size=0; SET paradedb.min_rows_per_worker=0; \
          SET enable_hashjoin=off; SET enable_mergejoin=off; SET enable_material=off",
         )
         .await?;
-    let query = "SELECT count(*) FROM generate_series(1,3) g, rescan_admission r \
+    let query = "EXPLAIN (ANALYZE, VERBOSE, COSTS OFF, TIMING OFF, BUFFERS OFF, FORMAT JSON) \
+                 SELECT 1 FROM generate_series(1,3) g, rescan_admission r \
                  WHERE r.id @@@ pdb.all()::pdb.const(0) \
                  AND CASE g WHEN 2 THEN pg_advisory_xact_lock_shared(77)::text IS NOT NULL \
                             WHEN 3 THEN pg_advisory_xact_lock_shared(78)::text IS NOT NULL \
                             ELSE true END";
-    let plan: Vec<String> =
-        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("EXPLAIN (COSTS OFF) {query}")))
-            .fetch_all(&mut reader)
-            .await?;
-    let line = |needle: &str| plan.iter().position(|line| line.contains(needle));
-    let shape = (
-        line("Nested Loop"),
-        line("Gather"),
-        line("Parallel Custom Scan (ParadeDB Base Scan)"),
-    );
-    anyhow::ensure!(
-        matches!(shape, (Some(nested_loop), Some(gather), Some(scan)) if nested_loop < gather && gather < scan),
-        "the Gather must be rescanned by a nested loop: {plan:?}"
-    );
 
     let reader_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut reader)
         .await?;
     let reader_task = tokio::spawn(async move {
-        sqlx::query_scalar::<_, i64>(query)
+        sqlx::query_scalar::<_, serde_json::Value>(query)
             .fetch_one(&mut reader)
             .await
     });
@@ -384,8 +371,7 @@ async fn vacuum_waits_for_a_parallel_view_across_rescans(database: Db) -> anyhow
     );
     wait_until(&mut observer, "VACUUM to queue", vacuum_queued).await?;
 
-    // The rescan relaunches the workers and reopens the leader's reader. They take the lock
-    // VACUUM switched to, but still replay the view from before its deletions.
+    // The leader reopens on the new lock while it still needs the pre-VACUUM view.
     observer.execute("SELECT pg_advisory_unlock(77)").await?;
     wait_until(&mut observer, "the second scan", blocked_on(78)).await?;
     let pages: Vec<i32> = sqlx::query_scalar(
@@ -405,8 +391,34 @@ async fn vacuum_waits_for_a_parallel_view_across_rescans(database: Db) -> anyhow
     );
 
     observer.execute("SELECT pg_advisory_unlock(78)").await?;
-    assert_eq!(reader_task.await??, 3 * 4900);
+    let plan = reader_task.await??;
     vacuum_task.await??;
+
+    let nested_loop = &plan[0]["Plan"];
+    let gather = &nested_loop["Plans"][1];
+    let scan = &gather["Plans"][0];
+    anyhow::ensure!(
+        nested_loop["Node Type"] == "Nested Loop"
+            && gather["Node Type"] == "Gather"
+            && scan["Custom Plan Provider"] == "ParadeDB Base Scan"
+            && scan["Parallel Aware"] == true,
+        "expected a nested loop with a parallel Base Scan under Gather: {plan}"
+    );
+    assert_eq!(nested_loop["Actual Rows"].as_f64(), Some(3.0 * 4900.0));
+    assert_eq!(gather["Actual Loops"], 3);
+    // Gather reports only the last launch. PostgreSQL accumulates scan loops by
+    // worker slot, so a missed middle pass leaves every slot below three loops.
+    let launched = &gather["Workers Launched"];
+    let workers = &scan["Workers"];
+    anyhow::ensure!(
+        launched.as_u64().is_some_and(|n| n > 0)
+            && workers
+                .as_array()
+                .is_some_and(|workers| workers.iter().any(|worker| worker["Actual Loops"] == 3)),
+        "expected worker participation on all three passes, last launch count was {launched}, \
+         Base Scan worker statistics were {workers}"
+    );
+
     let locks: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE locktype='page' AND relation='rescan_admission_idx'::regclass")
         .fetch_one(&mut observer).await?;
     assert_eq!(locks, 0);

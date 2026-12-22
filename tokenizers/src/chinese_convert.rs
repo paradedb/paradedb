@@ -42,6 +42,18 @@ pub enum ConvertMode {
 /// Global OpenCC converter instance (lazy-loaded)
 static OPENCC: Lazy<Mutex<OpenCC>> = Lazy::new(|| Mutex::new(OpenCC::new()));
 
+/// Loads the shared OpenCC converter, which every conversion mode uses.
+pub fn preload_opencc() {
+    Lazy::force(&OPENCC);
+}
+
+/// Loads tantivy-jieba's global dictionary. That crate keeps it private and only loads it from
+/// `token_stream`, so this tokenizes a short string.
+pub fn preload_jieba() {
+    let mut tokenizer = tantivy_jieba::JiebaTokenizer::new();
+    let _ = tokenizer.token_stream("中文");
+}
+
 /// Get the conversion mode string for the specified mode
 fn get_mode_str(mode: ConvertMode) -> &'static str {
     match mode {

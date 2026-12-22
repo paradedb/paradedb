@@ -550,6 +550,7 @@ impl MetaPage {
             sentinel.metadata.increment_ambulkdelete_epoch();
         }
 
+        // we're done, no need to hold onto the sentinel any longer
         drop(sentinel);
     }
 

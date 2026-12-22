@@ -1514,7 +1514,6 @@ impl Directory for MVCCDirectory {
     }
 }
 
-/// Pins that keep a view's segment blocks from being recycled.
 #[derive(Default, Debug)]
 #[repr(transparent)]
 pub struct PinCushion(HashMap<pg_sys::BlockNumber, PinnedBuffer>);

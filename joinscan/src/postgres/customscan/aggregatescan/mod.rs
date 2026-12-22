@@ -66,7 +66,7 @@ use crate::postgres::customscan::mpp::worker::{
 };
 
 use crate::PARAMETERIZED_SELECTIVITY;
-use crate::api::{MvccVisibility, SortDirection};
+use crate::api::{AggVisibility, MvccVisibility, SortDirection};
 use crate::gucs;
 use crate::postgres::customscan::joinscan::build::{JoinLevelExpr, RelNode};
 use crate::postgres::customscan::joinscan::vector_explain;
@@ -1960,11 +1960,10 @@ impl AggregateScan {
         .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
 
         // `pdb.agg()` decides the visibility check for the whole query, so every
-        // source scans under the one resolved mode.
-        let visibility = MvccVisibility::resolve_shared(
-            targetlist
-                .pdb_agg_requests()
-                .map(|r| r.visibility.planned()),
+        // source scans under the one resolved mode. This is the mode of the settings
+        // known here: `resolve_visibility` sets the one each execution has.
+        let visibility = AggVisibility::shared_when_planned(
+            targetlist.pdb_agg_requests().map(|r| &r.visibility),
         );
         for source in plan.sources_mut() {
             source.scan_info.mvcc_visibility = visibility;
@@ -2289,7 +2288,7 @@ impl AggregateScan {
                     .datafusion_state
                     .as_mut()
                     .expect("DataFusion state must be initialized");
-                Self::resolve_visibility_params(df_state, estate);
+                Self::resolve_visibility(df_state, estate);
                 Self::resolve_threshold_visibility(df_state);
                 Self::build_agg_physical_plan(
                     df_state,
@@ -2480,22 +2479,15 @@ impl AggregateScan {
 }
 
 impl AggregateScan {
-    /// Sets on the sources the visibility that query parameters hold for this
-    /// execution. They were planned under the default.
-    fn resolve_visibility_params(
+    /// Sets on the sources the visibility of this execution. Planning only knew
+    /// the settings that are not query parameters.
+    fn resolve_visibility(
         df_state: &mut scan_state::DataFusionAggState,
         estate: *mut pg_sys::EState,
     ) {
-        let mut requests = df_state.targetlist.pdb_agg_requests();
-        if !requests.any(|request| request.visibility.is_param()) {
-            return;
-        }
-        let visibility = MvccVisibility::resolve_shared(
-            df_state
-                .targetlist
-                .pdb_agg_requests()
-                .map(|request| request.visibility.at_execution(estate)),
-        );
+        let requests = df_state.targetlist.pdb_agg_requests();
+        let visibility =
+            AggVisibility::shared_at_execution(requests.map(|r| &r.visibility), estate);
         for source in df_state.plan.sources_mut() {
             source.scan_info.mvcc_visibility = visibility;
         }

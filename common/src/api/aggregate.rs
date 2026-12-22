@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::nodecast;
 use crate::postgres::customscan::parameterized_value::ParameterizedValue;
-use crate::postgres::utils::{lookup_pdb_function, strip_relabel};
+use crate::postgres::utils::lookup_pdb_function;
 
 /// Get the OID of the pdb.combine_agg(jsonb) aggregate function.
 /// Returns InvalidOid if the function doesn't exist yet (e.g., during extension creation).
@@ -77,16 +77,26 @@ pub fn is_agg_funcoid(aggfnoid: u32) -> bool {
 pub type AggVisibility = ParameterizedValue<MvccVisibility>;
 
 impl AggVisibility {
-    /// The visibility to plan with. A query parameter has no value yet, and
-    /// stands for the default.
-    pub fn planned(&self) -> MvccVisibility {
-        self.static_value().copied().unwrap_or_default()
-    }
-
     /// The visibility of this execution, with a query parameter read from `estate`.
     pub fn at_execution(&self, estate: *mut pgrx::pg_sys::EState) -> MvccVisibility {
         self.resolve(estate)
             .expect("pdb.agg() visibility must be resolvable from EState (param missing)")
+    }
+
+    /// The one setting that the `pdb.agg()` calls of a query share, from those
+    /// known when it is planned. A query parameter has no value yet and is left
+    /// out: [`Self::shared_at_execution`] compares it.
+    pub fn shared_when_planned<'a>(settings: impl Iterator<Item = &'a Self>) -> MvccVisibility {
+        MvccVisibility::resolve_shared(settings.filter_map(|s| s.static_value().copied()))
+    }
+
+    /// The one setting that the `pdb.agg()` calls of a query share for this
+    /// execution, with query parameters read from `estate`.
+    pub fn shared_at_execution<'a>(
+        settings: impl Iterator<Item = &'a Self>,
+        estate: *mut pgrx::pg_sys::EState,
+    ) -> MvccVisibility {
+        MvccVisibility::resolve_shared(settings.map(|s| s.at_execution(estate)))
     }
 }
 
@@ -111,19 +121,12 @@ pub unsafe fn visibility_from_agg_arg(
     if aggfnoid == agg_funcoid().to_u32() {
         return default;
     }
-    // `from_node` also reads a parameter under a function call or a cast that
-    // converts it, whose result is not the parameter's value.
-    let arg = strip_relabel(arg);
-    let readable = nodecast!(Const, arg).is_some() || nodecast!(Param, arg).is_some();
-    readable
-        .then(|| AggVisibility::from_node(arg))
-        .flatten()
-        .unwrap_or_else(|| {
-            pgrx::error!(
-                "pdb.agg() visibility must be a constant or a query parameter by itself, \
-                 not an expression or a cast of one"
-            )
-        })
+    AggVisibility::from_bare_node(arg).unwrap_or_else(|| {
+        pgrx::error!(
+            "pdb.agg() visibility must be a literal or a bare query parameter such as $1, \
+             not an expression"
+        )
+    })
 }
 
 /// The spec and visibility of a `pdb.agg()` call, or `None` when the spec is not
@@ -176,16 +179,20 @@ impl FromDatum for MvccVisibility {
         if is_null {
             return Some(Self::default());
         }
-        // A value read as a type it is not can crash the backend, so only these are read.
-        match pgrx::pg_sys::getBaseType(typoid) {
-            pgrx::pg_sys::BOOLOID => Some(match bool::from_datum(datum, false)? {
+        // A value read as a type it is not can crash the backend. `try_from_datum`
+        // also accepts a type that PostgreSQL only relabels: a domain, or `citext`.
+        if let Ok(mode) = String::try_from_datum(datum, false, typoid) {
+            return Some(Self::from_sql_value(&mode?));
+        }
+        match bool::try_from_datum(datum, false, typoid) {
+            Ok(solve_mvcc) => Some(match solve_mvcc? {
                 true => Self::Transaction,
                 false => Self::Raw,
             }),
-            pgrx::pg_sys::TEXTOID | pgrx::pg_sys::VARCHAROID => {
-                Some(Self::from_sql_value(&String::from_datum(datum, false)?))
-            }
-            _ => pgrx::error!("pdb.agg() visibility must be text or boolean"),
+            Err(_) => pgrx::error!(
+                "pdb.agg() visibility must be text or boolean, not {}",
+                std::ffi::CStr::from_ptr(pgrx::pg_sys::format_type_be(typoid)).to_string_lossy()
+            ),
         }
     }
 }

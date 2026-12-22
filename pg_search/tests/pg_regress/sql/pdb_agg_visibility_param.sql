@@ -63,6 +63,20 @@ EXECUTE one_table_window('raw');
 EXECUTE one_table_window('transaction');
 RESET plan_cache_mode;
 
+-- A parameter beside a literal is compared with it when the query runs, so
+-- both plans accept the same calls.
+PREPARE mixed(text) AS
+SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb, $1) AS n,
+       pdb.agg('{"max": {"field": "price"}}'::jsonb, 'raw') AS highest
+FROM vis_param_products WHERE description ||| 'shoes';
+SET plan_cache_mode = force_custom_plan;
+EXECUTE mixed('raw');
+EXECUTE mixed('transaction');
+SET plan_cache_mode = force_generic_plan;
+EXECUTE mixed('raw');
+EXECUTE mixed('transaction');
+RESET plan_cache_mode;
+
 -- A domain is read as the type it is over.
 CREATE DOMAIN vis_param_flag AS boolean;
 CREATE DOMAIN vis_param_mode AS text;
@@ -95,6 +109,11 @@ PREPARE joined(text) AS
 SELECT pdb.agg('{"value_count": {"field": "p.id"}}'::jsonb, $1)
 FROM vis_param_products p JOIN vis_param_brands b ON p.brand = b.name
 WHERE p.description ||| 'shoes' AND b.country @@@ pdb.all();
+PREPARE joined_mixed(text) AS
+SELECT pdb.agg('{"value_count": {"field": "p.id"}}'::jsonb, $1) AS n,
+       pdb.agg('{"max": {"field": "p.price"}}'::jsonb, 'raw') AS highest
+FROM vis_param_products p JOIN vis_param_brands b ON p.brand = b.name
+WHERE p.description ||| 'shoes' AND b.country @@@ pdb.all();
 
 -- The window form over a join reads the rows the scan returns, so only the
 -- default is supported there.
@@ -112,6 +131,16 @@ ORDER BY p.price DESC LIMIT 1;
 SET plan_cache_mode = force_generic_plan;
 EXECUTE joined('raw');
 EXECUTE joined('transaction');
+SET plan_cache_mode = force_custom_plan;
+EXECUTE joined_mixed('raw');
+EXECUTE joined_mixed('transaction');
+-- A custom plan refuses the window form as it does a literal: the scan is
+-- declined when the query is planned.
+EXECUTE joined_window('raw');
+EXECUTE joined_window('transaction');
+SET plan_cache_mode = force_generic_plan;
+EXECUTE joined_mixed('raw');
+EXECUTE joined_mixed('transaction');
 EXECUTE joined_window('raw');
 EXECUTE joined_window('nonsense');
 EXECUTE joined_window('transaction');
@@ -134,12 +163,24 @@ SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb, $1::boolean)
 FROM vis_param_products WHERE description ||| 'shoes';
 EXECUTE under_a_cast('false');
 
--- A parameter of a type that is only relabeled as text is not read as text.
+-- A custom plan folds such an expression to a constant, and reads it.
+SET plan_cache_mode = force_custom_plan;
+EXECUTE under_a_function('war');
+
+-- A parameter that PostgreSQL passes as text without converting it is read in
+-- both plans: one of a type that relabels to text, or under a cast that does.
 CREATE EXTENSION IF NOT EXISTS citext;
 PREPARE relabeled(citext) AS
 SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb, $1)
 FROM vis_param_products WHERE description ||| 'shoes';
+PREPARE cast_arg(varchar) AS
+SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb, $1::text)
+FROM vis_param_products WHERE description ||| 'shoes';
 EXECUTE relabeled('raw');
+EXECUTE cast_arg('raw');
+SET plan_cache_mode = force_generic_plan;
+EXECUTE relabeled('raw');
+EXECUTE cast_arg('raw');
 RESET plan_cache_mode;
 
 -- A plan made without parameter values has none to read. EXPLAIN takes
@@ -169,6 +210,64 @@ BEGIN
     END LOOP;
 END
 $$;
+
+-- =====================================================================
+-- Over a join, with MPP workers
+-- =====================================================================
+
+-- The workers scan under the visibility the leader read from the parameter.
+SET max_parallel_workers_per_gather = 3;
+SET max_parallel_workers = 8;
+SET min_parallel_table_scan_size = 0;
+SET parallel_setup_cost = 0;
+SET parallel_tuple_cost = 0;
+SET paradedb.mpp_min_rows = 0;
+
+CREATE TABLE vis_param_mpp_products (id INT PRIMARY KEY, description TEXT, brand TEXT)
+WITH (autovacuum_enabled = false);
+CREATE INDEX vis_param_mpp_products_idx ON vis_param_mpp_products
+USING paradedb (id, description, (brand::pdb.literal));
+-- Two segments, so that the scan has work to share.
+SET paradedb.global_mutable_segment_rows = 0;
+INSERT INTO vis_param_mpp_products
+SELECT i, 'shoes', CASE WHEN i % 2 = 0 THEN 'nike' ELSE 'puma' END
+FROM generate_series(1, 500) AS i;
+INSERT INTO vis_param_mpp_products
+SELECT i, 'shoes', CASE WHEN i % 2 = 0 THEN 'nike' ELSE 'puma' END
+FROM generate_series(501, 1000) AS i;
+RESET paradedb.global_mutable_segment_rows;
+DELETE FROM vis_param_mpp_products WHERE id > 600;
+
+PREPARE joined_mpp(text) AS
+SELECT pdb.agg('{"value_count": {"field": "p.id"}}'::jsonb, $1)
+FROM vis_param_mpp_products p JOIN vis_param_brands b ON p.brand = b.name
+WHERE p.description ||| 'shoes' AND b.country @@@ pdb.all();
+
+SET plan_cache_mode = force_generic_plan;
+DO $$
+DECLARE
+    line text;
+    distributed boolean := false;
+BEGIN
+    FOR line IN EXECUTE $q$EXPLAIN (COSTS OFF) EXECUTE joined_mpp('raw')$q$ LOOP
+        distributed := distributed OR line LIKE '%DistributedExec%';
+    END LOOP;
+    IF NOT distributed THEN
+        RAISE EXCEPTION 'expected a plan that runs on MPP workers';
+    END IF;
+END
+$$;
+EXECUTE joined_mpp('raw');
+EXECUTE joined_mpp('transaction');
+RESET plan_cache_mode;
+
+DROP TABLE vis_param_mpp_products;
+RESET paradedb.mpp_min_rows;
+RESET parallel_tuple_cost;
+RESET parallel_setup_cost;
+RESET min_parallel_table_scan_size;
+RESET max_parallel_workers;
+SET max_parallel_workers_per_gather = 0;
 
 DEALLOCATE ALL;
 DROP TABLE vis_param_products CASCADE;

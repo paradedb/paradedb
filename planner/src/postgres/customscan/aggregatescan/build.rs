@@ -18,7 +18,7 @@
 
 use crate::api::SortDirection;
 use crate::api::version::Version;
-use crate::api::{CTID_FIELD_NAME, HashSet, MvccVisibility};
+use crate::api::{AggVisibility, CTID_FIELD_NAME, HashSet, MvccVisibility};
 use crate::gucs;
 use crate::postgres::PgSearchRelation;
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
@@ -154,7 +154,7 @@ pub trait CollectAggregations {
 impl CollectAggregations for AggregateCSClause {
     fn collect(&self) -> Result<Aggregations> {
         // Validate that no contradicting visibility settings exist among custom aggregates
-        self.visibility();
+        self.validate_visibility();
 
         // Validate that all fields referenced in custom aggregates exist in the index schema
         if self.indexrelid != pg_sys::InvalidOid {
@@ -312,16 +312,22 @@ impl AggregateCSClause {
         self.index_created_by_version
     }
 
-    /// The query-level visibility setting for this aggregate scan.
-    /// Also validates that there are no contradicting settings among custom aggregates.
-    pub fn visibility(&self) -> MvccVisibility {
-        AggregateType::resolve_visibility(self.aggregates())
+    fn visibility_settings(&self) -> impl Iterator<Item = &AggVisibility> {
+        self.aggregates()
+            .filter_map(AggregateType::visibility_setting)
     }
 
-    /// [`Self::visibility`] for one execution: a setting given as a query
-    /// parameter is read from `estate`.
+    /// Errors if the visibility settings known when the query is planned contradict
+    /// each other. One given as a query parameter is compared when the query runs.
+    fn validate_visibility(&self) {
+        AggVisibility::shared_when_planned(self.visibility_settings());
+    }
+
+    /// The query-level visibility setting of one execution, with a setting given
+    /// as a query parameter read from `estate`.
+    /// Also validates that there are no contradicting settings.
     pub fn visibility_at_execution(&self, estate: *mut pg_sys::EState) -> MvccVisibility {
-        AggregateType::resolve_visibility_at_execution(self.aggregates(), estate)
+        AggVisibility::shared_at_execution(self.visibility_settings(), estate)
     }
 
     /// True when this clause is a single doc-count aggregate with no GROUP BY,

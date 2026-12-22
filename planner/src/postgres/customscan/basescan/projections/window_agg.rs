@@ -345,14 +345,16 @@ unsafe fn convert_window_func_to_aggregate_type(
 
     let context = VarContext::from_query(parse);
     let aggregate_field = ParsedAggregateField::from_query(first_arg, context).ok()?;
+    // The schema reads the options of the index, so the index must stay open.
+    let mut paradedb_index = None;
     let missing = aggregate_field
         .missing_for(aggfnoid, || {
-            let (_, paradedb_index) = rel_get_paradedb_index(aggregate_field.heaprelid(context)?)?;
+            let (_, index) = rel_get_paradedb_index(aggregate_field.heaprelid(context)?)?;
             // A partitioned index has no storage to read the schema from.
-            if get_rel_relkind(paradedb_index.oid()) as u8 == RELKIND_PARTITIONED_INDEX {
+            if get_rel_relkind(index.oid()) as u8 == RELKIND_PARTITIONED_INDEX {
                 return None;
             }
-            paradedb_index.schema().ok()
+            paradedb_index.insert(index).schema().ok()
         })
         .ok()?;
 

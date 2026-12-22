@@ -869,6 +869,11 @@ impl BM25IndexOptions {
 
     #[inline(always)]
     fn options_data(&self) -> &BM25IndexOptionsData {
+        // A cache invalidation can free a closed relation.
+        debug_assert!(
+            unsafe { (*self.indexrel).rd_refcnt } > 0,
+            "index options read from a closed relation"
+        );
         unsafe {
             if (*self.indexrel).rd_options.is_null() {
                 &DEFAULT_INDEX_OPTIONS

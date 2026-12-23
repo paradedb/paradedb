@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797995505801,
+  "lastUpdate": 1797995539190,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -549212,6 +549212,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17190756744-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matt Hovany",
+            "username": "mhov",
+            "email": "matthovany@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1757e2b452df2f8786b34244dc80466c3b2bfa94",
+          "message": "feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o\u2026 (#7792)\n\nAdd `pdb.json_dynamic` for typing JSON leaves by key name or dotted\npath, including keys that appear after index creation.\n\n- `match(<pattern>)=<type>` selects leaves by key name at any depth.\n- `match_path(<pattern>)=<type>` selects leaves by full dotted path.\n- Patterns support `*` wildcards or anchored `/regex/` expressions. The\nfirst matching rule wins.\n- Types are `i64`, `u64`, `f64`, `bool`, `date`, or a tokenizer\nexpression.\n\nUnmatched leaves retain ordinary JSON type inference and field defaults,\nincluding `columnar=false`. Set `columnar=true` explicitly for ranges,\n`exists`, and aggregates. Tokenizer expressions reuse normal\nfield-option parsing, so settings such as\n`simple(stemmer=english,b=1,k1=2,bitmap_postings=false)` reach the\nmatched leaf's indexing options. Invalid and unsupported nested settings\nare rejected instead of ignored.\n\nMatching is delegated to Tantivy's `JsonDynamicMapping`. This PR pins\nTantivy to `f9778d73cd4e2b8d19621a1cf57f6ad5522fb105` from the companion\ndraft PR https://github.com/paradedb/tantivy/pull/461, which makes\nper-path BM25 parameters and bitmap settings take effect in scoring and\nserialization.\n\nValidation:\n\n- `cargo fmt --all --check`\n- `cargo check --locked -p pg_search`\n- JSON dynamic parser tests: 8 passed.\n- PostgreSQL 18 regressions: `json_dynamic`, `json_range`,\n`tokenizer-json`, `bm25-params`, and `columnar_defaults`.\n- Companion Tantivy validation: 29 JSON dynamic, 6 BM25, 27 bitmap, and\n26 synonym tests passed, including scores and bitmap output before and\nafter merges.\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-22T21:14:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/1757e2b452df2f8786b34244dc80466c3b2bfa94"
+        },
+        "date": 1797995536159,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Partition-pruned Base Scan - Primary - tps",
+            "value": 23.250004626809464,
+            "unit": "median tps",
+            "extra": "avg tps: 62.629668942538466, max tps: 690.3383774981834, count: 58693"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - tps",
+            "value": 13.335675903197682,
+            "unit": "median tps",
+            "extra": "avg tps: 34.73368585422542, max tps: 453.36477012371984, count: 58693"
+          },
+          {
+            "name": "Partitioned Writes - Primary - tps",
+            "value": 86.89776674265106,
+            "unit": "median tps",
+            "extra": "avg tps: 223.87525106847625, max tps: 892.827400269486, count: 58693"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - tps",
+            "value": 12.690417406476211,
+            "unit": "median tps",
+            "extra": "avg tps: 31.570650718470134, max tps: 352.34206444876384, count: 58693"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - tps",
+            "value": 27.037081693785353,
+            "unit": "median tps",
+            "extra": "avg tps: 66.26531481472422, max tps: 673.3341092597735, count: 58693"
+          }
+        ],
+        "publication_id": "17621388639-tps"
       }
     ],
     "pg_search partitioned-table.toml Performance - Other Metrics": [
@@ -565276,6 +565329,95 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17190756744-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matt Hovany",
+            "username": "mhov",
+            "email": "matthovany@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1757e2b452df2f8786b34244dc80466c3b2bfa94",
+          "message": "feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o\u2026 (#7792)\n\nAdd `pdb.json_dynamic` for typing JSON leaves by key name or dotted\npath, including keys that appear after index creation.\n\n- `match(<pattern>)=<type>` selects leaves by key name at any depth.\n- `match_path(<pattern>)=<type>` selects leaves by full dotted path.\n- Patterns support `*` wildcards or anchored `/regex/` expressions. The\nfirst matching rule wins.\n- Types are `i64`, `u64`, `f64`, `bool`, `date`, or a tokenizer\nexpression.\n\nUnmatched leaves retain ordinary JSON type inference and field defaults,\nincluding `columnar=false`. Set `columnar=true` explicitly for ranges,\n`exists`, and aggregates. Tokenizer expressions reuse normal\nfield-option parsing, so settings such as\n`simple(stemmer=english,b=1,k1=2,bitmap_postings=false)` reach the\nmatched leaf's indexing options. Invalid and unsupported nested settings\nare rejected instead of ignored.\n\nMatching is delegated to Tantivy's `JsonDynamicMapping`. This PR pins\nTantivy to `f9778d73cd4e2b8d19621a1cf57f6ad5522fb105` from the companion\ndraft PR https://github.com/paradedb/tantivy/pull/461, which makes\nper-path BM25 parameters and bitmap settings take effect in scoring and\nserialization.\n\nValidation:\n\n- `cargo fmt --all --check`\n- `cargo check --locked -p pg_search`\n- JSON dynamic parser tests: 8 passed.\n- PostgreSQL 18 regressions: `json_dynamic`, `json_range`,\n`tokenizer-json`, `bm25-params`, and `columnar_defaults`.\n- Companion Tantivy validation: 29 JSON dynamic, 6 BM25, 27 bitmap, and\n26 synonym tests passed, including scores and bitmap output before and\nafter merges.\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-22T21:14:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/1757e2b452df2f8786b34244dc80466c3b2bfa94"
+        },
+        "date": 1797995539073,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Partition Index Sizes - Primary - partition_index_size:MB",
+            "value": 142.46875,
+            "unit": "median partition_index_size:MB",
+            "extra": "avg partition_index_size:MB: 117.71986571013579, max partition_index_size:MB: 168.4921875, count: 58693"
+          },
+          {
+            "name": "Partition-pruned Base Scan - Primary - cpu",
+            "value": 13.906325,
+            "unit": "median cpu",
+            "extra": "avg cpu: 15.287729372938148, max cpu: 32.12237, count: 58693"
+          },
+          {
+            "name": "Partition-pruned Base Scan - Primary - mem",
+            "value": 93.30859375,
+            "unit": "median mem",
+            "extra": "avg mem: 85.7874839738129, max mem: 152.6015625, count: 58693"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - cpu",
+            "value": 23.065834,
+            "unit": "median cpu",
+            "extra": "avg cpu: 21.917751918889348, max cpu: 36.64122, count: 58693"
+          },
+          {
+            "name": "Partitioned Top K Base Scan - Primary - mem",
+            "value": 109.3359375,
+            "unit": "median mem",
+            "extra": "avg mem: 106.57452429910722, max mem: 178.671875, count: 58693"
+          },
+          {
+            "name": "Partitioned Writes - Primary - cpu",
+            "value": 4.6489105,
+            "unit": "median cpu",
+            "extra": "avg cpu: 12.25150506671489, max cpu: 32.70073, count: 58693"
+          },
+          {
+            "name": "Partitioned Writes - Primary - mem",
+            "value": 77.3203125,
+            "unit": "median mem",
+            "extra": "avg mem: 76.62313542500809, max mem: 164.58203125, count: 58693"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - cpu",
+            "value": 23.054754,
+            "unit": "median cpu",
+            "extra": "avg cpu: 20.915930231200853, max cpu: 32.684826, count: 58693"
+          },
+          {
+            "name": "Postgres Aggregate over Partitioned Base Scans - Primary - mem",
+            "value": 106.1328125,
+            "unit": "median mem",
+            "extra": "avg mem: 101.9676238408967, max mem: 180.33984375, count: 58693"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - cpu",
+            "value": 22.988506,
+            "unit": "median cpu",
+            "extra": "avg cpu: 18.978686490952427, max cpu: 32.510887, count: 58693"
+          },
+          {
+            "name": "Postgres Join over Partitioned Base Scans - Primary - mem",
+            "value": 102.4765625,
+            "unit": "median mem",
+            "extra": "avg mem: 98.60585935503381, max mem: 170.48046875, count: 58693"
+          }
+        ],
+        "publication_id": "17621388639-other"
       }
     ],
     "pg_search logical-replication-multi-subscriber.toml Performance - TPS": [

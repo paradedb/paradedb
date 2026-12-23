@@ -108,9 +108,9 @@ pub struct MetaPageData {
     /// The block that holds [`StandbyTaintData`]; zero on an index built before the field existed.
     standby_taint: pg_sys::BlockNumber,
 
-    /// Even counts select the primary cleanup lock, odd counts the secondary.
+    /// The active cleanup lock: 0 for the primary, 1 for the secondary.
     /// Zero on an index built before the field existed.
-    cleanup_switches: u32,
+    active_cleanup_lock: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -120,8 +120,8 @@ enum CleanupLock {
 }
 
 impl CleanupLock {
-    fn active(switches: u32) -> Self {
-        if switches & 1 == 0 {
+    fn active(selector: u32) -> Self {
+        if selector & 1 == 0 {
             Self::Primary
         } else {
             Self::Secondary
@@ -150,7 +150,7 @@ const STANDBY_TAINTED: u32 = 1;
 
 /// Provides read access to the metadata page
 /// Because the metadata page does not change after it's initialized in MetaPage::open(),
-// (with the exception of the `ambulkdelete_epoch` and `cleanup_switches` fields, see comments below)
+// (with the exception of the `ambulkdelete_epoch` and `active_cleanup_lock` fields, see comments below)
 /// we do not need to hold a share lock for the lifetime of this struct.
 pub struct MetaPage {
     data: MetaPageData,
@@ -465,10 +465,10 @@ impl MetaPage {
         CleanupAdmission { tag, mode, owner }
     }
 
-    // VACUUM can switch locks after MetaPage::open caches the count.
-    fn current_cleanup_switches(&self) -> u32 {
+    // VACUUM can switch locks after MetaPage::open caches the active lock.
+    fn active_cleanup_lock(&self) -> u32 {
         let buffer = self.bman.get_buffer(METAPAGE);
-        buffer.page().contents::<MetaPageData>().cleanup_switches
+        buffer.page().contents::<MetaPageData>().active_cleanup_lock
     }
 
     /// Take a share on the active cleanup lock before reading any segment list.
@@ -490,7 +490,7 @@ impl MetaPage {
         let tag = Self::cleanup_tag_for(
             bman,
             metadata.cleanup_lock,
-            CleanupLock::active(metadata.cleanup_switches),
+            CleanupLock::active(metadata.active_cleanup_lock),
         );
         #[cfg(feature = "pg_test")]
         unsafe {
@@ -513,14 +513,14 @@ impl MetaPage {
     #[cfg(feature = "pg_test")]
     pub fn lock_retired_for_test(&self) -> CleanupAdmission {
         Self::lock_exclusive(
-            self.cleanup_tag(CleanupLock::active(self.current_cleanup_switches()).other()),
+            self.cleanup_tag(CleanupLock::active(self.active_cleanup_lock()).other()),
         )
     }
 
     /// Keep the exclusion list active until pre-switch readers and mergers have drained.
     /// The callback returns the exclusion pin and whether it published segment changes.
     pub fn with_cleanup(&mut self, delete: impl FnOnce(&Self) -> (VacuumSentinel, bool)) {
-        let active = CleanupLock::active(self.current_cleanup_switches());
+        let active = CleanupLock::active(self.active_cleanup_lock());
         // An interrupted pass may have left a merger here that still needs the merge lock.
         self.drain_cleanup(active.other());
         let (sentinel, published) = delete(self);
@@ -547,7 +547,7 @@ impl MetaPage {
         let mut buffer = self.bman.get_buffer_mut(METAPAGE);
         let mut page = buffer.page_mut();
         let metadata = page.contents_mut::<MetaPageData>();
-        metadata.cleanup_switches = metadata.cleanup_switches.wrapping_add(1);
+        metadata.active_cleanup_lock ^= 1;
     }
 
     fn drain_cleanup(&self, retired: CleanupLock) {
@@ -711,7 +711,7 @@ mod tests {
     use pgrx::prelude::*;
 
     #[pg_test]
-    fn empty_cleanup_switches_on_wraparound_and_keeps_the_epoch() {
+    fn empty_cleanup_switches_locks_and_keeps_the_epoch() {
         Spi::run(
             "CREATE TABLE empty_cleanup (id bigint, body text);
              CREATE INDEX empty_cleanup_idx ON empty_cleanup USING paradedb (id, body);",
@@ -723,15 +723,8 @@ mod tests {
         let indexrel = PgSearchRelation::open(oid);
         let stale = MetaPage::open(&indexrel);
         let mut metadata = MetaPage::open(&indexrel);
-        {
-            let mut buffer = metadata.bman.get_buffer_mut(METAPAGE);
-            buffer
-                .page_mut()
-                .contents_mut::<MetaPageData>()
-                .cleanup_switches = u32::MAX;
-        }
         let epoch = stale.ambulkdelete_epoch();
-        for switches in [0, 1] {
+        for active in [1, 0] {
             let old_page = stale.cleanup_lock_for_reader().tag.locktag_field3;
             metadata.with_cleanup(|metadata| {
                 let sentinel = metadata.exclude_from_merge(&[]);
@@ -739,7 +732,7 @@ mod tests {
                 (sentinel, false)
             });
             assert_ne!(stale.cleanup_lock_for_reader().tag.locktag_field3, old_page);
-            assert_eq!(stale.current_cleanup_switches(), switches);
+            assert_eq!(stale.active_cleanup_lock(), active);
             assert_eq!(MetaPage::open(&indexrel).ambulkdelete_epoch(), epoch);
         }
     }

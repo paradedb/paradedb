@@ -16,9 +16,12 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
+use crate::api::tokenizers::json_dynamic::JsonDynamicSpec;
+use crate::api::tokenizers::typmod::{ParsedTypmod, TypmodRules};
 use crate::postgres::catalog::{
     is_citext_oid, lookup_type_category, lookup_type_name, lookup_typoid,
 };
+use crate::schema::{IndexRecordOption, SearchFieldConfig, is_single_token_tokenizer};
 use once_cell::sync::Lazy;
 use pgrx::callconv::{Arg, ArgAbi, BoxRet, FcInfo};
 use pgrx::pgrx_sql_entity_graph::metadata::{
@@ -29,6 +32,7 @@ use std::marker::PhantomData;
 use tokenizers::SearchTokenizer;
 use tokenizers::manager::{LinderaLanguage, SearchTokenizerFilters};
 
+pub mod json_dynamic;
 pub mod typmod;
 
 /// Internal structure to store bytes from any type along with the info
@@ -183,8 +187,6 @@ impl DatumWithType {
     }
 }
 
-use crate::schema::{IndexRecordOption, SearchFieldConfig};
-
 pub use crate::api::tokenizers::typmod::{
     AliasTypmod, ChineseCompatibleTypmod, EdgeNgramTypmod, GenericTypmod, JiebaTypmod,
     LinderaTypmod, NgramTypmod, RegexTypmod, Typmod, UncheckedTypmod, UnicodeWordsTypmod,
@@ -236,6 +238,7 @@ pub fn try_get_alias(oid: pg_sys::Oid, typmod: Typmod) -> Option<String> {
 
 fn tokenizer_from_name(name: &str) -> Option<SearchTokenizer> {
     Some(match name {
+        "default" => SearchTokenizer::default(),
         "simple" => SearchTokenizer::Simple(SearchTokenizerFilters::default()),
         "lindera" => SearchTokenizer::Lindera {
             language: LinderaLanguage::default(),
@@ -286,265 +289,173 @@ fn tokenizer_from_name(name: &str) -> Option<SearchTokenizer> {
 }
 
 pub fn tokenizer_from_expression(expr: &str) -> Option<SearchTokenizer> {
-    let (name, inner) = match expr.find('(') {
-        Some(idx) => (&expr[..idx], Some(&expr[idx + 1..expr.len() - 1])),
-        None => (expr, None),
+    parse_tokenizer_expression(expr)
+        .ok()
+        .map(|(tokenizer, _)| tokenizer)
+}
+
+fn parse_tokenizer_expression(expr: &str) -> Result<(SearchTokenizer, ParsedTypmod), String> {
+    let (name, parsed) = match expr.split_once('(') {
+        None => (expr, ParsedTypmod::new()),
+        Some((name, inner)) => {
+            let inner = inner
+                .strip_suffix(')')
+                .ok_or_else(|| format!("missing closing `)` in tokenizer `{expr}`"))?;
+            let params: Vec<String> = inner
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect();
+            (
+                name,
+                ParsedTypmod::try_from(params).map_err(|e| e.to_string())?,
+            )
+        }
     };
-
-    let mut tokenizer = tokenizer_from_name(name)?;
-
-    if let Some(params_str) = inner {
-        let parsed = parse_tokenizer_params(params_str);
-        apply_expression_params(&mut tokenizer, &parsed);
-    }
-
-    Some(tokenizer)
+    let mut tokenizer =
+        tokenizer_from_name(name).ok_or_else(|| format!("unknown type or tokenizer: `{name}`"))?;
+    apply_typmod(&mut tokenizer, &parsed).map_err(|e| e.to_string())?;
+    Ok((tokenizer, parsed))
 }
 
-fn parse_tokenizer_params(inner: &str) -> typmod::ParsedTypmod {
-    let mut parsed = typmod::ParsedTypmod::new();
-    for part in inner.split(',') {
-        let trimmed = part.trim();
-        if !trimmed.is_empty()
-            && let Ok(prop) = trimmed.parse::<typmod::Property>()
-        {
-            parsed.add_property(prop);
-        }
-    }
-    parsed
-}
+impl SearchFieldConfig {
+    /// Reads the tokenizer cast and its stored options from PostgreSQL.
+    pub fn from_tokenized_type(
+        cast_oid: pg_sys::Oid,
+        typmod: Typmod,
+        source_type_oid: pg_sys::Oid,
+    ) -> Option<Self> {
+        let type_name = lookup_type_name(cast_oid)?;
+        let is_json = source_type_oid == pg_sys::JSONOID || source_type_oid == pg_sys::JSONBOID;
 
-fn apply_expression_params(tokenizer: &mut SearchTokenizer, parsed: &typmod::ParsedTypmod) {
-    match tokenizer {
-        SearchTokenizer::Ngram {
-            min_gram,
-            max_gram,
-            prefix_only,
-            positions,
-            filters,
-        } => {
-            if let Some(v) = parsed.try_get("min", 0).and_then(|p| p.as_usize()) {
-                *min_gram = v;
-            }
-            if let Some(v) = parsed.try_get("max", 1).and_then(|p| p.as_usize()) {
-                *max_gram = v;
-            }
-            if let Some(v) = parsed.get("prefix_only").and_then(|p| p.as_bool()) {
-                *prefix_only = v;
-            }
-            if let Some(v) = parsed.get("positions").and_then(|p| p.as_bool()) {
-                *positions = v;
-            }
-            *filters = SearchTokenizerFilters::from(parsed);
-        }
-        SearchTokenizer::EdgeNgram {
-            min_gram,
-            max_gram,
-            token_chars,
-            filters,
-        } => {
-            if let Some(v) = parsed.try_get("min", 0).and_then(|p| p.as_usize()) {
-                *min_gram = v;
-            }
-            if let Some(v) = parsed.try_get("max", 1).and_then(|p| p.as_usize()) {
-                *max_gram = v;
-            }
-            if let Some(s) = parsed.get("token_chars").and_then(|p| p.as_str()) {
-                *token_chars = s.split(',').map(|c| c.trim().to_string()).collect();
-            }
-            *filters = SearchTokenizerFilters::from(parsed);
-        }
-        SearchTokenizer::RegexTokenizer { pattern, filters }
-        | SearchTokenizer::RegexTokenizerDeprecated { pattern, filters } => {
-            if let Some(Ok(r)) = parsed.try_get("pattern", 0).and_then(|p| p.as_regex()) {
-                *pattern = r.as_str().to_string();
-            }
-            *filters = SearchTokenizerFilters::from(parsed);
-        }
-        SearchTokenizer::Lindera {
-            language,
-            filters,
-            keep_whitespace,
-            nfkc,
-            reading_form,
-        } => {
-            if let Some(s) = parsed.try_get("language", 0).and_then(|p| p.as_str()) {
-                let lcase = s.to_lowercase();
-                *language = match lcase.as_str() {
-                    "chinese" => LinderaLanguage::Chinese,
-                    "japanese" => LinderaLanguage::Japanese,
-                    "korean" => LinderaLanguage::Korean,
-                    _ => LinderaLanguage::default(),
-                };
-            }
-            *filters = SearchTokenizerFilters::from(parsed);
-            if let Some(v) = parsed.get("keep_whitespace").and_then(|p| p.as_bool()) {
-                *keep_whitespace = v;
-            }
-            if let Some(v) = parsed.get("nfkc").and_then(|p| p.as_bool()) {
-                *nfkc = v;
-            }
-            if let Some(v) = parsed.get("reading_form").and_then(|p| p.as_bool()) {
-                *reading_form = v;
-            }
-            if *reading_form && *language == LinderaLanguage::Chinese {
-                pgrx::error!(
-                    "reading_form=true is not supported for the Lindera Chinese tokenizer"
+        match type_name.as_str() {
+            "alias" if !type_can_be_tokenized(cast_oid) => None,
+            "alias" => panic!("`pdb.alias` is not allowed in index definitions"),
+            "json_dynamic" => {
+                assert!(
+                    is_json,
+                    "`pdb.json_dynamic` can only be applied to json and jsonb columns"
                 );
+                let parsed = typmod::load_typmod(typmod).unwrap_or_else(|e| e.report());
+                let JsonDynamicSpec { rules, mut config } =
+                    JsonDynamicSpec::try_from(&parsed).unwrap_or_else(|e| panic!("{e}"));
+                if let Self::Json { dynamic_rules, .. } = &mut config {
+                    *dynamic_rules = rules;
+                }
+                Some(config)
+            }
+            name => {
+                let mut tokenizer = tokenizer_from_name(name)?;
+                let parsed = typmod::load_typmod(typmod).unwrap_or_else(|e| e.report());
+                apply_typmod(&mut tokenizer, &parsed).unwrap_or_else(|e| e.report());
+                let kind = if is_json {
+                    FieldConfigKind::Json
+                } else {
+                    FieldConfigKind::Text
+                };
+                Some(Self::try_from((tokenizer, &parsed, kind)).unwrap_or_else(|e| panic!("{e}")))
             }
         }
-        SearchTokenizer::Jieba {
-            chinese_convert,
-            search_mode,
-            filters,
-        } => {
-            if let Some(v) = parsed.get("search_mode").and_then(|p| p.as_bool()) {
-                *search_mode = v;
-            }
-            *chinese_convert = typmod::parse_chinese_convert(parsed);
-            *filters = SearchTokenizerFilters::from(parsed);
-        }
-        SearchTokenizer::UnicodeWords {
-            remove_emojis,
-            filters,
-        }
-        | SearchTokenizer::UnicodeWordsDeprecated {
-            remove_emojis,
-            filters,
-        } => {
-            if let Some(v) = parsed.get_flag("remove_emojis", 0) {
-                *remove_emojis = v;
-            }
-            *filters = SearchTokenizerFilters::from(parsed);
-        }
-        SearchTokenizer::ChineseCompatible {
-            chinese_convert,
-            filters,
-        } => {
-            *chinese_convert = typmod::parse_chinese_convert(parsed);
-            *filters = SearchTokenizerFilters::from(parsed);
-        }
-        SearchTokenizer::ICUTokenizer(filters)
-        | SearchTokenizer::Simple(filters)
-        | SearchTokenizer::WhiteSpace(filters)
-        | SearchTokenizer::SourceCode(filters)
-        | SearchTokenizer::LiteralNormalized(filters) => {
-            *filters = SearchTokenizerFilters::from(parsed);
-        }
-        SearchTokenizer::Keyword => {}
-        #[allow(deprecated)]
-        SearchTokenizer::KeywordDeprecated
-        | SearchTokenizer::Raw(_)
-        | SearchTokenizer::ChineseLinderaDeprecated(_)
-        | SearchTokenizer::ChineseLindera { .. }
-        | SearchTokenizer::JapaneseLinderaDeprecated(_)
-        | SearchTokenizer::JapaneseLindera { .. }
-        | SearchTokenizer::KoreanLinderaDeprecated(_)
-        | SearchTokenizer::KoreanLindera { .. }
-        | SearchTokenizer::LinderaDeprecated { .. } => {}
     }
 }
 
-pub fn search_field_config_from_type(
-    oid: pg_sys::Oid,
-    typmod: Typmod,
-    inner_typoid: pg_sys::Oid,
-) -> Option<SearchFieldConfig> {
-    let type_name = lookup_type_name(oid)?;
+enum FieldConfigKind {
+    Text,
+    Json,
+    JsonRule,
+}
 
-    if type_name.as_str() == "alias" && !type_can_be_tokenized(oid) {
-        return None;
-    }
+impl TryFrom<(SearchTokenizer, &ParsedTypmod, FieldConfigKind)> for SearchFieldConfig {
+    type Error = String;
 
-    if type_name.as_str() == "alias" {
-        panic!("`pdb.alias` is not allowed in index definitions");
-    }
+    fn try_from(
+        (tokenizer, parsed, kind): (SearchTokenizer, &ParsedTypmod, FieldConfigKind),
+    ) -> Result<Self, Self::Error> {
+        if matches!(kind, FieldConfigKind::JsonRule) {
+            for key in ["alias", "b", "columnar", "pnorms"] {
+                if parsed.get(key).is_some() {
+                    return Err(format!(
+                        "`{key}` is not supported inside a `pdb.json_dynamic` rule"
+                    ));
+                }
+            }
+        }
+        let normalizer = tokenizer.normalizer().unwrap_or_default();
+        let single_token = is_single_token_tokenizer(&tokenizer);
+        let fast = parsed
+            .get("columnar")
+            .and_then(|p| p.as_bool())
+            .unwrap_or(single_token);
+        let fieldnorms = parsed
+            .get("fieldnorms")
+            .and_then(|p| p.as_bool())
+            .unwrap_or(!single_token);
+        let record = if single_token {
+            IndexRecordOption::Basic
+        } else {
+            IndexRecordOption::WithFreqsAndPositions
+        };
+        let pnorms = parsed
+            .get("pnorms")
+            .and_then(|p| p.as_bool())
+            .unwrap_or(false);
+        let bitmap_postings = parsed
+            .get("bitmap_postings")
+            .and_then(|p| p.as_bool())
+            .unwrap_or(true);
+        let search_tokenizer =
+            parsed
+                .get("search_tokenizer")
+                .and_then(|p| p.as_str())
+                .map(|expr| {
+                    tokenizer_from_expression(expr)
+                        .unwrap_or_else(|| panic!("unknown search_tokenizer: {expr}"))
+                });
+        let k1 = parsed.get("k1").and_then(|p| p.as_f32());
+        let b = parsed.get("b").and_then(|p| p.as_f32());
 
-    let mut tokenizer = tokenizer_from_name(type_name.as_str())?;
-
-    apply_typmod(&mut tokenizer, typmod);
-
-    let normalizer = tokenizer.normalizer().unwrap_or_default();
-
-    let parsed_typmod = typmod::load_typmod(typmod).unwrap_or_else(|e| e.report());
-
-    let parsed_fieldnorms = parsed_typmod.get("fieldnorms").and_then(|p| p.as_bool());
-    let pnorms = parsed_typmod
-        .get("pnorms")
-        .and_then(|p| p.as_bool())
-        .unwrap_or(false);
-    let bitmap_postings = parsed_typmod
-        .get("bitmap_postings")
-        .and_then(|p| p.as_bool())
-        .unwrap_or(true);
-    // columnar=true/false is our renaming of Tantivy's `fast` option
-    // fast is default to true for any field that's not text or JSON
-    // if it is text or JSON, it also default to true for literal and literal_normalized
-    // otherwise the user needs to explicitly set it to true
-    let columnar_explicit = parsed_typmod.get("columnar").and_then(|p| p.as_bool());
-
-    let (fast, fieldnorms, record) = if type_name == "literal" || type_name == "literal_normalized"
-    {
-        // literal and literal_normalized default to fast=true (columnar=true)
-        let fast = columnar_explicit.unwrap_or(true);
-
-        // literal and literal_normalized default to fieldnorms=false
-        let fieldnorms = parsed_fieldnorms.unwrap_or(false);
-        (fast, fieldnorms, IndexRecordOption::Basic)
-    } else {
-        // all others default to fast=false (columnar=false)
-        let fast = columnar_explicit.unwrap_or(false);
-        // all others default to fieldnorms=true
-        let fieldnorms = parsed_fieldnorms.unwrap_or(true);
-        (fast, fieldnorms, IndexRecordOption::WithFreqsAndPositions)
-    };
-
-    let search_tokenizer = parsed_typmod
-        .get("search_tokenizer")
-        .and_then(|p| p.as_str())
-        .map(|expr| {
-            tokenizer_from_expression(expr)
-                .unwrap_or_else(|| panic!("unknown search_tokenizer: {expr}"))
-        });
-
-    let k1 = parsed_typmod.get("k1").and_then(|p| p.as_f32());
-    let b = parsed_typmod.get("b").and_then(|p| p.as_f32());
-
-    if inner_typoid == pg_sys::JSONOID || inner_typoid == pg_sys::JSONBOID {
-        assert!(!pnorms, "pnorms=true is only supported for text fields");
-        Some(SearchFieldConfig::Json {
-            indexed: true,
-            fast,
-            fieldnorms,
-            bitmap_postings,
-            tokenizer,
-            search_tokenizer,
-            record,
-            normalizer,
-            column: None,
-            expand_dots: true,
-            k1,
-            b,
-        })
-    } else {
-        Some(SearchFieldConfig::Text {
-            indexed: true,
-            fast,
-            fieldnorms,
-            bitmap_postings,
-            pnorms,
-            tokenizer,
-            search_tokenizer,
-            record,
-            normalizer,
-            column: None,
-            k1,
-            b,
-        })
+        match kind {
+            FieldConfigKind::Text => Ok(Self::Text {
+                indexed: true,
+                fast,
+                fieldnorms,
+                bitmap_postings,
+                pnorms,
+                tokenizer,
+                search_tokenizer,
+                record,
+                normalizer,
+                column: None,
+                k1,
+                b,
+            }),
+            FieldConfigKind::Json | FieldConfigKind::JsonRule => {
+                if pnorms {
+                    return Err("pnorms=true is only supported for text fields".into());
+                }
+                Ok(Self::Json {
+                    indexed: true,
+                    fast,
+                    fast_inferred_strings: false,
+                    fieldnorms,
+                    bitmap_postings,
+                    tokenizer,
+                    search_tokenizer,
+                    record,
+                    normalizer,
+                    column: None,
+                    expand_dots: true,
+                    k1,
+                    b,
+                    dynamic_rules: Vec::new(),
+                })
+            }
+        }
     }
 }
 
-pub fn apply_typmod(tokenizer: &mut SearchTokenizer, typmod: Typmod) {
+pub fn apply_typmod(tokenizer: &mut SearchTokenizer, parsed: &ParsedTypmod) -> typmod::Result<()> {
     match tokenizer {
         SearchTokenizer::Ngram {
             min_gram,
@@ -553,7 +464,7 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, typmod: Typmod) {
             positions,
             filters,
         } => {
-            let ngram_typmod = NgramTypmod::try_from(typmod).unwrap_or_else(|e| e.report());
+            let ngram_typmod = NgramTypmod::try_from_parsed(parsed)?;
             *min_gram = ngram_typmod.min_gram;
             *max_gram = ngram_typmod.max_gram;
             *prefix_only = ngram_typmod.prefix_only;
@@ -566,8 +477,7 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, typmod: Typmod) {
             token_chars,
             filters,
         } => {
-            let edge_ngram_typmod =
-                EdgeNgramTypmod::try_from(typmod).unwrap_or_else(|e| e.report());
+            let edge_ngram_typmod = EdgeNgramTypmod::try_from_parsed(parsed)?;
             *min_gram = edge_ngram_typmod.min_gram;
             *max_gram = edge_ngram_typmod.max_gram;
             *token_chars = edge_ngram_typmod.token_chars;
@@ -575,13 +485,13 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, typmod: Typmod) {
         }
         SearchTokenizer::RegexTokenizer { pattern, filters }
         | SearchTokenizer::RegexTokenizerDeprecated { pattern, filters } => {
-            let regex_typmod = RegexTypmod::try_from(typmod).unwrap_or_else(|e| e.report());
+            let regex_typmod = RegexTypmod::try_from_parsed(parsed)?;
             *pattern = regex_typmod.pattern.to_string();
             *filters = regex_typmod.filters;
         }
 
         SearchTokenizer::LinderaDeprecated(style, filters) => {
-            let lindera_typmod = LinderaTypmod::try_from(typmod).unwrap_or_else(|e| e.report());
+            let lindera_typmod = LinderaTypmod::try_from_parsed(parsed)?;
             *style = lindera_typmod.language;
             *filters = lindera_typmod.filters;
         }
@@ -592,7 +502,7 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, typmod: Typmod) {
             nfkc,
             reading_form,
         } => {
-            let lindera_typmod = LinderaTypmod::try_from(typmod).unwrap_or_else(|e| e.report());
+            let lindera_typmod = LinderaTypmod::try_from_parsed(parsed)?;
             *language = lindera_typmod.language;
             *filters = lindera_typmod.filters;
             *keep_whitespace = lindera_typmod.keep_whitespace;
@@ -612,7 +522,7 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, typmod: Typmod) {
             filters,
             keep_whitespace,
         } => {
-            let lindera_typmod = LinderaTypmod::try_from(typmod).unwrap_or_else(|e| e.report());
+            let lindera_typmod = LinderaTypmod::try_from_parsed(parsed)?;
             *filters = lindera_typmod.filters;
             *keep_whitespace = lindera_typmod.keep_whitespace;
         }
@@ -626,8 +536,7 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, typmod: Typmod) {
         | SearchTokenizer::ChineseLinderaDeprecated(filters)
         | SearchTokenizer::JapaneseLinderaDeprecated(filters)
         | SearchTokenizer::KoreanLinderaDeprecated(filters) => {
-            // | SearchTokenizer::Jieba(filters) =>  {
-            let generic_typmod = GenericTypmod::try_from(typmod).unwrap_or_else(|e| e.report());
+            let generic_typmod = GenericTypmod::try_from_parsed(parsed)?;
             *filters = generic_typmod.filters;
         }
 
@@ -635,10 +544,7 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, typmod: Typmod) {
             chinese_convert,
             filters,
         } => {
-            let chinese_compatible_typmod = ChineseCompatibleTypmod::try_from(typmod)
-                .unwrap_or_else(|e| {
-                    panic!("{}", e);
-                });
+            let chinese_compatible_typmod = ChineseCompatibleTypmod::try_from_parsed(parsed)?;
             *filters = chinese_compatible_typmod.filters;
             *chinese_convert = chinese_compatible_typmod.chinese_convert;
         }
@@ -648,14 +554,14 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, typmod: Typmod) {
             search_mode,
             filters,
         } => {
-            let jieba_typmod = JiebaTypmod::try_from(typmod).unwrap_or_else(|e| e.report());
+            let jieba_typmod = JiebaTypmod::try_from_parsed(parsed)?;
             *filters = jieba_typmod.filters;
             *chinese_convert = jieba_typmod.chinese_convert;
             *search_mode = jieba_typmod.search_mode;
         }
 
         SearchTokenizer::ICUTokenizer(filters) => {
-            let generic_typmod = GenericTypmod::try_from(typmod).unwrap_or_else(|e| e.report());
+            let generic_typmod = GenericTypmod::try_from_parsed(parsed)?;
             *filters = generic_typmod.filters;
         }
 
@@ -667,16 +573,17 @@ pub fn apply_typmod(tokenizer: &mut SearchTokenizer, typmod: Typmod) {
             remove_emojis,
             filters,
         } => {
-            let unicode_typmod =
-                UnicodeWordsTypmod::try_from(typmod).unwrap_or_else(|e| e.report());
+            let unicode_typmod = UnicodeWordsTypmod::try_from_parsed(parsed)?;
             *remove_emojis = unicode_typmod.remove_emojis;
             *filters = unicode_typmod.filters;
         }
 
-        SearchTokenizer::Keyword => {}
         #[allow(deprecated)]
-        SearchTokenizer::KeywordDeprecated => {}
+        SearchTokenizer::Keyword | SearchTokenizer::KeywordDeprecated => {
+            GenericTypmod::try_from_parsed(parsed)?;
+        }
     }
+    Ok(())
 }
 
 pub trait DatumWrapper {
@@ -961,8 +868,10 @@ unsafe fn convert_varlena_to_str_memoized<'a>(varlena: *const pg_sys::varlena) -
 }
 
 #[cfg(any(test, feature = "pg_test"))]
+#[pgrx::pg_schema]
 pub mod tests {
     use super::*;
+    use pgrx::pg_test;
 
     fn remove_emojis(expr: &str) -> bool {
         match tokenizer_from_expression(expr) {
@@ -971,6 +880,7 @@ pub mod tests {
         }
     }
 
+    #[pg_test]
     pub fn unicode_words_expression_remove_emojis() {
         assert!(!remove_emojis("unicode_words"));
         assert!(remove_emojis("unicode_words(remove_emojis)"));

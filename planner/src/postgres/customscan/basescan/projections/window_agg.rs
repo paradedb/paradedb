@@ -73,10 +73,11 @@
 //! ```
 
 use crate::api::window_aggregate::window_agg_oid;
-use crate::api::{FieldName, is_agg_funcoid, pdb_agg_spec};
+use crate::api::{FieldName, HashSet, is_agg_funcoid, pdb_agg_spec};
+use crate::gucs;
 use crate::nodecast;
 use crate::postgres::customscan::aggregatescan::aggregate_type::{
-    AggregateType, ParsedAggregateField,
+    AggregateType, ParsedAggregateField, extract_fields_from_agg_json,
 };
 use crate::postgres::customscan::aggregatescan::targetlist::TargetList;
 use crate::postgres::customscan::builders::custom_path::RestrictInfoType;
@@ -85,7 +86,7 @@ use crate::postgres::index::{is_partitioned_index, leaf_partition_indexes};
 use crate::postgres::node::NodeExt;
 use crate::postgres::var::VarContext;
 use crate::postgres::{PgSearchRelation, rel_get_paradedb_index};
-use crate::query::{PostgresExpression, SearchQueryInput};
+use crate::query::{PostgresExpression, QueryError, SearchQueryInput};
 use pgrx::{PgList, pg_sys};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -321,6 +322,18 @@ unsafe fn convert_window_func_to_aggregate_type(
             );
         }
 
+        // Tantivy aggregations do not read a `uuid` stored as bytes, so the Join Scan computes
+        // the window.
+        let heaprelid = PgList::<pg_sys::RangeTblEntry>::from_pg((*parse).rtable)
+            .iter_ptr()
+            .find(|rte| (**rte).rtekind == pg_sys::RTEKind::RTE_RELATION)
+            .map(|rte| (*rte).relid);
+        if gucs::enable_join_custom_scan()
+            && heaprelid.is_some_and(|heaprelid| uuid_bytes_field(heaprelid, &json_value).is_some())
+        {
+            return None;
+        }
+
         return Some(AggregateType::Custom {
             agg_json: json_value,
             filter,
@@ -372,6 +385,40 @@ unsafe fn convert_window_func_to_aggregate_type(
         pg_sys::InvalidOid, // Will be filled in during planning
     )?;
     Some(agg_type)
+}
+
+/// The error for a window `pdb.agg()` of `parse` on a `uuid` field that the index of
+/// `heaprelid` stores as bytes. The Join Scan computes these windows, or the query fails.
+pub unsafe fn uuid_bytes_window_pdb_agg_error(
+    parse: *mut pg_sys::Query,
+    heaprelid: pg_sys::Oid,
+) -> Option<String> {
+    let field = (*parse)
+        .targetList
+        .collect_nodes::<pg_sys::WindowFunc>()
+        .into_iter()
+        .find_map(|window| {
+            let funcoid = (*window).winfnoid.to_u32();
+            if !is_agg_funcoid(funcoid) {
+                return None;
+            }
+            let args = PgList::<pg_sys::Node>::from_pg((*window).args);
+            let (spec, _) = pdb_agg_spec(funcoid, args.get_ptr(0)?, args.get_ptr(1))?;
+            uuid_bytes_field(heaprelid, &spec)
+        })?;
+    let (_, index) = rel_get_paradedb_index(heaprelid)?;
+    let schema = index.schema().ok()?;
+    Some(QueryError::uuid_has_no_text(&schema, &field).to_string())
+}
+
+/// A `uuid` field of `agg_json` that the index of `heaprelid` stores as bytes.
+fn uuid_bytes_field(heaprelid: pg_sys::Oid, agg_json: &serde_json::Value) -> Option<String> {
+    let mut fields = HashSet::default();
+    extract_fields_from_agg_json(agg_json, &mut fields);
+    fields
+        .into_iter()
+        .filter(|field| is_uuid_bytes_field(Some(heaprelid), &FieldName::from(field)))
+        .min()
 }
 
 fn is_uuid_bytes_field(heaprelid: Option<pg_sys::Oid>, field: &FieldName) -> bool {

@@ -10,10 +10,51 @@ CREATE TABLE public.test_table (
 INSERT INTO public.test_table (id, col_uuid_1, col_ts_1, col_bool_1) VALUES
     ('00000000-0000-0000-0000-000000000001', '00000000-0000-0000-0000-000000000001', '2024-01-01 10:00:00', TRUE),
     ('00000000-0000-0000-0000-000000000002', '00000000-0000-0000-0000-000000000002', '2024-01-01 10:01:00', FALSE);
--- The window aggregate needs a text field for `id`.
-CREATE INDEX test_table_search_index ON public.test_table USING paradedb (id, (id::pdb.literal('alias=id_text')), col_ts_1, col_bool_1, col_uuid_1) WITH (layer_sizes='0', background_layer_sizes='100kb, 1mb, 100mb, 1gb');
+CREATE INDEX test_table_search_index ON public.test_table USING paradedb (id, col_ts_1, col_bool_1, col_uuid_1) WITH (layer_sizes='0', background_layer_sizes='100kb, 1mb, 100mb, 1gb');
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
-SELECT *, pdb.agg('{"value_count":{"field":"id_text"}}') OVER () AS agg
+SELECT *, pdb.agg('{"value_count":{"field":"id"}}') OVER () AS agg
+FROM "test_table"
+WHERE "test_table"."col_uuid_1" = '00000000-0000-0000-0000-000000000001'
+  AND "test_table"."col_bool_1" = TRUE
+  AND 1 = 1
+  AND (test_table.id @@@ pdb.all())
+ORDER BY "test_table"."col_ts_1" DESC, "test_table"."id" DESC
+LIMIT 25 OFFSET 0;
+                                                                                                                                              QUERY PLAN                                                                                                                                              
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: test_table
+   Limit: 25
+   Order By: test_table.col_ts_1 desc, test_table.id desc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[get_field(__topk@0, c0) as col_1, NULL as col_2, get_field(__topk@0, c1) as col_3, NULL as col_4, window_agg_1@1 as col_5, get_field(__topk@0, c2) as ctid_0]
+     :   GlobalLimitExec: skip=0, fetch=25
+     :     UnnestExec
+     :       AggregateExec: mode=Final, gby=[], aggr=[topk_as_agg(test_table_0.id, test_table_0.col_ts_1, test_table_0.ctid_0, 25, [2]) ORDER BY [test_table_0.col_ts_1 DESC NULLS FIRST, test_table_0.id DESC NULLS FIRST] as __topk, pdb_agg({"value_count":{"field":"id"}}) as window_agg_1]
+     :         TantivyDecodeExec: decode=[id[c0], id[c4]]
+     :           AggregateExec: mode=Partial, gby=[], aggr=[topk_as_agg(test_table_0.id, test_table_0.col_ts_1, test_table_0.ctid_0, 25, [2]) ORDER BY [test_table_0.col_ts_1 DESC NULLS FIRST, test_table_0.id DESC NULLS FIRST] as __topk, pdb_agg({"value_count":{"field":"id"}}) as window_agg_1]
+     :             TantivyFetchExec: fetch=[id]
+     :               ProjectionExec: expr=[id@2 as id, col_ts_1@1 as col_ts_1, ctid_0@0 as ctid_0]
+     :                 CooperativeExec
+     :                   PgSearchScan: table=test_table, segments=1, visibility=eager, query={"boolean":{"must":[{"term":{"field":"col_bool_1","value":true}},{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"col_uuid_1","value":"00000000-0000-0000-0000-000000000001"}}]}}
+(15 rows)
+
+SELECT *, pdb.agg('{"value_count":{"field":"id"}}') OVER () AS agg
+FROM "test_table"
+WHERE "test_table"."col_uuid_1" = '00000000-0000-0000-0000-000000000001'
+  AND "test_table"."col_bool_1" = TRUE
+  AND 1 = 1
+  AND (test_table.id @@@ pdb.all())
+ORDER BY "test_table"."col_ts_1" DESC, "test_table"."id" DESC
+LIMIT 25 OFFSET 0;
+                  id                  |              col_uuid_1              |         col_ts_1         | col_bool_1 |      agg       
+--------------------------------------+--------------------------------------+--------------------------+------------+----------------
+ 00000000-0000-0000-0000-000000000001 | 00000000-0000-0000-0000-000000000001 | Mon Jan 01 10:00:00 2024 | t          | {"value": 1.0}
+(1 row)
+
+-- The Base Scan computes the window on a field that is not a `uuid`.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT *, pdb.agg('{"value_count":{"field":"col_ts_1"}}') OVER () AS agg
 FROM "test_table"
 WHERE "test_table"."col_uuid_1" = '00000000-0000-0000-0000-000000000001'
   AND "test_table"."col_bool_1" = TRUE
@@ -29,12 +70,12 @@ LIMIT 25 OFFSET 0;
          Index: test_table_search_index
          Exec Method: TopKScanExecState
          Scores: false
-            TopK Order By: col_ts_1 desc, id_text desc
+            TopK Order By: col_ts_1 desc, id desc
             TopK Limit: 25
          Tantivy Query: {"boolean":{"must":[{"term":{"field":"col_bool_1","value":true}},{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"col_uuid_1","value":"00000000-0000-0000-0000-000000000001"}}]}}
 (9 rows)
 
-SELECT *, pdb.agg('{"value_count":{"field":"id_text"}}') OVER () AS agg
+SELECT *, pdb.agg('{"value_count":{"field":"col_ts_1"}}') OVER () AS agg
 FROM "test_table"
 WHERE "test_table"."col_uuid_1" = '00000000-0000-0000-0000-000000000001'
   AND "test_table"."col_bool_1" = TRUE

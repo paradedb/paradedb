@@ -735,7 +735,7 @@ fn strip_relation_qualifier(json: &mut serde_json::Value, alias: &str, schema: &
     }
 }
 
-fn extract_fields_from_agg_json(json: &serde_json::Value, fields: &mut HashSet<String>) {
+pub(crate) fn extract_fields_from_agg_json(json: &serde_json::Value, fields: &mut HashSet<String>) {
     match json {
         serde_json::Value::Object(map) => {
             // Check for a "field" key at this level

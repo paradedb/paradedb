@@ -124,12 +124,6 @@ PrintResults(await dbContext
   queries).
 </Note>
 
-<Note>
-  `pdb.agg(...) OVER ()` cannot aggregate the values of a `uuid` field.
-  Aggregate a [text field](/reference/indexing/field-types/scalar#uuid-values)
-  of the column instead.
-</Note>
-
 ## Facets with `GROUP BY`
 
 The grouped facet below uses `value_count` because `pdb.combine_agg` runs on the aggregation path that does not support `filter` JSON aggregates. Since `id` is a non-null scalar field, its value count equals the row count, at the cost of reading its columnar data.

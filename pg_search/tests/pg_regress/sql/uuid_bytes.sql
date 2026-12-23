@@ -92,6 +92,10 @@ FROM bytes_uuid WHERE body @@@ 'body' AND id IN (1, 2, 11);
 SELECT pdb.agg('{"terms":{"field":"tags","order":{"_key":"asc"}}}')
 FROM bytes_uuid WHERE body @@@ 'body' AND id IN (1, 2, 11);
 
+-- A window counts each row once per tag too.
+SELECT id, pdb.agg('{"terms":{"field":"tags","order":{"_key":"asc"}}}') OVER ()
+FROM bytes_uuid WHERE body @@@ 'body' AND id IN (1, 2, 11) ORDER BY id LIMIT 1;
+
 SELECT pdb.agg('{"value_count":{"field":"u"}}') FILTER (WHERE u = md5('u7')::uuid)
 FROM bytes_uuid WHERE body @@@ 'body';
 
@@ -111,7 +115,10 @@ EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT id, count(u) OVER () FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 2;
 SELECT id, count(u) OVER () FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 2;
 SELECT id, count(u::text) OVER () FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 2;
+-- The Join Scan computes a window `pdb.agg` on the column. A request that it cannot compute returns the error.
 SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER ()
+FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
+SELECT id, pdb.agg('{"value_count": {"field": "tags"}}') OVER ()
 FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
 
 SELECT id, pdb.agg('{"filter":"u:e4774cdd-a079-3f86-414e-8b9140bb6db4"}') OVER ()
@@ -151,6 +158,12 @@ CREATE INDEX bytes_side_idx ON bytes_side USING paradedb (id, u, body)
     WITH (partition_by = 'u', target_segment_count = 4);
 CREATE INDEX text_side_idx ON text_side USING paradedb (id, (u::pdb.literal), body)
     WITH (partition_by = 'u', target_segment_count = 4);
+
+-- A join counts each row once per tag too.
+SELECT pdb.agg('{"terms":{"field":"a.tags","order":{"_key":"asc"}}}')
+FROM bytes_uuid a JOIN bytes_side b ON a.id = b.id
+WHERE a.body @@@ 'body' AND a.id IN (1, 2, 11);
+
 SET paradedb.enable_range_partitioned_join TO on;
 SET paradedb.mpp_min_rows TO 0;
 SET max_parallel_workers TO 8;

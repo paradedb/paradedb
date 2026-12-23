@@ -319,6 +319,14 @@ FROM bytes_uuid WHERE body @@@ 'body' AND id IN (1, 2, 11);
  {"buckets": [{"key": "0f826a89-cf68-c399-c5f4-cf320c1a5842", "doc_count": 1}, {"key": "83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7", "doc_count": 1}, {"key": null, "doc_count": 1}], "sum_other_doc_count": 0}
 (1 row)
 
+-- A window counts each row once per tag too.
+SELECT id, pdb.agg('{"terms":{"field":"tags","order":{"_key":"asc"}}}') OVER ()
+FROM bytes_uuid WHERE body @@@ 'body' AND id IN (1, 2, 11) ORDER BY id LIMIT 1;
+ id |                                                                                                   agg                                                                                                    
+----+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  1 | {"buckets": [{"key": "0f826a89-cf68-c399-c5f4-cf320c1a5842", "doc_count": 1}, {"key": "83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7", "doc_count": 1}, {"key": null, "doc_count": 1}], "sum_other_doc_count": 0}
+(1 row)
+
 SELECT pdb.agg('{"value_count":{"field":"u"}}') FILTER (WHERE u = md5('u7')::uuid)
 FROM bytes_uuid WHERE body @@@ 'body';
        agg       
@@ -375,9 +383,17 @@ SELECT id, count(u::text) OVER () FROM bytes_uuid WHERE body @@@ 'body' ORDER BY
   2 |   462
 (2 rows)
 
+-- The Join Scan computes a window `pdb.agg` on the column. A request that it cannot compute returns the error.
 SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER ()
 FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
-ERROR:  field `u` stores `uuid` values as bytes, which this query cannot read. Add `(u::pdb.literal('alias=u_text'))` to the index, then use `u::pdb.alias('u_text')` in a text query or the field `u_text` in `pdb.agg` and `pdb.more_like_this`
+ id |       agg        
+----+------------------
+  1 | {"value": 462.0}
+(1 row)
+
+SELECT id, pdb.agg('{"value_count": {"field": "tags"}}') OVER ()
+FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
+ERROR:  field `tags` stores `uuid` values as bytes, which this query cannot read. Add `(tags::text[]::pdb.literal('alias=tags_text'))` to the index, then use `tags::text[]::pdb.alias('tags_text')` in a text query or the field `tags_text` in `pdb.agg` and `pdb.more_like_this`
 SELECT id, pdb.agg('{"filter":"u:e4774cdd-a079-3f86-414e-8b9140bb6db4"}') OVER ()
 FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
  id |        agg        
@@ -469,6 +485,15 @@ WARNING:  only 0 parallel workers were available for index build
 CREATE INDEX text_side_idx ON text_side USING paradedb (id, (u::pdb.literal), body)
     WITH (partition_by = 'u', target_segment_count = 4);
 WARNING:  only 0 parallel workers were available for index build
+-- A join counts each row once per tag too.
+SELECT pdb.agg('{"terms":{"field":"a.tags","order":{"_key":"asc"}}}')
+FROM bytes_uuid a JOIN bytes_side b ON a.id = b.id
+WHERE a.body @@@ 'body' AND a.id IN (1, 2, 11);
+                                                                                                   agg                                                                                                    
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": "0f826a89-cf68-c399-c5f4-cf320c1a5842", "doc_count": 1}, {"key": "83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7", "doc_count": 1}, {"key": null, "doc_count": 1}], "sum_other_doc_count": 0}
+(1 row)
+
 SET paradedb.enable_range_partitioned_join TO on;
 SET paradedb.mpp_min_rows TO 0;
 SET max_parallel_workers TO 8;

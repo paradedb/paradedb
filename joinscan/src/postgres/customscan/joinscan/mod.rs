@@ -177,6 +177,7 @@ use crate::api::HashSet;
 use crate::api::OrderByFeature;
 use crate::index::mvcc::{MvccSatisfies, SegmentView};
 use crate::index::reader::index::SearchIndexManifest;
+use crate::postgres::customscan::basescan::projections::window_agg::uuid_bytes_window_pdb_agg_error;
 use crate::postgres::customscan::builders::custom_path::{CustomPathBuilder, Flags};
 use crate::postgres::customscan::builders::custom_scan::CustomScanBuilder;
 use crate::postgres::customscan::builders::custom_state::{
@@ -248,6 +249,8 @@ enum JoinPathDecline {
     Warn {
         reason: JoinDeclineReason,
         aliases: Vec<String>,
+        /// Set when PostgreSQL cannot run the query without this scan.
+        error: Option<String>,
     },
 }
 
@@ -1202,7 +1205,14 @@ impl CustomScan for JoinScan {
                     vec![path]
                 }
                 Err(JoinPathDecline::Quiet) => Vec::new(),
-                Err(JoinPathDecline::Warn { reason, aliases }) => {
+                Err(JoinPathDecline::Warn {
+                    reason,
+                    aliases,
+                    error,
+                }) => {
+                    if let Some(error) = error {
+                        pgrx::error!("{error}");
+                    }
                     reason.emit(&aliases);
                     Vec::new()
                 }
@@ -2551,7 +2561,14 @@ impl JoinScan {
                 .is_some_and(|u| u.source_rti.0 == sources[0].heap_rti)
             });
 
-        if sources.len() < 2 && !has_lateral_unnest {
+        // Tantivy cannot aggregate a `uuid` stored as bytes, so this scan computes the window
+        // on one table too.
+        let uuid_window_error = (sources.len() == 1)
+            .then(|| uuid_bytes_window_pdb_agg_error(parse, sources[0].heaprel.oid()))
+            .flatten();
+        let has_uuid_window_pdb_agg = uuid_window_error.is_some();
+
+        if sources.len() < 2 && !has_lateral_unnest && !has_uuid_window_pdb_agg {
             return Err(JoinPathDecline::Quiet);
         }
 
@@ -2568,6 +2585,10 @@ impl JoinScan {
         let warn = |reason| JoinPathDecline::Warn {
             reason,
             aliases: aliases.clone(),
+            // Without a `LIMIT`, PostgreSQL can run the query if no row reaches the window.
+            error: uuid_window_error
+                .clone()
+                .filter(|_| !(*parse).limitCount.is_null()),
         };
 
         // All tables in the join must have ParadeDB indexes.
@@ -2604,6 +2625,7 @@ impl JoinScan {
         // Quietly decline before validating clauses or join shapes to avoid false-alarm planner warnings.
         // The planner can simplify the operator out of the quals, so the query as written counts too.
         if !crate::gucs::enable_custom_scan_without_operator()
+            && !has_uuid_window_pdb_agg
             && !plan.has_search_predicate()
             && !sources
                 .iter()

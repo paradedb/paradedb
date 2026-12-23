@@ -28,7 +28,7 @@ use datafusion::physical_plan::sorts::sort::SortExec;
 use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
 use parking_lot::RwLock;
 use pgrx::pg_sys::panic::ErrorReport;
-use pgrx::{PgLogLevel, PgSqlErrorCode, function_name};
+use pgrx::{PgLogLevel, PgSqlErrorCode, function_name, pg_sys};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -222,36 +222,45 @@ pub fn build_runtime_env(
 const RESOURCES_EXHAUSTED: &str = "Resources exhausted";
 
 /// Returns the message for a plan that needed more memory than its pool has, or `None` if
-/// `error` has another cause. The remedy is part of the message, not a `HINT`, because many
-/// clients and agents show only the primary message.
-fn work_mem_exceeded_message(
-    scan: &str,
-    disable_setting: &str,
-    spill_to_disk: bool,
-    error: &str,
-) -> Option<String> {
+/// `error` has another cause. The message has one remedy, so that an agent cannot pick a wrong
+/// one. The remedy is not in a `HINT`, because many clients show only the primary message.
+/// Raising `work_mem` also works where an operator, such as a hash join, cannot spill.
+fn work_mem_exceeded_message(scan: &str, work_mem_kb: i32, error: &str) -> Option<String> {
     if !error.contains(RESOURCES_EXHAUSTED) {
         return None;
     }
-    let remedy = if spill_to_disk {
-        "Raise work_mem. paradedb.spill_to_disk is on, but a hash join cannot use temporary \
-         files, and a sort needs memory to merge its files."
-    } else {
-        "Raise work_mem, or SET paradedb.spill_to_disk = on to let the scan use temporary files."
-    };
+    // The pool grows linearly with `work_mem`. If double is still too small, the next error
+    // doubles it again.
+    let raised = format_kb(
+        i64::from(work_mem_kb)
+            .saturating_mul(2)
+            .min(i64::from(i32::MAX)),
+    );
     Some(format!(
-        "{scan} needs more memory than work_mem allows. {remedy} To run the query without the \
-         {scan}, SET {disable_setting} = off, unless the query calls pdb.agg()."
+        "{scan} needs more memory than work_mem allows. Run SET work_mem = '{raised}' and rerun \
+         the query."
     ))
+}
+
+/// Formats `kb` kilobytes with the largest unit that `SET work_mem` accepts without a fraction.
+fn format_kb(kb: i64) -> String {
+    const KB_PER_MB: i64 = 1024;
+    const KB_PER_GB: i64 = 1024 * KB_PER_MB;
+    if kb % KB_PER_GB == 0 {
+        format!("{}GB", kb / KB_PER_GB)
+    } else if kb % KB_PER_MB == 0 {
+        format!("{}MB", kb / KB_PER_MB)
+    } else {
+        format!("{kb}kB")
+    }
 }
 
 /// Raises `error` from the DataFusion plan of `scan`. If the plan needed more memory than its
 /// pool has, the error shows the remedy.
-pub fn report_execution_error(scan: &str, disable_setting: &str, error: &DataFusionError) -> ! {
+pub fn report_execution_error(scan: &str, error: &DataFusionError) -> ! {
     let error = error.to_string();
-    let Some(message) =
-        work_mem_exceeded_message(scan, disable_setting, gucs::spill_to_disk(), &error)
-    else {
+    let work_mem_kb = unsafe { pg_sys::work_mem };
+    let Some(message) = work_mem_exceeded_message(scan, work_mem_kb, &error) else {
         pgrx::error!("{scan} failed in DataFusion: {error}");
     };
     ErrorReport::new(
@@ -270,24 +279,31 @@ mod tests {
     use datafusion::execution::memory_pool::MemoryConsumer;
 
     #[test]
-    fn work_mem_exceeded_message_has_the_remedy() {
-        const SETTING: &str = "paradedb.enable_join_custom_scan";
+    fn work_mem_exceeded_message_doubles_work_mem() {
         let sort = DataFusionError::ResourcesExhausted("no memory".into()).context("external sort");
-        let message =
-            work_mem_exceeded_message("Join Scan", SETTING, false, &sort.to_string()).unwrap();
-        assert!(message.starts_with("Join Scan needs more memory than work_mem allows. "));
-        assert!(message.contains("SET paradedb.spill_to_disk = on"));
-        assert!(message.contains("SET paradedb.enable_join_custom_scan = off"));
-        assert!(!message.contains("no memory"));
+        assert_eq!(
+            work_mem_exceeded_message("Join Scan", 4096, &sort.to_string()).as_deref(),
+            Some(
+                "Join Scan needs more memory than work_mem allows. Run SET work_mem = '8MB' and \
+                 rerun the query."
+            )
+        );
 
         let worker = "Execution error: remote task 1.0 failed: Resources exhausted: no memory";
-        let message = work_mem_exceeded_message("Join Scan", SETTING, true, worker).unwrap();
-        assert!(!message.contains("SET paradedb.spill_to_disk = on"));
+        let message = work_mem_exceeded_message("Join Scan", 64, worker).unwrap();
+        assert!(message.contains("'128kB'"));
 
         let other = DataFusionError::Execution("division by zero".into());
-        assert!(
-            work_mem_exceeded_message("Join Scan", SETTING, false, &other.to_string()).is_none()
-        );
+        assert!(work_mem_exceeded_message("Join Scan", 4096, &other.to_string()).is_none());
+    }
+
+    #[test]
+    fn format_kb_uses_the_largest_whole_unit() {
+        assert_eq!(format_kb(128), "128kB");
+        assert_eq!(format_kb(1536), "1536kB");
+        assert_eq!(format_kb(8192), "8MB");
+        assert_eq!(format_kb(2 * 1024 * 1024), "2GB");
+        assert_eq!(format_kb(i64::from(i32::MAX)), "2147483647kB");
     }
 
     #[test]

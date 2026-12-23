@@ -2468,11 +2468,7 @@ impl AggregateScan {
                     df_state.current_batch = Some(batch);
                     df_state.batch_row_idx = 0;
                 }
-                Some(Err(e)) => report_execution_error(
-                    "Aggregate Scan",
-                    "paradedb.enable_aggregate_custom_scan",
-                    &e,
-                ),
+                Some(Err(e)) => report_execution_error("Aggregate Scan", &e),
                 None => {
                     // Stream exhausted — no more results
                     return std::ptr::null_mut();
@@ -2534,11 +2530,7 @@ impl AggregateScan {
             while let Some(next) = block_on_next(runtime, stream) {
                 match next {
                     Ok(batch) => batches.push(batch),
-                    Err(e) => report_execution_error(
-                        "Aggregate Scan",
-                        "paradedb.enable_aggregate_custom_scan",
-                        &e,
-                    ),
+                    Err(e) => report_execution_error("Aggregate Scan", &e),
                 }
             }
         }

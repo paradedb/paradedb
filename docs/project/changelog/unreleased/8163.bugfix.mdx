@@ -2,4 +2,4 @@
 header: stability
 ---
 
-- When a Join Scan or an Aggregate Scan needs more memory than `work_mem` allows, the error now shows the settings that fix it, and its error code is `insufficient_resources`.
+- When a Join Scan or an Aggregate Scan needs more memory than `work_mem` allows, the error now gives the `SET work_mem` statement to run, and its error code is `insufficient_resources`.

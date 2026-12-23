@@ -74,9 +74,9 @@ JOIN large_suppliers ls ON lo.supplier_id = ls.id
 WHERE lo.description ||| 'wireless'
 ORDER BY lo.id
 LIMIT 10;
-ERROR:  Join Scan needs more memory than work_mem allows. Raise work_mem, or SET paradedb.spill_to_disk = on to let the scan use temporary files. To run the query without the Join Scan, SET paradedb.enable_join_custom_scan = off, unless the query calls pdb.agg().
--- With paradedb.spill_to_disk on, the error does not suggest it. The DETAIL shows the
--- DataFusion error.
+ERROR:  Join Scan needs more memory than work_mem allows. Run SET work_mem = '128kB' and rerun the query.
+-- With paradedb.spill_to_disk on, the query still fails with the same remedy. The
+-- DETAIL shows the DataFusion error.
 SET paradedb.spill_to_disk = on;
 \set VERBOSITY default
 SELECT lo.id, lo.description, ls.name AS supplier_name
@@ -85,7 +85,7 @@ JOIN large_suppliers ls ON lo.supplier_id = ls.id
 WHERE lo.description ||| 'wireless'
 ORDER BY lo.id
 LIMIT 10;
-ERROR:  Join Scan needs more memory than work_mem allows. Raise work_mem. paradedb.spill_to_disk is on, but a hash join cannot use temporary files, and a sort needs memory to merge its files. To run the query without the Join Scan, SET paradedb.enable_join_custom_scan = off, unless the query calls pdb.agg().
+ERROR:  Join Scan needs more memory than work_mem allows. Run SET work_mem = '128kB' and rerun the query.
 DETAIL:  DataFusion error: Resources exhausted: query exceeded the work_mem limit of 196608 bytes; raise work_mem to run it
 \set VERBOSITY terse
 RESET paradedb.spill_to_disk;

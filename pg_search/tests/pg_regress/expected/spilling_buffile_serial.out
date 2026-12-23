@@ -73,7 +73,7 @@ FROM spill_small_files f
 JOIN spill_small_pages p ON f.id = p.file_id
 WHERE f.content @@@ 'Section'
 GROUP BY p.file_id, f.title;
-ERROR:  Aggregate Scan needs more memory than work_mem allows. Raise work_mem, or SET paradedb.spill_to_disk = on to let the scan use temporary files. To run the query without the Aggregate Scan, SET paradedb.enable_aggregate_custom_scan = off, unless the query calls pdb.agg().
+ERROR:  Aggregate Scan needs more memory than work_mem allows. Run SET work_mem = '2560kB' and rerun the query.
 -- GUC on: the aggregate spills and completes.
 SET paradedb.spill_to_disk TO on;
 CREATE TEMP TABLE spill_explain_output AS

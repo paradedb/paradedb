@@ -134,6 +134,51 @@ FROM (
     GROUP BY p.file_id, f.title
 ) q;
 
+-- Spilling makes room for the aggregate, but merging its spill files needs more memory
+-- than is left. The HINT gives a higher work_mem for that, and so does the next error.
+CREATE TABLE spill_merge_files (id int PRIMARY KEY, title text, content text);
+CREATE TABLE spill_merge_pages (id int PRIMARY KEY, file_id int, k text);
+CREATE INDEX spill_merge_files_idx ON spill_merge_files
+USING paradedb (id, (title::pdb.literal), content);
+CREATE INDEX spill_merge_pages_idx ON spill_merge_pages
+USING paradedb (id, file_id, (k::pdb.literal));
+INSERT INTO spill_merge_files
+SELECT g, 'file-' || g, 'Section ' || g FROM generate_series(1, 20000) g;
+INSERT INTO spill_merge_pages
+SELECT g, (g % 20000) + 1, 'key-payload-' || g FROM generate_series(1, 40000) g;
+ANALYZE spill_merge_files;
+ANALYZE spill_merge_pages;
+
+SET work_mem = '1152kB';
+SET paradedb.spill_to_disk TO off;
+\set VERBOSITY default
+SELECT count(*) FROM (
+    SELECT p.k, f.title, count(*)
+    FROM spill_merge_files f
+    JOIN spill_merge_pages p ON f.id = p.file_id
+    WHERE f.content @@@ 'Section'
+    GROUP BY p.k, f.title
+) s;
+SET paradedb.spill_to_disk TO on;
+SELECT count(*) FROM (
+    SELECT p.k, f.title, count(*)
+    FROM spill_merge_files f
+    JOIN spill_merge_pages p ON f.id = p.file_id
+    WHERE f.content @@@ 'Section'
+    GROUP BY p.k, f.title
+) s;
+\set VERBOSITY terse
+SET work_mem = '2304kB';
+SELECT count(*) FROM (
+    SELECT p.k, f.title, count(*)
+    FROM spill_merge_files f
+    JOIN spill_merge_pages p ON f.id = p.file_id
+    WHERE f.content @@@ 'Section'
+    GROUP BY p.k, f.title
+) s;
+DROP TABLE spill_merge_pages;
+DROP TABLE spill_merge_files;
+
 -- A spill that hits temp_file_limit must fail as a normal error. The write raises
 -- inside the spill, so the file's Drop runs while that error unwinds and must not
 -- flush again (a second raise there would abort the backend).

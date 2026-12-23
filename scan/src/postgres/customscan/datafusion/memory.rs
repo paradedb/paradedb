@@ -302,48 +302,48 @@ const SPILL_REFUSED: [&str; 2] = [
     "temporary files are not enabled",
 ];
 
-/// Each error gives one remedy, so that an agent cannot pick a wrong one. The message points to
-/// the `HINT`, which has the statement to run.
+/// Each error gives one path to follow, so that an agent cannot pick a wrong one. The message
+/// points to the `HINT`, which has the statements to run.
 #[derive(Debug, PartialEq)]
 enum Remedy {
-    SpillToDisk,
+    /// A hash aggregate reserves memory to merge its spill files, and that size is known only
+    /// after it spills. So the `HINT` also gives a higher `work_mem` if spilling is not enough.
+    SpillToDisk { then_work_mem: String },
     /// This works where an operator, such as a hash join, cannot spill. If double is still too
     /// small, the next error doubles it again.
-    RaiseWorkMem {
-        to: String,
-    },
+    RaiseWorkMem { to: String },
 }
 
 impl Remedy {
-    fn raise_work_mem(work_mem_kb: i32) -> Self {
-        let raised = i64::from(work_mem_kb)
-            .saturating_mul(2)
-            .min(i64::from(i32::MAX));
-        Remedy::RaiseWorkMem {
-            to: format_kb(raised),
-        }
-    }
-
     fn message(&self, scan: &str) -> String {
         let action = match self {
-            Remedy::SpillToDisk => "Turn on paradedb.spill_to_disk as shown in the HINT.",
+            Remedy::SpillToDisk { .. } => "Turn on paradedb.spill_to_disk as shown in the HINT.",
             Remedy::RaiseWorkMem { .. } => "Raise work_mem to the value shown in the HINT.",
         };
         format!("{scan} needs more memory than work_mem allows. {action}")
     }
 
     fn hint(&self) -> String {
-        let statement = match self {
-            Remedy::SpillToDisk => "SET paradedb.spill_to_disk = on".to_owned(),
-            Remedy::RaiseWorkMem { to } => format!("SET work_mem = '{to}'"),
-        };
-        format!("Run {statement} and rerun the query.")
+        match self {
+            Remedy::SpillToDisk { then_work_mem } => format!(
+                "Run SET paradedb.spill_to_disk = on and rerun the query. If it still fails, \
+                 also run SET work_mem = '{then_work_mem}'."
+            ),
+            Remedy::RaiseWorkMem { to } => {
+                format!("Run SET work_mem = '{to}' and rerun the query.")
+            }
+        }
     }
 }
 
-/// Returns `true` only if `paradedb.spill_to_disk = on` gives the refused operator enough
-/// memory. The error then does not suggest `work_mem`, so a guess is not good enough.
-fn spill_fixes_it(task_ctx: Option<&TaskContext>, error: &str) -> bool {
+fn doubled_work_mem(work_mem_kb: i32) -> String {
+    let doubled = i64::from(work_mem_kb)
+        .saturating_mul(2)
+        .min(i64::from(i32::MAX));
+    format_kb(doubled)
+}
+
+fn spill_makes_room_for(task_ctx: Option<&TaskContext>, error: &str) -> bool {
     let Some(runtime) = task_ctx.map(TaskContext::runtime_env) else {
         return false;
     };
@@ -380,10 +380,13 @@ pub fn report_execution_error(
     if !error.contains(RESOURCES_EXHAUSTED) {
         pgrx::error!("{scan} failed in DataFusion: {error}");
     }
-    let remedy = if spill_fixes_it(task_ctx, &error) {
-        Remedy::SpillToDisk
+    let work_mem = doubled_work_mem(unsafe { pg_sys::work_mem });
+    let remedy = if spill_makes_room_for(task_ctx, &error) {
+        Remedy::SpillToDisk {
+            then_work_mem: work_mem,
+        }
     } else {
-        Remedy::raise_work_mem(unsafe { pg_sys::work_mem })
+        Remedy::RaiseWorkMem { to: work_mem }
     };
     ErrorReport::new(
         PgSqlErrorCode::ERRCODE_INSUFFICIENT_RESOURCES,
@@ -403,7 +406,9 @@ mod tests {
 
     #[test]
     fn each_remedy_points_to_its_hint() {
-        let raise = Remedy::raise_work_mem(4096);
+        let raise = Remedy::RaiseWorkMem {
+            to: doubled_work_mem(4096),
+        };
         assert_eq!(
             raise.message("Join Scan"),
             "Join Scan needs more memory than work_mem allows. Raise work_mem to the value \
@@ -413,25 +418,25 @@ mod tests {
             raise.hint(),
             "Run SET work_mem = '8MB' and rerun the query."
         );
+        let spill = Remedy::SpillToDisk {
+            then_work_mem: doubled_work_mem(4096),
+        };
         assert_eq!(
-            Remedy::SpillToDisk.message("Aggregate Scan"),
+            spill.message("Aggregate Scan"),
             "Aggregate Scan needs more memory than work_mem allows. Turn on \
              paradedb.spill_to_disk as shown in the HINT."
         );
         assert_eq!(
-            Remedy::SpillToDisk.hint(),
-            "Run SET paradedb.spill_to_disk = on and rerun the query."
+            spill.hint(),
+            "Run SET paradedb.spill_to_disk = on and rerun the query. If it still fails, also \
+             run SET work_mem = '8MB'."
         );
     }
 
     #[test]
-    fn raise_work_mem_doubles_it() {
-        let to = |kb| match Remedy::raise_work_mem(kb) {
-            Remedy::RaiseWorkMem { to } => to,
-            Remedy::SpillToDisk => unreachable!(),
-        };
-        assert_eq!(to(64), "128kB");
-        assert_eq!(to(i32::MAX), "2147483647kB");
+    fn doubled_work_mem_stops_at_the_max() {
+        assert_eq!(doubled_work_mem(64), "128kB");
+        assert_eq!(doubled_work_mem(i32::MAX), "2147483647kB");
     }
 
     #[test]

@@ -2,4 +2,4 @@
 header: stability
 ---
 
-- When a Join Scan or an Aggregate Scan needs more memory than `work_mem` allows, the error's `HINT` now gives one statement to run: `SET paradedb.spill_to_disk = on` when spilling makes enough room, or else a higher `work_mem`. Its error code is `insufficient_resources`.
+- When a Join Scan or an Aggregate Scan needs more memory than `work_mem` allows, the error's `HINT` now gives the statement to run. It's `SET paradedb.spill_to_disk = on` when spilling makes room, plus a higher `work_mem` in case the query still fails. Otherwise, it's a higher `work_mem`. Its error code is `insufficient_resources`.

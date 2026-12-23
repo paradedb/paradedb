@@ -77,9 +77,7 @@ FROM spill_small_files f
 JOIN spill_small_pages p ON f.id = p.file_id
 WHERE f.content @@@ 'Section'
 GROUP BY p.file_id, f.title;
-ERROR:  Aggregate Scan needs more memory than work_mem allows. Raise work_mem, or SET paradedb.spill_to_disk = on to let the scan use temporary files. To run the query without the Aggregate Scan, SET paradedb.enable_aggregate_custom_scan = off, unless the query calls pdb.agg(). DataFusion error: Single hash aggregate cannot spill because temporary files are not enabled in the DiskManager
-caused by
-Resources exhausted: query exceeded the work_mem limit of 2621440 bytes; raise work_mem to run it
+ERROR:  Aggregate Scan needs more memory than work_mem allows. Raise work_mem, or SET paradedb.spill_to_disk = on to let the scan use temporary files. To run the query without the Aggregate Scan, SET paradedb.enable_aggregate_custom_scan = off, unless the query calls pdb.agg().
 -- GUC on: the aggregate spills and completes.
 SET paradedb.spill_to_disk TO on;
 CREATE TEMP TABLE spill_explain_output AS

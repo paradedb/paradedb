@@ -222,8 +222,8 @@ pub fn build_runtime_env(
 const RESOURCES_EXHAUSTED: &str = "Resources exhausted";
 
 /// Returns the message for a plan that needed more memory than its pool has, or `None` if
-/// `error` has another cause. The remedy is part of the message, because many clients and
-/// agents show only the primary message.
+/// `error` has another cause. The remedy is part of the message, not a `HINT`, because many
+/// clients and agents show only the primary message.
 fn work_mem_exceeded_message(
     scan: &str,
     disable_setting: &str,
@@ -241,27 +241,27 @@ fn work_mem_exceeded_message(
     };
     Some(format!(
         "{scan} needs more memory than work_mem allows. {remedy} To run the query without the \
-         {scan}, SET {disable_setting} = off, unless the query calls pdb.agg(). DataFusion \
-         error: {error}"
+         {scan}, SET {disable_setting} = off, unless the query calls pdb.agg()."
     ))
 }
 
-/// Reports `error` with its remedy if the plan of `scan` needed more memory than its pool
-/// has. Returns for any other error, and the caller reports it.
-pub fn report_if_work_mem_exceeded(scan: &str, disable_setting: &str, error: &DataFusionError) {
-    if let Some(message) = work_mem_exceeded_message(
-        scan,
-        disable_setting,
-        gucs::spill_to_disk(),
-        &error.to_string(),
-    ) {
-        ErrorReport::new(
-            PgSqlErrorCode::ERRCODE_INSUFFICIENT_RESOURCES,
-            message,
-            function_name!(),
-        )
-        .report(PgLogLevel::ERROR);
-    }
+/// Raises `error` from the DataFusion plan of `scan`. If the plan needed more memory than its
+/// pool has, the error shows the remedy.
+pub fn report_execution_error(scan: &str, disable_setting: &str, error: &DataFusionError) -> ! {
+    let error = error.to_string();
+    let Some(message) =
+        work_mem_exceeded_message(scan, disable_setting, gucs::spill_to_disk(), &error)
+    else {
+        pgrx::error!("{scan} failed in DataFusion: {error}");
+    };
+    ErrorReport::new(
+        PgSqlErrorCode::ERRCODE_INSUFFICIENT_RESOURCES,
+        message,
+        function_name!(),
+    )
+    .set_detail(format!("DataFusion error: {error}"))
+    .report(PgLogLevel::ERROR);
+    unreachable!("an ERROR report does not return")
 }
 
 #[cfg(test)]
@@ -278,7 +278,7 @@ mod tests {
         assert!(message.starts_with("Join Scan needs more memory than work_mem allows. "));
         assert!(message.contains("SET paradedb.spill_to_disk = on"));
         assert!(message.contains("SET paradedb.enable_join_custom_scan = off"));
-        assert!(message.ends_with(&sort.to_string()));
+        assert!(!message.contains("no memory"));
 
         let worker = "Execution error: remote task 1.0 failed: Resources exhausted: no memory";
         let message = work_mem_exceeded_message("Join Scan", SETTING, true, worker).unwrap();

@@ -342,7 +342,7 @@ pub unsafe fn scan_warnings_for_statement(
     source_text: *const core::ffi::c_char,
     location: i32,
     len: i32,
-) -> Vec<String> {
+) -> Vec<WarningText> {
     let Some(key) = StatementKey::new(source_text, location, len) else {
         return Vec::new();
     };
@@ -363,11 +363,9 @@ pub unsafe fn scan_warnings_for_statement(
                     .map_or(text.message.as_str(), |message| {
                         message.trim_end().trim_end_matches('.')
                     });
-                let message = format_warning(message, data);
-                // The error has no HINT, so the warning's HINT goes into its message.
-                match &text.hint {
-                    Some(hint) => format!("{message}. {hint}"),
-                    None => message,
+                WarningText {
+                    message: format_warning(message, data),
+                    hint: text.hint.clone(),
                 }
             })
             .collect::<Vec<_>>();
@@ -574,21 +572,7 @@ pub fn emit_planner_warnings() {
             if messages.len() == 1 {
                 report_warning_text(&messages[0], pgrx::PgLogLevel::ERROR);
             } else {
-                let combined = messages
-                    .iter()
-                    .map(|text| text.message.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n- ");
-                let mut hints: Vec<&str> = Vec::new();
-                for hint in messages.iter().filter_map(|text| text.hint.as_deref()) {
-                    if !hints.contains(&hint) {
-                        hints.push(hint);
-                    }
-                }
-                let combined = WarningText {
-                    message: format!("ParadeDB planner scan errors:\n- {combined}"),
-                    hint: (!hints.is_empty()).then(|| hints.join("\n")),
-                };
+                let combined = combine_warning_texts("ParadeDB planner scan errors", &messages);
                 report_warning_text(&combined, pgrx::PgLogLevel::ERROR);
             }
         } else {
@@ -597,6 +581,27 @@ pub fn emit_planner_warnings() {
             }
         }
     });
+}
+
+/// One error for several warnings: their messages listed under `heading`, and their distinct HINTs.
+pub fn combine_warning_texts(heading: &str, texts: &[WarningText]) -> WarningText {
+    let mut hints: Vec<&str> = Vec::new();
+    for hint in texts.iter().filter_map(|text| text.hint.as_deref()) {
+        if !hints.contains(&hint) {
+            hints.push(hint);
+        }
+    }
+    WarningText {
+        message: format!(
+            "{heading}:\n- {}",
+            texts
+                .iter()
+                .map(|text| text.message.as_str())
+                .collect::<Vec<_>>()
+                .join("\n- ")
+        ),
+        hint: (!hints.is_empty()).then(|| hints.join("\n")),
+    }
 }
 
 /// Reports `text` at `level` with the SQLSTATE `pgrx::warning!` or `pgrx::error!` uses, adding

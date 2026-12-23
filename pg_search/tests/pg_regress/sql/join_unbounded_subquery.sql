@@ -1,11 +1,7 @@
--- Join Scan must not run an unbounded join inside a subquery.
+-- When Join Scan runs in a subquery, a CTE or a UNION branch.
 --
--- Join Scan requires a LIMIT at the top level. A subquery used to be exempt
--- because "the parent plan provides the cardinality constraint", but a parent
--- that consumes every row (COUNT(*) over a UNION of joins, or over a
--- FROM-subquery join) provides no bound, so Join Scan ran the whole join inside
--- the work_mem pool and failed with "Resources exhausted". A subquery without a
--- LIMIT now uses Join Scan only when the enclosing query bounds it.
+-- Each needs its own LIMIT. The exception is a subquery that PostgreSQL plans for
+-- a known number of rows, such as EXISTS.
 
 CREATE EXTENSION IF NOT EXISTS pg_search;
 
@@ -31,7 +27,7 @@ CREATE INDEX jus_pages_bm25 ON jus_pages USING paradedb (id, file_id, body);
 ANALYZE jus_files, jus_heads, jus_pages;
 
 -- =============================================================================
--- Unbounded: COUNT(*) over a UNION of two joins. Neither leg may use Join Scan.
+-- COUNT(*) reads every row of the UNION, so neither branch uses Join Scan.
 -- =============================================================================
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM (
@@ -42,7 +38,7 @@ SELECT count(*) FROM (
     WHERE p.body @@@ 'ledger' AND f.group_id @@@ '1'
 ) s;
 
--- With a small work_mem this used to fail with "Resources exhausted".
+-- The query completes with a small work_mem.
 SET work_mem = '64kB';
 SELECT count(*) FROM (
     SELECT h.file_id FROM jus_heads h JOIN jus_files f ON h.file_id = f.id
@@ -54,8 +50,8 @@ SELECT count(*) FROM (
 RESET work_mem;
 
 -- =============================================================================
--- Unbounded: PostgreSQL plans a MATERIALIZED CTE to return every row, so it may
--- not use Join Scan either.
+-- PostgreSQL plans a MATERIALIZED CTE to return every row, so it doesn't use
+-- Join Scan.
 -- =============================================================================
 EXPLAIN (COSTS OFF)
 WITH j AS MATERIALIZED (
@@ -71,7 +67,20 @@ WITH j AS MATERIALIZED (
 SELECT count(*) FROM j;
 
 -- =============================================================================
--- Bounded: a subquery with its own LIMIT still uses Join Scan.
+-- A cursor can read every row. PostgreSQL plans it for a fraction of the rows
+-- (cursor_tuple_fraction), which is only a cost hint, so neither branch uses Join
+-- Scan.
+-- =============================================================================
+EXPLAIN (COSTS OFF)
+DECLARE jus_cursor CURSOR FOR
+SELECT h.file_id FROM jus_heads h JOIN jus_files f ON h.file_id = f.id
+WHERE h.title @@@ 'ledger' AND f.group_id @@@ '1'
+UNION ALL
+SELECT p.file_id FROM jus_pages p JOIN jus_files f ON p.file_id = f.id
+WHERE p.body @@@ 'ledger' AND f.group_id @@@ '1';
+
+-- =============================================================================
+-- A subquery with its own LIMIT uses Join Scan.
 -- =============================================================================
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM (
@@ -87,7 +96,7 @@ SELECT count(*) FROM (
 ) s;
 
 -- =============================================================================
--- Bounded: EXISTS needs only the first row, so Join Scan is still allowed.
+-- EXISTS needs only the first row, so its subquery uses Join Scan without a LIMIT.
 -- =============================================================================
 EXPLAIN (COSTS OFF)
 SELECT count(*) FROM jus_files

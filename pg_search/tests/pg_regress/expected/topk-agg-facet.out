@@ -2636,7 +2636,7 @@ SELECT * FROM (
 ) s
 ORDER BY score DESC
 LIMIT 5;
-WARNING:  JoinScan not used: LIMIT is required for subqueries the enclosing query does not bound (tables: p, r)
+WARNING:  JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT (tables: p, r)
                                                                                                             QUERY PLAN                                                                                                            
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -2677,7 +2677,7 @@ SELECT * FROM (
 ) s
 ORDER BY score DESC
 LIMIT 5;
-WARNING:  JoinScan not used: LIMIT is required for subqueries the enclosing query does not bound (tables: p, r)
+WARNING:  JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT (tables: p, r)
  id | score | high_count 
 ----+-------+------------
   1 |    95 |          2

@@ -162,7 +162,7 @@ SELECT COUNT(*) FROM (
     FROM mpp_files f JOIN mpp_pages p ON f.id = p.file_id
     WHERE f.content ||| 'Section'
 ) t;
-WARNING:  JoinScan not used: LIMIT is required for subqueries the enclosing query does not bound (tables: f, p)
+WARNING:  JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT (tables: f, p)
  count 
 -------
    200
@@ -424,7 +424,7 @@ SELECT COUNT(*) FROM (
     FROM mpp_files f JOIN mpp_pages p ON f.id = p.file_id
     WHERE f.content ||| 'Section'
 ) t;
-WARNING:  JoinScan not used: LIMIT is required for subqueries the enclosing query does not bound (tables: f, p)
+WARNING:  JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT (tables: f, p)
  count 
 -------
    200

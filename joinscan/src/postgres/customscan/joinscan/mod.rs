@@ -49,6 +49,9 @@
 //!    - This ensures we only pay the cost of "late materialization" (random heap access)
 //!      for a small number of rows. Without LIMIT, scanning the entire index and fetching
 //!      all rows from the heap is often slower than PostgreSQL's native execution.
+//!    - A subquery, CTE or `UNION` branch needs its own LIMIT. The exceptions are an
+//!      `EXISTS` subquery, and a subquery that PostgreSQL plans for the row count of a
+//!      constant outer LIMIT.
 //!    - Future work will allow no-limit joins when both sides have search predicates.
 //!
 //! 4. **Search predicate**: At least one side must have:
@@ -677,10 +680,14 @@ impl JoinScan {
         // optimization has no bound). Either a static or parameterized LIMIT
         // is sufficient — the latter is resolved at execution time from
         // EState::es_param_list_info. A subquery without its own LIMIT is
-        // exempt unless the enclosing query reads all of its rows. PostgreSQL
-        // plans such a subquery (a UNION leg or a FROM-subquery under an
-        // aggregate, a MATERIALIZED CTE) with `tuple_fraction = 0`, and passes
-        // a nonzero value when it may stop early (an outer LIMIT, EXISTS).
+        // exempt only when PostgreSQL plans it for a known number of rows
+        // (`tuple_fraction >= 1`): a constant outer LIMIT, or EXISTS.
+        //
+        // Below 1, the enclosing query can read every row. 0 means that it
+        // does (a UNION branch or a FROM-subquery under an aggregate, a
+        // MATERIALIZED CTE). A fraction is only a cost hint: a cursor
+        // (`cursor_tuple_fraction`), `IN (<subquery>)` (0.5), or an outer LIMIT
+        // that is unknown at planning time (0.1).
         //
         // This is not a memory limit. A LIMIT bounds the rows read from the
         // join, not the hash join's build side, which is loaded in full first,
@@ -692,9 +699,9 @@ impl JoinScan {
                 "JoinScan not used: LIMIT is required for top-level queries",
             ));
         }
-        if limit_offset.is_none() && (*root).tuple_fraction <= 0.0 {
+        if limit_offset.is_none() && (*root).tuple_fraction < 1.0 {
             return Err(JoinDeclineReason::new(
-                "JoinScan not used: LIMIT is required for subqueries the enclosing query does not bound",
+                "JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT",
             ));
         }
 

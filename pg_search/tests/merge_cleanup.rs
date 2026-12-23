@@ -391,8 +391,10 @@ impl Fixture {
     fn assert_empty_retry_drains(&mut self, mut old: Client, page: i32) {
         let retry = self.actor("vacuum", format!("VACUUM {}", self.table));
         self.stage(&retry);
+        // The retry has not switched yet, so a new cursor shares the old cursor's lock.
         let (mut during, same_page) = self.cursor();
         assert_eq!(same_page, page);
+        // After the switch, VACUUM waits on that lock and new cursors take the other one.
         self.release(&retry);
         assert_eq!(self.pending_page(retry.pid), page);
         let (mut fresh, new_page) = self.cursor();
@@ -414,11 +416,13 @@ impl Fixture {
         // VACUUM can leave deleted tuples on a heap page pinned by the cursor.
         let after = self.value::<i64>(&live_docs);
         assert!(expected <= after && after < before);
+        // VACUUM has switched locks but has not started waiting for the old cursor.
         let (mut fresh, fresh_page) = self.cursor();
         assert_ne!(fresh_page, old_page);
         self.release(&vacuum);
         assert_eq!(self.pending_page(vacuum.pid), old_page);
         self.assert_rows(expected);
+        // Each retry must first drain the lock its cancelled predecessor was waiting on.
         for _ in 0..cancellations {
             self.cancel(&vacuum, false);
             assert_vacuum_error(vacuum);
@@ -547,6 +551,7 @@ fn merger_admission_and_vacuum_waits_remain_interruptible() {
     fixture.stage(&holder);
     let vacuum = fixture.actor("vacuum", format!("VACUUM {}", fixture.table));
     fixture.waiting(&vacuum, CLEANUP_LOCK_WAIT);
+    // VACUUM waits for merge-page pins without holding the merge lock, so mergers still get in.
     let newcomer = fixture.actor(
         "merge",
         format!(
@@ -576,17 +581,20 @@ fn cancelling_an_old_merger_unblocks_vacuum_with_a_fresh_merger_still_running() 
     let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
     let mut fixture = Fixture::new("cleanup_merger_cancel", false);
     fixture.segments();
+    // VACUUM pauses before deleting anything or switching locks.
     let vacuum = fixture.actor("vacuum", format!("VACUUM {}", fixture.table));
     fixture.stage(&vacuum);
     let hold = format!(
         "SELECT paradedb.test_hold_merger('{}',false)",
         fixture.index
     );
+    // The old merger is admitted on the lock VACUUM is about to retire.
     let old = fixture.actor("merge", hold.clone());
     fixture.stage(&old);
     fixture.release(&vacuum);
     let retired = fixture.pending_page(vacuum.pid);
 
+    // A merger that starts after the switch takes the other lock.
     let fresh = fixture.actor("merge", hold);
     fixture.stage(&fresh);
     let active: i32 = fixture.value(&format!(
@@ -618,6 +626,7 @@ fn cancelled_vacuum_does_not_make_retired_segments_mergeable() {
         );
         // The merger has cached the original segments but has not selected inputs.
         fixture.stage(&merger);
+        // VACUUM publishes its deletions, switches locks and waits for the merger.
         fixture.release(&vacuum);
         wait_until("segment metadata publication", || {
             fixture.value::<i64>(&format!(
@@ -629,6 +638,7 @@ fn cancelled_vacuum_does_not_make_retired_segments_mergeable() {
         let (mut fresh, fresh_page) = fixture.cursor();
         fixture.assert_rows(live_docs);
         assert_ne!(retired, fresh_page);
+        // Cancelling VACUUM drops its exclusion list while the merger still has the old segments.
         fixture.cancel(&vacuum, false);
         assert_vacuum_error(vacuum);
         assert!(!fixture.value::<bool>(&format!(
@@ -636,13 +646,16 @@ fn cancelled_vacuum_does_not_make_retired_segments_mergeable() {
             fixture.index
         )));
 
+        // The retry first waits for the merger left on the retired lock.
         let retry = fixture.actor("vacuum", format!("VACUUM {}", fixture.table));
         assert_eq!(fixture.pending_page(retry.pid), retired);
         let (mut during, page) = fixture.cursor();
         assert_eq!(page, fresh_page);
+        // The merger must refuse its cached inputs even though no exclusion list is active.
         fixture.release(&merger);
         assert_eq!(merger.finish().1.unwrap()[0].get::<_, i64>(0), 0);
         fixture.stage(&retry);
+        // The retry switches back to the drained lock, then waits for both cursors on the other.
         fixture.release(&retry);
         assert_eq!(fixture.pending_page(retry.pid), fresh_page);
         let (mut latest, page) = fixture.cursor();
@@ -671,6 +684,7 @@ fn vacuum_cannot_switch_while_a_reader_is_choosing_its_lock() {
         "SELECT count(*) FROM cleanup_admit WHERE body @@@ 'alpha'".into(),
     );
     fixture.stage(&reader);
+    // The reader's share lock on the metapage blocks the switch.
     fixture.release(&vacuum);
     fixture.waiting(&vacuum, EXCLUSIVE_LOCK_WAIT);
     assert!(fixture.value::<bool>("SELECT paradedb.test_vacuum_active('cleanup_admit_idx')"));
@@ -698,6 +712,7 @@ fn cancellation_between_last_write_and_switch_still_requires_a_drain() {
         page,
         "admission switched before cleanup finished"
     );
+    // The old cursor can still yield the CTID for 597, so even an empty retry must wait for it.
     fixture.cancel(&vacuum, false);
     assert_vacuum_error(vacuum);
     fixture.assert_empty_retry_drains(old, page);
@@ -711,6 +726,7 @@ fn cancel_after_first_deletion() -> (Fixture, Client, i32) {
         .controller
         .batch_execute("SET paradedb.global_mutable_segment_rows=1000")
         .unwrap();
+    // VACUUM flushes mutable segments last, so cancelling it early leaves these unprocessed.
     for first in (601..3101).step_by(500) {
         fixture
             .controller
@@ -768,6 +784,7 @@ fn retry_with_new_deletions_drains_a_reader_admitted_after_cancellation() {
         fixture.value::<i64>("SELECT paradedb.test_live_docs('cleanup_partial_idx')"),
         3099
     );
+    // The retry is paused after its switch, so new cursors take the other lock.
     let (mut fresh, new_page) = fixture.cursor();
     assert_ne!(new_page, page);
     fixture.release(&retry);

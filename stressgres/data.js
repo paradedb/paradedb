@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797995709708,
+  "lastUpdate": 1797995743602,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -114316,6 +114316,53 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17190279204-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matt Hovany",
+            "username": "mhov",
+            "email": "matthovany@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1757e2b452df2f8786b34244dc80466c3b2bfa94",
+          "message": "feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o\u2026 (#7792)\n\nAdd `pdb.json_dynamic` for typing JSON leaves by key name or dotted\npath, including keys that appear after index creation.\n\n- `match(<pattern>)=<type>` selects leaves by key name at any depth.\n- `match_path(<pattern>)=<type>` selects leaves by full dotted path.\n- Patterns support `*` wildcards or anchored `/regex/` expressions. The\nfirst matching rule wins.\n- Types are `i64`, `u64`, `f64`, `bool`, `date`, or a tokenizer\nexpression.\n\nUnmatched leaves retain ordinary JSON type inference and field defaults,\nincluding `columnar=false`. Set `columnar=true` explicitly for ranges,\n`exists`, and aggregates. Tokenizer expressions reuse normal\nfield-option parsing, so settings such as\n`simple(stemmer=english,b=1,k1=2,bitmap_postings=false)` reach the\nmatched leaf's indexing options. Invalid and unsupported nested settings\nare rejected instead of ignored.\n\nMatching is delegated to Tantivy's `JsonDynamicMapping`. This PR pins\nTantivy to `f9778d73cd4e2b8d19621a1cf57f6ad5522fb105` from the companion\ndraft PR https://github.com/paradedb/tantivy/pull/461, which makes\nper-path BM25 parameters and bitmap settings take effect in scoring and\nserialization.\n\nValidation:\n\n- `cargo fmt --all --check`\n- `cargo check --locked -p pg_search`\n- JSON dynamic parser tests: 8 passed.\n- PostgreSQL 18 regressions: `json_dynamic`, `json_range`,\n`tokenizer-json`, `bm25-params`, and `columnar_defaults`.\n- Companion Tantivy validation: 29 JSON dynamic, 6 BM25, 27 bitmap, and\n26 synonym tests passed, including scores and bitmap output before and\nafter merges.\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-22T21:14:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/1757e2b452df2f8786b34244dc80466c3b2bfa94"
+        },
+        "date": 1797995740540,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Bulk Update - Primary - tps",
+            "value": 1653.9452126485712,
+            "unit": "median tps",
+            "extra": "avg tps: 1665.8005616745218, max tps: 1839.6050352274624, count: 59232"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - tps",
+            "value": 7.042596095869546,
+            "unit": "median tps",
+            "extra": "avg tps: 7.104774495963978, max tps: 7.7470430516496736, count: 59232"
+          },
+          {
+            "name": "Single Insert - Primary - tps",
+            "value": 1784.9395741886883,
+            "unit": "median tps",
+            "extra": "avg tps: 1782.0568101643744, max tps: 1792.7656900610457, count: 59232"
+          },
+          {
+            "name": "Single Update - Primary - tps",
+            "value": 2612.123512265479,
+            "unit": "median tps",
+            "extra": "avg tps: 2555.8570258794366, max tps: 2798.1045678955816, count: 59232"
+          }
+        ],
+        "publication_id": "17621926751-tps"
       }
     ],
     "pg_search wide-table.toml Performance - Other Metrics": [
@@ -162214,6 +162261,107 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17190279204-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matt Hovany",
+            "username": "mhov",
+            "email": "matthovany@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1757e2b452df2f8786b34244dc80466c3b2bfa94",
+          "message": "feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o\u2026 (#7792)\n\nAdd `pdb.json_dynamic` for typing JSON leaves by key name or dotted\npath, including keys that appear after index creation.\n\n- `match(<pattern>)=<type>` selects leaves by key name at any depth.\n- `match_path(<pattern>)=<type>` selects leaves by full dotted path.\n- Patterns support `*` wildcards or anchored `/regex/` expressions. The\nfirst matching rule wins.\n- Types are `i64`, `u64`, `f64`, `bool`, `date`, or a tokenizer\nexpression.\n\nUnmatched leaves retain ordinary JSON type inference and field defaults,\nincluding `columnar=false`. Set `columnar=true` explicitly for ranges,\n`exists`, and aggregates. Tokenizer expressions reuse normal\nfield-option parsing, so settings such as\n`simple(stemmer=english,b=1,k1=2,bitmap_postings=false)` reach the\nmatched leaf's indexing options. Invalid and unsupported nested settings\nare rejected instead of ignored.\n\nMatching is delegated to Tantivy's `JsonDynamicMapping`. This PR pins\nTantivy to `f9778d73cd4e2b8d19621a1cf57f6ad5522fb105` from the companion\ndraft PR https://github.com/paradedb/tantivy/pull/461, which makes\nper-path BM25 parameters and bitmap settings take effect in scoring and\nserialization.\n\nValidation:\n\n- `cargo fmt --all --check`\n- `cargo check --locked -p pg_search`\n- JSON dynamic parser tests: 8 passed.\n- PostgreSQL 18 regressions: `json_dynamic`, `json_range`,\n`tokenizer-json`, `bm25-params`, and `columnar_defaults`.\n- Companion Tantivy validation: 29 JSON dynamic, 6 BM25, 27 bitmap, and\n26 synonym tests passed, including scores and bitmap output before and\nafter merges.\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-22T21:14:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/1757e2b452df2f8786b34244dc80466c3b2bfa94"
+        },
+        "date": 1797995743499,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Background Merger - Primary - background_merging",
+            "value": 0,
+            "unit": "median background_merging",
+            "extra": "avg background_merging: 0.00037142085359265263, max background_merging: 1.0, count: 59232"
+          },
+          {
+            "name": "Background Merger - Primary - cpu",
+            "value": 4.5933013,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.282231671562698, max cpu: 9.8209715, count: 59232"
+          },
+          {
+            "name": "Background Merger - Primary - mem",
+            "value": 31.67578125,
+            "unit": "median mem",
+            "extra": "avg mem: 31.675246475194996, max mem: 31.67578125, count: 59232"
+          },
+          {
+            "name": "Bulk Update - Primary - cpu",
+            "value": 4.6087375,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.673057809552329, max cpu: 9.8209715, count: 59232"
+          },
+          {
+            "name": "Bulk Update - Primary - mem",
+            "value": 44.62109375,
+            "unit": "median mem",
+            "extra": "avg mem: 44.595230473498276, max mem: 44.62109375, count: 59232"
+          },
+          {
+            "name": "Monitor Index Size - Primary - block_count",
+            "value": 45092,
+            "unit": "median block_count",
+            "extra": "avg block_count: 44848.77147487844, max block_count: 45092.0, count: 59232"
+          },
+          {
+            "name": "Monitor Index Size - Primary - segment_count",
+            "value": 13,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 13.430223527822799, max segment_count: 20.0, count: 59232"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - cpu",
+            "value": 23.30097,
+            "unit": "median cpu",
+            "extra": "avg cpu: 23.055305208493102, max cpu: 33.785824, count: 59232"
+          },
+          {
+            "name": "Postgres Seq Scan + Sort Fallback - Primary - mem",
+            "value": 40.32421875,
+            "unit": "median mem",
+            "extra": "avg mem: 40.294945022855046, max mem: 40.32421875, count: 59232"
+          },
+          {
+            "name": "Single Insert - Primary - cpu",
+            "value": 4.6065254,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.50366590321489, max cpu: 9.628887, count: 59232"
+          },
+          {
+            "name": "Single Insert - Primary - mem",
+            "value": 44.0625,
+            "unit": "median mem",
+            "extra": "avg mem: 44.02679294975689, max mem: 44.0625, count: 59232"
+          },
+          {
+            "name": "Single Update - Primary - cpu",
+            "value": 4.6087375,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.421564527876796, max cpu: 9.80092, count: 59232"
+          },
+          {
+            "name": "Single Update - Primary - mem",
+            "value": 44.55859375,
+            "unit": "median mem",
+            "extra": "avg mem: 44.5578414776852, max mem: 44.55859375, count: 59232"
+          }
+        ],
+        "publication_id": "17621926751-other"
       }
     ],
     "pg_search background-merge.toml Performance - TPS": [

@@ -74,7 +74,7 @@ JOIN large_suppliers ls ON lo.supplier_id = ls.id
 WHERE lo.description ||| 'wireless'
 ORDER BY lo.id
 LIMIT 10;
-ERROR:  Join Scan needs more memory than work_mem allows. Run SET work_mem = '128kB' and rerun the query.
+ERROR:  Join Scan needs more memory than work_mem allows. Raise work_mem to the value shown in the HINT.
 -- With paradedb.spill_to_disk on, the query still fails with the same remedy. The
 -- DETAIL shows the DataFusion error.
 SET paradedb.spill_to_disk = on;
@@ -85,8 +85,9 @@ JOIN large_suppliers ls ON lo.supplier_id = ls.id
 WHERE lo.description ||| 'wireless'
 ORDER BY lo.id
 LIMIT 10;
-ERROR:  Join Scan needs more memory than work_mem allows. Run SET work_mem = '128kB' and rerun the query.
-DETAIL:  DataFusion error: Resources exhausted: query exceeded the work_mem limit of 196608 bytes; raise work_mem to run it
+ERROR:  Join Scan needs more memory than work_mem allows. Raise work_mem to the value shown in the HINT.
+DETAIL:  DataFusion error: Resources exhausted: query exceeded the work_mem limit of 196608 bytes
+HINT:  Run SET work_mem = '128kB' and rerun the query.
 \set VERBOSITY terse
 RESET paradedb.spill_to_disk;
 -- Reset work_mem

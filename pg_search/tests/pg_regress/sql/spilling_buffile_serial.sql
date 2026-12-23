@@ -73,15 +73,18 @@ BEGIN
 END
 $$ LANGUAGE plpgsql;
 
--- GUC off (default): the aggregate can't spill, so the query fails.
+-- GUC off (default): the aggregate can't spill, so the query fails. Spilling leaves
+-- enough room, so the HINT gives paradedb.spill_to_disk.
 SET work_mem = '1.25MB';
+\set VERBOSITY default
 SELECT p.file_id AS id, f.title, COUNT(*) AS cnt, SUM(p.size_bytes) AS total_size
 FROM spill_small_files f
 JOIN spill_small_pages p ON f.id = p.file_id
 WHERE f.content @@@ 'Section'
 GROUP BY p.file_id, f.title;
+\set VERBOSITY terse
 
--- GUC on: the aggregate spills and completes.
+-- GUC on, as the error suggests: the aggregate spills and completes.
 SET paradedb.spill_to_disk TO on;
 CREATE TEMP TABLE spill_explain_output AS
 SELECT line

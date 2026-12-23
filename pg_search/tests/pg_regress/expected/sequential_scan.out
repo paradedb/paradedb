@@ -51,9 +51,8 @@ SELECT id FROM sequential_scan WHERE body ||| 'keyword';
 SAVEPOINT before_first_fetch;
 FETCH 1 FROM sequential_scan_cursor;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow. Turn on paradedb.enable_custom_scan as shown in the HINT.
-WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded
+WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded. Raise work_mem to the value shown in the HINT.
 The search runs as a filter on each row of table "sequential_scan". It first collects every row that the search matches, before the other conditions of the query apply, so this set can be much larger than the query result.
-Raise work_mem to the value shown in the HINT.
  id 
 ----
   1
@@ -77,9 +76,8 @@ SELECT id, 1 / (id - 2) FROM sequential_scan WHERE body ||| 'keyword';
 SAVEPOINT before_first_fetch;
 FETCH 1 FROM sequential_scan_cursor;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow. Turn on paradedb.enable_custom_scan as shown in the HINT.
-WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded
+WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded. Raise work_mem to the value shown in the HINT.
 The search runs as a filter on each row of table "sequential_scan". It first collects every row that the search matches, before the other conditions of the query apply, so this set can be much larger than the query result.
-Raise work_mem to the value shown in the HINT.
  id | ?column? 
 ----+----------
   1 |       -1
@@ -105,9 +103,8 @@ SELECT explain_redact_oid($$SELECT id FROM sequential_scan WHERE body ||| 'keywo
 
 SELECT id FROM sequential_scan WHERE body ||| 'keyword' AND id IN (1, 10000, 20000) ORDER BY id;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow. Find the scan that runs the search as shown in the HINT.
-WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded
+WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded. Raise work_mem to the value shown in the HINT.
 The search runs as a filter on each row of table "sequential_scan". It first collects every row that the search matches, before the other conditions of the query apply, so this set can be much larger than the query result.
-Raise work_mem to the value shown in the HINT.
   id   
 -------
      1
@@ -802,9 +799,8 @@ SELECT id, color @@@ pdb.all() IS NULL AS missing FROM sequential_scan_nulls WHE
 SAVEPOINT before_first_fetch;
 FETCH 1 FROM sequential_scan_null_cursor;
 WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow. Turn on paradedb.enable_custom_scan as shown in the HINT.
-WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded
+WARNING:  the rows that the search filter collected exceeded "work_mem" and spilled to a temporary file, so query performance may be degraded. Raise work_mem to the value shown in the HINT.
 The search runs as a filter on each row of table "sequential_scan_nulls". It first collects every row that the search matches and every row where the searched field has no value, before the other conditions of the query apply. These sets can be much larger than the query result.
-Raise work_mem to the value shown in the HINT.
  id | missing 
 ----+---------
   1 | f

@@ -390,19 +390,24 @@ pub unsafe fn uuid_bytes_window_field(
     if !gucs::enable_join_custom_scan() || !has_plain_limit(parse) {
         return None;
     }
-    let field = (*parse)
-        .targetList
-        .collect_nodes::<pg_sys::WindowFunc>()
-        .into_iter()
-        .find_map(|window| {
-            let funcoid = (*window).winfnoid.to_u32();
-            if !is_agg_funcoid(funcoid) {
-                return None;
-            }
-            let args = PgList::<pg_sys::Node>::from_pg((*window).args);
-            let (spec, _) = pdb_agg_spec(funcoid, args.get_ptr(0)?, args.get_ptr(1))?;
-            uuid_bytes_field(heaprelid, &spec)
-        })?;
+    let windows = (*parse).targetList.collect_nodes::<pg_sys::WindowFunc>();
+    // No ParadeDB scan computes a window with a `PARTITION BY`, an `ORDER BY` or a non-default
+    // frame, so the query fails the same way as on a text field.
+    if !windows
+        .iter()
+        .all(|window| window_has_empty_over_clause(parse, *window))
+    {
+        return None;
+    }
+    let field = windows.into_iter().find_map(|window| {
+        let funcoid = (*window).winfnoid.to_u32();
+        if !is_agg_funcoid(funcoid) {
+            return None;
+        }
+        let args = PgList::<pg_sys::Node>::from_pg((*window).args);
+        let (spec, _) = pdb_agg_spec(funcoid, args.get_ptr(0)?, args.get_ptr(1))?;
+        uuid_bytes_field(heaprelid, &spec)
+    })?;
     // TODO(#7171): The Join Scan does not compute snippets.
     (!(*parse).targetList.contains_snippet()).then_some(field)
 }
@@ -481,18 +486,27 @@ unsafe fn validate_and_build_target_list(
     agg_type: AggregateType,
     window_agg: *mut pg_sys::WindowFunc,
 ) -> Option<TargetList> {
+    window_has_empty_over_clause(parse, window_agg).then(|| TargetList::new(agg_type))
+}
+
+/// True if the `OVER` clause of `window_agg` has no `PARTITION BY`, no `ORDER BY` and the
+/// default frame.
+unsafe fn window_has_empty_over_clause(
+    parse: *mut pg_sys::Query,
+    window_agg: *mut pg_sys::WindowFunc,
+) -> bool {
     // Get the WindowClause from winref (if it exists)
     // winref is an index (1-based) into the query's windowClause list
     let winref = (*window_agg).winref;
 
     if winref == 0 {
         // No window clause - means empty OVER ()
-        return Some(TargetList::new(agg_type));
+        return true;
     }
 
     // Access the WindowClause from the list
     if (*parse).windowClause.is_null() {
-        return Some(TargetList::new(agg_type));
+        return true;
     }
 
     let window_clauses = PgList::<pg_sys::WindowClause>::from_pg((*parse).windowClause);
@@ -501,7 +515,7 @@ unsafe fn validate_and_build_target_list(
     let window_clause_idx = (winref - 1) as usize;
 
     if window_clause_idx >= window_clauses.len() {
-        return Some(TargetList::new(agg_type));
+        return true;
     }
 
     let window_clause = window_clauses.get_ptr(window_clause_idx).unwrap();
@@ -510,12 +524,7 @@ unsafe fn validate_and_build_target_list(
     let has_frame_clause = window_has_custom_frame_clause((*window_clause).frameOptions);
     let has_order_by = window_has_order_by(parse, (*window_clause).orderClause);
 
-    // Reject if PARTITION BY, frame clause, or ORDER BY is present
-    if has_partition_by || has_frame_clause || has_order_by {
-        return None;
-    }
-
-    Some(TargetList::new(agg_type)) // PARTITION BY is not supported for window functions
+    !(has_partition_by || has_frame_clause || has_order_by)
 }
 
 /// Check if the window function has a custom frame clause

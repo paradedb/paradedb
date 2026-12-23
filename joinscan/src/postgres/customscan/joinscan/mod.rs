@@ -222,7 +222,7 @@ use crate::scan::codec::{
 use crate::{DEFAULT_PARAMETERIZED_LIMIT_ESTIMATE, nodecast};
 
 use datafusion::physical_plan::ExecutionPlan;
-use pgrx::{PgList, PgMemoryContexts, pg_sys};
+use pgrx::{PgList, PgMemoryContexts, PgSqlErrorCode, pg_sys};
 use std::ffi::CStr;
 use std::sync::Arc;
 
@@ -251,13 +251,16 @@ enum JoinPathDecline {
         reason: JoinDeclineReason,
         aliases: Vec<String>,
     },
-    /// PostgreSQL cannot run the query without this scan.
-    Error(String),
+    /// PostgreSQL cannot run the query without this scan, so the query fails with `message`.
+    Error {
+        message: String,
+        reason: JoinDeclineReason,
+    },
 }
 
-/// Specific reason a `JoinPathDecline::Warn` was raised. Wraps a specific
+/// Specific reason a `JoinPathDecline::Warn` or `Error` was raised. Wraps a specific
 /// warning message and any optional details (e.g., unsupported join types)
-/// to be emitted as a planner warning.
+/// to be emitted as a planner warning, or as the `DETAIL` of the error.
 #[derive(Clone, Debug)]
 pub enum JoinDeclineReason {
     ContainsAggregate,
@@ -326,6 +329,16 @@ impl JoinDeclineReason {
             Self::VectorSort(decline) => {
                 JoinScan::add_planner_warning(decline.warning(), aliases);
             }
+        }
+    }
+
+    /// The reason as the `DETAIL` of an error. A planner warning does not reach the client
+    /// when the query fails during planning.
+    fn detail(&self) -> String {
+        match self {
+            Self::ContainsAggregate => "JoinScan not used: aggregates are not supported".into(),
+            Self::Message { message, .. } => message.clone(),
+            Self::VectorSort(decline) => decline.warning().message,
         }
     }
 }
@@ -1210,7 +1223,14 @@ impl CustomScan for JoinScan {
                     reason.emit(&aliases);
                     Vec::new()
                 }
-                Err(JoinPathDecline::Error(message)) => pgrx::error!("{message}"),
+                Err(JoinPathDecline::Error { message, reason }) => {
+                    pgrx::ereport!(
+                        ERROR,
+                        PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
+                        message,
+                        reason.detail()
+                    );
+                }
             }
         }
     }
@@ -2582,8 +2602,8 @@ impl JoinScan {
             if let Some(field) = &uuid_window_field
                 && let Some(schema) = sources[0].schema()
             {
-                let error = QueryError::uuid_has_no_text(&schema, field);
-                return JoinPathDecline::Error(error.to_string());
+                let message = QueryError::uuid_has_no_text(&schema, field).to_string();
+                return JoinPathDecline::Error { message, reason };
             }
             JoinPathDecline::Warn {
                 reason,

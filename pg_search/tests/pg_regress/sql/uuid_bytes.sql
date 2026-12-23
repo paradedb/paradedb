@@ -118,7 +118,12 @@ SELECT id, count(u::text) OVER () FROM bytes_uuid WHERE body @@@ 'body' ORDER BY
 -- The Join Scan computes a window `pdb.agg` on the column. A request that it cannot compute returns the error.
 SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER ()
 FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
+\set VERBOSITY default
 SELECT id, pdb.agg('{"value_count": {"field": "tags"}}') OVER ()
+FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
+\set VERBOSITY terse
+-- No scan computes a window with a `PARTITION BY`. A text field returns the same error.
+SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER (PARTITION BY id)
 FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
 
 SELECT id, pdb.agg('{"filter":"u:e4774cdd-a079-3f86-414e-8b9140bb6db4"}') OVER ()

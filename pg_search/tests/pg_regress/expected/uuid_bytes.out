@@ -391,9 +391,16 @@ FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
   1 | {"value": 462.0}
 (1 row)
 
+\set VERBOSITY default
 SELECT id, pdb.agg('{"value_count": {"field": "tags"}}') OVER ()
 FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
 ERROR:  field `tags` stores `uuid` values as bytes, which this query cannot read. Add `(tags::text[]::pdb.literal('alias=tags_text'))` to the index, then use `tags::text[]::pdb.alias('tags_text')` in a text query or the field `tags_text` in `pdb.agg` and `pdb.more_like_this`
+DETAIL:  JoinScan not used: Field 'tags' is an array, which cannot be used in a `value_count` metric aggregation
+\set VERBOSITY terse
+-- No scan computes a window with a `PARTITION BY`. A text field returns the same error.
+SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER (PARTITION BY id)
+FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
+ERROR:  pdb.agg() must be handled by ParadeDB's custom scan. This error usually means the query syntax is not supported. Try adding '@@@ pdb.all()' to your WHERE clause to force custom scan usage, or file an issue at https://github.com/paradedb/paradedb/issues if this should be supported.
 SELECT id, pdb.agg('{"filter":"u:e4774cdd-a079-3f86-414e-8b9140bb6db4"}') OVER ()
 FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
  id |        agg        

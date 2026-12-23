@@ -662,6 +662,8 @@ fn build_pdb_aggregate_plan(
                     &ak.source_alias,
                     &ak.field_name,
                     NullHandling::PreserveAndExpandEmpty,
+                    // A `terms` bucket counts a row once for each of its distinct terms.
+                    true,
                 )?;
             }
         }
@@ -1423,6 +1425,10 @@ impl FilterExpr {
             ))),
             FilterExpr::LitBool(v) => Some(lit(*v)),
             FilterExpr::LitString(v) => Some(lit(v.clone())),
+            FilterExpr::LitUuid(v) => Some(lit(ScalarValue::FixedSizeBinary(
+                UUID_BYTE_WIDTH,
+                Some(v.to_vec()),
+            ))),
             FilterExpr::BinOp { left, op, right } => {
                 let l = left.to_datafusion(ctx)?;
                 let r = right.to_datafusion(ctx)?;

@@ -97,8 +97,8 @@ WHERE p.title ||| 'rust'
      :       ProjectionExec: expr=[NULL as __pdb_k0, __pdb_k1@0 as __pdb_k1, 2 as __grouping_id, __pdb_m0@1 as __pdb_m0]
      :         AggregateExec: mode=Single, gby=[a_1_tags@0 as __pdb_k1], aggr=[count(1) as __pdb_m0]
      :           UnnestExec
-     :             ProjectionExec: expr=[tags@0 as a_1_tags]
-     :               HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[tags@1]
+     :             ProjectionExec: expr=[array_distinct(tags@2) as a_1_tags]
+     :               HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[author_id@2, id@0, tags@1]
      :                 CooperativeExec
      :                   PgSearchScan: table=a, segments=2, eager=[tags], visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
      :                 CooperativeExec
@@ -329,8 +329,8 @@ WHERE p.title ||| 'rust'
      :     │ RepartitionExec: partitioning=Hash([__pdb_k1@0], 8), input_partitions=1
      :     │   AggregateExec: mode=Partial, gby=[a_1_tags@0 as __pdb_k1], aggr=[count(1) as __pdb_m0]
      :     │     UnnestExec
-     :     │       ProjectionExec: expr=[tags@0 as a_1_tags]
-     :     │         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[tags@1]
+     :     │       ProjectionExec: expr=[array_distinct(tags@2) as a_1_tags]
+     :     │         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[author_id@2, id@0, tags@1]
      :     │           CoalescePartitionsExec
      :     │             [Stage 3] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
      :     │           DistributedLeafExec:
@@ -439,8 +439,8 @@ WHERE p.title ||| 'rust'
      :     │ RepartitionExec: partitioning=Hash([__pdb_k1@0], 4), input_partitions=1
      :     │   AggregateExec: mode=Partial, gby=[a_1_tags@0 as __pdb_k1], aggr=[count(1) as __pdb_m0]
      :     │     UnnestExec
-     :     │       ProjectionExec: expr=[tags@0 as a_1_tags]
-     :     │         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[tags@1]
+     :     │       ProjectionExec: expr=[array_distinct(tags@2) as a_1_tags]
+     :     │         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[author_id@2, id@0, tags@1]
      :     │           CoalescePartitionsExec
      :     │             [Stage 3] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
      :     │           DistributedLeafExec:
@@ -457,9 +457,9 @@ WHERE p.title ||| 'rust'
      :     │ RepartitionExec: partitioning=Hash([__pdb_k2@0], 4), input_partitions=1
      :     │   AggregateExec: mode=Partial, gby=[p_0_keywords@0 as __pdb_k2], aggr=[count(1) as __pdb_m0]
      :     │     UnnestExec
-     :     │       TantivyDecodeExec: decode=[keywords]
-     :     │         ProjectionExec: expr=[keywords@0 as p_0_keywords]
-     :     │           HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[keywords@2]
+     :     │       ProjectionExec: expr=[array_distinct(keywords@1) as p_0_keywords]
+     :     │         TantivyDecodeExec: decode=[keywords]
+     :     │           HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[author_id@1, keywords@2, id@0]
      :     │             CoalescePartitionsExec
      :     │               [Stage 5] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
      :     │             DistributedLeafExec:
@@ -545,8 +545,8 @@ WHERE p.title ||| 'rust'
      :     │ RepartitionExec: partitioning=Hash([__pdb_k1@0], 3), input_partitions=1
      :     │   AggregateExec: mode=Partial, gby=[a_1_tags@0 as __pdb_k1], aggr=[count(1) as __pdb_m0]
      :     │     UnnestExec
-     :     │       ProjectionExec: expr=[tags@0 as a_1_tags]
-     :     │         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[tags@1]
+     :     │       ProjectionExec: expr=[array_distinct(tags@2) as a_1_tags]
+     :     │         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[author_id@2, id@0, tags@1]
      :     │           CoalescePartitionsExec
      :     │             [Stage 3] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
      :     │           DistributedLeafExec:
@@ -563,9 +563,9 @@ WHERE p.title ||| 'rust'
      :     │ RepartitionExec: partitioning=Hash([__pdb_k2@0], 3), input_partitions=1
      :     │   AggregateExec: mode=Partial, gby=[p_0_keywords@0 as __pdb_k2], aggr=[count(1) as __pdb_m0]
      :     │     UnnestExec
-     :     │       TantivyDecodeExec: decode=[keywords]
-     :     │         ProjectionExec: expr=[keywords@0 as p_0_keywords]
-     :     │           HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[keywords@2]
+     :     │       ProjectionExec: expr=[array_distinct(keywords@1) as p_0_keywords]
+     :     │         TantivyDecodeExec: decode=[keywords]
+     :     │           HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[author_id@1, keywords@2, id@0]
      :     │             CoalescePartitionsExec
      :     │               [Stage 5] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=2, input_tasks=2
      :     │             DistributedLeafExec:

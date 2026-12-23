@@ -217,6 +217,9 @@ impl PushdownField {
             } else {
                 schema.search_field(field_name.root())?
             };
+            if search_field.has_dynamic_json_values() {
+                return None;
+            }
             return Some(Self {
                 field_name,
                 varno,
@@ -315,10 +318,12 @@ pub unsafe fn try_build_pushdown_qual(
 
     match lookup_operator(opexpr.opno()) {
         Some(pgsearch_operator) => {
-            // can't push down tokenized text (but NumericBytes fields are untokenized decimal-bytes)
+            // can't push down tokenized text
+            // (but NumericBytes and UuidBytes fields are untokenized bytes)
             if (search_field.is_text() || opexpr.is_text_binary())
                 && !search_field.is_keyword()
                 && !search_field.is_numeric_bytes()
+                && !search_field.is_uuid_bytes()
             {
                 return None;
             }
@@ -333,13 +338,11 @@ pub unsafe fn try_build_pushdown_qual(
                 return None;
             }
 
-            // Tantivy doesn't support JSON range if JSON is not fast.
-            if search_field.is_json() && !search_field.is_fast() && pgsearch_operator.is_range() {
-                return None;
-            }
-
-            // Tantivy doesn't support JSON exists if JSON is not fast, and our `<>` pushdown uses exists.
-            if search_field.is_json() && !search_field.is_fast() && pgsearch_operator.is_neq() {
+            // JSON ranges and the exists check used by `<>` need a columnar path.
+            if search_field.is_json()
+                && (pgsearch_operator.is_range() || pgsearch_operator.is_neq())
+                && !search_field.is_fast()
+            {
                 return None;
             }
 

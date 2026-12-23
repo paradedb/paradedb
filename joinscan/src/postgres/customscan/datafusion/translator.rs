@@ -705,7 +705,13 @@ pub fn apply_relnode_unnest(df: DataFrame, unnest: &UnnestNode) -> Result<DataFr
         NullHandling::Drop
     };
     let (session_state, plan) = df.into_parts();
-    let plan = unnest_plan_column(plan, &alias, &unnest.unnest_info.field_name, null_handling)?;
+    let plan = unnest_plan_column(
+        plan,
+        &alias,
+        &unnest.unnest_info.field_name,
+        null_handling,
+        false,
+    )?;
     Ok(DataFrame::new(session_state, plan))
 }
 
@@ -716,6 +722,7 @@ pub fn unnest_plan_column(
     source_alias: &str,
     field_name: &str,
     null_handling: NullHandling,
+    distinct_per_row: bool,
 ) -> Result<LogicalPlan> {
     let unnested_col_name = format!("{source_alias}_{field_name}");
     let pre_project_exprs: Vec<Expr> = plan
@@ -726,7 +733,12 @@ pub fn unnest_plan_column(
             if qualifier.as_ref().map(|q| q.to_string()).as_deref() == Some(source_alias)
                 && field.name() == field_name
             {
-                col.alias(&unnested_col_name)
+                let values = if distinct_per_row {
+                    datafusion::functions_nested::expr_fn::array_distinct(col)
+                } else {
+                    col
+                };
+                values.alias(&unnested_col_name)
             } else {
                 col
             }

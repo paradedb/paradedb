@@ -42,7 +42,7 @@ CREATE TABLE stackoverflow_posts (
     -- Explicit ::text cast avoids STABLE textanycat; preserves NULL when owner_user_id IS NULL.
     owner_user_uuid UUID GENERATED ALWAYS AS (md5('user-' || owner_user_id::text)::uuid) STORED,
     -- Deterministic full-entropy UUID join key mirroring id.
-    post_uuid UUID GENERATED ALWAYS AS (md5('post-' || id::text)::uuid) STORED
+    post_uuid UUID GENERATED ALWAYS AS (md5('post-' || id::text)::uuid) STORED UNIQUE
 );
 
 CREATE TABLE badges (
@@ -69,7 +69,7 @@ CREATE TABLE comments (
     -- Deterministic full-entropy UUID join key mirroring post_id.
     post_uuid UUID GENERATED ALWAYS AS (md5('post-' || post_id::text)::uuid) STORED,
     -- Deterministic full-entropy UUID key mirroring id.
-    comment_uuid UUID GENERATED ALWAYS AS (md5('comment-' || id::text)::uuid) STORED
+    comment_uuid UUID GENERATED ALWAYS AS (md5('comment-' || id::text)::uuid) STORED UNIQUE
 );
 
 CREATE TABLE users (
@@ -87,5 +87,5 @@ CREATE TABLE users (
     profile_image_url VARCHAR,
     website_url VARCHAR,
     -- Deterministic full-entropy UUID join key mirroring id.
-    user_uuid UUID GENERATED ALWAYS AS (md5('user-' || id::text)::uuid) STORED
+    user_uuid UUID GENERATED ALWAYS AS (md5('user-' || id::text)::uuid) STORED UNIQUE
 );

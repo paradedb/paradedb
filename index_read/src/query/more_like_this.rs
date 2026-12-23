@@ -131,7 +131,7 @@ impl MoreLikeThisQueryBuilder {
         key_value: PdbOwnedValue,
         fields: Option<Vec<String>>,
         index_oid: pgrx::pg_sys::Oid,
-    ) -> Option<MoreLikeThisQuery> {
+    ) -> anyhow::Result<Option<MoreLikeThisQuery>> {
         let index_relation = PgSearchRelation::open(index_oid);
         let heap_relation = index_relation
             .heap_relation()
@@ -154,42 +154,40 @@ impl MoreLikeThisQueryBuilder {
         let attribute = tuple_desc.get(attno).expect("lookup column should exist");
         let lookup_field = attribute.name();
         let lookup_type = attribute.type_oid();
-        let document_fields = categorized_fields
-            .iter()
-            .filter(|(search_field, categorized)| {
-                if search_field.is_ctid() {
-                    return false;
+        let mut document_fields = Vec::new();
+        for entry @ (search_field, categorized) in categorized_fields.iter() {
+            if search_field.is_ctid() {
+                continue;
+            }
+            let name = search_field.field_name();
+            let field_type = search_field.field_type();
+            if let Some(fields) = &fields {
+                if !fields.iter().any(|field| field == name.as_ref()) {
+                    continue;
                 }
-
-                let is_vector = matches!(search_field.field_type(), SearchFieldType::Vector(..));
-                // Tantivy's MoreLikeThis collects terms from text and numeric columns; it has no
-                // handling for Bytes columns, which is how a NUMERIC wider than the fixed-point
-                // representation is stored. Such a field contributes nothing, so naming one used
-                // to return an empty result with no explanation.
-                let is_numeric_bytes =
-                    matches!(search_field.field_type(), SearchFieldType::NumericBytes(..));
-                if let Some(ref fields) = fields {
-                    if !fields.contains(&search_field.field_name().clone().into_inner()) {
-                        return false;
-                    }
-                    if search_field.is_json() {
-                        panic!("json fields are not supported for more_like_this");
-                    }
-                    if is_vector {
-                        panic!("vector fields are not supported for more_like_this");
-                    }
-                    if is_numeric_bytes {
-                        panic!(
-                            "numeric field '{}' is not supported for more_like_this: its precision \
-                             or scale is too wide for the fixed-point representation, so it is \
-                             stored as bytes, which MoreLikeThis cannot compare",
-                            search_field.field_name()
-                        );
-                    }
+                if search_field.is_json() {
+                    anyhow::bail!("json fields are not supported for more_like_this");
                 }
-                !categorized.is_json && !is_vector && !is_numeric_bytes
-            })
-            .collect::<Vec<_>>();
+                match field_type {
+                    SearchFieldType::Vector(..) => {
+                        anyhow::bail!("vector fields are not supported for more_like_this");
+                    }
+                    SearchFieldType::NumericBytes(..) => anyhow::bail!(
+                        "numeric field '{name}' is not supported for more_like_this: its precision \
+                         or scale is too wide for the fixed-point representation, so it is \
+                         stored as bytes, which MoreLikeThis cannot compare"
+                    ),
+                    SearchFieldType::UuidBytes(_) => {
+                        return Err(QueryError::uuid_has_no_text(&schema, name.as_ref()).into());
+                    }
+                    _ => (),
+                }
+            }
+            // Tantivy cannot extract similarity terms from JSON or bytes.
+            if !categorized.is_json && !field_type.is_bytes_storage() {
+                document_fields.push(entry);
+            }
+        }
         let expressions = index_relation.index_expressions();
         let projection = document_fields
             .iter()
@@ -298,14 +296,11 @@ impl MoreLikeThisQueryBuilder {
                 Ok::<_, SpiError>(doc_fields)
             });
 
-        match maybe_doc_fields {
-            Ok(doc_fields) => Some(MoreLikeThisQuery {
-                mlt: self.mlt,
-                doc_fields,
-                index_created_by_version: self.index_created_by_version,
-            }),
-            Err(_) => None,
-        }
+        Ok(maybe_doc_fields.ok().map(|doc_fields| MoreLikeThisQuery {
+            mlt: self.mlt,
+            doc_fields,
+            index_created_by_version: self.index_created_by_version,
+        }))
     }
 
     pub fn with_named_document(
@@ -317,7 +312,10 @@ impl MoreLikeThisQueryBuilder {
         for (field, mut value) in document {
             let search_field = schema
                 .search_field(&field)
-                .ok_or(QueryError::NonIndexedField(field.into()))?;
+                .ok_or_else(|| QueryError::NonIndexedField(field.clone().into()))?;
+            if search_field.is_uuid_bytes() {
+                return Err(QueryError::uuid_has_no_text(schema, &field).into());
+            }
             search_field.try_coerce(&mut value)?;
             doc_fields
                 .entry(search_field.field())

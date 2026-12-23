@@ -1991,6 +1991,11 @@ impl FilterExpr {
                             unsafe { pgrx::FromDatum::from_datum(datum, false) };
                         Some(Self::LitString(s?))
                     }
+                    pg_sys::UUIDOID => {
+                        let uuid: Option<pgrx::Uuid> =
+                            unsafe { pgrx::FromDatum::from_datum(datum, false) };
+                        Some(Self::LitUuid(*uuid?.as_bytes()))
+                    }
                     _ => None,
                 }
             }

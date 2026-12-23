@@ -75,6 +75,7 @@ use datafusion::physical_plan::expressions::{
 use pgrx::{IntoDatum, pg_sys};
 
 use super::{literal_arg, reject_distinct};
+use crate::api::HashSet;
 use crate::postgres::customscan::aggregatescan::datafusion_exec::{
     PdbMetricCall, make_plan_position_col, pdb_key_expr, pdb_metric_call, pdb_missing_scalar,
     pdb_value_type,
@@ -675,27 +676,50 @@ fn wrong_arguments(found: usize) -> DataFusionError {
 /// A level's buckets are framed by their length, a level without any by zero.
 const LEVEL_LENGTH_BYTES: usize = size_of::<u64>();
 
-/// One row per element of `list`, each with the row it came from. A NULL or
-/// empty list keeps its row, with a NULL element, so the row lands where a row
-/// with a NULL scalar key does.
+/// One row per distinct element of each row of `list`, each with the row it came
+/// from, so a `terms` bucket counts a row once. A NULL or empty list keeps its
+/// row, with a NULL element, so the row lands where a row with a NULL scalar key
+/// does.
 fn explode(list: &GenericListArray<i32>) -> Result<(UInt32Array, ArrayRef)> {
     let offsets = list.value_offsets();
-    let mut row_of_element = Vec::with_capacity(list.values().len());
-    let mut element: Vec<Option<u32>> = Vec::with_capacity(list.values().len());
+    // A sliced `list` has the values of the array it was sliced from.
+    let first = offsets[0] as usize;
+    let values = list
+        .values()
+        .slice(first, offsets[list.len()] as usize - first);
+
+    // Equal elements get the same id.
+    let mut ids = Vec::with_capacity(values.len());
+    let element_field = Field::new("element", list.value_type(), true);
+    new_group_values(
+        Arc::new(Schema::new(vec![element_field])),
+        &GroupClustering::None,
+    )?
+    .intern(&[Arc::clone(&values)], &mut ids)?;
+
+    let mut row_of_element = Vec::with_capacity(values.len());
+    let mut element: Vec<Option<u32>> = Vec::with_capacity(values.len());
+    let mut ids_of_row = HashSet::default();
     for row in 0..list.len() {
-        let (start, end) = (offsets[row], offsets[row + 1]);
+        let (start, end) = (
+            offsets[row] as usize - first,
+            offsets[row + 1] as usize - first,
+        );
         if list.is_null(row) || start == end {
             row_of_element.push(row as u32);
             element.push(None);
         } else {
-            for i in start..end {
-                row_of_element.push(row as u32);
-                element.push(Some(i as u32));
+            ids_of_row.clear();
+            for (i, id) in (start..end).zip(&ids[start..end]) {
+                if ids_of_row.insert(*id) {
+                    row_of_element.push(row as u32);
+                    element.push(Some(i as u32));
+                }
             }
         }
     }
-    // The offsets index the whole child array, and a NULL index takes a NULL.
-    let elements = take(list.values(), &UInt32Array::from(element), None)?;
+    // A NULL index takes a NULL.
+    let elements = take(&values, &UInt32Array::from(element), None)?;
     Ok((UInt32Array::from(row_of_element), elements))
 }
 

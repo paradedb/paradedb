@@ -25,6 +25,7 @@ use crate::postgres::datetime::{
     PostgresDateTime, unix_micros_to_pg_micros, unix_millis_to_pg_micros,
 };
 use crate::postgres::types::is_pgoid_datetime_type;
+use crate::query::pdb_query::uuid_text_from_base64;
 use crate::schema::SearchIndexSchema;
 
 fn is_a_datetime_field(key: &str, schema: &SearchIndexSchema) -> bool {
@@ -188,6 +189,67 @@ pub fn rewrite_aggregate_result_json_timestamps_with(
                 }
             }
         }
+    }
+}
+
+pub fn rewrite_aggregate_result_json_uuids(
+    output_json: &mut serde_json::Value,
+    agg_json: &serde_json::Value,
+    schema: &SearchIndexSchema,
+) {
+    use serde_json::Value;
+
+    fn has_top_hits(agg: &Value) -> bool {
+        agg.get("top_hits").is_some()
+            || agg
+                .get("aggs")
+                .and_then(Value::as_object)
+                .is_some_and(|children| children.values().any(has_top_hits))
+    }
+
+    fn decode_hit(hit: &mut Value, schema: &SearchIndexSchema) {
+        let Some(fields) = hit
+            .get_mut("docvalue_fields")
+            .and_then(Value::as_object_mut)
+        else {
+            return;
+        };
+        for (name, values) in fields {
+            if !schema
+                .search_field(name)
+                .is_some_and(|field| field.is_uuid_bytes())
+            {
+                continue;
+            }
+            for value in values.as_array_mut().into_iter().flatten() {
+                if let Some(text) = value.as_str().and_then(uuid_text_from_base64) {
+                    *value = Value::String(text);
+                }
+            }
+        }
+    }
+
+    // SQL can omit a filter level in the result, so the request path can differ.
+    fn visit(value: &mut Value, schema: &SearchIndexSchema) {
+        match value {
+            Value::Array(values) => values.iter_mut().for_each(|child| visit(child, schema)),
+            Value::Object(map) => {
+                for (key, child) in map {
+                    if key == "hits"
+                        && let Some(hits) = child.as_array_mut()
+                    {
+                        hits.iter_mut().for_each(|hit| decode_hit(hit, schema));
+                    } else {
+                        visit(child, schema);
+                    }
+                }
+            }
+            _ => (),
+        }
+    }
+
+    if has_top_hits(agg_json) {
+        visit(output_json, schema);
     }
 }
 

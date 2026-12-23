@@ -1457,6 +1457,13 @@ impl PdbAggRoute {
             .any(|field| field.field_type.is_numeric())
     }
 
+    pub fn references_uuid_bytes(&self) -> bool {
+        self.requests
+            .iter()
+            .flat_map(|(_, request)| request.fields())
+            .any(|field| field.field_type.is_uuid_bytes())
+    }
+
     /// A spec reads an array field, which on a single table is handled natively
     /// by Tantivy.
     pub fn references_array(&self) -> bool {
@@ -1503,9 +1510,6 @@ pub unsafe fn pdb_agg_route(
                     .push((aggref, lower_pdb_agg(aggref, &sources).ok()?));
             }
         }
-    }
-    if route.references_array() {
-        return None;
     }
     Some(route)
 }

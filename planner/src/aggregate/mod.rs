@@ -41,6 +41,7 @@ use crate::postgres::customscan::aggregatescan::build::{
     AggregateCSClause, AggregationKey, CollectAggregations, DocCountKey,
 };
 use crate::postgres::customscan::aggregatescan::explain::AggregateParallelism;
+use crate::postgres::customscan::aggregatescan::filterquery::rewrite_uuid_filters;
 use crate::postgres::customscan::aggregatescan::json_rewrite::{
     rewrite_date_histogram_to_histogram, rewrite_json_date_histogram_to_histogram,
 };
@@ -662,26 +663,29 @@ pub fn execute_aggregate(
         predicate_lock_read_oid(heaprelid, unsafe { pg_sys::GetActiveSnapshot() });
     }
 
-    if index.created_by_version().stores_datetimes_in_i64() {
-        // We need to rewrite date_histogram requests to regular histogram requests because we are
-        // no longer storing dates in tantivy's DateTime.
-        // We rewrite these here instead of at AggregateRequest construction time because we need
-        // the unmodified json later to decide how to rewrite the results.
-        match &mut agg_req {
-            AggregateRequest::Json(aggregations) => {
-                for agg in aggregations.values_mut() {
-                    rewrite_date_histogram_to_histogram(agg)
-                        .expect("a valid date_histogram should always be a valid histogram");
-                }
+    // We need to rewrite date_histogram requests to regular histogram requests because we are
+    // no longer storing dates in tantivy's DateTime.
+    // We rewrite these here instead of at AggregateRequest construction time because we need
+    // the unmodified json later to decide how to rewrite the results.
+    let rewrite_dates = index.created_by_version().stores_datetimes_in_i64();
+    match &mut agg_req {
+        AggregateRequest::Json(aggregations) if rewrite_dates => {
+            for agg in aggregations.values_mut() {
+                rewrite_date_histogram_to_histogram(agg)
+                    .expect("a valid date_histogram should always be a valid histogram");
             }
-            AggregateRequest::Sql(clause) => {
-                for agg in clause.aggregates_mut() {
-                    if let AggregateType::Custom { agg_json, .. } = agg {
+        }
+        AggregateRequest::Sql(clause) => {
+            for agg in clause.aggregates_mut() {
+                if let AggregateType::Custom { agg_json, .. } = agg {
+                    rewrite_uuid_filters(agg_json, index)?;
+                    if rewrite_dates {
                         rewrite_json_date_histogram_to_histogram(agg_json);
                     }
                 }
             }
         }
+        _ => (),
     }
     let agg_req = agg_req;
 

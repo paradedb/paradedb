@@ -672,6 +672,7 @@ WHERE a.id NOT IN (
     )
   AND a.body ||| 'outermatch'
   AND b.val > a.threshold;
+WARNING:  JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT (tables: x, y)
                                                                                                                        QUERY PLAN                                                                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan)
@@ -703,6 +704,7 @@ WHERE a.id NOT IN (
     )
   AND a.body ||| 'outermatch'
   AND b.val > a.threshold;
+WARNING:  JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT (tables: x, y)
  count | sum 
 -------+-----
      1 |  60
@@ -717,6 +719,7 @@ WHERE a.id NOT IN (
     )
   AND a.body ||| 'outermatch'
   AND b.val > a.threshold;
+WARNING:  JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT (tables: x, y)
  count | sum 
 -------+-----
      1 |  60

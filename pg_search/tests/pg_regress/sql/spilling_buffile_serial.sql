@@ -73,11 +73,7 @@ BEGIN
 END
 $$ LANGUAGE plpgsql;
 
--- GUC off (default): the overflow surfaces the disabled disk manager's own
--- error ("temporary files are not enabled...") as the outer cause, with
--- this pool's "raise work_mem" message chained underneath it via "caused
--- by" -- not the pool's message alone, since try_grow() still runs and
--- still fails; the disk manager just can't act on it by spilling.
+-- GUC off (default): the aggregate can't spill, so the query fails.
 SET work_mem = '1.25MB';
 SELECT p.file_id AS id, f.title, COUNT(*) AS cnt, SUM(p.size_bytes) AS total_size
 FROM spill_small_files f

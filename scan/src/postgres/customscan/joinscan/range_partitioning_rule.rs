@@ -653,6 +653,8 @@ fn stored_split_types_compatible(left: SearchFieldType, right: SearchFieldType) 
         (SearchFieldType::NumericBytes(..), SearchFieldType::NumericBytes(..)) => true,
         (SearchFieldType::Numeric64(..) | SearchFieldType::NumericBytes(..), _)
         | (_, SearchFieldType::Numeric64(..) | SearchFieldType::NumericBytes(..)) => false,
+        // The same UUID has different split points in the two dictionaries.
+        _ if left.is_uuid_bytes() != right.is_uuid_bytes() => false,
         _ => left.arrow_data_type() == right.arrow_data_type(),
     }
 }

@@ -47,7 +47,6 @@ use pgrx::{
     Array, FromDatum, PgLogLevel, PgMemoryContexts, PgSqlErrorCode, PgTupleDesc, default,
     fcinfo::pg_get_nullable_datum, function_name, pg_extern, pg_func_extra, pg_sys,
 };
-use std::ffi::{CStr, CString};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -335,7 +334,24 @@ fn search_with_query_input_impl(
         warn_sequential_scan(searched.as_ref());
     }
     if matches_spilled || missing_values_spilled {
-        warn_filter_spilled(searched.as_ref(), matches_spilled, missing_values_spilled);
+        let resident_bytes = [
+            Some(&query_cache.matches),
+            query_cache.missing_values.as_ref(),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|set| match set {
+            KeySet::Spilled(spilled) => Some(spilled.resident_bytes()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or_default();
+        warn_filter_spilled(
+            searched.as_ref(),
+            matches_spilled,
+            missing_values_spilled,
+            resident_bytes,
+        );
     }
 
     result
@@ -469,27 +485,7 @@ fn searched_index(
         index: named.name().to_string(),
         table: table.name().to_string(),
         partitioned,
-        predicate: index_predicate(&named, &table),
     })
-}
-
-/// The WHERE clause of a partial `index` on `table`, as SQL.
-fn index_predicate(index: &PgSearchRelation, table: &PgSearchRelation) -> Option<String> {
-    let relname = CString::new(table.name()).ok()?;
-    unsafe {
-        let predicate = pg_sys::RelationGetIndexPredicate(index.as_ptr());
-        if predicate.is_null() {
-            return None;
-        }
-        let context = pg_sys::deparse_context_for(relname.as_ptr(), table.oid());
-        let sql = pg_sys::deparse_expression(
-            pg_sys::make_ands_explicit(predicate).cast(),
-            context,
-            false,
-            false,
-        );
-        (!sql.is_null()).then(|| CStr::from_ptr(sql).to_string_lossy().into_owned())
-    }
 }
 
 /// The index a row is matched against: the query's own index, or, when that is a

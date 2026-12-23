@@ -465,6 +465,22 @@ FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
   1 | {"value": 462.0}
 (1 row)
 
+-- `ORDER BY u` sorts on `u`, not on the alias of the same column.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, u FROM bytes_uuid WHERE body @@@ 'body' ORDER BY u NULLS FIRST, id LIMIT 3;
+                                                                     QUERY PLAN                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on bytes_uuid
+         Table: bytes_uuid
+         Index: bytes_uuid_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: u asc nulls first, id asc
+            TopK Limit: 3
+         Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(9 rows)
+
 SELECT count(*) FROM bytes_uuid WHERE body @@@ 'body' AND u = md5('u7')::uuid;
  count 
 -------

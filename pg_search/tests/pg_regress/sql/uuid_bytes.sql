@@ -144,6 +144,9 @@ CREATE INDEX bytes_uuid_idx ON bytes_uuid
 SELECT count(*) FROM bytes_uuid WHERE u::pdb.alias('u_text') @@@ pdb.regex('1.*');
 SELECT id, pdb.agg('{"value_count": {"field": "u_text"}}') OVER ()
 FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
+-- `ORDER BY u` sorts on `u`, not on the alias of the same column.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, u FROM bytes_uuid WHERE body @@@ 'body' ORDER BY u NULLS FIRST, id LIMIT 3;
 SELECT count(*) FROM bytes_uuid WHERE body @@@ 'body' AND u = md5('u7')::uuid;
 
 -- Both keys have the same Arrow type, but their index split points differ.

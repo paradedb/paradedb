@@ -66,8 +66,7 @@ SELECT n FROM issue_5997
 WHERE title @@@ 'doc'
 ORDER BY n::text COLLATE "C"
 LIMIT 4;
-WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow
-Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow. Turn on paradedb.enable_custom_scan as shown in the HINT.
   n  
 -----
    1

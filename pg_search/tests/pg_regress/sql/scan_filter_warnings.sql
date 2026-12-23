@@ -15,9 +15,13 @@ VACUUM sfw_docs;
 SET paradedb.planner_warnings = 'warning';
 SET enable_bitmapscan = off;
 SET work_mem = '64kB';
+-- Each warning has a HINT.
+\set VERBOSITY default
 
--- With custom scans off, the scan warning names that setting.
+-- With custom scans off, the HINT turns them on. Then the query runs without a warning.
 SET paradedb.enable_custom_scan = off;
+SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY id;
+SET paradedb.enable_custom_scan = on;
 SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY id;
 RESET paradedb.enable_custom_scan;
 
@@ -55,6 +59,11 @@ SELECT explain_redact_oid($$
 SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY id$$);
 SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY id;
 
+-- With work_mem set as the spill HINT shows, the set stays in memory and only the scan warning is
+-- left.
+SET work_mem = '1MB';
+SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY id;
+
 -- In error mode, the first warning is an error.
 SET paradedb.planner_warnings = 'error';
 SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 20000) ORDER BY id;
@@ -64,5 +73,6 @@ RESET enable_indexscan;
 RESET enable_bitmapscan;
 RESET work_mem;
 RESET paradedb.planner_warnings;
+\set VERBOSITY terse
 DROP TABLE sfw_docs;
 \i common/common_cleanup.sql

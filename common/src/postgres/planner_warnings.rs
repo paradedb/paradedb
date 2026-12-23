@@ -541,17 +541,20 @@ fn current_statement_id() -> StatementId {
     unsafe { pg_sys::GetCurrentStatementStartTimestamp() }
 }
 
-fn warn_once_per_statement(warned_at: &'static LocalKey<Cell<StatementId>>, message: &str) {
+fn warn_once_per_statement(warned_at: &'static LocalKey<Cell<StatementId>>, text: &WarningText) {
     match crate::gucs::planner_warnings() {
         crate::gucs::PlannerWarnings::Off => return,
         // Do not deduplicate errors: catching one in a subtransaction must not allow a
         // subsequent attempt in the same statement to bypass the diagnostic.
-        crate::gucs::PlannerWarnings::Error => pgrx::error!("{message}"),
+        crate::gucs::PlannerWarnings::Error => {
+            report_warning_text(text, pgrx::PgLogLevel::ERROR);
+            unreachable!("an ERROR report does not return");
+        }
         crate::gucs::PlannerWarnings::Warning => {}
     }
     let stmt_id = current_statement_id();
     if warned_at.with(|last| last.replace(stmt_id)) != stmt_id {
-        pgrx::warning!("{message}");
+        report_warning_text(text, pgrx::PgLogLevel::WARNING);
     }
 }
 
@@ -589,13 +592,21 @@ pub fn warn_sequential_scan(searched: Option<&SearchedIndex>) {
     if !crate::gucs::enable_custom_scan() {
         warn_once_per_statement(
             &WARNED_SEQ_SCAN_AT,
-            "the table is being sequentially scanned for this query because \
-             \"paradedb.enable_custom_scan\" is off, so performance may be slow\n\
-             Run SET paradedb.enable_custom_scan = on to let ParadeDB scan the index.",
+            &WarningText {
+                message: "the table is being sequentially scanned for this query because \
+                          \"paradedb.enable_custom_scan\" is off, so performance may be slow. \
+                          Turn on paradedb.enable_custom_scan as shown in the HINT."
+                    .to_string(),
+                hint: Some(
+                    "Run SET paradedb.enable_custom_scan = on and rerun the query.".to_string(),
+                ),
+            },
         );
         return;
     }
-    let mut causes = match searched {
+    // The planner left no warning that says why no ParadeDB scan was used, so the plan is the
+    // only place that shows it.
+    let hint = match searched {
         Some(searched) => format!(
             "Run EXPLAIN on the query and find where {} read. A ParadeDB Custom Scan would run \
              the search through index \"{}\".",
@@ -606,44 +617,25 @@ pub fn warn_sequential_scan(searched: Option<&SearchedIndex>) {
                  Custom Scan would run the search through its ParadeDB index."
             .to_string(),
     };
-    causes.push_str(
-        "\nIf the Filter of a different scan calls a paradedb.search_with_query_input function, \
-         check that the index includes every column that the query searches.\nIf a Join Filter \
-         calls it, the condition uses columns of more than one table, so one index scan cannot \
-         run it.",
-    );
-    if let Some(SearchedIndex {
-        index,
-        predicate: Some(predicate),
-        ..
-    }) = searched
-    {
-        causes.push_str(&format!(
-            "\nPartial index \"{index}\" has only the rows where {predicate}, and this query may \
-             need other rows. If the query needs those rows, recreate index \"{index}\" without \
-             its WHERE clause."
-        ));
-    }
-    causes.push('\n');
-    causes.push_str(FILE_AN_ISSUE);
     warn_once_per_statement(
         &WARNED_SEQ_SCAN_AT,
-        &format!(
-            "the table is being sequentially scanned for this query, so performance may be \
-             slow\n{causes}"
-        ),
+        &WarningText {
+            message: "the table is being sequentially scanned for this query, so performance may \
+                      be slow. Find the scan that runs the search as shown in the HINT."
+                .to_string(),
+            hint: Some(hint),
+        },
     );
 }
 
-const FILE_AN_ISSUE: &str = "If the cause is still unclear, file an issue at \
-    https://github.com/paradedb/paradedb/issues/new/choose with the query and its plan.";
-
 /// Warn (once per statement) that a set that the search filter collects exceeded `work_mem` and
-/// spilled to a temporary file.
+/// spilled to a temporary file. `resident_bytes` is the `work_mem` with which the largest set
+/// stays in memory.
 pub fn warn_filter_spilled(
     searched: Option<&SearchedIndex>,
     matches_spilled: bool,
     missing_values_spilled: bool,
+    resident_bytes: usize,
 ) {
     if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Off
         || (crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Warning
@@ -670,17 +662,25 @@ pub fn warn_filter_spilled(
              the query apply, so this set can be much larger than the query result."
         }
     };
-    warn_once_per_statement(
-        &WARNED_SPILLED_AT,
-        &format!(
-            "the rows that the search filter collected exceeded \"work_mem\" and spilled to a \
-             temporary file, so query performance may be degraded\n\
-             The search runs as a filter on each row{table}. {collected}\n\
-             Let a ParadeDB Custom Scan run the search instead of this filter, or make the search \
-             more selective. To raise the limit for one transaction only, use \
-             SET LOCAL work_mem."
-        ),
+    let mut message = format!(
+        "the rows that the search filter collected exceeded \"work_mem\" and spilled to a \
+         temporary file, so query performance may be degraded\n\
+         The search runs as a filter on each row{table}. {collected}"
     );
+    let hint = work_mem_for(resident_bytes).map(|work_mem| {
+        message.push_str("\nRaise work_mem to the value shown in the HINT.");
+        format!("Run SET work_mem = '{work_mem}' and rerun the query.")
+    });
+    warn_once_per_statement(&WARNED_SPILLED_AT, &WarningText { message, hint });
+}
+
+/// The `work_mem`, in whole megabytes, that holds `bytes`, or `None` if `work_mem` can't be set
+/// that high.
+fn work_mem_for(bytes: usize) -> Option<String> {
+    const BYTES_PER_MB: usize = 1024 * 1024;
+    const MAX_WORK_MEM_MB: usize = i32::MAX as usize / 1024;
+    let mb = bytes.div_ceil(BYTES_PER_MB).max(1);
+    (mb <= MAX_WORK_MEM_MB).then(|| format!("{mb}MB"))
 }
 
 /// The ParadeDB index that a search filter uses. A partitioned index is named by its parent, as
@@ -689,8 +689,6 @@ pub struct SearchedIndex {
     pub index: String,
     pub table: String,
     pub partitioned: bool,
-    /// The WHERE clause of a partial index, as SQL.
-    pub predicate: Option<String>,
 }
 
 impl SearchedIndex {
@@ -729,7 +727,7 @@ pub fn warn_stale_visibility_map(table_name: &str) {
          https://www.paradedb.com/docs/operate/performance-tuning/reads#configuring-autovacuum\n\
          To disable this warning: SET paradedb.planner_warnings = 'off'"
     );
-    warn_once_per_statement(&WARNED_STALE_VM_AT, &message);
+    warn_once_per_statement(&WARNED_STALE_VM_AT, &WarningText::from(message));
 }
 
 /// Warn (once per statement, on the leader only) that a term set is more than half of
@@ -840,6 +838,6 @@ pub mod tests {
     // Exercise the spill diagnostic independently to verify its severity too.
     pub fn planner_warning_spill_error() {
         pgrx::Spi::run("SET paradedb.planner_warnings = 'error'").unwrap();
-        warn_filter_spilled(None, true, false);
+        warn_filter_spilled(None, true, false, 0);
     }
 }

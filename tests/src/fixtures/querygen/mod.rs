@@ -202,6 +202,8 @@ pub struct SetupScript {
     pub sql: String,
     pub tables: Vec<String>,
     pub qgen_seed: Option<u64>,
+    /// Whether the indexes were built with `paradedb.plain_uuid_columns` on.
+    pub plain_uuid: bool,
 }
 
 impl SetupScript {
@@ -210,6 +212,7 @@ impl SetupScript {
             sql,
             tables,
             qgen_seed: None,
+            plain_uuid: false,
         }
     }
 
@@ -235,11 +238,31 @@ impl std::fmt::Display for SetupScript {
 /// retry checks whether the fixture already committed before running its DDL again.
 /// `BEGIN`/`COMMIT` are kept out of the returned reproduction script.
 ///
-/// The seed also decides whether the ParadeDB indexes are `partition_by` (see `pick_partition_by`).
+/// The seed also decides whether the ParadeDB indexes are `partition_by` (see `pick_partition_by`)
+/// and whether their `uuid` columns have the plain codec.
 pub fn generated_queries_setup(
     pool: &QgenConnectionPool,
     tables: &[(&str, usize)],
     columns_def: &[Column],
+) -> SetupScript {
+    setup_with_uuid_codec(pool, tables, columns_def, None)
+}
+
+/// Like [`generated_queries_setup`], but every seed builds dictionary `uuid` columns. A test
+/// that needs Top K on a `uuid` field uses it.
+pub fn generated_queries_setup_dictionary_uuid(
+    pool: &QgenConnectionPool,
+    tables: &[(&str, usize)],
+    columns_def: &[Column],
+) -> SetupScript {
+    setup_with_uuid_codec(pool, tables, columns_def, Some(false))
+}
+
+fn setup_with_uuid_codec(
+    pool: &QgenConnectionPool,
+    tables: &[(&str, usize)],
+    columns_def: &[Column],
+    plain_uuid: Option<bool>,
 ) -> SetupScript {
     use crate::fixtures::fault_grace::{RetryError, sql_attempt};
     let mut pending_commit: Option<SetupScript> = None;
@@ -262,13 +285,15 @@ pub fn generated_queries_setup(
         pending_commit = None;
 
         "BEGIN;".execute_result(conn)?;
-        let result = generated_queries_setup_inner(conn, tables, columns_def).and_then(|script| {
-            if let Err(error) = "COMMIT;".execute_result(conn) {
-                pending_commit = Some(script);
-                return Err(error);
-            }
-            Ok(script)
-        });
+        let result = generated_queries_setup_inner(conn, tables, columns_def, plain_uuid).and_then(
+            |script| {
+                if let Err(error) = "COMMIT;".execute_result(conn) {
+                    pending_commit = Some(script);
+                    return Err(error);
+                }
+                Ok(script)
+            },
+        );
         if result.is_err() {
             // Best effort: if the connection is gone PostgreSQL ends the transaction.
             let _ = "ROLLBACK;".execute_result(conn);
@@ -291,6 +316,7 @@ fn generated_queries_setup_inner(
     conn: &mut PgConnection,
     tables: &[(&str, usize)],
     columns_def: &[Column],
+    plain_uuid: Option<bool>,
 ) -> Result<SetupScript, sqlx::Error> {
     "CREATE EXTENSION IF NOT EXISTS vector;".execute_result(conn)?;
     "CREATE EXTENSION IF NOT EXISTS pg_search;".execute_result(conn)?;
@@ -302,6 +328,9 @@ fn generated_queries_setup_inner(
     let pg_seed: f64 = rng.random_range(-1.0..=1.0);
     let bulk_inserts = pick_bulk_inserts(&mut rng);
     let partition_by = pick_partition_by(&mut rng, columns_def);
+    // The parity of the seed picks the codec, so a replay with a `PARADEDB_QGEN_*` override
+    // builds the same columns.
+    let plain_uuid = plain_uuid.unwrap_or(qgen_seed % 2 == 1);
 
     let seed_sql = format!("SET seed TO {pg_seed};\n");
     seed_sql.as_str().execute_result(conn)?;
@@ -313,6 +342,13 @@ fn generated_queries_setup_inner(
         "-- qgen partition_by: {}\n",
         partition_by.as_deref().unwrap_or("none")
     ));
+
+    let codec_sql = format!(
+        "SET paradedb.plain_uuid_columns = {};\n",
+        if plain_uuid { "on" } else { "off" }
+    );
+    codec_sql.as_str().execute_result(conn)?;
+    setup_sql.push_str(&codec_sql);
 
     // An index with a vector field builds with a scalar `partition_by` only while
     // `paradedb.vector_allow_scalar_partition` is on.
@@ -494,6 +530,7 @@ ANALYZE {tname};
         sql: setup_sql,
         tables: table_names,
         qgen_seed: Some(qgen_seed),
+        plain_uuid,
     })
 }
 

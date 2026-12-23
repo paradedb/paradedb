@@ -81,12 +81,13 @@ use crate::postgres::customscan::aggregatescan::aggregate_type::{
 };
 use crate::postgres::customscan::aggregatescan::targetlist::TargetList;
 use crate::postgres::customscan::builders::custom_path::RestrictInfoType;
+use crate::postgres::customscan::node::CustomScanNodeExt;
 use crate::postgres::customscan::qual_inspect::{PlannerContext, QualExtractState, extract_quals};
 use crate::postgres::index::{is_partitioned_index, leaf_partition_indexes};
 use crate::postgres::node::NodeExt;
 use crate::postgres::var::VarContext;
 use crate::postgres::{PgSearchRelation, rel_get_paradedb_index};
-use crate::query::{PostgresExpression, QueryError, SearchQueryInput};
+use crate::query::{PostgresExpression, SearchQueryInput};
 use pgrx::{PgList, pg_sys};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -200,13 +201,9 @@ pub unsafe fn extract_and_convert_window_functions(
     parse: *mut pg_sys::Query,
 ) -> HashMap<usize, TargetList> {
     // Check Top K context requirement if enabled
-    if window_aggregates::ONLY_ALLOW_TOP_K {
-        let has_limit = !(*parse).limitCount.is_null()
-            && (*parse).limitOption != pg_sys::LimitOption::LIMIT_OPTION_WITH_TIES;
-        if !has_limit {
-            // No plain count LIMIT clause - return empty map so PostgreSQL handles all window functions
-            return HashMap::new();
-        }
+    if window_aggregates::ONLY_ALLOW_TOP_K && !has_plain_limit(parse) {
+        // No plain count LIMIT clause - return empty map so PostgreSQL handles all window functions
+        return HashMap::new();
     }
 
     // Check query context features
@@ -218,17 +215,20 @@ pub unsafe fn extract_and_convert_window_functions(
 
     // Is this likely to be a join? Joinscan will handle the window functions directly, so don't
     // insert placeholders.
-    if !(*parse).rtable.is_null() {
-        let rtable = PgList::<pg_sys::RangeTblEntry>::from_pg((*parse).rtable);
-        let relation_count = rtable
-            .iter_ptr()
-            .filter(|rte| (**rte).rtekind == pg_sys::RTEKind::RTE_RELATION)
-            .count();
+    let rtable = PgList::<pg_sys::RangeTblEntry>::from_pg((*parse).rtable);
+    let mut relations = rtable
+        .iter_ptr()
+        .filter(|rte| (**rte).rtekind == pg_sys::RTEKind::RTE_RELATION)
+        .map(|rte| (*rte).relid);
+    let heaprelid = relations.next();
+    if relations.next().is_some() {
+        // Query has multiple relations (likely JOINs) but we don't support it
+        return HashMap::new();
+    }
 
-        if relation_count > 1 {
-            // Query has multiple relations (likely JOINs) but we don't support it
-            return HashMap::new();
-        }
+    // The Join Scan computes the windows of this query.
+    if heaprelid.is_some_and(|heaprelid| uuid_bytes_window_field(parse, heaprelid).is_some()) {
+        return HashMap::new();
     }
 
     let mut window_aggs = HashMap::new();
@@ -271,6 +271,12 @@ pub unsafe fn extract_and_convert_window_functions(
     }
 
     window_aggs
+}
+
+/// Only a Top K query gets its window functions replaced.
+unsafe fn has_plain_limit(parse: *mut pg_sys::Query) -> bool {
+    !(*parse).limitCount.is_null()
+        && (*parse).limitOption != pg_sys::LimitOption::LIMIT_OPTION_WITH_TIES
 }
 
 /// Convert a PostgreSQL WindowFunc node to our internal AggregateType representation
@@ -320,18 +326,6 @@ unsafe fn convert_window_func_to_aggregate_type(
                 "pdb.agg() expects a JSON object representing a Tantivy aggregation. \
                  Example: {{\"terms\": {{\"field\": \"country\"}}}}"
             );
-        }
-
-        // Tantivy aggregations do not read a `uuid` stored as bytes, so the Join Scan computes
-        // the window.
-        let heaprelid = PgList::<pg_sys::RangeTblEntry>::from_pg((*parse).rtable)
-            .iter_ptr()
-            .find(|rte| (**rte).rtekind == pg_sys::RTEKind::RTE_RELATION)
-            .map(|rte| (*rte).relid);
-        if gucs::enable_join_custom_scan()
-            && heaprelid.is_some_and(|heaprelid| uuid_bytes_field(heaprelid, &json_value).is_some())
-        {
-            return None;
         }
 
         return Some(AggregateType::Custom {
@@ -387,12 +381,15 @@ unsafe fn convert_window_func_to_aggregate_type(
     Some(agg_type)
 }
 
-/// The error for a window `pdb.agg()` of `parse` on a `uuid` field that the index of
-/// `heaprelid` stores as bytes. The Join Scan computes these windows, or the query fails.
-pub unsafe fn uuid_bytes_window_pdb_agg_error(
+/// A `uuid` field stored as bytes that a window `pdb.agg()` of the Top K query `parse` reads.
+/// Tantivy aggregations do not read it, so the Join Scan computes the windows of the query.
+pub unsafe fn uuid_bytes_window_field(
     parse: *mut pg_sys::Query,
     heaprelid: pg_sys::Oid,
 ) -> Option<String> {
+    if !gucs::enable_join_custom_scan() || !has_plain_limit(parse) {
+        return None;
+    }
     let field = (*parse)
         .targetList
         .collect_nodes::<pg_sys::WindowFunc>()
@@ -406,9 +403,8 @@ pub unsafe fn uuid_bytes_window_pdb_agg_error(
             let (spec, _) = pdb_agg_spec(funcoid, args.get_ptr(0)?, args.get_ptr(1))?;
             uuid_bytes_field(heaprelid, &spec)
         })?;
-    let (_, index) = rel_get_paradedb_index(heaprelid)?;
-    let schema = index.schema().ok()?;
-    Some(QueryError::uuid_has_no_text(&schema, &field).to_string())
+    // TODO(#7171): The Join Scan does not compute snippets.
+    (!(*parse).targetList.contains_snippet()).then_some(field)
 }
 
 /// A `uuid` field of `agg_json` that the index of `heaprelid` stores as bytes.

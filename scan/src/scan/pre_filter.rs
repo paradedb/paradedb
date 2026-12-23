@@ -100,6 +100,7 @@ use datafusion::arrow::array::{
     Array, ArrayRef, BinaryViewArray, BooleanArray, FixedSizeBinaryArray, Float64Array, Int64Array,
     NullArray, StringViewArray, TimestampMicrosecondArray, UInt64Array,
 };
+use datafusion::arrow::buffer::Buffer;
 use datafusion::arrow::compute::cast;
 use datafusion::arrow::datatypes::{DataType, Field, Schema, TimeUnit};
 use datafusion::arrow::record_batch::{RecordBatch, RecordBatchOptions};
@@ -1029,9 +1030,12 @@ fn try_rewrite_binary(
     Ok(None)
 }
 
-/// The dictionary term a literal compares as. A `uuid` literal is its 16 bytes, while the
-/// dictionary holds its text.
-fn extract_bytes_from_scalar(scalar: &ScalarValue) -> Option<Option<Cow<'_, [u8]>>> {
+/// The dictionary term a literal compares as. A `uuid` literal is its 16 bytes, which a text
+/// dictionary (`uuid_as_text`) stores as text.
+fn extract_bytes_from_scalar(
+    scalar: &ScalarValue,
+    uuid_as_text: bool,
+) -> Option<Option<Cow<'_, [u8]>>> {
     match scalar {
         ScalarValue::Utf8(Some(s))
         | ScalarValue::LargeUtf8(Some(s))
@@ -1039,8 +1043,11 @@ fn extract_bytes_from_scalar(scalar: &ScalarValue) -> Option<Option<Cow<'_, [u8]
         ScalarValue::Binary(Some(b))
         | ScalarValue::LargeBinary(Some(b))
         | ScalarValue::BinaryView(Some(b)) => Some(Some(Cow::Borrowed(b.as_slice()))),
-        ScalarValue::FixedSizeBinary(UUID_BYTE_WIDTH, Some(b)) => {
+        ScalarValue::FixedSizeBinary(UUID_BYTE_WIDTH, Some(b)) if uuid_as_text => {
             Some(Some(Cow::Owned(uuid_bytes_to_term(b)?.into_bytes())))
+        }
+        ScalarValue::FixedSizeBinary(UUID_BYTE_WIDTH, Some(b)) => {
+            Some(Some(Cow::Borrowed(b.as_slice())))
         }
 
         ScalarValue::Utf8(None)
@@ -1088,7 +1095,8 @@ fn try_rewrite_in_list(
             Some(lit) => lit,
             None => return Ok(None),
         };
-        let term = match extract_bytes_from_scalar(lit.value()) {
+        let uuid_as_text = matches!(ff_type, FFType::Text(_));
+        let term = match extract_bytes_from_scalar(lit.value(), uuid_as_text) {
             Some(Some(b)) => b,
             Some(None) => {
                 // Push None to preserve 3VL semantics when a NULL is in the IN list
@@ -1148,7 +1156,8 @@ fn rewrite_col_op_lit(
     let ff_index = check_column_index(col, schema)?;
     let ff_type = ffhelper.column(segment_ord, ff_index);
 
-    let term = match extract_bytes_from_scalar(lit.value()) {
+    let uuid_as_text = matches!(ff_type, FFType::Text(_));
+    let term = match extract_bytes_from_scalar(lit.value(), uuid_as_text) {
         Some(Some(b)) => b,
         Some(None) => return Ok(Some(Arc::new(Literal::new(ScalarValue::Boolean(None))))),
         None => return Ok(None), // Not a string/bytes literal. Leave for native DataFusion eval over numerics.
@@ -1369,11 +1378,23 @@ impl TermPredicate for ExprTermPredicate {
         let array: ArrayRef = if matches!(self.probe_data_type, DataType::BinaryView) {
             Arc::new(BinaryViewArray::from_iter_values((0..num_rows).map(term)))
         } else if matches!(self.probe_data_type, DataType::FixedSizeBinary(_)) {
+            let width = UUID_BYTE_WIDTH as usize;
+            let terms = &data[offsets[0] as usize..offsets[num_rows] as usize];
+            // A text UUID takes 36 bytes, so the batch size distinguishes the two layouts.
+            let values = if terms.len() == num_rows * width {
+                terms.to_vec()
+            } else {
+                let mut values = Vec::with_capacity(num_rows * width);
+                for i in 0..num_rows {
+                    values.extend_from_slice(
+                        &uuid_term_to_bytes(term(i)).expect("a uuid column holds only uuid terms"),
+                    );
+                }
+                values
+            };
             Arc::new(
-                FixedSizeBinaryArray::try_from_iter((0..num_rows).map(|i| {
-                    uuid_term_to_bytes(term(i)).expect("a uuid column holds only uuid terms")
-                }))
-                .expect("every uuid value is UUID_BYTE_WIDTH bytes"),
+                FixedSizeBinaryArray::try_new(UUID_BYTE_WIDTH, Buffer::from(values), None)
+                    .expect("every uuid value is UUID_BYTE_WIDTH bytes"),
             )
         } else {
             let mut views = Vec::with_capacity(num_rows);
@@ -1721,8 +1742,10 @@ fn resolve_predicate_substrates(
             )
         }
         FieldType::Bytes(opts)
-            if search_field.is_numeric_bytes()
-                && matches!(probe_data_type, DataType::BinaryView) =>
+            if (search_field.is_numeric_bytes()
+                && matches!(probe_data_type, DataType::BinaryView))
+                || (matches!(search_field.field_type(), SearchFieldType::UuidBytes(_))
+                    && *probe_data_type == search_field.field_type().arrow_data_type()) =>
         {
             (
                 opts.is_fast(),
@@ -1788,6 +1811,7 @@ fn resolve_in_list_substrates(
         FieldType::Str(_) => {
             search_field.exact_fast_field_for_term_set() == ExactFastField::Available
         }
+        FieldType::Bytes(opts) if search_field.is_uuid_bytes() => opts.is_fast(),
         _ => return None,
     };
     let exact_postings = if tantivy_field_type.is_indexed() {
@@ -2136,9 +2160,10 @@ fn try_convert_in_list_to_query(
     // fast-field probe inside the scorer. Keeping a dense numeric `InListExpr` as a batch-level
     // `PreFilter` instead evaluates its vectorized `static_filter` hash set over the fast-field
     // batch before heap visibility (`fetch_ctids`) and non-filter column materialization.
-    // Keyword text columns (`field.is_text()`), fields without a fast representation, and columns
-    // the segments are sorted by all push down directly (`TermSetWeight` resolves dictionary
-    // ordinals / postings or gallops the sorted column inside the search).
+    // Keyword text columns (`field.is_text()`), `uuid` bytes columns, fields without a fast
+    // representation, and columns the segments are sorted by all push down directly
+    // (`TermSetWeight` resolves dictionary ordinals / postings or gallops the sorted column
+    // inside the search).
     // On `lazy_sort` scans (`InListLinearFallback::PushToIndex`), leaving the `InList` out of
     // the Tantivy query causes the top-K collector to fill its window with non-matching rows
     // that `PreFilter` then discards, forcing expanding top-K re-queries; always push to the
@@ -2146,6 +2171,7 @@ fn try_convert_in_list_to_query(
     if linear_fallback == InListLinearFallback::KeepAsPreFilter {
         let linear_fallback_possible = field.is_fast()
             && !field.is_text()
+            && !field.is_uuid_bytes()
             && !(crate::gucs::term_set_gallop_enabled() && sorted_by_field == Some(col.name()));
         let density = in_list.list().len() as f64 / max_segment_docs.max(1) as f64;
         if linear_fallback_possible && density > crate::gucs::term_set_bitset_max_density_multi() {

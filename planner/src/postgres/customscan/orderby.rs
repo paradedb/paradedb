@@ -47,7 +47,7 @@ use crate::postgres::search_operator_relations::translate_ancestor_expression;
 use crate::postgres::var::{
     VarContext, fieldname_from_var, find_one_fieldname, find_one_var, strip_identity_wrappers,
 };
-use crate::schema::{SearchField, SearchFieldType, SearchIndexSchema};
+use crate::schema::{FieldSource, SearchField, SearchFieldType, SearchIndexSchema};
 use crate::vector::PgVector;
 use crate::vector::metric::VectorMetric;
 use pgrx::{FromDatum, PgList, pg_sys};
@@ -183,6 +183,26 @@ fn extract_any_var_from_expr(node: *mut pg_sys::Node) -> Option<*mut pg_sys::Var
     found
 }
 
+/// True if `node` is a column whose own field can sort. Without this check, the sort reads
+/// an aliased tokenizer cast of the column, which also matches `node`.
+unsafe fn is_sortable_column(
+    node: *mut pg_sys::Node,
+    context: VarContext,
+    source: &SourceContext,
+) -> bool {
+    let Some(var) = nodecast!(Var, node) else {
+        return false;
+    };
+    let (relid, attno) = context.var_relation(var);
+    relid == source.heaprel.oid()
+        && source
+            .resolve_heap_field(ResTarget::Attno(attno))
+            .is_some_and(|column| {
+                matches!(column.data.source, FieldSource::Heap { .. })
+                    && column.field.is_raw_sortable()
+            })
+}
+
 /// Analyzes an ORDER BY expression to determine its type and extract the underlying variable.
 ///
 /// This function unifies the logic for identifying sort keys across the planner hook (validation)
@@ -215,6 +235,7 @@ pub unsafe fn analyze_sort_expression(
     // so subsequent sortability checks use `literal_description` rather than the heap
     // column name `description`.
     if let Some(source_context) = source
+        && !is_sortable_column(node, context, source_context)
         && let Some(resolved) =
             source_context.resolve_fast_field(ResTarget::Expr(node), Access::Scalar)
     {

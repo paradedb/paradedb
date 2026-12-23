@@ -83,6 +83,8 @@ fn derive_field_type_from_schema(
         (FieldType::I64(_), SearchFieldType::NumericBytes(oid, Some(scale))) => {
             SearchFieldType::Numeric64(oid, scale)
         }
+        // The stored schema determines how to read and update a UUID index.
+        (FieldType::Str(_), SearchFieldType::UuidBytes(oid)) => SearchFieldType::Uuid(oid),
         _ => {
             // For all other types, the computed type is correct
             computed_type
@@ -288,10 +290,11 @@ impl SearchIndexSchema {
     /// (losing precision and mishandling NaN/Infinity sentinels) and cannot read
     /// the decimal-bytes storage at all. Standard SQL aggregates over NUMERIC
     /// route to the DataFusion backend instead; `pdb.agg()` has no such backend
-    /// and declines. Returns `false` if the field doesn't exist.
+    /// and declines. Returns `false` for a `uuid` stored as bytes too, because Tantivy
+    /// aggregations do not read bytes columns. Returns `false` if the field doesn't exist.
     pub fn supports_tantivy_aggregate(&self, name: impl AsRef<str>) -> bool {
         self.search_field(name)
-            .is_some_and(|f| !f.field_type().is_numeric())
+            .is_some_and(|f| !f.field_type().is_numeric() && !f.is_uuid_bytes())
     }
 
     /// Whether a `pdb::Query::Term` on `name` has a constant BM25 score across all matching
@@ -473,7 +476,7 @@ impl SearchField {
     pub fn new(field: Field, options: &BM25IndexOptions, schema: &Schema) -> Self {
         let field_entry = schema.get_field_entry(field).clone();
         let field_name: FieldName = field_entry.name().into();
-        let mut field_config = options.field_config_or_default(&field_name);
+        let mut field_config = stored_field_config(options, &field_entry);
         restore_legacy_key_field_tokenizer(&field_entry, &mut field_config);
 
         // Derive field type from the tantivy schema, using PostgreSQL metadata for OID/scale.
@@ -633,6 +636,10 @@ impl SearchField {
         matches!(self.field_type, SearchFieldType::NumericBytes(..))
     }
 
+    pub fn is_uuid_bytes(&self) -> bool {
+        self.field_type.is_uuid_bytes()
+    }
+
     pub fn supports_positions(&self) -> bool {
         let tokenizer = self.field_config.tokenizer();
 
@@ -773,6 +780,19 @@ impl SearchField {
                 self.field_entry().field_type()
             ),
         }
+    }
+}
+
+/// The config of a field of the stored schema, from the index options.
+pub fn stored_field_config(
+    options: &BM25IndexOptions,
+    field_entry: &FieldEntry,
+) -> SearchFieldConfig {
+    let config = options.field_config_or_default(&FieldName::from(field_entry.name()));
+    match (field_entry.field_type(), &config) {
+        // The options do not record that an index stores a `uuid` column as text.
+        (FieldType::Str(_), SearchFieldConfig::Uuid { .. }) => SearchFieldConfig::default_uuid(),
+        _ => config,
     }
 }
 

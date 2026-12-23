@@ -186,7 +186,10 @@ unsafe fn validate_index_config(index_relation: &PgSearchRelation) {
     let text_configs = options.text_config();
     for (field_name, config) in text_configs.iter().flatten() {
         validate_field_config(field_name, config, options, |t| {
-            matches!(t, SearchFieldType::Text(_) | SearchFieldType::Uuid(_))
+            matches!(
+                t,
+                SearchFieldType::Text(_) | SearchFieldType::Uuid(_) | SearchFieldType::UuidBytes(_)
+            )
         });
     }
 
@@ -448,6 +451,13 @@ fn planned_schema(index_relation: &PgSearchRelation) -> Schema {
             }
             SearchFieldType::Tokenized(..) => builder.add_text_field(name.as_ref(), config.clone()),
             SearchFieldType::Uuid(_) => builder.add_text_field(name.as_ref(), config.clone()),
+            SearchFieldType::UuidBytes(_) => match &config {
+                SearchFieldConfig::Uuid { .. } => {
+                    builder.add_bytes_field(name.as_ref(), config.clone())
+                }
+                // A `uuid` column in `text_fields` is a text field.
+                _ => builder.add_text_field(name.as_ref(), config.clone()),
+            },
             SearchFieldType::Ltree(_) => builder.add_facet_field(name.as_ref(), config.clone()),
             SearchFieldType::Inet(_) => builder.add_ip_addr_field(name.as_ref(), config.clone()),
             SearchFieldType::I64(_) => builder.add_i64_field(name.as_ref(), config.clone()),

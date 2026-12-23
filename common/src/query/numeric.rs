@@ -30,7 +30,7 @@ use std::str::FromStr;
 use crate::api::version::{Version, VersionInfo};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::types::is_datetime_type;
-use crate::schema::SearchFieldType;
+use crate::schema::{SearchFieldType, UUID_BYTE_WIDTH, uuid_term_to_bytes};
 use anyhow::Result;
 use decimal_bytes::{Decimal, Decimal64NoScale};
 
@@ -461,6 +461,39 @@ pub fn numeric_bound_to_bytes(
     })
 }
 
+fn uuid_term(value: PdbOwnedValue) -> Option<PdbOwnedValue> {
+    match value {
+        PdbOwnedValue::Bytes(ref bytes) if bytes.len() == UUID_BYTE_WIDTH as usize => Some(value),
+        PdbOwnedValue::Str(text) => {
+            uuid_term_to_bytes(text.as_bytes()).map(|bytes| PdbOwnedValue::Bytes(bytes.to_vec()))
+        }
+        _ => None,
+    }
+}
+
+fn uuid_value_to_field_bytes(value: PdbOwnedValue) -> Result<PdbOwnedValue> {
+    uuid_term(value).ok_or_else(|| anyhow::anyhow!("expected a complete `uuid` value"))
+}
+
+// A term outside the field's domain cannot match. A range still needs a valid bound.
+pub fn convert_term_for_field(
+    value: PdbOwnedValue,
+    field_type: &SearchFieldType,
+    index_created_by_version: Option<Version>,
+) -> Result<Option<PdbOwnedValue>> {
+    if field_type.is_uuid_bytes() {
+        return Ok(uuid_term(value));
+    }
+    if is_outside_int_domain(&value, field_type) {
+        return Ok(None);
+    }
+    convert_value_for_field(value, field_type, index_created_by_version).map(Some)
+}
+
+pub fn uuid_bound_to_bytes(bound: Bound<PdbOwnedValue>) -> Result<Bound<PdbOwnedValue>> {
+    convert_bound(bound, uuid_value_to_field_bytes)
+}
+
 // ============================================================================
 // Range Field Conversion
 // ============================================================================
@@ -531,6 +564,7 @@ pub fn convert_value_for_field(
         SearchFieldType::NumericBytes(..) => {
             numeric_value_to_decimal_bytes(value, index_created_by_version)
         }
+        SearchFieldType::UuidBytes(_) => uuid_value_to_field_bytes(value),
         SearchFieldType::Json(_) => Ok(string_to_json_numeric(value)),
         SearchFieldType::I64(oid) if is_datetime_type(*oid) => Ok(string_to_i64(value)),
         SearchFieldType::I64(_) | SearchFieldType::U64(_) | SearchFieldType::Numeric64(..) => {

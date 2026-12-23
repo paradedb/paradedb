@@ -45,7 +45,7 @@ pub use crate::query::more_like_this::MoreLikeThisOptions;
 use crate::query::more_like_this::MoreLikeThisQueryBuilder;
 use crate::query::pdb_query::{expands_with_synonyms, pdb};
 use crate::query::score::ScoreFilter;
-use crate::schema::{JsonDynamicLeaf, SearchIndexSchema};
+use crate::schema::{FieldSource, JsonDynamicLeaf, SearchIndexSchema};
 use anyhow::Result;
 use core::panic;
 use pgrx::pg_sys::panic::ErrorReport;
@@ -1963,12 +1963,6 @@ impl SearchQueryInput {
                             == tantivy::query::ExactFastField::Available;
                     }
                     for value in values {
-                        // A number that no integer of the field equals matches nothing, so it is
-                        // left out.
-                        if numeric::is_outside_int_domain(value, &search_field.field_type()) {
-                            continue;
-                        }
-
                         // The tantivy `FieldType` can't tell a scaled `Numeric64` or an encoded
                         // `NumericBytes` column from a plain `I64` or `Bytes` one, so the term has
                         // to be converted from the schema-level type, same as a single `Term`.
@@ -1977,11 +1971,14 @@ impl SearchQueryInput {
                         let value = if json_leaf.is_some() {
                             value.clone()
                         } else {
-                            numeric::convert_value_for_field(
+                            match numeric::convert_term_for_field(
                                 value.clone(),
                                 &search_field.field_type(),
                                 index_created_by_version,
-                            )?
+                            )? {
+                                Some(value) => value,
+                                None => continue,
+                            }
                         };
 
                         if let Some(term) = value_to_term(
@@ -2327,6 +2324,10 @@ pub enum QueryError {
     PositionsRequired { field: FieldName },
     #[error("field '{0}' is not part of the pg_search index")]
     NonIndexedField(FieldName),
+    #[error(
+        "field `{field}` stores `uuid` values as bytes, which this query cannot read. {advice}"
+    )]
+    UuidHasNoText { field: String, advice: String },
     #[error("wrong type given for field")]
     FieldTypeMismatch,
     #[error("could not build regex with pattern '{1}': {0}")]
@@ -2345,6 +2346,30 @@ pub enum QueryError {
     TantivyError(#[source] tantivy::TantivyError),
     #[error("{0}")]
     InternalError(#[source] anyhow::Error),
+}
+
+impl QueryError {
+    pub fn uuid_has_no_text(schema: &SearchIndexSchema, field: &str) -> Self {
+        let data = schema.search_field_with_data(field).map(|(_, data)| data);
+        let is_array = data.as_ref().is_some_and(|data| data.is_array);
+        let cast = if is_array { "::text[]" } else { "" };
+        // Only a plain column field has a column name to put in the index expression.
+        let advice = if data.is_some_and(|data| matches!(data.source, FieldSource::Heap { .. })) {
+            format!(
+                "Add `({field}{cast}::pdb.literal('alias={field}_text'))` to the index, then use \
+                 `{field}{cast}::pdb.alias('{field}_text')` in a text query or the field \
+                 `{field}_text` in `pdb.agg` and `pdb.more_like_this`"
+            )
+        } else {
+            "Add a `pdb.literal` field with an alias for the same column to the index, then \
+             use that field"
+                .to_string()
+        };
+        Self::UuidHasNoText {
+            field: field.to_owned(),
+            advice,
+        }
+    }
 }
 
 impl From<tantivy::TantivyError> for QueryError {

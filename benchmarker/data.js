@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798018831593,
+  "lastUpdate": 1798018870471,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -114645,6 +114645,164 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16978714574-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matt Hovany",
+            "username": "mhov",
+            "email": "matthovany@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1757e2b452df2f8786b34244dc80466c3b2bfa94",
+          "message": "feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o\u2026 (#7792)\n\nAdd `pdb.json_dynamic` for typing JSON leaves by key name or dotted\npath, including keys that appear after index creation.\n\n- `match(<pattern>)=<type>` selects leaves by key name at any depth.\n- `match_path(<pattern>)=<type>` selects leaves by full dotted path.\n- Patterns support `*` wildcards or anchored `/regex/` expressions. The\nfirst matching rule wins.\n- Types are `i64`, `u64`, `f64`, `bool`, `date`, or a tokenizer\nexpression.\n\nUnmatched leaves retain ordinary JSON type inference and field defaults,\nincluding `columnar=false`. Set `columnar=true` explicitly for ranges,\n`exists`, and aggregates. Tokenizer expressions reuse normal\nfield-option parsing, so settings such as\n`simple(stemmer=english,b=1,k1=2,bitmap_postings=false)` reach the\nmatched leaf's indexing options. Invalid and unsupported nested settings\nare rejected instead of ignored.\n\nMatching is delegated to Tantivy's `JsonDynamicMapping`. This PR pins\nTantivy to `f9778d73cd4e2b8d19621a1cf57f6ad5522fb105` from the companion\ndraft PR https://github.com/paradedb/tantivy/pull/461, which makes\nper-path BM25 parameters and bitmap settings take effect in scoring and\nserialization.\n\nValidation:\n\n- `cargo fmt --all --check`\n- `cargo check --locked -p pg_search`\n- JSON dynamic parser tests: 8 passed.\n- PostgreSQL 18 regressions: `json_dynamic`, `json_range`,\n`tokenizer-json`, `bm25-params`, and `columnar_defaults`.\n- Companion Tantivy validation: 29 JSON dynamic, 6 BM25, 27 bitmap, and\n26 synonym tests passed, including scores and bitmap output before and\nafter merges.\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-22T21:14:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/1757e2b452df2f8786b34244dc80466c3b2bfa94"
+        },
+        "date": 1798018862253,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (knn_top10_10pct@r90) p50 latency",
+            "value": 3.218,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r90) p95 latency",
+            "value": 3.606,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r90) p99 latency",
+            "value": 3.832,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) p50 latency",
+            "value": 4.08,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) p95 latency",
+            "value": 4.616,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) p99 latency",
+            "value": 4.941,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) p50 latency",
+            "value": 6.147,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) p95 latency",
+            "value": 6.836,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) p99 latency",
+            "value": 7.424,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) p50 latency",
+            "value": 3.958,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) p95 latency",
+            "value": 4.619,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) p99 latency",
+            "value": 4.702,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) p50 latency",
+            "value": 5.316,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) p95 latency",
+            "value": 6.205,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) p99 latency",
+            "value": 6.431,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) p50 latency",
+            "value": 9.883,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) p95 latency",
+            "value": 10.831,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) p99 latency",
+            "value": 11.119,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) p50 latency",
+            "value": 2.213,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) p95 latency",
+            "value": 2.569,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) p99 latency",
+            "value": 2.654,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) p50 latency",
+            "value": 2.941,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) p95 latency",
+            "value": 3.451,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) p99 latency",
+            "value": 3.589,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) p50 latency",
+            "value": 6.142,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) p95 latency",
+            "value": 7,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) p99 latency",
+            "value": 7.296,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "17645312307-latency"
       }
     ],
     "benchmarker cohere-1m-8cpu-32gb (throughput)": [
@@ -116075,6 +116233,74 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16978714574-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matt Hovany",
+            "username": "mhov",
+            "email": "matthovany@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1757e2b452df2f8786b34244dc80466c3b2bfa94",
+          "message": "feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o\u2026 (#7792)\n\nAdd `pdb.json_dynamic` for typing JSON leaves by key name or dotted\npath, including keys that appear after index creation.\n\n- `match(<pattern>)=<type>` selects leaves by key name at any depth.\n- `match_path(<pattern>)=<type>` selects leaves by full dotted path.\n- Patterns support `*` wildcards or anchored `/regex/` expressions. The\nfirst matching rule wins.\n- Types are `i64`, `u64`, `f64`, `bool`, `date`, or a tokenizer\nexpression.\n\nUnmatched leaves retain ordinary JSON type inference and field defaults,\nincluding `columnar=false`. Set `columnar=true` explicitly for ranges,\n`exists`, and aggregates. Tokenizer expressions reuse normal\nfield-option parsing, so settings such as\n`simple(stemmer=english,b=1,k1=2,bitmap_postings=false)` reach the\nmatched leaf's indexing options. Invalid and unsupported nested settings\nare rejected instead of ignored.\n\nMatching is delegated to Tantivy's `JsonDynamicMapping`. This PR pins\nTantivy to `f9778d73cd4e2b8d19621a1cf57f6ad5522fb105` from the companion\ndraft PR https://github.com/paradedb/tantivy/pull/461, which makes\nper-path BM25 parameters and bitmap settings take effect in scoring and\nserialization.\n\nValidation:\n\n- `cargo fmt --all --check`\n- `cargo check --locked -p pg_search`\n- JSON dynamic parser tests: 8 passed.\n- PostgreSQL 18 regressions: `json_dynamic`, `json_range`,\n`tokenizer-json`, `bm25-params`, and `columnar_defaults`.\n- Companion Tantivy validation: 29 JSON dynamic, 6 BM25, 27 bitmap, and\n26 synonym tests passed, including scores and bitmap output before and\nafter merges.\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-22T21:14:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/1757e2b452df2f8786b34244dc80466c3b2bfa94"
+        },
+        "date": 1798018864786,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (knn_top10_10pct@r90) QPS",
+            "value": 305.2139076711744,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) QPS",
+            "value": 241.75047251872246,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) QPS",
+            "value": 161.85076115536444,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) QPS",
+            "value": 245.48016103357153,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) QPS",
+            "value": 186.26424755774238,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) QPS",
+            "value": 101.53555559611762,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) QPS",
+            "value": 445.22815623537514,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) QPS",
+            "value": 335.8438587777109,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) QPS",
+            "value": 176.67471330709142,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "17645312307-throughput"
       }
     ],
     "benchmarker cohere-1m-8cpu-32gb (buffers)": [
@@ -117505,6 +117731,74 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16978714574-buffers"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matt Hovany",
+            "username": "mhov",
+            "email": "matthovany@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1757e2b452df2f8786b34244dc80466c3b2bfa94",
+          "message": "feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o\u2026 (#7792)\n\nAdd `pdb.json_dynamic` for typing JSON leaves by key name or dotted\npath, including keys that appear after index creation.\n\n- `match(<pattern>)=<type>` selects leaves by key name at any depth.\n- `match_path(<pattern>)=<type>` selects leaves by full dotted path.\n- Patterns support `*` wildcards or anchored `/regex/` expressions. The\nfirst matching rule wins.\n- Types are `i64`, `u64`, `f64`, `bool`, `date`, or a tokenizer\nexpression.\n\nUnmatched leaves retain ordinary JSON type inference and field defaults,\nincluding `columnar=false`. Set `columnar=true` explicitly for ranges,\n`exists`, and aggregates. Tokenizer expressions reuse normal\nfield-option parsing, so settings such as\n`simple(stemmer=english,b=1,k1=2,bitmap_postings=false)` reach the\nmatched leaf's indexing options. Invalid and unsupported nested settings\nare rejected instead of ignored.\n\nMatching is delegated to Tantivy's `JsonDynamicMapping`. This PR pins\nTantivy to `f9778d73cd4e2b8d19621a1cf57f6ad5522fb105` from the companion\ndraft PR https://github.com/paradedb/tantivy/pull/461, which makes\nper-path BM25 parameters and bitmap settings take effect in scoring and\nserialization.\n\nValidation:\n\n- `cargo fmt --all --check`\n- `cargo check --locked -p pg_search`\n- JSON dynamic parser tests: 8 passed.\n- PostgreSQL 18 regressions: `json_dynamic`, `json_range`,\n`tokenizer-json`, `bm25-params`, and `columnar_defaults`.\n- Companion Tantivy validation: 29 JSON dynamic, 6 BM25, 27 bitmap, and\n26 synonym tests passed, including scores and bitmap output before and\nafter merges.\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-22T21:14:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/1757e2b452df2f8786b34244dc80466c3b2bfa94"
+        },
+        "date": 1798018866443,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top10_10pct@r90 shared hits/query",
+            "value": 1248.92,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_10pct@r95 shared hits/query",
+            "value": 1902.75,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_10pct@r99 shared hits/query",
+            "value": 3562.01,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_1pct@r90 shared hits/query",
+            "value": 1936.03,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_1pct@r95 shared hits/query",
+            "value": 3039.03,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_1pct@r99 shared hits/query",
+            "value": 6688.82,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 shared hits/query",
+            "value": 751.03,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 shared hits/query",
+            "value": 1121.05,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 shared hits/query",
+            "value": 2357.19,
+            "unit": "hits/query"
+          }
+        ],
+        "publication_id": "17645312307-buffers"
       }
     ],
     "benchmarker cohere-1m-8cpu-32gb (router)": [
@@ -118567,6 +118861,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16978714574-router"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matt Hovany",
+            "username": "mhov",
+            "email": "matthovany@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1757e2b452df2f8786b34244dc80466c3b2bfa94",
+          "message": "feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o\u2026 (#7792)\n\nAdd `pdb.json_dynamic` for typing JSON leaves by key name or dotted\npath, including keys that appear after index creation.\n\n- `match(<pattern>)=<type>` selects leaves by key name at any depth.\n- `match_path(<pattern>)=<type>` selects leaves by full dotted path.\n- Patterns support `*` wildcards or anchored `/regex/` expressions. The\nfirst matching rule wins.\n- Types are `i64`, `u64`, `f64`, `bool`, `date`, or a tokenizer\nexpression.\n\nUnmatched leaves retain ordinary JSON type inference and field defaults,\nincluding `columnar=false`. Set `columnar=true` explicitly for ranges,\n`exists`, and aggregates. Tokenizer expressions reuse normal\nfield-option parsing, so settings such as\n`simple(stemmer=english,b=1,k1=2,bitmap_postings=false)` reach the\nmatched leaf's indexing options. Invalid and unsupported nested settings\nare rejected instead of ignored.\n\nMatching is delegated to Tantivy's `JsonDynamicMapping`. This PR pins\nTantivy to `f9778d73cd4e2b8d19621a1cf57f6ad5522fb105` from the companion\ndraft PR https://github.com/paradedb/tantivy/pull/461, which makes\nper-path BM25 parameters and bitmap settings take effect in scoring and\nserialization.\n\nValidation:\n\n- `cargo fmt --all --check`\n- `cargo check --locked -p pg_search`\n- JSON dynamic parser tests: 8 passed.\n- PostgreSQL 18 regressions: `json_dynamic`, `json_range`,\n`tokenizer-json`, `bm25-params`, and `columnar_defaults`.\n- Companion Tantivy validation: 29 JSON dynamic, 6 BM25, 27 bitmap, and\n26 synonym tests passed, including scores and bitmap output before and\nafter merges.\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-22T21:14:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/1757e2b452df2f8786b34244dc80466c3b2bfa94"
+        },
+        "date": 1798018868248,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top10_unfiltered@r90 router vs flat, clusters",
+            "value": 1.0641221374045802,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 adaptive on vs off, vectors probed",
+            "value": 1,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 router vs flat, clusters",
+            "value": 1.0719874804381846,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 adaptive on vs off, vectors probed",
+            "value": 1,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 router vs flat, clusters",
+            "value": 0.959387265590929,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 adaptive on vs off, vectors probed",
+            "value": 0.8629473925788381,
+            "unit": "ratio"
+          }
+        ],
+        "publication_id": "17645312307-router"
       }
     ],
     "benchmarker cohere-1m-8cpu-32gb (router detail)": [
@@ -119929,6 +120276,74 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16978714574-router-detail"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matt Hovany",
+            "username": "mhov",
+            "email": "matthovany@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1757e2b452df2f8786b34244dc80466c3b2bfa94",
+          "message": "feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o\u2026 (#7792)\n\nAdd `pdb.json_dynamic` for typing JSON leaves by key name or dotted\npath, including keys that appear after index creation.\n\n- `match(<pattern>)=<type>` selects leaves by key name at any depth.\n- `match_path(<pattern>)=<type>` selects leaves by full dotted path.\n- Patterns support `*` wildcards or anchored `/regex/` expressions. The\nfirst matching rule wins.\n- Types are `i64`, `u64`, `f64`, `bool`, `date`, or a tokenizer\nexpression.\n\nUnmatched leaves retain ordinary JSON type inference and field defaults,\nincluding `columnar=false`. Set `columnar=true` explicitly for ranges,\n`exists`, and aggregates. Tokenizer expressions reuse normal\nfield-option parsing, so settings such as\n`simple(stemmer=english,b=1,k1=2,bitmap_postings=false)` reach the\nmatched leaf's indexing options. Invalid and unsupported nested settings\nare rejected instead of ignored.\n\nMatching is delegated to Tantivy's `JsonDynamicMapping`. This PR pins\nTantivy to `f9778d73cd4e2b8d19621a1cf57f6ad5522fb105` from the companion\ndraft PR https://github.com/paradedb/tantivy/pull/461, which makes\nper-path BM25 parameters and bitmap settings take effect in scoring and\nserialization.\n\nValidation:\n\n- `cargo fmt --all --check`\n- `cargo check --locked -p pg_search`\n- JSON dynamic parser tests: 8 passed.\n- PostgreSQL 18 regressions: `json_dynamic`, `json_range`,\n`tokenizer-json`, `bm25-params`, and `columnar_defaults`.\n- Companion Tantivy validation: 29 JSON dynamic, 6 BM25, 27 bitmap, and\n26 synonym tests passed, including scores and bitmap output before and\nafter merges.\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-22T21:14:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/1757e2b452df2f8786b34244dc80466c3b2bfa94"
+        },
+        "date": 1798018869292,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top10_unfiltered@r90 flat vectors probed",
+            "value": 13344.63,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 router vectors probed, adaptive on",
+            "value": 14118.76,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 router routing time",
+            "value": 0.12216331999999999,
+            "unit": "ms"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 flat vectors probed",
+            "value": 25808.97,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 router vectors probed, adaptive on",
+            "value": 27582.64,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 router routing time",
+            "value": 0.19417348,
+            "unit": "ms"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 flat vectors probed",
+            "value": 90975.28,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 router vectors probed, adaptive on",
+            "value": 75277.93,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 router routing time",
+            "value": 0.49182378,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "17645312307-router-detail"
       }
     ],
     "benchmarker cohere-1m-8cpu-32gb (index build)": [
@@ -120624,6 +121039,39 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "16978714574-index"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matt Hovany",
+            "username": "mhov",
+            "email": "matthovany@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1757e2b452df2f8786b34244dc80466c3b2bfa94",
+          "message": "feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o\u2026 (#7792)\n\nAdd `pdb.json_dynamic` for typing JSON leaves by key name or dotted\npath, including keys that appear after index creation.\n\n- `match(<pattern>)=<type>` selects leaves by key name at any depth.\n- `match_path(<pattern>)=<type>` selects leaves by full dotted path.\n- Patterns support `*` wildcards or anchored `/regex/` expressions. The\nfirst matching rule wins.\n- Types are `i64`, `u64`, `f64`, `bool`, `date`, or a tokenizer\nexpression.\n\nUnmatched leaves retain ordinary JSON type inference and field defaults,\nincluding `columnar=false`. Set `columnar=true` explicitly for ranges,\n`exists`, and aggregates. Tokenizer expressions reuse normal\nfield-option parsing, so settings such as\n`simple(stemmer=english,b=1,k1=2,bitmap_postings=false)` reach the\nmatched leaf's indexing options. Invalid and unsupported nested settings\nare rejected instead of ignored.\n\nMatching is delegated to Tantivy's `JsonDynamicMapping`. This PR pins\nTantivy to `f9778d73cd4e2b8d19621a1cf57f6ad5522fb105` from the companion\ndraft PR https://github.com/paradedb/tantivy/pull/461, which makes\nper-path BM25 parameters and bitmap settings take effect in scoring and\nserialization.\n\nValidation:\n\n- `cargo fmt --all --check`\n- `cargo check --locked -p pg_search`\n- JSON dynamic parser tests: 8 passed.\n- PostgreSQL 18 regressions: `json_dynamic`, `json_range`,\n`tokenizer-json`, `bm25-params`, and `columnar_defaults`.\n- Companion Tantivy validation: 29 JSON dynamic, 6 BM25, 27 bitmap, and\n26 synonym tests passed, including scores and bitmap output before and\nafter merges.\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-22T21:14:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/1757e2b452df2f8786b34244dc80466c3b2bfa94"
+        },
+        "date": 1798018870439,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "cohere_wiki_bm25_idx build time",
+            "value": 0.35117464826666667,
+            "unit": "min"
+          },
+          {
+            "name": "cohere_wiki_bm25_idx index size",
+            "value": 4601.8984375,
+            "unit": "MiB"
+          }
+        ],
+        "publication_id": "17645312307-index"
       }
     ],
     "benchmarker cohere-10m-8cpu-32gb (latency)": [

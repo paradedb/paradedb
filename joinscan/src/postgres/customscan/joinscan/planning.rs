@@ -44,7 +44,7 @@ use crate::api::{
 };
 use crate::index::fast_fields_helper::WhichFastField;
 use crate::nodecast;
-use crate::postgres::columnar_remedy::columnar_remedy;
+use crate::postgres::columnar_remedy::not_columnar_text;
 use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::basescan::projections::score::is_score_func;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
@@ -2616,10 +2616,7 @@ fn order_by_column_decline(
             unsafe { pg_sys::getBaseType(typid) },
             pg_sys::TEXTOID | pg_sys::VARCHAROID
         ) {
-            format!(
-                "Recreate index \"{index_name}\" with ({name}::pdb.literal). \
-                 If you also need full-text search, use a tokenizer with 'columnar=true' instead."
-            )
+            format!("Recreate index \"{index_name}\" with ({name}::pdb.literal).")
         } else {
             format!("Recreate index \"{index_name}\" with {name} in the index column list.")
         };
@@ -2632,15 +2629,17 @@ fn order_by_column_decline(
     if hf.field.is_fast() {
         return unsortable_type();
     }
-    let message = format!(
-        "JoinScan not used: ORDER BY column {column} is not columnar in index \"{index_name}\""
+    let text = not_columnar_text(
+        format!(
+            "JoinScan not used: ORDER BY column {column} is not columnar in index \"{index_name}\""
+        ),
+        index,
+        hf.field.field_name(),
     );
-    match columnar_remedy(index, hf.field.field_name()) {
-        Some(hint) => JoinDeclineReason::new(format!(
-            "{message}. Enable columnar storage as shown in the HINT."
-        ))
-        .with_hint(hint),
-        None => JoinDeclineReason::new(message),
+    let reason = JoinDeclineReason::new(text.message);
+    match text.hint {
+        Some(hint) => reason.with_hint(hint),
+        None => reason,
     }
 }
 

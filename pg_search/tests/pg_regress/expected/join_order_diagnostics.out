@@ -80,7 +80,7 @@ JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s.country LIMIT 10;
 WARNING:  JoinScan not used: ORDER BY column s.country is not in index "jod_suppliers_idx". Add the column to the index as shown in the HINT. (tables: p, s)
-HINT:  Recreate index "jod_suppliers_idx" with (country::pdb.literal). If you also need full-text search, use a tokenizer with 'columnar=true' instead.
+HINT:  Recreate index "jod_suppliers_idx" with (country::pdb.literal).
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -106,7 +106,7 @@ JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s.country LIMIT 10;
 ERROR:  JoinScan not used: ORDER BY column s.country is not in index "jod_suppliers_idx". Add the column to the index as shown in the HINT. (tables: p, s)
-HINT:  Recreate index "jod_suppliers_idx" with (country::pdb.literal). If you also need full-text search, use a tokenizer with 'columnar=true' instead.
+HINT:  Recreate index "jod_suppliers_idx" with (country::pdb.literal).
 RESET paradedb.planner_warnings;
 -- JoinScan cannot sort by a JSON value, an array or a range, in the index or not. These
 -- columns get no HINT.

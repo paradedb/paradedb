@@ -498,7 +498,7 @@ pub fn emit_planner_warnings() {
 
 /// Reports `text` at `level` with the SQLSTATE `pgrx::warning!` or `pgrx::error!` uses, adding
 /// its HINT when present.
-fn report_warning_text(text: &WarningText, level: pgrx::PgLogLevel) {
+pub fn report_warning_text(text: &WarningText, level: pgrx::PgLogLevel) {
     if !level.is_interesting() {
         return;
     }

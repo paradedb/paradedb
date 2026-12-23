@@ -20,15 +20,30 @@ use crate::api::tokenizers::typmod::load_typmod;
 use crate::postgres::catalog::{lookup_index_expressions, lookup_type_name};
 use crate::postgres::deparse::deparse_expr;
 use crate::postgres::index::root_index_name;
+use crate::postgres::planner_warnings::WarningText;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::{FieldSource, strip_tokenizer_cast};
 use crate::schema::SearchFieldType;
 use pgrx::pg_sys;
 use pgrx::spi::quote_identifier;
 
+/// The sentence that points to the HINT of [`columnar_remedy`].
+pub const ENABLE_COLUMNAR: &str = "Enable columnar storage as shown in the HINT.";
+
+/// `reason`, with the columnar remedy of `field` in its HINT when there is one.
+pub fn not_columnar_text(reason: String, index: &PgSearchRelation, field: &str) -> WarningText {
+    match columnar_remedy(index, field) {
+        Some(remedy) => WarningText {
+            message: format!("{reason}. {ENABLE_COLUMNAR}"),
+            hint: Some(remedy),
+        },
+        None => WarningText::from(reason),
+    }
+}
+
 /// How to add columnar storage to a text or JSON field of `index`. `None` when the field has no
-/// tokenizer that `'columnar=true'` can be added to, or when the deprecated `text_fields` or
-/// `json_fields` option configures it.
+/// tokenizer that `'columnar=true'` can be added to, when the deprecated `text_fields` or
+/// `json_fields` option configures it, or when the columnar value would differ from the column.
 ///
 /// The setting is on the JSON column, so the remedy for a JSON path changes its parent column.
 /// A different tokenizer changes which rows a search matches, so the remedy keeps the tokenizer
@@ -65,7 +80,7 @@ pub fn columnar_remedy(index: &PgSearchRelation, field: &str) -> Option<String> 
         }
         _ => return None,
     };
-    if tokenizer == "alias" {
+    if tokenizer == "alias" || !keeps_original_value(&options) {
         return None;
     }
     let columnar = tokenizer_cast(&tokenizer, &with_columnar(&options));
@@ -135,6 +150,17 @@ fn has_v1_field_config(index: &PgSearchRelation, field: &str) -> bool {
             .is_some_and(|configs| configs.contains_key(&field))
 }
 
+/// A `normalizer` other than `raw` stores a changed value, which can't sort or group the
+/// column's values.
+fn keeps_original_value(options: &[String]) -> bool {
+    options.iter().all(|option| {
+        option.split_once('=').is_none_or(|(key, value)| {
+            !key.trim().eq_ignore_ascii_case("normalizer")
+                || value.trim().eq_ignore_ascii_case("raw")
+        })
+    })
+}
+
 /// `pdb.<tokenizer>` with `options`, the way `CREATE INDEX` takes it.
 fn tokenizer_cast(tokenizer: &str, options: &[String]) -> String {
     if options.is_empty() {
@@ -164,7 +190,7 @@ fn with_columnar(options: &[String]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{tokenizer_cast, with_columnar};
+    use super::{keeps_original_value, tokenizer_cast, with_columnar};
 
     fn options(options: &[&str]) -> Vec<String> {
         options.iter().map(|option| option.to_string()).collect()
@@ -188,6 +214,16 @@ mod tests {
             ),
             "pdb.ngram('3', '5', 'alias=ngram', 'columnar=true')"
         );
+    }
+
+    #[test]
+    fn only_a_raw_normalizer_keeps_the_original_value() {
+        assert!(keeps_original_value(&options(&["alias=name"])));
+        assert!(keeps_original_value(&options(&["normalizer=raw"])));
+        assert!(!keeps_original_value(&options(&[
+            "lowercase=false",
+            "normalizer=lowercase"
+        ])));
     }
 
     #[test]

@@ -31,11 +31,12 @@ pub mod targetlist;
 pub use aggregate_type::AggregateType;
 pub use groupby::{GroupByClause, GroupingColumn};
 
-use crate::postgres::columnar_remedy::columnar_remedy;
+use crate::postgres::columnar_remedy::not_columnar_text;
 use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;
 use crate::postgres::customscan::pullup::SourceContext;
 use crate::postgres::index::root_index_name;
+use crate::postgres::planner_warnings::WarningText;
 
 /// Why AggregateScan cannot preserve PostgreSQL's grouping semantics.
 ///
@@ -76,23 +77,23 @@ impl From<&crate::postgres::rel::PgSearchRelation> for AggIndexInfo {
 }
 
 /// Builds the text of a reason. Only a reason that gets reported calls it.
-pub type LazyReason = Box<dyn FnOnce() -> String>;
+pub type LazyReason = Box<dyn FnOnce() -> WarningText>;
 
 pub enum CustomScanBuildError {
     NotInteresting,
     Incompatible(String),
-    /// An `Incompatible` reason that also says how to make the query eligible. Building that
-    /// text reads the catalog.
-    IncompatibleWithRemedy(LazyReason),
+    /// A field of the index has no columnar storage. Building the text and its HINT reads the
+    /// catalog.
+    NotColumnar(LazyReason),
 }
 
 impl CustomScanBuildError {
-    /// The reason of an `Incompatible` query, `None` for `NotInteresting`.
+    /// The reason of an incompatible query, `None` for `NotInteresting`.
     pub fn into_reason(self) -> Option<LazyReason> {
         match self {
             Self::NotInteresting => None,
-            Self::Incompatible(message) => Some(Box::new(move || message)),
-            Self::IncompatibleWithRemedy(reason) => Some(reason),
+            Self::Incompatible(message) => Some(Box::new(move || WarningText::from(message))),
+            Self::NotColumnar(reason) => Some(reason),
         }
     }
 
@@ -103,15 +104,12 @@ impl CustomScanBuildError {
             Some(index) => {
                 let index = index.clone();
                 let field = field.to_string();
-                Self::IncompatibleWithRemedy(Box::new(move || {
+                Self::NotColumnar(Box::new(move || {
                     let reason = format!(
                         "{what} is not columnar in index \"{}\"",
                         root_index_name(&index)
                     );
-                    match columnar_remedy(&index, &field) {
-                        Some(remedy) => format!("{reason}. {}", remedy.trim_end_matches('.')),
-                        None => reason,
-                    }
+                    not_columnar_text(reason, &index, &field)
                 }))
             }
             None => Self::Incompatible(format!("{what} is not columnar")),

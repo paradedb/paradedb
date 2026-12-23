@@ -122,6 +122,7 @@ use crate::postgres::customscan::{
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::pgstat::count_index_scan;
+use crate::postgres::planner_warnings::{WarningText, report_warning_text};
 use crate::postgres::serializable::predicate_lock_read_oid;
 use crate::postgres::types::{TantivyValue, is_datetime_type};
 use crate::postgres::utils::{ExprContextGuard, add_vars_to_tlist};
@@ -129,7 +130,7 @@ use crate::postgres::{lookup_paradedb_index, rel_get_paradedb_index};
 use crate::query::SearchQueryInput;
 use arrow_array::cast::AsArray;
 use arrow_array::{BooleanArray, RecordBatch};
-use pgrx::{PgList, PgMemoryContexts, PgTupleDesc, pg_sys};
+use pgrx::{PgList, PgLogLevel, PgMemoryContexts, PgTupleDesc, pg_sys};
 use std::ffi::CStr;
 
 use super::joinscan::build::FunctionRti;
@@ -1715,6 +1716,7 @@ impl AggregateScan {
                 vec![custom_path]
             }
             Err(error) => {
+                let not_columnar = matches!(error, CustomScanBuildError::NotColumnar(_));
                 let Some(reason) = error.into_reason() else {
                     return Vec::new();
                 };
@@ -1726,16 +1728,36 @@ impl AggregateScan {
                          one value"
                     );
                 } else if has_paradedb_agg {
-                    pgrx::error!("Cannot execute pdb.agg: {}", reason());
+                    let reason = reason();
+                    report_warning_text(
+                        &WarningText {
+                            message: format!("Cannot execute pdb.agg: {}", reason.message),
+                            hint: reason.hint,
+                        },
+                        PgLogLevel::ERROR,
+                    );
                 } else if gucs::enable_aggregate_custom_scan()
                     && gucs::planner_warnings() != gucs::PlannerWarnings::Off
                 {
-                    let warning_msg = format!(
-                        "Aggregate Scan not used: {}. \
-                         To disable this warning: SET paradedb.planner_warnings = 'off'",
-                        reason(),
+                    let reason = reason();
+                    // The HINT has the remedy for missing columnar storage. Turning the warning
+                    // off is not one.
+                    let message = if not_columnar {
+                        format!("Aggregate Scan not used: {}", reason.message)
+                    } else {
+                        format!(
+                            "Aggregate Scan not used: {}. \
+                             To disable this warning: SET paradedb.planner_warnings = 'off'",
+                            reason.message,
+                        )
+                    };
+                    Self::add_planner_warning(
+                        WarningText {
+                            message,
+                            hint: reason.hint,
+                        },
+                        _table.name().to_string(),
                     );
-                    Self::add_planner_warning(warning_msg, _table.name().to_string());
                 }
                 Vec::new()
             }

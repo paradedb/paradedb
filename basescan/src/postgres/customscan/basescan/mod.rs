@@ -57,7 +57,7 @@ use crate::postgres::customscan::basescan::exec_methods::{
 use crate::postgres::customscan::basescan::privdat::{PrivateData, VectorFilterPlan};
 use crate::postgres::customscan::expr_eval::PreparedPgExpr;
 
-use crate::postgres::columnar_remedy::columnar_remedy;
+use crate::postgres::columnar_remedy::{ENABLE_COLUMNAR, columnar_remedy};
 use crate::postgres::customscan::basescan::projections::snippet::{
     SnippetType, snippet_funcoids, snippet_positions_funcoids, snippets_funcoids, uses_snippets,
 };
@@ -100,6 +100,7 @@ use crate::postgres::customscan::{explain_score_funcoid, score_funcoids};
 use crate::postgres::heap::{HeapFetchState, VisibilityChecker};
 use crate::postgres::index::root_index_name;
 use crate::postgres::pgstat::{count_heap_fetch, count_index_scan, count_index_tuples};
+use crate::postgres::planner_warnings::WarningText;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::search_operator_relations;
@@ -2689,13 +2690,15 @@ fn validate_topk_expectation(
         ExecMethodType::TopK { .. } => "TopK",
     };
 
-    let (reason, remedy) = match topk_pathkey_info {
+    // Only a missing columnar storage has a remedy that keeps the query's results, so only it
+    // gets a HINT.
+    let (reason, hint) = match topk_pathkey_info {
         PathKeyInfo::Unusable(UnusableReason::TooManyColumns { count, max }) => (
             format!(
                 "ORDER BY has {} columns but Top K supports maximum {}",
                 count, max
             ),
-            format!("Reduce ORDER BY columns to {} or fewer.", max),
+            None,
         ),
         PathKeyInfo::Unusable(
             UnusableReason::NotSortable {
@@ -2715,7 +2718,7 @@ fn validate_topk_expectation(
                     "ORDER BY column \"{field}\" is not columnar in index \"{}\"",
                     root_index_name(&index)
                 ),
-                columnar_remedy(&index, field).unwrap_or_else(|| ORDER_BY_REMEDY.to_string()),
+                columnar_remedy(&index, field),
             )
         }
         PathKeyInfo::Unusable(UnusableReason::PrefixOnly { matched, .. }) => (
@@ -2723,11 +2726,11 @@ fn validate_topk_expectation(
                 "only partial prefix of ORDER BY can be pushed down ({} columns matched)",
                 matched
             ),
-            PARTIAL_PREFIX_REMEDY.to_string(),
+            None,
         ),
         PathKeyInfo::Unusable(UnusableReason::NotSortable { .. }) => (
             "ORDER BY columns cannot be pushed down to the index".to_string(),
-            ORDER_BY_REMEDY.to_string(),
+            None,
         ),
         PathKeyInfo::Unusable(UnusableReason::Vector(decline)) => {
             warn_vector_sort(decline, table_name);
@@ -2736,13 +2739,11 @@ fn validate_topk_expectation(
         PathKeyInfo::Unusable(UnusableReason::UnsafeCollation) => (
             "ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index"
                 .to_string(),
-            "Specify COLLATE \"C\" in your query, or use a byte-ordered collation instead."
-                .to_string(),
+            None,
         ),
         PathKeyInfo::Unusable(UnusableReason::UnsupportedScoreExpression) => (
             "ORDER BY expressions containing pdb.score() cannot be evaluated in the index".to_string(),
-            "Only standalone pdb.score() or sums of pdb.score() across tables are supported in ORDER BY."
-                .to_string(),
+            None,
         ),
         PathKeyInfo::UsablePrefix(matched, _) => (
             format!(
@@ -2753,38 +2754,27 @@ fn validate_topk_expectation(
                     .as_ref()
                     .map_or(0, |o| o.len()),
             ),
-            PARTIAL_PREFIX_REMEDY.to_string(),
+            None,
         ),
         PathKeyInfo::None => (
             // This case should normally use Top K with no ordering
             "unknown reason (no pathkeys but should still use Top K)".to_string(),
-            "This is unexpected - please report this issue.".to_string(),
+            None,
         ),
-        PathKeyInfo::UsableAll(_) => (
-            "unknown reason (pathkeys are usable)".to_string(),
-            "This is unexpected - please report this issue.".to_string(),
-        ),
+        PathKeyInfo::UsableAll(_) => ("unknown reason (pathkeys are usable)".to_string(), None),
     };
 
-    BaseScan::add_planner_warning(
-        format!(
-            "Query has LIMIT {} but is not using Top K scan (using {} instead). \
-             Reason: {}. \
-             This may cause poor performance on large datasets. \
-             Remedies: {} \
-             To disable this warning: SET paradedb.planner_warnings = 'off'",
-            limit, method_name, reason, remedy
-        ),
-        table_name,
+    let mut message = format!(
+        "Query has LIMIT {} but is not using Top K scan (using {} instead). \
+         Reason: {}. \
+         This may cause poor performance on large datasets.",
+        limit, method_name, reason
     );
+    if hint.is_some() {
+        message = format!("{message} {ENABLE_COLUMNAR}");
+    }
+    BaseScan::add_planner_warning(WarningText { message, hint }, table_name);
 }
-
-const ORDER_BY_REMEDY: &str = "Include the ORDER BY columns in the ParadeDB index with columnar \
-     storage. Numeric columns are columnar by default.";
-
-const PARTIAL_PREFIX_REMEDY: &str = "Include every ORDER BY column in the ParadeDB index with \
-     columnar storage, and check that the normalizer and collation of each column match the \
-     index.";
 
 ///
 /// Choose and return an ExecMethodType based on the properties of the builder at planning time.

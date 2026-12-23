@@ -1,9 +1,10 @@
--- When a field has no columnar storage, the warning or error shows the index. It also shows how
+-- When a field has no columnar storage, the warning or error shows the index. Its HINT shows how
 -- to add columnar storage and keep the tokenizer and its options.
 -- pg_search looks up the citext type once per backend. Create citext before the first index.
 CREATE EXTENSION IF NOT EXISTS citext;
 SET max_parallel_workers_per_gather = 0;
 SET paradedb.enable_aggregate_custom_scan = on;
+\set VERBOSITY default
 
 CREATE TABLE columnar_diag (
     id int PRIMARY KEY,
@@ -45,7 +46,7 @@ SELECT id FROM columnar_diag WHERE (metadata->'color') @@@ pdb.exists();
 SELECT id FROM columnar_diag WHERE body ||| 'databases' ORDER BY id;
 SELECT id FROM columnar_diag WHERE metadata->>'color' ||| 'blue' ORDER BY id;
 
--- Recreate the index as the remedies show. Every query above then uses the index, and the search
+-- Recreate the index as the HINTs show. Every query above then uses the index, and the search
 -- results stay the same.
 DROP INDEX columnar_diag_idx;
 CREATE INDEX columnar_diag_idx ON columnar_diag
@@ -69,7 +70,7 @@ SELECT id FROM columnar_diag WHERE body ||| 'databases' ORDER BY id;
 SELECT id FROM columnar_diag WHERE metadata->>'color' ||| 'blue' ORDER BY id;
 DROP TABLE columnar_diag;
 
--- With pdb in search_path, the remedy still writes the tokenizer as pdb.<name>. It also
+-- With pdb in search_path, the HINT still writes the tokenizer as pdb.<name>. It also
 -- shows a column that has an alias or an expression. It writes the expression as
 -- pg_get_indexdef does, before the planner folds constants and inlines SQL functions.
 CREATE FUNCTION columnar_diag_up(t text) RETURNS text IMMUTABLE LANGUAGE sql AS $$ SELECT upper(t) $$;
@@ -89,10 +90,10 @@ SELECT id FROM columnar_diag_expr WHERE columnar_diag_up(lt) @@@ pdb.exists();
 SELECT id FROM columnar_diag_expr WHERE ng @@@ pdb.exists();
 SELECT id FROM columnar_diag_expr WHERE (meta->'color') @@@ pdb.exists();
 RESET search_path;
--- A citext column has no tokenizer to add 'columnar=true' to, so the error has no remedy.
+-- A citext column has no tokenizer to add 'columnar=true' to, so the error has no HINT.
 SELECT id FROM columnar_diag_expr WHERE ci @@@ pdb.exists();
 
--- Recreate the index as the remedies show. The queries above then find the row.
+-- Recreate the index as the HINTs show. The queries above then find the row.
 DROP INDEX columnar_diag_expr_idx;
 CREATE INDEX columnar_diag_expr_idx ON columnar_diag_expr
 USING paradedb (id, (lower(lt)::pdb.simple('alias=lt_lower', 'columnar=true')),
@@ -109,7 +110,7 @@ DROP TABLE columnar_diag_expr;
 DROP FUNCTION columnar_diag_up;
 
 -- A field that the deprecated text_fields option configures. The error shows the field and the
--- index, but no remedy.
+-- index, but no HINT.
 CREATE TABLE columnar_diag_v1 (id int PRIMARY KEY, body text);
 INSERT INTO columnar_diag_v1 VALUES (1, 'running fast');
 SET client_min_messages = error;
@@ -119,7 +120,7 @@ RESET client_min_messages;
 SELECT id FROM columnar_diag_v1 WHERE body @@@ pdb.exists();
 DROP TABLE columnar_diag_v1;
 
--- A field of a composite type. The remedy changes the type of the field.
+-- A field of a composite type. The HINT changes the type of the field.
 CREATE TYPE columnar_diag_fields AS (summary pdb.simple('stemmer=english'));
 CREATE TABLE columnar_diag_comp (id int PRIMARY KEY, summary text);
 INSERT INTO columnar_diag_comp VALUES (1, 'running databases');
@@ -150,7 +151,7 @@ USING paradedb (id, (category::pdb.unicode_words('columnar=true')),
 EXPLAIN (COSTS OFF)
 SELECT id FROM columnar_diag_part WHERE category ||| 'a' ORDER BY body LIMIT 1;
 SELECT id FROM columnar_diag_part WHERE body @@@ pdb.exists();
--- Recreate the index as the remedy shows. Top K and pdb.exists() then use it.
+-- Recreate the index as the HINT shows. Top K and pdb.exists() then use it.
 DROP INDEX columnar_diag_part_idx;
 CREATE INDEX columnar_diag_part_idx ON columnar_diag_part
 USING paradedb (id, (category::pdb.unicode_words('columnar=true')),

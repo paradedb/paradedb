@@ -23,7 +23,7 @@ use crate::index::synonym_index::{
     expand_each_with_index, expand_each_with_rules, open_synonym_index, rule_tokenizer,
 };
 use crate::postgres::catalog::OidExt;
-use crate::postgres::columnar_remedy::columnar_remedy;
+use crate::postgres::columnar_remedy::not_columnar_text;
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::index::{is_partitioned_index, leaf_partition_indexes, root_index_name};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
@@ -3277,27 +3277,28 @@ fn exists(
 ) -> anyhow::Result<ExistsQuery> {
     let schema_field = searcher.schema().get_field(&field.root()).unwrap();
     let field_type = searcher.schema().get_field_entry(schema_field).field_type();
+    if !field_type.is_fast() {
+        let index = PgSearchRelation::open(index_oid);
+        let reason = format!(
+            "field \"{field}\" is not columnar in index \"{}\", which pdb.exists() requires",
+            root_index_name(&index)
+        );
+        let text = not_columnar_text(reason, &index, &field);
+        let mut report = ErrorReport::new(
+            PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+            text.message,
+            pgrx::function_name!(),
+        );
+        if let Some(hint) = text.hint {
+            report = report.set_hint(hint);
+        }
+        report.report(PgLogLevel::ERROR);
+    }
     if field_type.is_json() {
         return Ok(ExistsQuery::for_field(
             field.into_inner(),
             searcher.schema(),
         )?);
-    }
-    if !field_type.is_fast() {
-        let index = PgSearchRelation::open(index_oid);
-        let mut message = format!(
-            "field \"{field}\" is not columnar in index \"{}\", which pdb.exists() requires",
-            root_index_name(&index)
-        );
-        if let Some(remedy) = columnar_remedy(&index, &field) {
-            message = format!("{message}. {}", remedy.trim_end_matches('.'));
-        }
-        ErrorReport::new(
-            PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
-            message,
-            pgrx::function_name!(),
-        )
-        .report(PgLogLevel::ERROR);
     }
     Ok(ExistsQuery::new(field.into_inner(), false))
 }

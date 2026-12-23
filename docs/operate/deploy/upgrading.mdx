@@ -99,10 +99,9 @@ docker pull paradedb/paradedb:0.28.3
 To upgrade the extension running in a self-managed Postgres:
 
 <Warning>
-  Stop Postgres before replacing the `pg_search` library. A session that starts
-  after the library is replaced can load the new version while older sessions
-  still run the previous one, and searches and `VACUUM` must agree on which
-  index cleanup locks to use.
+  Upgrading requires a Postgres restart. A new version can change the index
+  metadata page and the locks that searches and `VACUUM` use, and Postgres loads
+  the `pg_search` library only at startup.
 </Warning>
 
 1. Stop Postgres (e.g. `pg_ctl stop -D </path/to/data/directory>`).

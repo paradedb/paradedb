@@ -42,6 +42,7 @@ use crate::index::fast_fields_helper::WhichFastField;
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::SearchIndexReader;
 use crate::postgres::columnar_remedy::UnreadableField;
+use crate::postgres::customscan::aggregatescan::CustomScanBuildError;
 use crate::postgres::customscan::builders::custom_path::RestrictInfoType;
 use crate::postgres::customscan::datafusion::translator::PredicateTranslator;
 use crate::postgres::customscan::joinscan::build::{
@@ -63,7 +64,6 @@ use crate::postgres::customscan::qual_inspect::{
 use crate::postgres::customscan::range_table::bms_iter;
 use crate::postgres::deparse::node_to_string_owned;
 use crate::postgres::node::NodeExt;
-use crate::postgres::partial_index::partial_index_decline;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::missing_partial_index_predicate;
 use crate::query::SearchQueryInput;
@@ -319,7 +319,7 @@ pub unsafe fn extract_join_tree_from_parse(
     root: *mut pg_sys::PlannerInfo,
     sources: &[SourceContext],
     path_info: PathRestrictInfo,
-) -> Result<JoinTreeResult, String> {
+) -> Result<JoinTreeResult, CustomScanBuildError> {
     let parse = (*root).parse;
     if parse.is_null() {
         return Err("parse tree is null".into());
@@ -469,7 +469,7 @@ unsafe fn build_relnode_from_fromexpr(
     root: *mut pg_sys::PlannerInfo,
     from: *mut pg_sys::FromExpr,
     sources: &[SourceContext],
-) -> Result<RelNode, String> {
+) -> Result<RelNode, CustomScanBuildError> {
     let from_list = PgList::<pg_sys::Node>::from_pg((*from).fromlist);
 
     if from_list.is_empty() {
@@ -535,7 +535,7 @@ unsafe fn build_relnode_from_node(
     root: *mut pg_sys::PlannerInfo,
     node: *mut pg_sys::Node,
     sources: &[SourceContext],
-) -> Result<RelNode, String> {
+) -> Result<RelNode, CustomScanBuildError> {
     if node.is_null() {
         return Err("null node in FROM clause".into());
     }
@@ -556,7 +556,7 @@ unsafe fn build_relnode_from_node(
         let from = node as *mut pg_sys::FromExpr;
         build_relnode_from_fromexpr(root, from, sources)
     } else {
-        Err(format!("unexpected node type {:?} in join tree", tag))
+        Err(format!("unexpected node type {:?} in join tree", tag).into())
     }
 }
 
@@ -565,7 +565,7 @@ unsafe fn build_scan_node(
     root: *mut pg_sys::PlannerInfo,
     rti: pg_sys::Index,
     sources: &[SourceContext],
-) -> Result<RelNode, String> {
+) -> Result<RelNode, CustomScanBuildError> {
     let source = match sources.iter().find(|s| s.heap_rti == rti) {
         Some(s) => s,
         None => {
@@ -587,7 +587,8 @@ unsafe fn build_scan_node(
             return Err(match rel_name {
                 Some(name) => format!("relation '{name}' not found in join sources"),
                 None => "relation not found in join sources".to_string(),
-            });
+            }
+            .into());
         }
     };
 
@@ -621,7 +622,7 @@ unsafe fn build_scan_node(
         if !rel.is_null() {
             let baserestrictinfo = PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo);
             if missing_partial_index_predicate(paradedb_index.rd_indpred, rti, &baserestrictinfo) {
-                return Err(partial_index_decline(paradedb_index));
+                return Err(CustomScanBuildError::PartialIndex(paradedb_index.clone()));
             }
             classified = classify_base_restrictinfo(root, (*rel).baserestrictinfo);
 
@@ -711,7 +712,7 @@ unsafe fn build_join_node(
     root: *mut pg_sys::PlannerInfo,
     join_expr: *mut pg_sys::JoinExpr,
     sources: &[SourceContext],
-) -> Result<RelNode, String> {
+) -> Result<RelNode, CustomScanBuildError> {
     let join = &*join_expr;
 
     // The planner removes an outer join whose nullable side is unique on the
@@ -729,7 +730,7 @@ unsafe fn build_join_node(
 
     let try_unnest = |node_arg: *mut pg_sys::Node,
                       other_arg: *mut pg_sys::Node|
-     -> Result<Option<RelNode>, String> {
+     -> Result<Option<RelNode>, CustomScanBuildError> {
         if !node_arg.is_null() && (*node_arg).type_ == pg_sys::NodeTag::T_RangeTblRef {
             let rti = (*(node_arg as *mut pg_sys::RangeTblRef)).rtindex as pg_sys::Index;
             if let Some(mut unnest_info) =
@@ -788,10 +789,7 @@ unsafe fn build_join_node(
         | JoinType::RightSemi
         | JoinType::RightAnti => {}
         _ => {
-            return Err(format!(
-                "aggregate-on-join does not support {} JOIN",
-                join_type
-            ));
+            return Err(format!("aggregate-on-join does not support {} JOIN", join_type).into());
         }
     }
 

@@ -2,4 +2,4 @@
 header: stability
 ---
 
-- When a query does not imply the `WHERE` clause of a partial index, the aggregate scan and join scan warnings now show the index and its `WHERE` clause, and how to fix the query or the index. When the aggregate scan over a join cannot read a source, the warning now shows the source as the query wrote it, for example `orders AS o is a partitioned table`, not its range table index. These warnings also list the table aliases of the join, not `(table: join)`.
+- When a query does not imply the `WHERE` clause of a partial index, the aggregate scan and join scan warnings now show the index and its `WHERE` clause. Their `HINT` shows how to recreate the index without the clause. When the aggregate scan over a join cannot read a source, the warning now shows the source as the query wrote it, for example `orders AS o is a partitioned table`, not its range table index. These warnings also list the table aliases of the join, not `(table: join)`.

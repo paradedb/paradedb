@@ -457,9 +457,10 @@ enum AggregateDeclineReason {
     JoinPredicate(datafusion_build::PathPredicateDeclineReason),
     DistinctOn,
     NondeterministicCollation,
+    JoinTree(CustomScanBuildError),
     TargetList(CustomScanBuildError),
-    /// Errors carrying a free-form message (parse-tree extraction, fast-field
-    /// population). The underlying helper already produces a contextual string.
+    /// Errors carrying a free-form message (fast-field population). The underlying
+    /// helper already produces a contextual string.
     Other(String),
 }
 
@@ -481,7 +482,7 @@ impl RequiredPdbFunc {
 impl AggregateDeclineReason {
     fn text(&self, wrap: impl Fn(&str) -> String) -> WarningText {
         let detail: std::borrow::Cow<'static, str> = match self {
-            Self::TargetList(error) => return error.text(wrap),
+            Self::JoinTree(error) | Self::TargetList(error) => return error.text(wrap),
             Self::NotAllParadeDb => "all tables in the join must have ParadeDB indexes".into(),
             Self::JoinPredicate(reason) => reason.detail().into(),
             Self::DistinctOn => "DISTINCT ON is not supported".into(),
@@ -494,15 +495,7 @@ impl AggregateDeclineReason {
     }
 
     fn emit(&self, tables: &DeclinedTables) {
-        let text = self.text(|detail| format!("Aggregate Scan (DataFusion) not used: {detail}"));
-        let (message, contexts) = tables.message_and_contexts(text.message);
-        AggregateScan::add_planner_warning(
-            WarningText {
-                message,
-                hint: text.hint,
-            },
-            contexts,
-        );
+        tables.warn(self.text(|detail| format!("Aggregate Scan (DataFusion) not used: {detail}")));
     }
 
     fn emit_error(&self, func: RequiredPdbFunc) {
@@ -549,15 +542,15 @@ impl DeclinedTables {
         Self::Join(aliases)
     }
 
-    /// `message` with the aliases of a join, and the contexts of the warning.
-    fn message_and_contexts(&self, message: String) -> (String, Vec<String>) {
+    fn warn(&self, mut text: WarningText) {
         match self {
-            Self::Table(alias) => (message, vec![alias.clone()]),
-            Self::Join(aliases) if aliases.is_empty() => (message, Vec::new()),
-            Self::Join(aliases) => (
-                format!("{message} (tables: {})", aliases.join(", ")),
-                Vec::new(),
-            ),
+            Self::Table(alias) => AggregateScan::add_planner_warning(text, alias.as_str()),
+            Self::Join(aliases) => {
+                if !aliases.is_empty() {
+                    text.message += &format!(" (tables: {})", aliases.join(", "));
+                }
+                AggregateScan::add_planner_warning(text, ());
+            }
         }
     }
 }
@@ -794,13 +787,12 @@ impl CustomScan for AggregateScan {
             } else if gucs::enable_aggregate_custom_scan()
                 && gucs::planner_warnings() != gucs::PlannerWarnings::Off
             {
-                let (message, contexts) = unsafe { DeclinedTables::of(builder.args()) }
-                    .message_and_contexts(format!(
-                        "Aggregate Scan not used: {}. \
-                         To disable this warning: SET paradedb.planner_warnings = 'off'",
-                        reason.detail()
-                    ));
-                Self::add_planner_warning(message, contexts);
+                let text = format!(
+                    "Aggregate Scan not used: {}. \
+                     To disable this warning: SET paradedb.planner_warnings = 'off'",
+                    reason.detail()
+                );
+                unsafe { DeclinedTables::of(builder.args()) }.warn(text.into());
             }
             return Vec::new();
         }
@@ -1816,9 +1808,10 @@ impl AggregateScan {
                     && gucs::planner_warnings() != gucs::PlannerWarnings::Off
                 {
                     let text = error.text(|reason| match error {
-                        // Turning the warning off fixes nothing, so a field without columnar
-                        // storage gets its remedy in the HINT, or no remedy.
-                        CustomScanBuildError::NotColumnar(_) => {
+                        // Turning the warning off fixes nothing, so these reasons get their
+                        // remedy in the HINT, or no remedy.
+                        CustomScanBuildError::NotColumnar(_)
+                        | CustomScanBuildError::PartialIndex(_) => {
                             format!("Aggregate Scan not used: {reason}")
                         }
                         _ => format!(
@@ -2051,7 +2044,7 @@ impl AggregateScan {
         // Extract the join tree from the parse tree
         let (mut plan, multi_table_clauses) =
             unsafe { extract_join_tree_from_parse(root, &sources, path_info) }
-                .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
+                .map_err(|e| warn(AggregateDeclineReason::JoinTree(e)))?;
 
         let is_join = input_rel.reloptkind == pg_sys::RelOptKind::RELOPT_JOINREL;
         // The planner can simplify the operator out of the quals, so the query as written counts too.

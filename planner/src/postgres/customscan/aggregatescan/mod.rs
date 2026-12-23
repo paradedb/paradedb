@@ -35,7 +35,9 @@ use crate::postgres::columnar_remedy::UnreadableField;
 use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;
 use crate::postgres::customscan::pullup::SourceContext;
+use crate::postgres::partial_index::partial_index_decline;
 use crate::postgres::planner_warnings::WarningText;
+use crate::postgres::rel::PgSearchRelation;
 
 /// Why AggregateScan cannot preserve PostgreSQL's grouping semantics.
 ///
@@ -79,6 +81,8 @@ pub enum CustomScanBuildError {
     NotInteresting,
     Incompatible(String),
     NotColumnar(UnreadableField),
+    /// The query does not imply the WHERE clause of this partial index.
+    PartialIndex(PgSearchRelation),
 }
 
 impl CustomScanBuildError {
@@ -88,6 +92,13 @@ impl CustomScanBuildError {
             Self::NotInteresting => wrap("the query has no ParadeDB operator").into(),
             Self::Incompatible(reason) => wrap(reason).into(),
             Self::NotColumnar(field) => field.text(wrap),
+            Self::PartialIndex(index) => {
+                let WarningText { message, hint } = partial_index_decline(index);
+                WarningText {
+                    message: wrap(&message),
+                    hint,
+                }
+            }
         }
     }
 }

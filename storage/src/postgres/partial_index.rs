@@ -16,28 +16,37 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 use crate::postgres::index::root_index_name;
+use crate::postgres::planner_warnings::WarningText;
 use crate::postgres::rel::PgSearchRelation;
 use pgrx::pg_sys;
 use std::ffi::{CStr, CString};
 
-/// Why a query that does not imply the WHERE clause of the partial `index` cannot use it, and
-/// what to do. Adding the clause to the query is a fix only when the query needs no other rows.
-pub fn partial_index_decline(index: &PgSearchRelation) -> String {
+/// Why a query that does not imply the WHERE clause of the partial `index` cannot use it. The
+/// HINT recreates the index without the clause.
+pub fn partial_index_decline(index: &PgSearchRelation) -> WarningText {
+    const RECREATE: &str = "Recreate the index without its WHERE clause as shown in the HINT.";
     let index_name = root_index_name(index);
-    let recreate = format!("recreate index \"{index_name}\" without its WHERE clause");
     match index_predicate(index) {
-        Some(predicate) => format!(
-            "index \"{index_name}\" is a partial index with WHERE {predicate}. The WHERE clause \
-             of this query does not imply {predicate}, so the index may be missing rows that the \
-             query needs. If the query needs only the rows where {predicate}, add {predicate} to \
-             its WHERE clause. Otherwise, {recreate}"
-        ),
-        None => format!(
-            "index \"{index_name}\" is a partial index. The WHERE clause of this query does not \
-             imply the WHERE clause of the index, so the index may be missing rows that the query \
-             needs. If the query needs only the rows in the index, add the WHERE clause of the \
-             index to the query. Otherwise, {recreate}"
-        ),
+        Some(predicate) => WarningText {
+            message: format!(
+                "index \"{index_name}\" is a partial index with WHERE {predicate}. The WHERE \
+                 clause of this query does not imply {predicate}, so the index may be missing \
+                 rows that the query needs. {RECREATE}"
+            ),
+            hint: Some(format!(
+                "Recreate index \"{index_name}\" without WHERE {predicate}."
+            )),
+        },
+        None => WarningText {
+            message: format!(
+                "index \"{index_name}\" is a partial index. The WHERE clause of this query does \
+                 not imply the WHERE clause of the index, so the index may be missing rows that \
+                 the query needs. {RECREATE}"
+            ),
+            hint: Some(format!(
+                "Recreate index \"{index_name}\" without its WHERE clause."
+            )),
+        },
     }
 }
 

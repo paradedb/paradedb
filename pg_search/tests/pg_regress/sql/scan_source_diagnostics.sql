@@ -1,5 +1,6 @@
--- Warnings about a partial index show the index and its WHERE clause. Warnings about a source
--- that the aggregate scan cannot read show the source as the query wrote it.
+-- Warnings about a partial index show the index and its WHERE clause. Their HINT recreates the
+-- index without the clause. Warnings about a source that the aggregate scan cannot read show the
+-- source as the query wrote it.
 SET max_parallel_workers_per_gather = 0;
 SET paradedb.enable_aggregate_custom_scan = on;
 SET paradedb.enable_join_custom_scan = on;
@@ -15,6 +16,7 @@ ANALYZE ssd_left;
 ANALYZE ssd_right;
 
 -- The query can match rows that the partial index does not have.
+\set VERBOSITY default
 SELECT explain_redact_oid($$
 SELECT count(*) FROM ssd_left WHERE category ||| 'a'
 $$, 'COSTS OFF');
@@ -30,8 +32,9 @@ $$, 'COSTS OFF');
 SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb)
 FROM ssd_left l JOIN ssd_right r ON r.left_id = l.id
 WHERE l.category ||| 'a';
+\set VERBOSITY terse
 
--- Without its WHERE clause, the index has every row and gives the same count.
+-- Recreate the index as the HINT shows. It then has every row and gives the same count.
 DROP INDEX ssd_left_idx;
 CREATE INDEX ssd_left_idx ON ssd_left USING paradedb (id, category);
 EXPLAIN (COSTS OFF)

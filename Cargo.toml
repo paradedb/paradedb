@@ -95,16 +95,18 @@ pgrx-tests = "=0.20.1"
 
 # Keep the Git revisions for `tantivy`, `tantivy-common`, and the crates.io
 # patches in sync.
-tantivy = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy", rev = "82bdbcbe345566f55d0cf4b045b0135488cfbcf2", features = [
+tantivy = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy", rev = "9f3dd231bb539e2ec75546bdc218fefa1c3edbe1", features = [
   "columnar-zstd-compression",
   "lz4-compression",
   "paradedb",
+  # Enables the plain codec for `uuid` columns.
+  "plain_codec",
   # Enables the SSTable backend.
   "quickwit",
   "stemmer",
   "stopwords",
 ], default-features = false }
-tantivy-common = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-common", rev = "82bdbcbe345566f55d0cf4b045b0135488cfbcf2" }
+tantivy-common = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-common", rev = "9f3dd231bb539e2ec75546bdc218fefa1c3edbe1" }
 tantivy-jieba = "0.21.0"
 
 async-trait = "0.1.92"
@@ -190,8 +192,8 @@ rstest = "0.29.0"
 postgres = "0.19.14"
 
 [patch.crates-io]
-tantivy-common = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-common", rev = "82bdbcbe345566f55d0cf4b045b0135488cfbcf2" }
-tantivy-tokenizer-api = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-tokenizer-api", rev = "82bdbcbe345566f55d0cf4b045b0135488cfbcf2" }
+tantivy-common = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-common", rev = "9f3dd231bb539e2ec75546bdc218fefa1c3edbe1" }
+tantivy-tokenizer-api = { git = "https://github.com/paradedb/tantivy.git", package = "tantivy-tokenizer-api", rev = "9f3dd231bb539e2ec75546bdc218fefa1c3edbe1" }
 
 [workspace.lints.cargo]
 missing_lints_inheritance = "deny"

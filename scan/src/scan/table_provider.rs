@@ -306,6 +306,7 @@ impl PgSearchTableProvider {
             return;
         }
         self.deferred_fetch_at_scan = crate::gucs::defer_column_fetch() == DeferredPlacement::Off;
+        let plain_fields = self.plain_uuid_fields();
         for wff in self.fields.iter_mut() {
             // Only a dictionary backed column defers. Reading one at the scan walks the
             // dictionary once per value, and that is the work deferral moves to the decode
@@ -322,11 +323,47 @@ impl PgSearchTableProvider {
             } = wff
             {
                 let is_string_or_bytes = field_type.is_dictionary_storage();
-                if is_string_or_bytes && !required_early_columns.contains(name.as_str()) {
+                if is_string_or_bytes
+                    && !plain_fields.contains(name.as_str())
+                    && !required_early_columns.contains(name.as_str())
+                {
                     *delivery = FieldDelivery::Deferred;
                 }
             }
         }
+    }
+
+    /// The `uuid` fields of this scan with a plain column, which has no term ordinals to send
+    /// in place of its values.
+    fn plain_uuid_fields(&self) -> HashSet<String> {
+        let mut uuid_fields = self
+            .fields
+            .iter()
+            .filter_map(|wff| match wff {
+                WhichFastField::Named {
+                    name, field_type, ..
+                } if field_type.is_uuid_bytes() => Some(name),
+                _ => None,
+            })
+            .peekable();
+        // A placeholder scan has no index to ask.
+        if uuid_fields.peek().is_none() || self.scan_info.indexrelid == pg_sys::InvalidOid {
+            return HashSet::default();
+        }
+        // The schema holds a pointer to the relation, so the relation must stay open.
+        let index_rel = PgSearchRelation::open(self.scan_info.indexrelid);
+        // Without the index schema, no `uuid` column is known to be dictionary backed.
+        let Ok(schema) = index_rel.schema() else {
+            return uuid_fields.cloned().collect();
+        };
+        uuid_fields
+            .filter(|name| {
+                schema
+                    .search_field(name.as_str())
+                    .is_none_or(|field| field.has_plain_fast_column())
+            })
+            .cloned()
+            .collect()
     }
 
     fn enable_deferred_visibility(&mut self, plan_position: usize) {

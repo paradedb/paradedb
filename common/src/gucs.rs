@@ -196,6 +196,8 @@ static GLOBAL_ENABLE_BACKGROUND_MERGING: GucSetting<bool> = GucSetting::<bool>::
 /// Allows the user to stop `CREATE INDEX` from setting `vacuum_index_cleanup = on` on the table.
 static AUTO_SET_VACUUM_INDEX_CLEANUP: GucSetting<bool> = GucSetting::<bool>::new(true);
 static GLOBAL_MUTABLE_SEGMENT_ROWS: GucSetting<i32> = GucSetting::<i32>::new(-1);
+/// Development switch for the plain codec, which stores the values with no term dictionary.
+static PLAIN_UUID_COLUMNS: GucSetting<bool> = GucSetting::<bool>::new(false);
 static EXPLAIN_RECURSIVE_ESTIMATES: GucSetting<bool> = GucSetting::<bool>::new(false);
 
 /// When true, queries with expensive scorer construction (fuzzy, regex, range)
@@ -1002,6 +1004,15 @@ pub fn init() {
     );
 
     GucRegistry::define_bool_guc(
+        c"paradedb.plain_uuid_columns",
+        c"Write uuid columns with the plain codec, which has no term dictionary",
+        c"Development switch. Checked when an index is built. A sort_by or partition_by field keeps its dictionary.",
+        &PLAIN_UUID_COLUMNS,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_bool_guc(
         c"paradedb.add_doc_count_to_aggs",
         c"for testing, ensures the same handling of null aggregates as Postgres",
         c"Meant for internal testing usage",
@@ -1469,6 +1480,11 @@ pub fn index_build_summary_min_duration() -> Option<std::time::Duration> {
 
 pub fn auto_set_vacuum_index_cleanup() -> bool {
     AUTO_SET_VACUUM_INDEX_CLEANUP.get()
+}
+
+/// Whether an index build writes `uuid` columns with the plain codec.
+pub fn plain_uuid_columns() -> bool {
+    PLAIN_UUID_COLUMNS.get()
 }
 
 // NB:  MEMORY_BUDGET_NUM_BYTES_MIN comes from [`tantivy::index_writer::MEMORY_BUDGET_NUM_BYTES_MIN`], which is not publicly exposed

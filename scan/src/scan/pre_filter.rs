@@ -2072,7 +2072,7 @@ fn try_convert_predicate_to_query(
     )]));
 
     let field_type = resolved.search_field.field_type();
-    let bounds = if resolved.search_field.stats_order_matches_values() {
+    let bounds = if resolved.search_field.terms_order_matches_values() {
         extract_conjunct_term_bounds(
             root_expr,
             col,
@@ -2162,8 +2162,8 @@ fn try_convert_in_list_to_query(
     // batch before heap visibility (`fetch_ctids`) and non-filter column materialization.
     // Keyword text columns (`field.is_text()`), `uuid` bytes columns, fields without a fast
     // representation, and columns the segments are sorted by all push down directly
-    // (`TermSetWeight` resolves dictionary ordinals / postings or gallops the sorted column
-    // inside the search).
+    // (`TermSetWeight` resolves dictionary ordinals / postings, scans a plain column or gallops
+    // the sorted column inside the search).
     // On `lazy_sort` scans (`InListLinearFallback::PushToIndex`), leaving the `InList` out of
     // the Tantivy query causes the top-K collector to fill its window with non-matching rows
     // that `PreFilter` then discards, forcing expanding top-K re-queries; always push to the

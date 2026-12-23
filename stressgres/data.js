@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797995539190,
+  "lastUpdate": 1797995573792,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -394582,6 +394582,137 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17189880728-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matt Hovany",
+            "username": "mhov",
+            "email": "matthovany@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1757e2b452df2f8786b34244dc80466c3b2bfa94",
+          "message": "feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o\u2026 (#7792)\n\nAdd `pdb.json_dynamic` for typing JSON leaves by key name or dotted\npath, including keys that appear after index creation.\n\n- `match(<pattern>)=<type>` selects leaves by key name at any depth.\n- `match_path(<pattern>)=<type>` selects leaves by full dotted path.\n- Patterns support `*` wildcards or anchored `/regex/` expressions. The\nfirst matching rule wins.\n- Types are `i64`, `u64`, `f64`, `bool`, `date`, or a tokenizer\nexpression.\n\nUnmatched leaves retain ordinary JSON type inference and field defaults,\nincluding `columnar=false`. Set `columnar=true` explicitly for ranges,\n`exists`, and aggregates. Tokenizer expressions reuse normal\nfield-option parsing, so settings such as\n`simple(stemmer=english,b=1,k1=2,bitmap_postings=false)` reach the\nmatched leaf's indexing options. Invalid and unsupported nested settings\nare rejected instead of ignored.\n\nMatching is delegated to Tantivy's `JsonDynamicMapping`. This PR pins\nTantivy to `f9778d73cd4e2b8d19621a1cf57f6ad5522fb105` from the companion\ndraft PR https://github.com/paradedb/tantivy/pull/461, which makes\nper-path BM25 parameters and bitmap settings take effect in scoring and\nserialization.\n\nValidation:\n\n- `cargo fmt --all --check`\n- `cargo check --locked -p pg_search`\n- JSON dynamic parser tests: 8 passed.\n- PostgreSQL 18 regressions: `json_dynamic`, `json_range`,\n`tokenizer-json`, `bm25-params`, and `columnar_defaults`.\n- Companion Tantivy validation: 29 JSON dynamic, 6 BM25, 27 bitmap, and\n26 synonym tests passed, including scores and bitmap output before and\nafter merges.\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-22T21:14:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/1757e2b452df2f8786b34244dc80466c3b2bfa94"
+        },
+        "date": 1797995570508,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - tps",
+            "value": 13.466890113400973,
+            "unit": "median tps",
+            "extra": "avg tps: 11.834272633191462, max tps: 15.508633246444889, count: 59000"
+          },
+          {
+            "name": "Bulk Update - Primary - tps",
+            "value": 3.074230406134934,
+            "unit": "median tps",
+            "extra": "avg tps: 3.527940120492339, max tps: 13.094352667581525, count: 59000"
+          },
+          {
+            "name": "Upsert 1 - Primary - tps",
+            "value": 142.04938635051144,
+            "unit": "median tps",
+            "extra": "avg tps: 154.12301012209346, max tps: 325.427460305091, count: 59000"
+          },
+          {
+            "name": "Upsert 10 - Primary - tps",
+            "value": 169.54833938252665,
+            "unit": "median tps",
+            "extra": "avg tps: 169.24503596548283, max tps: 307.17701097865876, count: 59000"
+          },
+          {
+            "name": "Upsert 11 - Primary - tps",
+            "value": 170.97360780444933,
+            "unit": "median tps",
+            "extra": "avg tps: 171.50351592348042, max tps: 317.00496043793083, count: 59000"
+          },
+          {
+            "name": "Upsert 12 - Primary - tps",
+            "value": 173.45472027951374,
+            "unit": "median tps",
+            "extra": "avg tps: 178.12995478369115, max tps: 303.3244116321923, count: 59000"
+          },
+          {
+            "name": "Upsert 13 - Primary - tps",
+            "value": 164.04007081221516,
+            "unit": "median tps",
+            "extra": "avg tps: 166.47381216448738, max tps: 339.992882350087, count: 59000"
+          },
+          {
+            "name": "Upsert 14 - Primary - tps",
+            "value": 154.69462680866502,
+            "unit": "median tps",
+            "extra": "avg tps: 163.70760400768336, max tps: 299.3405945778283, count: 59000"
+          },
+          {
+            "name": "Upsert 15 - Primary - tps",
+            "value": 176.2679079392525,
+            "unit": "median tps",
+            "extra": "avg tps: 178.45441481386416, max tps: 430.45585594223445, count: 59000"
+          },
+          {
+            "name": "Upsert 16 - Primary - tps",
+            "value": 161.25313969965458,
+            "unit": "median tps",
+            "extra": "avg tps: 168.34474768558127, max tps: 397.24749774370144, count: 59000"
+          },
+          {
+            "name": "Upsert 2 - Primary - tps",
+            "value": 165.33300666510578,
+            "unit": "median tps",
+            "extra": "avg tps: 175.0845278754162, max tps: 303.80246057629347, count: 59000"
+          },
+          {
+            "name": "Upsert 3 - Primary - tps",
+            "value": 160.93731155407485,
+            "unit": "median tps",
+            "extra": "avg tps: 169.95942326466843, max tps: 325.91600951121967, count: 59000"
+          },
+          {
+            "name": "Upsert 4 - Primary - tps",
+            "value": 175.39118112312744,
+            "unit": "median tps",
+            "extra": "avg tps: 185.14715661778706, max tps: 422.1578838815117, count: 59000"
+          },
+          {
+            "name": "Upsert 5 - Primary - tps",
+            "value": 172.49490408854197,
+            "unit": "median tps",
+            "extra": "avg tps: 180.91741885534051, max tps: 521.2573254898238, count: 59000"
+          },
+          {
+            "name": "Upsert 6 - Primary - tps",
+            "value": 148.88343542528443,
+            "unit": "median tps",
+            "extra": "avg tps: 164.8719266080679, max tps: 435.2465225791578, count: 59000"
+          },
+          {
+            "name": "Upsert 7 - Primary - tps",
+            "value": 170.25006957928485,
+            "unit": "median tps",
+            "extra": "avg tps: 176.3953116669416, max tps: 312.91001284349966, count: 59000"
+          },
+          {
+            "name": "Upsert 8 - Primary - tps",
+            "value": 159.82144677472576,
+            "unit": "median tps",
+            "extra": "avg tps: 167.92935149280916, max tps: 283.07989868760376, count: 59000"
+          },
+          {
+            "name": "Upsert 9 - Primary - tps",
+            "value": 153.37172000178515,
+            "unit": "median tps",
+            "extra": "avg tps: 161.65701650582477, max tps: 377.58842865448906, count: 59000"
+          }
+        ],
+        "publication_id": "17620147803-tps"
       }
     ],
     "pg_search bulk-update-merge-pressure.toml Performance - Other Metrics": [
@@ -415566,6 +415697,275 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17189880728-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matt Hovany",
+            "username": "mhov",
+            "email": "matthovany@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1757e2b452df2f8786b34244dc80466c3b2bfa94",
+          "message": "feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o\u2026 (#7792)\n\nAdd `pdb.json_dynamic` for typing JSON leaves by key name or dotted\npath, including keys that appear after index creation.\n\n- `match(<pattern>)=<type>` selects leaves by key name at any depth.\n- `match_path(<pattern>)=<type>` selects leaves by full dotted path.\n- Patterns support `*` wildcards or anchored `/regex/` expressions. The\nfirst matching rule wins.\n- Types are `i64`, `u64`, `f64`, `bool`, `date`, or a tokenizer\nexpression.\n\nUnmatched leaves retain ordinary JSON type inference and field defaults,\nincluding `columnar=false`. Set `columnar=true` explicitly for ranges,\n`exists`, and aggregates. Tokenizer expressions reuse normal\nfield-option parsing, so settings such as\n`simple(stemmer=english,b=1,k1=2,bitmap_postings=false)` reach the\nmatched leaf's indexing options. Invalid and unsupported nested settings\nare rejected instead of ignored.\n\nMatching is delegated to Tantivy's `JsonDynamicMapping`. This PR pins\nTantivy to `f9778d73cd4e2b8d19621a1cf57f6ad5522fb105` from the companion\ndraft PR https://github.com/paradedb/tantivy/pull/461, which makes\nper-path BM25 parameters and bitmap settings take effect in scoring and\nserialization.\n\nValidation:\n\n- `cargo fmt --all --check`\n- `cargo check --locked -p pg_search`\n- JSON dynamic parser tests: 8 passed.\n- PostgreSQL 18 regressions: `json_dynamic`, `json_range`,\n`tokenizer-json`, `bm25-params`, and `columnar_defaults`.\n- Companion Tantivy validation: 29 JSON dynamic, 6 BM25, 27 bitmap, and\n26 synonym tests passed, including scores and bitmap output before and\nafter merges.\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-22T21:14:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/1757e2b452df2f8786b34244dc80466c3b2bfa94"
+        },
+        "date": 1797995573654,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - cpu",
+            "value": 13.681709,
+            "unit": "median cpu",
+            "extra": "avg cpu: 15.645685501797033, max cpu: 32.10702, count: 59000"
+          },
+          {
+            "name": "Aggregate Scan - Primary - mem",
+            "value": 53.18359375,
+            "unit": "median mem",
+            "extra": "avg mem: 53.1565092690678, max mem: 53.1875, count: 59000"
+          },
+          {
+            "name": "Background Merging - Primary - cpu",
+            "value": 4.5454545,
+            "unit": "median cpu",
+            "extra": "avg cpu: 3.55330086849321, max cpu: 4.556241, count: 59000"
+          },
+          {
+            "name": "Background Merging - Primary - mem",
+            "value": 36.421875,
+            "unit": "median mem",
+            "extra": "avg mem: 35.811962923728814, max mem: 36.421875, count: 59000"
+          },
+          {
+            "name": "Background Merging - Primary - merged_away",
+            "value": 1237,
+            "unit": "median merged_away",
+            "extra": "avg merged_away: 1219.7430169491524, max merged_away: 1604.0, count: 59000"
+          },
+          {
+            "name": "Bulk Update - Primary - cpu",
+            "value": 22.792023,
+            "unit": "median cpu",
+            "extra": "avg cpu: 23.633702283445967, max cpu: 32.12237, count: 59000"
+          },
+          {
+            "name": "Bulk Update - Primary - mem",
+            "value": 79.2734375,
+            "unit": "median mem",
+            "extra": "avg mem: 77.58430581302966, max mem: 94.96484375, count: 59000"
+          },
+          {
+            "name": "Monitor Index Size - Primary - block_count",
+            "value": 15618,
+            "unit": "median block_count",
+            "extra": "avg block_count: 15104.486118644068, max block_count: 15621.0, count: 59000"
+          },
+          {
+            "name": "Monitor Index Size - Primary - segment_count",
+            "value": 13,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 12.873067796610169, max segment_count: 25.0, count: 59000"
+          },
+          {
+            "name": "Upsert 1 - Primary - cpu",
+            "value": 18.028168,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.40179383258348, max cpu: 32.168503, count: 59000"
+          },
+          {
+            "name": "Upsert 1 - Primary - mem",
+            "value": 100.3125,
+            "unit": "median mem",
+            "extra": "avg mem: 113.29242035222458, max mem: 239.09375, count: 59000"
+          },
+          {
+            "name": "Upsert 10 - Primary - cpu",
+            "value": 17.96071,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.05534042125484, max cpu: 32.10702, count: 59000"
+          },
+          {
+            "name": "Upsert 10 - Primary - mem",
+            "value": 104.3203125,
+            "unit": "median mem",
+            "extra": "avg mem: 106.33168034957627, max mem: 240.8359375, count: 59000"
+          },
+          {
+            "name": "Upsert 11 - Primary - cpu",
+            "value": 17.918806,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.907666117514765, max cpu: 32.030506, count: 59000"
+          },
+          {
+            "name": "Upsert 11 - Primary - mem",
+            "value": 108.3203125,
+            "unit": "median mem",
+            "extra": "avg mem: 111.98958421610169, max mem: 264.38671875, count: 59000"
+          },
+          {
+            "name": "Upsert 12 - Primary - cpu",
+            "value": 17.835579,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.66841085545359, max cpu: 32.030506, count: 59000"
+          },
+          {
+            "name": "Upsert 12 - Primary - mem",
+            "value": 70.3203125,
+            "unit": "median mem",
+            "extra": "avg mem: 91.20107660222457, max mem: 168.75, count: 59000"
+          },
+          {
+            "name": "Upsert 13 - Primary - cpu",
+            "value": 17.893757,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.595933224930775, max cpu: 32.04578, count: 59000"
+          },
+          {
+            "name": "Upsert 13 - Primary - mem",
+            "value": 108.3125,
+            "unit": "median mem",
+            "extra": "avg mem: 105.34587274894068, max mem: 165.98046875, count: 59000"
+          },
+          {
+            "name": "Upsert 14 - Primary - cpu",
+            "value": 18.036636,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.44704920443716, max cpu: 32.09169, count: 59000"
+          },
+          {
+            "name": "Upsert 14 - Primary - mem",
+            "value": 160.3125,
+            "unit": "median mem",
+            "extra": "avg mem: 137.35000436970338, max mem: 269.01171875, count: 59000"
+          },
+          {
+            "name": "Upsert 15 - Primary - cpu",
+            "value": 13.733906,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.525980542283218, max cpu: 32.076374, count: 59000"
+          },
+          {
+            "name": "Upsert 15 - Primary - mem",
+            "value": 102.3125,
+            "unit": "median mem",
+            "extra": "avg mem: 101.8323803628178, max mem: 228.2109375, count: 59000"
+          },
+          {
+            "name": "Upsert 16 - Primary - cpu",
+            "value": 17.868776,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.69139355155244, max cpu: 31.923988, count: 59000"
+          },
+          {
+            "name": "Upsert 16 - Primary - mem",
+            "value": 98.3125,
+            "unit": "median mem",
+            "extra": "avg mem: 93.64178727489407, max mem: 215.98046875, count: 59000"
+          },
+          {
+            "name": "Upsert 2 - Primary - cpu",
+            "value": 17.918806,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.784959355188224, max cpu: 32.0, count: 59000"
+          },
+          {
+            "name": "Upsert 2 - Primary - mem",
+            "value": 134.3125,
+            "unit": "median mem",
+            "extra": "avg mem: 124.39656991525423, max mem: 221.69921875, count: 59000"
+          },
+          {
+            "name": "Upsert 3 - Primary - cpu",
+            "value": 17.96071,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.06214710955682, max cpu: 32.15311, count: 59000"
+          },
+          {
+            "name": "Upsert 3 - Primary - mem",
+            "value": 126.21875,
+            "unit": "median mem",
+            "extra": "avg mem: 125.66364042637711, max mem: 276.81640625, count: 59000"
+          },
+          {
+            "name": "Upsert 4 - Primary - cpu",
+            "value": 17.893757,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.55750026911518, max cpu: 32.076374, count: 59000"
+          },
+          {
+            "name": "Upsert 4 - Primary - mem",
+            "value": 70.3125,
+            "unit": "median mem",
+            "extra": "avg mem: 84.89565823622881, max mem: 187.40625, count: 59000"
+          },
+          {
+            "name": "Upsert 5 - Primary - cpu",
+            "value": 17.885422,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.855826926559093, max cpu: 32.09169, count: 59000"
+          },
+          {
+            "name": "Upsert 5 - Primary - mem",
+            "value": 122.3125,
+            "unit": "median mem",
+            "extra": "avg mem: 107.62284944385593, max mem: 242.86328125, count: 59000"
+          },
+          {
+            "name": "Upsert 6 - Primary - cpu",
+            "value": 17.935545,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.912243800979052, max cpu: 32.09169, count: 59000"
+          },
+          {
+            "name": "Upsert 6 - Primary - mem",
+            "value": 116.3125,
+            "unit": "median mem",
+            "extra": "avg mem: 111.11527217955509, max mem: 178.51953125, count: 59000"
+          },
+          {
+            "name": "Upsert 7 - Primary - cpu",
+            "value": 17.902098,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.97124735414456, max cpu: 32.04578, count: 59000"
+          },
+          {
+            "name": "Upsert 7 - Primary - mem",
+            "value": 132.3125,
+            "unit": "median mem",
+            "extra": "avg mem: 127.61958216366526, max mem: 287.2109375, count: 59000"
+          },
+          {
+            "name": "Upsert 8 - Primary - cpu",
+            "value": 17.885422,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.767205058454298, max cpu: 32.10702, count: 59000"
+          },
+          {
+            "name": "Upsert 8 - Primary - mem",
+            "value": 100.25390625,
+            "unit": "median mem",
+            "extra": "avg mem: 104.27542326536017, max mem: 194.12109375, count: 59000"
+          },
+          {
+            "name": "Upsert 9 - Primary - cpu",
+            "value": 17.927172,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.853583248826773, max cpu: 32.076374, count: 59000"
+          },
+          {
+            "name": "Upsert 9 - Primary - mem",
+            "value": 128.3203125,
+            "unit": "median mem",
+            "extra": "avg mem: 118.30122795286017, max mem: 171.6953125, count: 59000"
+          }
+        ],
+        "publication_id": "17620147803-other"
       }
     ],
     "pg_search single-node-planner-paths.toml Performance - TPS": [

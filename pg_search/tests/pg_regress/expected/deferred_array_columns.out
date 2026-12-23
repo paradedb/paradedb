@@ -300,9 +300,9 @@ WHERE p.title ||| 'alpha';
      :       ProjectionExec: expr=[__pdb_k0@0 as __pdb_k0, 0 as __grouping_id, __pdb_m0@1 as __pdb_m0]
      :         AggregateExec: mode=Single, gby=[c_1_labels@0 as __pdb_k0], aggr=[count(1) as __pdb_m0]
      :           UnnestExec
-     :             TantivyDecodeExec: decode=[labels]
-     :               ProjectionExec: expr=[labels@0 as c_1_labels]
-     :                 HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, post_id@0)], projection=[labels@2]
+     :             ProjectionExec: expr=[array_distinct(labels@2) as c_1_labels]
+     :               TantivyDecodeExec: decode=[labels]
+     :                 HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, post_id@0)]
      :                   CooperativeExec
      :                     PgSearchScan: table=p, segments=2, visibility=eager, query={"with_index":{"query":{"match":{"field":"title","value":"alpha","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :                   CooperativeExec

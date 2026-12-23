@@ -648,14 +648,12 @@ fn build_pdb_aggregate_plan(
 
     // Under MPP, cloned union groups must not share segment pools: each group past the first gets
     // pools one source list apart (matching the launch's `i % sources` manifest replay).
-    let source_count = plan.sources().len();
-    // A single-table terms bucket counts each document once per term.
-    let distinct_per_row = source_count == 1;
+    let pool_stride = plan.sources().len();
     for (group_idx, (needed_keys, levels_in_group)) in groups.into_iter().enumerate() {
         let mut level_plan = if group_idx == 0 {
             input.clone()
         } else {
-            isolate_cloned_sources(input.clone(), group_idx * source_count)?
+            isolate_cloned_sources(input.clone(), group_idx * pool_stride)?
         };
         for ak in &array_keys {
             if needed_keys.contains(&ak.key_idx) {
@@ -664,7 +662,8 @@ fn build_pdb_aggregate_plan(
                     &ak.source_alias,
                     &ak.field_name,
                     NullHandling::PreserveAndExpandEmpty,
-                    distinct_per_row,
+                    // A `terms` bucket counts a row once for each of its distinct terms.
+                    true,
                 )?;
             }
         }

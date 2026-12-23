@@ -84,8 +84,8 @@ use crate::postgres::customscan::CustomScanState;
 use crate::postgres::customscan::datafusion::translator::{
     ColumnMapper, CombinedMapper, PredicateTranslator, apply_join_level_filter,
     apply_relnode_unnest, build_join_df_with_filter, make_col, make_source_col,
-    make_source_score_col, make_source_unnested_col, make_source_vector_score_col,
-    translate_pg_node_string,
+    make_source_score_col, make_source_unnested_col, make_source_unnested_ordinality_col,
+    make_source_vector_score_col, make_unnest_output_col, translate_pg_node_string,
 };
 use crate::postgres::customscan::joinscan::privdat::{
     LogicalPlanMode, OutputColumnInfo, PrivateData,
@@ -136,13 +136,22 @@ fn resolve_var_to_df_col(
             .sources()
             .into_iter()
             .find(|s| s.contains_rti(unnest_info.source_rti.0))?;
-        return Some(make_source_unnested_col(source, &unnest_info.field_name));
+        return Some(make_unnest_output_col(source, unnest_info, attno));
     }
     join_clause.plan.output_sources().iter().find_map(|source| {
         let mapped = source.map_var(rti, attno)?;
         let field = source.column_name(mapped)?;
         Some(make_source_col(source, &field))
     })
+}
+
+/// Attribute number, on the unnest function RTE, of an unnested output column.
+fn unnest_projection_attno(ordinality: bool) -> pg_sys::AttrNumber {
+    if ordinality {
+        build::UNNEST_ORDINALITY_ATTNO
+    } else {
+        build::UNNEST_ELEMENT_ATTNO
+    }
 }
 
 /// If a column cannot be resolved to an output DataFusion column, but its relation
@@ -1488,9 +1497,19 @@ fn distinct_key_exprs(join_clause: &JoinCSClause) -> Result<Option<(Vec<Expr>, D
                 let e = build_projection_expr(proj, join_clause);
                 (e, Some(DistinctColEntry::Field(*rti, field_name.clone())))
             }
-            build::ChildProjection::Unnested { function_rti, .. } => {
+            build::ChildProjection::Unnested {
+                function_rti,
+                ordinality,
+                ..
+            } => {
                 let e = build_projection_expr(proj, join_clause);
-                (e, Some(DistinctColEntry::Var(function_rti.0, 1)))
+                (
+                    e,
+                    Some(DistinctColEntry::Var(
+                        function_rti.0,
+                        unnest_projection_attno(*ordinality),
+                    )),
+                )
             }
         };
 
@@ -2062,10 +2081,17 @@ fn apply_output_projection(
                         resolve_distinct_field(distinct_col_map, *rti, field_name)
                             .unwrap_or_else(|| col(&col_alias))
                     }
-                    build::ChildProjection::Unnested { function_rti, .. } => {
-                        resolve_distinct_col(distinct_col_map, false, function_rti.0, 1)
-                            .unwrap_or_else(|| col(&col_alias))
-                    }
+                    build::ChildProjection::Unnested {
+                        function_rti,
+                        ordinality,
+                        ..
+                    } => resolve_distinct_col(
+                        distinct_col_map,
+                        false,
+                        function_rti.0,
+                        unnest_projection_attno(*ordinality),
+                    )
+                    .unwrap_or_else(|| col(&col_alias)),
                 }
             } else {
                 match proj {
@@ -2140,6 +2166,7 @@ fn build_projection_expr(
         ChildProjection::Unnested {
             source_rti,
             field_name,
+            ordinality,
             ..
         } => {
             if let Some(source) = join_clause
@@ -2148,9 +2175,11 @@ fn build_projection_expr(
                 .iter()
                 .find(|s| s.contains_rti(source_rti.0))
             {
-                let alias = RelationAlias::new(source.scan_info.alias.as_deref())
-                    .execution(source.plan_position);
-                return datafusion::logical_expr::col(format!("{}_{}", alias, field_name));
+                return if *ordinality {
+                    make_source_unnested_ordinality_col(source, field_name)
+                } else {
+                    make_source_unnested_col(source, field_name)
+                };
             }
         }
         ChildProjection::Expression { .. } => {

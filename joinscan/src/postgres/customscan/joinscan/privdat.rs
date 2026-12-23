@@ -46,6 +46,9 @@ pub enum OutputColumnInfo {
         function_rti: FunctionRti,
         source_rti: SourceRti,
         field_name: String,
+        /// `true` for the `WITH ORDINALITY` position column, `false` for the element.
+        #[serde(default)]
+        ordinality: bool,
     },
     /// A window function output
     WindowAgg { agg_index: WindowAggIndex },
@@ -72,10 +75,12 @@ impl From<&OutputColumnInfo> for ChildProjection {
                 function_rti,
                 source_rti,
                 field_name,
+                ordinality,
             } => ChildProjection::Unnested {
                 function_rti: *function_rti,
                 source_rti: *source_rti,
                 field_name: field_name.clone(),
+                ordinality: *ordinality,
             },
             OutputColumnInfo::WindowAgg { agg_index } => ChildProjection::WindowAgg {
                 agg_index: *agg_index,

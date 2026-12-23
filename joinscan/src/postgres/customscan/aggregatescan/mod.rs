@@ -1821,6 +1821,15 @@ impl AggregateScan {
                             .iter()
                             .any(|s| s.heap_rti == unnest_info.source_rti.0)
                         {
+                            // AggregateScan resolves unnest Vars to the source array
+                            // column and has no `WITH ORDINALITY` position column;
+                            // leave those to JoinScan / native execution.
+                            if unnest_info.with_ordinality {
+                                return Err(warn(AggregateDeclineReason::Other(
+                                    "LATERAL unnest(...) WITH ORDINALITY is not supported"
+                                        .to_string(),
+                                )));
+                            }
                             continue;
                         }
 

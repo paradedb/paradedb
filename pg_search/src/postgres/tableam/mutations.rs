@@ -17,6 +17,7 @@
 
 use std::ffi::c_int;
 use std::slice;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(any(test, feature = "pg_test"))]
 use super::tests::DISCOVERIES;
@@ -35,13 +36,13 @@ use pgrx::pg_sys::{
 };
 use pgrx::{PgList, PgSqlErrorCode, check_for_interrupts, ereport, error, pg_guard};
 
-#[cfg(pg19)]
+#[cfg(feature = "pg19")]
 type InsertOptions = u32;
-#[cfg(not(pg19))]
+#[cfg(not(feature = "pg19"))]
 type InsertOptions = c_int;
-#[cfg(pg19)]
+#[cfg(feature = "pg19")]
 type VacuumOptions = *const VacuumParams;
-#[cfg(not(pg19))]
+#[cfg(not(feature = "pg19"))]
 type VacuumOptions = *mut VacuumParams;
 #[cfg(feature = "pg15")]
 type UpdateIndexes = bool;
@@ -52,7 +53,23 @@ use pg_sys::TU_UpdateIndexes::{TU_All as UPDATE_ALL, Type as UpdateIndexes};
 
 unsafe extern "C" {
     fn paradedb_install_mutation_dispatch(am: *mut TableAmRoutine);
-    fn paradedb_relcache_epoch() -> u64;
+}
+
+static RELCACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+// Changing indisready can invalidate just the index, leaving the table's cache intact.
+unsafe extern "C-unwind" fn invalidate(_arg: Datum, _relid: Oid) {
+    RELCACHE_EPOCH.fetch_add(1, Ordering::Relaxed);
+}
+
+#[pg_guard]
+#[unsafe(no_mangle)]
+unsafe extern "C-unwind" fn paradedb_may_track(rel: Relation) -> bool {
+    let class = (*rel).rd_rel;
+    let cached = (*rel).rd_amcache.cast::<u64>();
+    (*class).relhasindex
+        && (*class).relpersistence as u8 == pg_sys::RELPERSISTENCE_PERMANENT
+        && (cached.is_null() || *cached != RELCACHE_EPOCH.load(Ordering::Relaxed))
 }
 
 pub(super) unsafe fn install(am: &mut TableAmRoutine) {
@@ -63,6 +80,7 @@ pub(super) unsafe fn install(am: &mut TableAmRoutine) {
     am.tuple_delete = Some(tuple_delete);
     am.tuple_update = Some(tuple_update);
     am.relation_vacuum = Some(relation_vacuum);
+    pg_sys::CacheRegisterRelcacheCallback(Some(invalidate), Datum::null());
     pg_guard_ffi_boundary(|| paradedb_install_mutation_dispatch(am));
 }
 
@@ -83,7 +101,7 @@ impl Participants {
         DISCOVERIES.with(|count| count.set(count.get() + 1));
         let hooks = HOOKS?;
         loop {
-            let epoch = paradedb_relcache_epoch();
+            let epoch = RELCACHE_EPOCH.load(Ordering::Relaxed);
             let mut indexes = Vec::new();
             let oids = PgList::<Oid>::from_pg(pg_sys::RelationGetIndexList(rel));
             for oid in oids.iter_oid() {
@@ -107,7 +125,7 @@ impl Participants {
                 }
             }
             pg_sys::list_free(oids.into_pg());
-            if epoch != paradedb_relcache_epoch() {
+            if epoch != RELCACHE_EPOCH.load(Ordering::Relaxed) {
                 check_for_interrupts();
                 continue;
             }
@@ -260,12 +278,12 @@ unsafe extern "C-unwind" fn tuple_delete(
     rel: Relation,
     tid: ItemPointer,
     cid: CommandId,
-    #[cfg(pg19)] options: u32,
+    #[cfg(feature = "pg19")] options: u32,
     snapshot: Snapshot,
     crosscheck: Snapshot,
     wait: bool,
     failure: *mut TM_FailureData,
-    #[cfg(not(pg19))] changing_partition: bool,
+    #[cfg(not(feature = "pg19"))] changing_partition: bool,
 ) -> TM_Result::Type {
     pgrx_extern_c_guard(|| {
         let target = pin_root(rel, tid);
@@ -275,13 +293,13 @@ unsafe extern "C-unwind" fn tuple_delete(
                 rel,
                 tid,
                 cid,
-                #[cfg(pg19)]
+                #[cfg(feature = "pg19")]
                 options,
                 snapshot,
                 crosscheck,
                 wait,
                 failure,
-                #[cfg(not(pg19))]
+                #[cfg(not(feature = "pg19"))]
                 changing_partition,
             )
         });
@@ -299,7 +317,7 @@ unsafe extern "C-unwind" fn tuple_update(
     tid: ItemPointer,
     slot: *mut TupleTableSlot,
     cid: CommandId,
-    #[cfg(pg19)] options: u32,
+    #[cfg(feature = "pg19")] options: u32,
     snapshot: Snapshot,
     crosscheck: Snapshot,
     wait: bool,
@@ -316,7 +334,7 @@ unsafe extern "C-unwind" fn tuple_update(
                 tid,
                 slot,
                 cid,
-                #[cfg(pg19)]
+                #[cfg(feature = "pg19")]
                 options,
                 snapshot,
                 crosscheck,

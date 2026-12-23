@@ -30,10 +30,6 @@ fn main() {
     let [(_, pg)] = configs.as_slice() else {
         panic!("expected a single PostgreSQL version");
     };
-    println!("cargo:rustc-check-cfg=cfg(pg19)");
-    if pg.major_version().expect("missing PostgreSQL version") >= 19 {
-        println!("cargo:rustc-cfg=pg19");
-    }
     let headers = pg
         .includedir_server()
         .expect("missing PostgreSQL server headers");

@@ -122,14 +122,18 @@ mod tests {
             "CREATE TABLE untracked (id int) USING paradedb_heap;
              INSERT INTO untracked VALUES (1), (2);
              UPDATE untracked SET id = id + 1;
-             DELETE FROM untracked;",
+             DELETE FROM untracked;
+             CREATE TEMP TABLE local_only (id int PRIMARY KEY) USING paradedb_heap;
+             INSERT INTO local_only VALUES (1);",
         )
         .unwrap();
         assert_eq!(DISCOVERIES.take(), 0);
 
         Spi::run(
             "ALTER TABLE untracked ADD PRIMARY KEY (id);
-             INSERT INTO untracked VALUES (1), (2) ON CONFLICT DO NOTHING;",
+             INSERT INTO untracked VALUES (1), (2) ON CONFLICT DO NOTHING;
+             UPDATE untracked SET id = id + 2;
+             DELETE FROM untracked;",
         )
         .unwrap();
         assert_eq!(DISCOVERIES.take(), 1);

@@ -19,8 +19,6 @@
 
 #include "access/heapam.h"
 #include "access/tableam.h"
-#include "utils/inval.h"
-#include "utils/rel.h"
 
 #if PG_VERSION_NUM >= 190000
 typedef uint32 InsertOptions;
@@ -33,37 +31,16 @@ typedef struct VacuumParams VacuumOptions;
 typedef bool TU_UpdateIndexes;
 #endif
 
+extern bool paradedb_may_track(Relation rel);
+
 static const TableAmRoutine *native_heap;
 static TableAmRoutine tracked;
-static uint64 relcache_epoch;
 
-/* Changing indisready can invalidate just the index, leaving the table's cache intact. */
-static void
-invalidate(Datum arg, Oid relid)
-{
-	(void) arg;
-	(void) relid;
-	relcache_epoch++;
-}
-
-uint64
-paradedb_relcache_epoch(void)
-{
-	return relcache_epoch;
-}
-
-/* Keep the native path outside Rust and its per-call error guards. */
+/* Call heap from C so an ERROR on the fast path never jumps over Rust. */
 static inline const TableAmRoutine *
 dispatch(Relation rel)
 {
-	const uint64 *no_participants = rel->rd_amcache;
-
-	if (!rel->rd_rel->relhasindex ||
-		rel->rd_rel->relpersistence != RELPERSISTENCE_PERMANENT ||
-		(no_participants && *no_participants == relcache_epoch))
-		return native_heap;
-
-	return &tracked;
+	return paradedb_may_track(rel) ? &tracked : native_heap;
 }
 
 static void
@@ -139,7 +116,6 @@ dispatch_vacuum(Relation rel, VacuumOptions *params, BufferAccessStrategy strate
 void
 paradedb_install_mutation_dispatch(TableAmRoutine *am)
 {
-	CacheRegisterRelcacheCallback(invalidate, (Datum) 0);
 	native_heap = GetHeapamTableAmRoutine();
 	tracked = *am;
 	am->tuple_insert = dispatch_insert;

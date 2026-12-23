@@ -50,6 +50,7 @@ use crate::postgres::catalog::is_ltree_oid;
 use crate::postgres::customscan::datafusion::explain::{
     explain_physical_plan, get_plan_with_merged_metrics,
 };
+use crate::postgres::customscan::datafusion::memory::report_execution_error;
 use datafusion::physical_plan::ExecutionPlan;
 
 use datafusion_distributed::DistributedTaskContext;
@@ -2467,9 +2468,11 @@ impl AggregateScan {
                     df_state.current_batch = Some(batch);
                     df_state.batch_row_idx = 0;
                 }
-                Some(Err(e)) => {
-                    pgrx::error!("DataFusion aggregate execution failed: {}", e);
-                }
+                Some(Err(e)) => report_execution_error(
+                    "Aggregate Scan",
+                    "paradedb.enable_aggregate_custom_scan",
+                    &e,
+                ),
                 None => {
                     // Stream exhausted — no more results
                     return std::ptr::null_mut();
@@ -2531,7 +2534,11 @@ impl AggregateScan {
             while let Some(next) = block_on_next(runtime, stream) {
                 match next {
                     Ok(batch) => batches.push(batch),
-                    Err(e) => pgrx::error!("DataFusion aggregate execution failed: {}", e),
+                    Err(e) => report_execution_error(
+                        "Aggregate Scan",
+                        "paradedb.enable_aggregate_custom_scan",
+                        &e,
+                    ),
                 }
             }
         }

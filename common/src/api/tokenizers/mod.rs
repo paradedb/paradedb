@@ -369,98 +369,11 @@ enum FieldConfigKind {
 impl TryFrom<(SearchTokenizer, &ParsedTypmod, FieldConfigKind)> for SearchFieldConfig {
     type Error = String;
 
-<<<<<<< HEAD
-    if type_name.as_str() == "alias" {
-        panic!("`pdb.alias` is not allowed in index definitions");
-    }
-
-    let mut tokenizer = tokenizer_from_name(type_name.as_str())?;
-
-    apply_typmod(&mut tokenizer, typmod);
-
-    let normalizer = tokenizer.normalizer().unwrap_or_default();
-
-    let parsed_typmod = typmod::load_typmod(typmod).unwrap_or_else(|e| e.report());
-
-    let parsed_fieldnorms = parsed_typmod.get("fieldnorms").and_then(|p| p.as_bool());
-    let pnorms = parsed_typmod
-        .get("pnorms")
-        .and_then(|p| p.as_bool())
-        .unwrap_or(false);
-    let bitmap_postings = parsed_typmod
-        .get("bitmap_postings")
-        .and_then(|p| p.as_bool())
-        .unwrap_or(true);
-    // columnar=true/false is our renaming of Tantivy's `fast` option
-    // fast is default to true for any field that's not text or JSON
-    // if it is text or JSON, it also default to true for literal and literal_normalized
-    // otherwise the user needs to explicitly set it to true
-    let columnar_explicit = parsed_typmod.get("columnar").and_then(|p| p.as_bool());
-
-    let (fast, fieldnorms, record) = if type_name == "literal" || type_name == "literal_normalized"
-    {
-        // literal and literal_normalized default to fast=true (columnar=true)
-        let fast = columnar_explicit.unwrap_or(true);
-
-        // literal and literal_normalized default to fieldnorms=false
-        let fieldnorms = parsed_fieldnorms.unwrap_or(false);
-        (fast, fieldnorms, IndexRecordOption::Basic)
-    } else {
-        // all others default to fast=false (columnar=false)
-        let fast = columnar_explicit.unwrap_or(false);
-        // all others default to fieldnorms=true
-        let fieldnorms = parsed_fieldnorms.unwrap_or(true);
-        (fast, fieldnorms, IndexRecordOption::WithFreqsAndPositions)
-    };
-
-    let search_tokenizer = parsed_typmod
-        .get("search_tokenizer")
-        .and_then(|p| p.as_str())
-        .map(|expr| {
-            tokenizer_from_expression(expr)
-                .unwrap_or_else(|| panic!("unknown search_tokenizer: {expr}"))
-        });
-
-    let k1 = parsed_typmod.get("k1").and_then(|p| p.as_f32());
-    let b = parsed_typmod.get("b").and_then(|p| p.as_f32());
-
-    if inner_typoid == pg_sys::JSONOID || inner_typoid == pg_sys::JSONBOID {
-        assert!(!pnorms, "pnorms=true is only supported for text fields");
-        Some(SearchFieldConfig::Json {
-            indexed: true,
-            fast,
-            fieldnorms,
-            bitmap_postings,
-            tokenizer,
-            search_tokenizer,
-            record,
-            normalizer,
-            column: None,
-            expand_dots: true,
-            k1,
-            b,
-        })
-    } else {
-        Some(SearchFieldConfig::Text {
-            indexed: true,
-            fast,
-            fieldnorms,
-            bitmap_postings,
-            pnorms,
-            tokenizer,
-            search_tokenizer,
-            record,
-            normalizer,
-            column: None,
-            k1,
-            b,
-        })
-=======
     fn try_from(
         (tokenizer, parsed, kind): (SearchTokenizer, &ParsedTypmod, FieldConfigKind),
     ) -> Result<Self, Self::Error> {
         if matches!(kind, FieldConfigKind::JsonRule) {
-            for key in ["alias", "b", "columnar", "expand_dots", "pnorms"] {
+            for key in ["alias", "b", "columnar", "pnorms"] {
                 if parsed.get(key).is_some() {
                     return Err(format!(
                         "`{key}` is not supported inside a `pdb.json_dynamic` rule"
@@ -478,26 +391,11 @@ impl TryFrom<(SearchTokenizer, &ParsedTypmod, FieldConfigKind)> for SearchFieldC
             .get("fieldnorms")
             .and_then(|p| p.as_bool())
             .unwrap_or(!single_token);
-        let record = match parsed
-            .get("record")
-            .and_then(|p| p.as_str())
-            .map(str::to_lowercase)
-            .as_deref()
-        {
-            Some("basic") => IndexRecordOption::Basic,
-            Some("freq") => IndexRecordOption::WithFreqs,
-            Some("position") => IndexRecordOption::WithFreqsAndPositions,
-            _ if single_token => IndexRecordOption::Basic,
-            _ => IndexRecordOption::WithFreqsAndPositions,
+        let record = if single_token {
+            IndexRecordOption::Basic
+        } else {
+            IndexRecordOption::WithFreqsAndPositions
         };
-        let expand_dots = parsed.get("expand_dots").and_then(|p| p.as_bool());
-        if matches!(kind, FieldConfigKind::Text) && expand_dots.is_some() {
-            pgrx::ereport!(
-                ERROR,
-                pgrx::PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
-                "expand_dots is only supported for JSON fields"
-            );
-        }
         let pnorms = parsed
             .get("pnorms")
             .and_then(|p| p.as_bool())
@@ -547,14 +445,13 @@ impl TryFrom<(SearchTokenizer, &ParsedTypmod, FieldConfigKind)> for SearchFieldC
                     record,
                     normalizer,
                     column: None,
-                    expand_dots: expand_dots.unwrap_or(true),
+                    expand_dots: true,
                     k1,
                     b,
                     dynamic_rules: Vec::new(),
                 })
             }
         }
->>>>>>> 1757e2b (feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o… (#7792))
     }
 }
 

@@ -255,7 +255,7 @@ mod tests {
     #[pg_test]
     fn test_rule_indexing_options_reach_tantivy() {
         let spec = parse(&[
-            "match_key(body)=simple(stemmer=english,k1=2,bitmap_postings=false,fieldnorms=false,record=freq)",
+            "match_key(body)=simple(stemmer=english,k1=2,bitmap_postings=false,fieldnorms=false)",
             "match_path(user.code)=literal",
         ])
         .unwrap();
@@ -276,7 +276,10 @@ mod tests {
         assert_eq!(indexing.bm25_params().k1(), 2.0);
         assert!(!indexing.bitmap_postings());
         assert!(!indexing.fieldnorms());
-        assert_eq!(indexing.index_option(), IndexRecordOption::WithFreqs);
+        assert_eq!(
+            indexing.index_option(),
+            IndexRecordOption::WithFreqsAndPositions
+        );
         assert_ne!(indexing.tokenizer(), "simple");
         let indexing = mapping.rules()[1].leaf_type().text_indexing().unwrap();
         assert_eq!(indexing.index_option(), IndexRecordOption::Basic);
@@ -381,6 +384,7 @@ mod tests {
             &["match_key(x)=simple(k1=1"],
             &["match_key(x)=simple(columnar=true)"],
             &["match_key(x)=simple(expand_dots=false)"],
+            &["match_key(x)=simple(record=freq)"],
             &["match_key(x)=simple(alias=x)"],
             &["match_key(x)=simple(pnorms=true)"],
         ] {

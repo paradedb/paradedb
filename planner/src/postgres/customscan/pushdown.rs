@@ -198,6 +198,9 @@ impl PushdownField {
             .expect("index should have a heap relation");
         if let Some(field_name) = field_name_from_node(context, &heaprel, indexrel, var) {
             let search_field = schema.search_field(field_name.root())?;
+            if search_field.has_dynamic_json_values() {
+                return None;
+            }
             // an indexed expression could have more than one var, but we only need to check the first one
             // since they all come from the same relation and we use `varno` to determine if the field is in the same rti
             let vars = var.collect_nodes::<pg_sys::Var>();
@@ -205,24 +208,6 @@ impl PushdownField {
                 return None;
             }
             let varno = (*vars[0]).varno as pg_sys::Index;
-<<<<<<< HEAD
-=======
-            // Search operators can resolve a column to an expression like lower(column).
-            // A SQL predicate on the column needs the original value, even under an alias.
-            let search_field = if let Some(column) = nodecast!(Var, var) {
-                let source = SourceContext::new(varno, heaprel, Some(indexrel.clone()), None);
-                let resolved = source.resolve_heap_field(ResTarget::Field(&field_name.root()))?;
-                if resolved.attno != Some((*column).varattno) {
-                    return None;
-                }
-                resolved.field
-            } else {
-                schema.search_field(field_name.root())?
-            };
-            if search_field.has_dynamic_json_values() {
-                return None;
-            }
->>>>>>> 1757e2b (feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o… (#7792))
             return Some(Self {
                 field_name,
                 varno,
@@ -329,31 +314,11 @@ pub unsafe fn try_build_pushdown_qual(
                 return None;
             }
 
-<<<<<<< HEAD
-            // Tantivy doesn't support JSON range if JSON is not fast.
-            if search_field.is_json() && !search_field.is_fast() && pgsearch_operator.is_range() {
-                return None;
-            }
-
-            // Tantivy doesn't support JSON exists if JSON is not fast, and our `<>` pushdown uses exists.
-            if search_field.is_json() && !search_field.is_fast() && pgsearch_operator.is_neq() {
-=======
-            // A range on a columnar text field compares its normalized values.
-            // A non-columnar keyword field compares the original terms.
-            if pgsearch_operator.is_range()
-                && search_field.is_text()
-                && search_field.is_fast()
-                && !search_field.is_raw_sortable()
-            {
-                return None;
-            }
-
             // JSON ranges and the exists check used by `<>` need a columnar path.
             if search_field.is_json()
                 && (pgsearch_operator.is_range() || pgsearch_operator.is_neq())
                 && !search_field.is_fast()
             {
->>>>>>> 1757e2b (feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o… (#7792))
                 return None;
             }
 

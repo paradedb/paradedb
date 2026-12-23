@@ -2065,12 +2065,8 @@ fn tokenized_phrase(
         .ok_or(QueryError::NonIndexedField(field.clone()))?
         .with_positions()?;
 
-<<<<<<< HEAD
     let field_type = search_field.field_entry().field_type();
-    let mut analyzer = resolve_search_tokenizer(&search_field, schema, searcher)?;
-=======
     let mut analyzer = resolve_search_tokenizer(&search_field, field, schema, searcher)?;
->>>>>>> 1757e2b (feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o… (#7792))
     let mut tokens = Vec::new();
     // A token that the tokenizer removes, such as a stop word, leaves a gap in the positions.
     let mut offsets = Vec::new();

@@ -244,28 +244,12 @@ modelBuilder.Entity<MockItem>()
 ```
 
 </CodeGroup>
-<<<<<<< HEAD
-=======
-
-## Keys with Dots
-
-By default, a dot in a key splits the key into a path, so `{"a.b": "x"}` is indexed like `{"a": {"b": "x"}}`.
-To index a key with dots as one key, add `expand_dots=false` to the tokenizer cast:
-
-```sql
-CREATE INDEX search_idx ON mock_items
-USING paradedb (id, (metadata::pdb.unicode_words('expand_dots=false')));
-```
-
-To search such a key, escape its dots in a query string, such as `metadata @@@ 'a\.b:x'`.
-The `->>` operator can't reach such a key yet. `metadata->>'a.b'` searches the key `b` inside the key `a` instead.
 
 ## Dynamic JSON Indexing
 
 Use `pdb.json_dynamic` to assign types and tokenizers by key name or path. The rules also apply to keys added after you create the index.
 
-<CodeGroup>
-```sql SQL
+```sql
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (metadata::pdb.json_dynamic(
   'match_key(*_count)=i64',
@@ -275,32 +259,6 @@ USING paradedb (id, (metadata::pdb.json_dynamic(
   'fallback_tokenizer=simple(stemmer=english)'
 )));
 ```
-
-```ts Prisma
-// Dynamic JSON indexing support for Prisma is coming soon.
-```
-
-```ts Drizzle
-// Dynamic JSON indexing support for Drizzle is coming soon.
-```
-
-```python Django
-# Dynamic JSON indexing support for Django is coming soon.
-```
-
-```python SQLAlchemy
-# Dynamic JSON indexing support for SQLAlchemy is coming soon.
-```
-
-```ruby Rails
-# Dynamic JSON indexing support for Rails is coming soon.
-```
-
-```cs EF Core
-// Dynamic JSON indexing support for EF Core is coming soon.
-```
-
-</CodeGroup>
 
 Each entry in `pdb.json_dynamic` is a string formatted as shown below.
 
@@ -382,4 +340,3 @@ The right-hand side of the string specifies how the value in the matched JSON su
   becomes `simple(stemmer=english)`. See the [tokenizer reference](/reference/tokenizers/overview).
 
 </ParamField>
->>>>>>> 1757e2b (feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o… (#7792))

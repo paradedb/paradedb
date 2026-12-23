@@ -662,15 +662,19 @@ pub fn warn_filter_spilled(
              the query apply, so this set can be much larger than the query result."
         }
     };
-    let mut message = format!(
+    let work_mem = work_mem_for(resident_bytes);
+    let remedy = if work_mem.is_some() {
+        ". Raise work_mem to the value shown in the HINT."
+    } else {
+        ""
+    };
+    let message = format!(
         "the rows that the search filter collected exceeded \"work_mem\" and spilled to a \
-         temporary file, so query performance may be degraded\n\
+         temporary file, so query performance may be degraded{remedy}\n\
          The search runs as a filter on each row{table}. {collected}"
     );
-    let hint = work_mem_for(resident_bytes).map(|work_mem| {
-        message.push_str("\nRaise work_mem to the value shown in the HINT.");
-        format!("Run SET work_mem = '{work_mem}' and rerun the query.")
-    });
+    let hint =
+        work_mem.map(|work_mem| format!("Run SET work_mem = '{work_mem}' and rerun the query."));
     warn_once_per_statement(&WARNED_SPILLED_AT, &WarningText { message, hint });
 }
 

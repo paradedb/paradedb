@@ -1,3 +1,8 @@
+\echo Use "ALTER EXTENSION pg_search UPDATE TO '0.28.4'" to load this file. \quit
+
+-- ============================================================================
+-- Fragment: 7792.json_dynamic.sql
+-- ============================================================================
 -- `pdb.json_dynamic` supports `match_key` and `match_path` rules and an optional `fallback_tokenizer`.
 
 /* <begin connected objects> */
@@ -308,3 +313,11 @@ CREATE CAST (pdb.json_dynamic AS TEXT[]) WITH FUNCTION pdb.tokenize_json_dynamic
 
 CREATE CAST (uuid AS pdb.json_dynamic) WITH FUNCTION pdb.uuid_to_json_dynamic AS ASSIGNMENT;
 /* </end connected objects> */
+
+-- ============================================================================
+-- Fragment: 8152.test_table_default.sql
+-- ============================================================================
+CREATE OR REPLACE PROCEDURE pdb.create_paradedb_test_table(table_name VARCHAR DEFAULT 'paradedb_test_table', schema_name VARCHAR DEFAULT 'paradedb', table_type pdb.TestTable DEFAULT 'Items')
+LANGUAGE c AS 'MODULE_PATHNAME', 'create_paradedb_test_table_wrapper';
+CREATE OR REPLACE PROCEDURE paradedb.create_paradedb_test_table(table_name VARCHAR DEFAULT 'paradedb_test_table', schema_name VARCHAR DEFAULT 'paradedb', table_type pdb.TestTable DEFAULT 'Items')
+LANGUAGE c AS 'MODULE_PATHNAME', 'create_paradedb_test_table_wrapper';

@@ -17,7 +17,9 @@
 
 //! Aggregate functions for ParadeDB search.
 
-use crate::postgres::planner_warnings::scan_warnings_for_statement;
+use crate::postgres::planner_warnings::{
+    WarningText, combine_warning_texts, scan_warnings_for_statement,
+};
 use crate::postgres::utils::is_a;
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::{PgLogLevel, PgSqlErrorCode, function_name, pg_sys};
@@ -38,52 +40,101 @@ fn report_agg_not_handled(fcinfo: pg_sys::FunctionCallInfo) -> ! {
             scan_warnings_for_statement(source_text, location, len)
         })
         .unwrap_or_default();
-    let message = match reasons.as_slice() {
-        [] => format!("{NOT_HANDLED}. {}", unknown_reason_remedy()),
-        [reason] => format!("{NOT_HANDLED}. {reason}"),
-        reasons => format!("{NOT_HANDLED}:\n- {}", reasons.join("\n- ")),
+    let text = match reasons.as_slice() {
+        [] => unsafe { unknown_reason(NOT_HANDLED, fcinfo) },
+        [reason] => WarningText {
+            message: format!("{NOT_HANDLED}. {}", reason.message),
+            hint: reason.hint.clone(),
+        },
+        reasons => combine_warning_texts(NOT_HANDLED, reasons),
     };
-    ErrorReport::new(
+    let mut report = ErrorReport::new(
         PgSqlErrorCode::ERRCODE_FEATURE_NOT_SUPPORTED,
-        message,
+        text.message,
         function_name!(),
-    )
-    .report(PgLogLevel::ERROR);
+    );
+    if let Some(hint) = text.hint {
+        report = report.set_hint(hint);
+    }
+    report.report(PgLogLevel::ERROR);
     unreachable!()
 }
 
-/// A scan that is turned off records no warning, so the remedy names the settings that are off.
-fn unknown_reason_remedy() -> String {
+/// The error when the plan recorded no reason. No setting turns off the Aggregate Scan for
+/// `pdb.agg()`, but a window needs `paradedb.enable_custom_scan` and, over a join, the Join Scan.
+unsafe fn unknown_reason(not_handled: &str, fcinfo: pg_sys::FunctionCallInfo) -> WarningText {
+    let window = unsafe { window_plan(fcinfo) };
+    let over_join = window.is_some_and(|plan| unsafe { plan_has_join(plan) });
     let off = [
         (
             "paradedb.enable_custom_scan",
-            crate::gucs::enable_custom_scan(),
+            window.is_some() && !crate::gucs::enable_custom_scan(),
         ),
         (
             "paradedb.enable_join_custom_scan",
-            crate::gucs::enable_join_custom_scan(),
-        ),
-        (
-            "paradedb.enable_aggregate_custom_scan",
-            crate::gucs::enable_aggregate_custom_scan(),
+            over_join && !crate::gucs::enable_join_custom_scan(),
         ),
     ]
     .into_iter()
-    .filter_map(|(setting, on)| (!on).then_some(setting))
+    .filter_map(|(setting, off)| off.then_some(setting))
     .collect::<Vec<_>>();
     match off.as_slice() {
-        [] => "Run EXPLAIN on the query with paradedb.planner_warnings set to 'warning' and look \
-               for a warning that says why a ParadeDB scan was not used. If there is none, or \
-               this query shape should be supported, file an issue at \
-               https://github.com/paradedb/paradedb/issues with the query"
-            .to_string(),
-        [setting] => {
-            format!("{setting} is off. Run SET {setting} = on, then run the query again")
+        [] if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Off => WarningText {
+            message: format!(
+                "{not_handled}, and paradedb.planner_warnings is off, so this error cannot say \
+                 why. Turn on paradedb.planner_warnings as shown in the HINT."
+            ),
+            hint: Some(
+                "Run SET paradedb.planner_warnings = 'warning' and rerun the query.".to_string(),
+            ),
+        },
+        [] => WarningText::from(not_handled),
+        [setting] => WarningText {
+            message: format!(
+                "{not_handled}, because {setting} is off. Turn on {setting} as shown in the HINT."
+            ),
+            hint: Some(format!("Run SET {setting} = on and rerun the query.")),
+        },
+        settings => WarningText {
+            message: format!(
+                "{not_handled}, because {} are off. Turn them on as shown in the HINT.",
+                settings.join(" and ")
+            ),
+            hint: Some(format!(
+                "Run {}, then rerun the query.",
+                settings
+                    .iter()
+                    .map(|setting| format!("SET {setting} = on"))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            )),
+        },
+    }
+}
+
+/// The plan of the window that runs this call, if the call is a window function.
+unsafe fn window_plan(fcinfo: pg_sys::FunctionCallInfo) -> Option<*mut pg_sys::Plan> {
+    unsafe {
+        let context = (*fcinfo).context;
+        is_a(context, pg_sys::NodeTag::T_WindowAggState)
+            .then(|| (*context.cast::<pg_sys::PlanState>()).plan)
+    }
+}
+
+unsafe fn plan_has_join(plan: *mut pg_sys::Plan) -> bool {
+    unsafe {
+        if plan.is_null() {
+            return false;
         }
-        [settings @ .., last] => format!(
-            "{} and {last} are off. Set them to on, then run the query again",
-            settings.join(", ")
-        ),
+        match (*plan).type_ {
+            pg_sys::NodeTag::T_NestLoop
+            | pg_sys::NodeTag::T_HashJoin
+            | pg_sys::NodeTag::T_MergeJoin => true,
+            pg_sys::NodeTag::T_SubqueryScan => {
+                plan_has_join((*plan.cast::<pg_sys::SubqueryScan>()).subplan)
+            }
+            _ => plan_has_join((*plan).lefttree) || plan_has_join((*plan).righttree),
+        }
     }
 }
 

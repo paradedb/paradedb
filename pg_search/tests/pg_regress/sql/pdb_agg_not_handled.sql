@@ -137,8 +137,16 @@ SELECT * FROM (
     LIMIT 5
 ) s;
 
--- A scan that is turned off records no warning, so the remedy names the settings that are off.
+-- A scan that is turned off records no warning, so the HINT turns on the settings that are off.
+\set VERBOSITY default
 SET paradedb.enable_custom_scan = off;
+SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb) OVER () AS total
+FROM pah_products
+WHERE description ||| 'laptop'
+ORDER BY id
+LIMIT 2;
+-- As the HINT shows, the query then runs.
+SET paradedb.enable_custom_scan = on;
 SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb) OVER () AS total
 FROM pah_products
 WHERE description ||| 'laptop'
@@ -146,26 +154,61 @@ ORDER BY id
 LIMIT 2;
 RESET paradedb.enable_custom_scan;
 
+-- Only the Join Scan computes a window over a join.
 SET paradedb.enable_join_custom_scan = off;
 SELECT * FROM (
     SELECT p.id, pdb.agg('{"avg": {"field": "score"}}'::jsonb) OVER () AS avg_score
     FROM pah_products p
     JOIN pah_reviews r ON p.id = r.product_id
     WHERE p.description ||| 'laptop'
-) s
-LIMIT 5;
+    ORDER BY p.id
+    LIMIT 5
+) s;
+-- The Aggregate Scan setting does not change that, so the HINT leaves it off.
 SET paradedb.enable_aggregate_custom_scan = off;
 SELECT * FROM (
     SELECT p.id, pdb.agg('{"avg": {"field": "score"}}'::jsonb) OVER () AS avg_score
     FROM pah_products p
     JOIN pah_reviews r ON p.id = r.product_id
     WHERE p.description ||| 'laptop'
-) s
-LIMIT 5;
+    ORDER BY p.id
+    LIMIT 5
+) s;
+SET paradedb.enable_join_custom_scan = on;
+SELECT * FROM (
+    SELECT p.id, pdb.agg('{"avg": {"field": "score"}}'::jsonb) OVER () AS avg_score
+    FROM pah_products p
+    JOIN pah_reviews r ON p.id = r.product_id
+    WHERE p.description ||| 'laptop'
+    ORDER BY p.id
+    LIMIT 5
+) s;
+-- Both settings that this window needs are off.
+SET paradedb.enable_custom_scan = off;
+SET paradedb.enable_join_custom_scan = off;
+SELECT * FROM (
+    SELECT p.id, pdb.agg('{"avg": {"field": "score"}}'::jsonb) OVER () AS avg_score
+    FROM pah_products p
+    JOIN pah_reviews r ON p.id = r.product_id
+    WHERE p.description ||| 'laptop'
+    ORDER BY p.id
+    LIMIT 5
+) s;
+SET paradedb.enable_custom_scan = on;
+SET paradedb.enable_join_custom_scan = on;
+SELECT * FROM (
+    SELECT p.id, pdb.agg('{"avg": {"field": "score"}}'::jsonb) OVER () AS avg_score
+    FROM pah_products p
+    JOIN pah_reviews r ON p.id = r.product_id
+    WHERE p.description ||| 'laptop'
+    ORDER BY p.id
+    LIMIT 5
+) s;
 RESET paradedb.enable_aggregate_custom_scan;
 RESET paradedb.enable_join_custom_scan;
+RESET paradedb.enable_custom_scan;
 
--- Without planner warnings, the reason is unknown and the remedy points to them.
+-- Without planner warnings, the reason is unknown and the HINT turns them on.
 SET paradedb.planner_warnings = 'off';
 SELECT * FROM (
     SELECT p.id, pdb.agg('{"avg": {"field": "score"}}'::jsonb) OVER () AS avg_score
@@ -174,6 +217,16 @@ SELECT * FROM (
     WHERE p.description ||| 'laptop'
 ) s
 LIMIT 5;
+-- As the HINT shows, the error then has the reason.
+SET paradedb.planner_warnings = 'warning';
+SELECT * FROM (
+    SELECT p.id, pdb.agg('{"avg": {"field": "score"}}'::jsonb) OVER () AS avg_score
+    FROM pah_products p
+    JOIN pah_reviews r ON p.id = r.product_id
+    WHERE p.description ||| 'laptop'
+) s
+LIMIT 5;
+\set VERBOSITY terse
 
 -- Aggregates built on the state and final functions of the three pdb.agg() overloads reach
 -- each function directly, so all six report the same error.

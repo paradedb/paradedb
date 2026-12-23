@@ -85,7 +85,7 @@ SELECT 1;
 (1 row)
 
 EXECUTE pah_outer_limit('laptop');
-ERROR:  pdb.agg() was not handled by a ParadeDB scan. Run EXPLAIN on the query with paradedb.planner_warnings set to 'warning' and look for a warning that says why a ParadeDB scan was not used. If there is none, or this query shape should be supported, file an issue at https://github.com/paradedb/paradedb/issues with the query
+ERROR:  pdb.agg() was not handled by a ParadeDB scan
 DEALLOCATE pah_outer_limit;
 RESET plan_cache_mode;
 -- The LIMIT is in the SELECT with the window aggregate, but it is not a constant or a parameter.
@@ -97,7 +97,7 @@ SELECT * FROM (
     WHERE p.description ||| 'laptop'
     LIMIT (SELECT 5)
 ) s;
-WARNING:  JoinScan not used: pdb.agg(...) window functions require a LIMIT that is a constant or a parameter (tables: p, r)
+WARNING:  JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT (tables: p, r)
                                                                                                          QUERY PLAN                                                                                                         
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -125,8 +125,8 @@ SELECT * FROM (
     WHERE p.description ||| 'laptop'
     LIMIT (SELECT 5)
 ) s;
-WARNING:  JoinScan not used: pdb.agg(...) window functions require a LIMIT that is a constant or a parameter (tables: p, r)
-ERROR:  pdb.agg() was not handled by a ParadeDB scan. JoinScan not used: pdb.agg(...) window functions require a LIMIT that is a constant or a parameter (tables: p, r)
+WARNING:  JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT (tables: p, r)
+ERROR:  pdb.agg() was not handled by a ParadeDB scan. JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT (tables: p, r)
 -- The planner runs this function while it folds constants, and the function plans its query on
 -- each call.
 -- The warnings of that query are not reasons for the outer statement.
@@ -158,8 +158,8 @@ SELECT * FROM (
 JOIN (SELECT id FROM pah_products WHERE id < pah_nested() OFFSET 0) t ON s.id = t.id
 LIMIT 5;
 WARNING:  JoinScan not used: LIMIT is required for top-level queries (tables: p, r)
-WARNING:  JoinScan not used: pdb.agg(...) window functions require a LIMIT in the same SELECT, not in an outer query (tables: p, r)
-ERROR:  pdb.agg() was not handled by a ParadeDB scan. JoinScan not used: pdb.agg(...) window functions require a LIMIT in the same SELECT, not in an outer query (tables: p, r)
+WARNING:  JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT (tables: p, r)
+ERROR:  pdb.agg() was not handled by a ParadeDB scan. JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT (tables: p, r)
 DROP FUNCTION pah_nested();
 -- The planner folds 1 / 0 and fails while it plans the query of the function. The function
 -- catches that error, and the reason for the subquery must still be kept.
@@ -179,8 +179,8 @@ SELECT * FROM (
 ) s
 JOIN (SELECT id FROM pah_products WHERE id < pah_nested_error() OFFSET 0) t ON s.id = t.id
 LIMIT 5;
-WARNING:  JoinScan not used: pdb.agg(...) window functions require a LIMIT in the same SELECT, not in an outer query (tables: p, r)
-ERROR:  pdb.agg() was not handled by a ParadeDB scan. JoinScan not used: pdb.agg(...) window functions require a LIMIT in the same SELECT, not in an outer query (tables: p, r)
+WARNING:  JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT (tables: p, r)
+ERROR:  pdb.agg() was not handled by a ParadeDB scan. JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT (tables: p, r)
 DROP FUNCTION pah_nested_error();
 -- The same LIMIT in the SELECT with the window aggregate.
 SELECT * FROM (
@@ -199,7 +199,8 @@ SELECT * FROM (
   5 | {"value": 80.25}
 (4 rows)
 
--- A scan that is turned off records no warning, so the remedy names the settings that are off.
+-- A scan that is turned off records no warning, so the HINT turns on the settings that are off.
+\set VERBOSITY default
 SET paradedb.enable_custom_scan = off;
 SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb) OVER () AS total
 FROM pah_products
@@ -208,29 +209,100 @@ ORDER BY id
 LIMIT 2;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
 if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
-ERROR:  pdb.agg() was not handled by a ParadeDB scan. paradedb.enable_custom_scan is off. Run SET paradedb.enable_custom_scan = on, then run the query again
+ERROR:  pdb.agg() was not handled by a ParadeDB scan, because paradedb.enable_custom_scan is off. Turn on paradedb.enable_custom_scan as shown in the HINT.
+HINT:  Run SET paradedb.enable_custom_scan = on and rerun the query.
+-- As the HINT shows, the query then runs.
+SET paradedb.enable_custom_scan = on;
+SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb) OVER () AS total
+FROM pah_products
+WHERE description ||| 'laptop'
+ORDER BY id
+LIMIT 2;
+ id |     total      
+----+----------------
+  1 | {"value": 4.0}
+  3 | {"value": 4.0}
+(2 rows)
+
 RESET paradedb.enable_custom_scan;
+-- Only the Join Scan computes a window over a join.
 SET paradedb.enable_join_custom_scan = off;
 SELECT * FROM (
     SELECT p.id, pdb.agg('{"avg": {"field": "score"}}'::jsonb) OVER () AS avg_score
     FROM pah_products p
     JOIN pah_reviews r ON p.id = r.product_id
     WHERE p.description ||| 'laptop'
-) s
-LIMIT 5;
-ERROR:  pdb.agg() was not handled by a ParadeDB scan. paradedb.enable_join_custom_scan is off. Run SET paradedb.enable_join_custom_scan = on, then run the query again
+    ORDER BY p.id
+    LIMIT 5
+) s;
+ERROR:  pdb.agg() was not handled by a ParadeDB scan, because paradedb.enable_join_custom_scan is off. Turn on paradedb.enable_join_custom_scan as shown in the HINT.
+HINT:  Run SET paradedb.enable_join_custom_scan = on and rerun the query.
+-- The Aggregate Scan setting does not change that, so the HINT leaves it off.
 SET paradedb.enable_aggregate_custom_scan = off;
 SELECT * FROM (
     SELECT p.id, pdb.agg('{"avg": {"field": "score"}}'::jsonb) OVER () AS avg_score
     FROM pah_products p
     JOIN pah_reviews r ON p.id = r.product_id
     WHERE p.description ||| 'laptop'
-) s
-LIMIT 5;
-ERROR:  pdb.agg() was not handled by a ParadeDB scan. paradedb.enable_join_custom_scan and paradedb.enable_aggregate_custom_scan are off. Set them to on, then run the query again
+    ORDER BY p.id
+    LIMIT 5
+) s;
+ERROR:  pdb.agg() was not handled by a ParadeDB scan, because paradedb.enable_join_custom_scan is off. Turn on paradedb.enable_join_custom_scan as shown in the HINT.
+HINT:  Run SET paradedb.enable_join_custom_scan = on and rerun the query.
+SET paradedb.enable_join_custom_scan = on;
+SELECT * FROM (
+    SELECT p.id, pdb.agg('{"avg": {"field": "score"}}'::jsonb) OVER () AS avg_score
+    FROM pah_products p
+    JOIN pah_reviews r ON p.id = r.product_id
+    WHERE p.description ||| 'laptop'
+    ORDER BY p.id
+    LIMIT 5
+) s;
+ id |    avg_score     
+----+------------------
+  1 | {"value": 80.25}
+  1 | {"value": 80.25}
+  3 | {"value": 80.25}
+  5 | {"value": 80.25}
+(4 rows)
+
+-- Both settings that this window needs are off.
+SET paradedb.enable_custom_scan = off;
+SET paradedb.enable_join_custom_scan = off;
+SELECT * FROM (
+    SELECT p.id, pdb.agg('{"avg": {"field": "score"}}'::jsonb) OVER () AS avg_score
+    FROM pah_products p
+    JOIN pah_reviews r ON p.id = r.product_id
+    WHERE p.description ||| 'laptop'
+    ORDER BY p.id
+    LIMIT 5
+) s;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+ERROR:  pdb.agg() was not handled by a ParadeDB scan, because paradedb.enable_custom_scan and paradedb.enable_join_custom_scan are off. Turn them on as shown in the HINT.
+HINT:  Run SET paradedb.enable_custom_scan = on and SET paradedb.enable_join_custom_scan = on, then rerun the query.
+SET paradedb.enable_custom_scan = on;
+SET paradedb.enable_join_custom_scan = on;
+SELECT * FROM (
+    SELECT p.id, pdb.agg('{"avg": {"field": "score"}}'::jsonb) OVER () AS avg_score
+    FROM pah_products p
+    JOIN pah_reviews r ON p.id = r.product_id
+    WHERE p.description ||| 'laptop'
+    ORDER BY p.id
+    LIMIT 5
+) s;
+ id |    avg_score     
+----+------------------
+  1 | {"value": 80.25}
+  1 | {"value": 80.25}
+  3 | {"value": 80.25}
+  5 | {"value": 80.25}
+(4 rows)
+
 RESET paradedb.enable_aggregate_custom_scan;
 RESET paradedb.enable_join_custom_scan;
--- Without planner warnings, the reason is unknown and the remedy points to them.
+RESET paradedb.enable_custom_scan;
+-- Without planner warnings, the reason is unknown and the HINT turns them on.
 SET paradedb.planner_warnings = 'off';
 SELECT * FROM (
     SELECT p.id, pdb.agg('{"avg": {"field": "score"}}'::jsonb) OVER () AS avg_score
@@ -239,7 +311,20 @@ SELECT * FROM (
     WHERE p.description ||| 'laptop'
 ) s
 LIMIT 5;
-ERROR:  pdb.agg() was not handled by a ParadeDB scan. Run EXPLAIN on the query with paradedb.planner_warnings set to 'warning' and look for a warning that says why a ParadeDB scan was not used. If there is none, or this query shape should be supported, file an issue at https://github.com/paradedb/paradedb/issues with the query
+ERROR:  pdb.agg() was not handled by a ParadeDB scan, and paradedb.planner_warnings is off, so this error cannot say why. Turn on paradedb.planner_warnings as shown in the HINT.
+HINT:  Run SET paradedb.planner_warnings = 'warning' and rerun the query.
+-- As the HINT shows, the error then has the reason.
+SET paradedb.planner_warnings = 'warning';
+SELECT * FROM (
+    SELECT p.id, pdb.agg('{"avg": {"field": "score"}}'::jsonb) OVER () AS avg_score
+    FROM pah_products p
+    JOIN pah_reviews r ON p.id = r.product_id
+    WHERE p.description ||| 'laptop'
+) s
+LIMIT 5;
+WARNING:  JoinScan not used: pdb.agg(...) window functions require a LIMIT in the same SELECT, not in an outer query (tables: p, r)
+ERROR:  pdb.agg() was not handled by a ParadeDB scan. JoinScan not used: pdb.agg(...) window functions require a LIMIT in the same SELECT, not in an outer query (tables: p, r)
+\set VERBOSITY terse
 -- Aggregates built on the state and final functions of the three pdb.agg() overloads reach
 -- each function directly, so all six report the same error.
 CREATE AGGREGATE pah_agg(jsonb) (
@@ -258,17 +343,23 @@ CREATE AGGREGATE pah_agg_visibility(jsonb, text) (
     FINALFUNC = pdb.agg_placeholder_visibility_agg_placeholder_visibility_finalize
 );
 SELECT pah_agg('{}'::jsonb) FROM pah_products WHERE false;
-ERROR:  pdb.agg() was not handled by a ParadeDB scan. Run EXPLAIN on the query with paradedb.planner_warnings set to 'warning' and look for a warning that says why a ParadeDB scan was not used. If there is none, or this query shape should be supported, file an issue at https://github.com/paradedb/paradedb/issues with the query
+WARNING:  Aggregate Scan not used: argument to aggregate function is neither a direct column reference nor a COALESCE expression. To disable this warning: SET paradedb.planner_warnings = 'off' (table: pah_products)
+ERROR:  pdb.agg() was not handled by a ParadeDB scan
 SELECT pah_agg_mvcc('{}'::jsonb, true) FROM pah_products WHERE false;
-ERROR:  pdb.agg() was not handled by a ParadeDB scan. Run EXPLAIN on the query with paradedb.planner_warnings set to 'warning' and look for a warning that says why a ParadeDB scan was not used. If there is none, or this query shape should be supported, file an issue at https://github.com/paradedb/paradedb/issues with the query
+WARNING:  Aggregate Scan not used: argument to aggregate function is neither a direct column reference nor a COALESCE expression. To disable this warning: SET paradedb.planner_warnings = 'off' (table: pah_products)
+ERROR:  pdb.agg() was not handled by a ParadeDB scan
 SELECT pah_agg_visibility('{}'::jsonb, 'transaction') FROM pah_products WHERE false;
-ERROR:  pdb.agg() was not handled by a ParadeDB scan. Run EXPLAIN on the query with paradedb.planner_warnings set to 'warning' and look for a warning that says why a ParadeDB scan was not used. If there is none, or this query shape should be supported, file an issue at https://github.com/paradedb/paradedb/issues with the query
+WARNING:  Aggregate Scan not used: argument to aggregate function is neither a direct column reference nor a COALESCE expression. To disable this warning: SET paradedb.planner_warnings = 'off' (table: pah_products)
+ERROR:  pdb.agg() was not handled by a ParadeDB scan
 SELECT pah_agg('{}'::jsonb) FROM pah_products WHERE id = 1;
-ERROR:  pdb.agg() was not handled by a ParadeDB scan. Run EXPLAIN on the query with paradedb.planner_warnings set to 'warning' and look for a warning that says why a ParadeDB scan was not used. If there is none, or this query shape should be supported, file an issue at https://github.com/paradedb/paradedb/issues with the query
+WARNING:  Aggregate Scan not used: argument to aggregate function is neither a direct column reference nor a COALESCE expression. To disable this warning: SET paradedb.planner_warnings = 'off' (table: pah_products)
+ERROR:  pdb.agg() was not handled by a ParadeDB scan
 SELECT pah_agg_mvcc('{}'::jsonb, true) FROM pah_products WHERE id = 1;
-ERROR:  pdb.agg() was not handled by a ParadeDB scan. Run EXPLAIN on the query with paradedb.planner_warnings set to 'warning' and look for a warning that says why a ParadeDB scan was not used. If there is none, or this query shape should be supported, file an issue at https://github.com/paradedb/paradedb/issues with the query
+WARNING:  Aggregate Scan not used: argument to aggregate function is neither a direct column reference nor a COALESCE expression. To disable this warning: SET paradedb.planner_warnings = 'off' (table: pah_products)
+ERROR:  pdb.agg() was not handled by a ParadeDB scan
 SELECT pah_agg_visibility('{}'::jsonb, 'transaction') FROM pah_products WHERE id = 1;
-ERROR:  pdb.agg() was not handled by a ParadeDB scan. Run EXPLAIN on the query with paradedb.planner_warnings set to 'warning' and look for a warning that says why a ParadeDB scan was not used. If there is none, or this query shape should be supported, file an issue at https://github.com/paradedb/paradedb/issues with the query
+WARNING:  Aggregate Scan not used: argument to aggregate function is neither a direct column reference nor a COALESCE expression. To disable this warning: SET paradedb.planner_warnings = 'off' (table: pah_products)
+ERROR:  pdb.agg() was not handled by a ParadeDB scan
 DROP AGGREGATE pah_agg(jsonb);
 DROP AGGREGATE pah_agg_mvcc(jsonb, boolean);
 DROP AGGREGATE pah_agg_visibility(jsonb, text);

@@ -75,8 +75,12 @@ pub struct MetaPageData {
     /// Merge lock block number
     merge_lock: pg_sys::BlockNumber,
 
-    // these blocks used to be global constants but no longer are
+    /// Unused, but older versions still read it. Keep allocating the block so that an index stays
+    /// usable after reverting to one of them.
+    #[allow(dead_code)]
     cleanup_lock: pg_sys::BlockNumber,
+
+    // these blocks used to be global constants but no longer are
     schema_start: pg_sys::BlockNumber,
     settings_start: pg_sys::BlockNumber,
     segment_metas_start: pg_sys::BlockNumber,
@@ -108,23 +112,23 @@ pub struct MetaPageData {
     /// The block that holds [`StandbyTaintData`]; zero on an index built before the field existed.
     standby_taint: pg_sys::BlockNumber,
 
-    /// The active cleanup lock: 0 for the primary, 1 for the secondary.
-    /// Zero on an index built before the field existed.
+    /// The active [`CleanupLock`]; zero on an index built before the field existed.
     active_cleanup_lock: u32,
 }
 
+/// The page number in each cleanup lock's tag, used only as a label.
 #[derive(Clone, Copy)]
 enum CleanupLock {
-    Primary,
-    Secondary,
+    Primary = 0,
+    Secondary = 1,
 }
 
 impl CleanupLock {
     fn active(selector: u32) -> Self {
-        if selector & 1 == 0 {
-            Self::Primary
-        } else {
-            Self::Secondary
+        match selector {
+            0 => Self::Primary,
+            1 => Self::Secondary,
+            other => panic!("invalid active cleanup lock: {other}"),
         }
     }
 
@@ -428,30 +432,20 @@ pub struct MergePins {
 
 // legacy hardcoded page support for various index objects
 impl MetaPage {
-    const LEGACY_CLEANUP_LOCK: pg_sys::BlockNumber = 1;
     const LEGACY_SCHEMA_START: pg_sys::BlockNumber = 2;
     const LEGACY_SETTINGS_START: pg_sys::BlockNumber = 4;
     const LEGACY_SEGMENT_METAS_START: pg_sys::BlockNumber = 6;
 
     fn cleanup_tag(&self, lock: CleanupLock) -> pg_sys::LOCKTAG {
-        Self::cleanup_tag_for(&self.bman, self.data.cleanup_lock, lock)
+        Self::cleanup_tag_for(&self.bman, lock)
     }
 
-    fn cleanup_tag_for(
-        bman: &BufferManager,
-        cleanup_lock: pg_sys::BlockNumber,
-        lock: CleanupLock,
-    ) -> pg_sys::LOCKTAG {
+    fn cleanup_tag_for(bman: &BufferManager, lock: CleanupLock) -> pg_sys::LOCKTAG {
         let lock_id = unsafe { (*bman.buffer_access().rel().as_ptr()).rd_lockInfo.lockRelId };
-        let blockno = match lock {
-            CleanupLock::Primary if cleanup_lock == 0 => Self::LEGACY_CLEANUP_LOCK,
-            CleanupLock::Primary => cleanup_lock,
-            CleanupLock::Secondary => METAPAGE,
-        };
         pg_sys::LOCKTAG {
             locktag_field1: lock_id.dbId.into(),
             locktag_field2: lock_id.relId.into(),
-            locktag_field3: blockno,
+            locktag_field3: lock as pg_sys::BlockNumber,
             locktag_field4: 0,
             locktag_type: pg_sys::LockTagType::LOCKTAG_PAGE as u8,
             locktag_lockmethodid: pg_sys::DEFAULT_LOCKMETHOD as u8,
@@ -466,9 +460,9 @@ impl MetaPage {
     }
 
     // VACUUM can switch locks after MetaPage::open caches the active lock.
-    fn active_cleanup_lock(&self) -> u32 {
+    fn active_cleanup_lock(&self) -> CleanupLock {
         let buffer = self.bman.get_buffer(METAPAGE);
-        buffer.page().contents::<MetaPageData>().active_cleanup_lock
+        CleanupLock::active(buffer.page().contents::<MetaPageData>().active_cleanup_lock)
     }
 
     /// Take a share on the active cleanup lock before reading any segment list.
@@ -487,11 +481,7 @@ impl MetaPage {
         let buffer = bman.get_buffer(METAPAGE);
         let page = buffer.page();
         let metadata = page.contents::<MetaPageData>();
-        let tag = Self::cleanup_tag_for(
-            bman,
-            metadata.cleanup_lock,
-            CleanupLock::active(metadata.active_cleanup_lock),
-        );
+        let tag = Self::cleanup_tag_for(bman, CleanupLock::active(metadata.active_cleanup_lock));
         #[cfg(feature = "pg_test")]
         unsafe {
             crate::postgres::storage::coordination_test::pause(
@@ -512,15 +502,13 @@ impl MetaPage {
     /// Simulate the exclusive lock at the end of a drain for maintenance tests.
     #[cfg(feature = "pg_test")]
     pub fn lock_retired_for_test(&self) -> CleanupAdmission {
-        Self::lock_exclusive(
-            self.cleanup_tag(CleanupLock::active(self.active_cleanup_lock()).other()),
-        )
+        Self::lock_exclusive(self.cleanup_tag(self.active_cleanup_lock().other()))
     }
 
     /// Keep the exclusion list active until pre-switch readers and mergers have drained.
     /// The callback returns the exclusion pin and whether it published segment changes.
     pub fn with_cleanup(&mut self, delete: impl FnOnce(&Self) -> (VacuumSentinel, bool)) {
-        let active = CleanupLock::active(self.active_cleanup_lock());
+        let active = self.active_cleanup_lock();
         // An interrupted pass may have left a merger here that still needs the merge lock.
         self.drain_cleanup(active.other());
         let (sentinel, published) = delete(self);
@@ -732,7 +720,7 @@ mod tests {
                 (sentinel, false)
             });
             assert_ne!(stale.cleanup_lock_for_reader().tag.locktag_field3, old_page);
-            assert_eq!(stale.active_cleanup_lock(), active);
+            assert_eq!(stale.active_cleanup_lock() as u32, active);
             assert_eq!(MetaPage::open(&indexrel).ambulkdelete_epoch(), epoch);
         }
     }

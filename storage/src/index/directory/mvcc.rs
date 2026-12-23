@@ -1461,7 +1461,6 @@ pub struct SegmentPins {
     // Held for its `Drop`, never read: releasing the `PinnedBuffer`s is the whole point.
     _pin_cushion: Arc<Mutex<Option<PinCushion>>>,
     _mutable_entries: Arc<Mutex<HashMap<SegmentId, LoadedSegmentMetaEntry>>>,
-    // A replayer's own admission can be on the other cleanup lock.
     _cleanup_admission: Arc<CleanupAdmission>,
 }
 

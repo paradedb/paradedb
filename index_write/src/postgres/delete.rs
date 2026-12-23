@@ -19,9 +19,9 @@
 //! VACUUM's bulk-delete callback coordinates with mergers before selecting segments, then
 //! publishes an exclusion list so other segments can still merge while deletion proceeds.
 //! After publishing deletes and flushing frozen mutable segments, it switches cleanup admission
-//! to the other lock and takes the old one exclusively. This drains readers and mergers admitted
-//! before the switch before heap cleanup can proceed. New readers use the other lock; the separate
-//! merge-page pin protects the initial segment-selection phase.
+//! to the other lock and takes the old one exclusively. Heap cleanup proceeds only after the
+//! readers and mergers admitted before the switch have drained. New readers use the other lock; the
+//! separate merge-page pin protects the initial segment-selection phase.
 //!
 //! A cancelled VACUUM can leave readers on both locks, so each pass first drains the inactive one.
 

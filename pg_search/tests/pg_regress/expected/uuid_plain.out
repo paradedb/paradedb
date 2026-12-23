@@ -1,0 +1,310 @@
+-- `paradedb.plain_uuid_columns` writes a `uuid` column with the plain codec.
+-- The column then has no term dictionary and no term ordinals.
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan TO OFF;
+CREATE EXTENSION IF NOT EXISTS pg_search;
+SET paradedb.enable_join_custom_scan = on;
+DROP TABLE IF EXISTS plain_uuid CASCADE;
+DROP TABLE IF EXISTS plain_build CASCADE;
+DROP TABLE IF EXISTS plain_probe CASCADE;
+-- Only the index build reads the GUC, so the later segments are plain after the `RESET`.
+-- The index must return the heap values after merges and deletes.
+SET paradedb.enable_aggregate_custom_scan = off;
+CREATE TABLE plain_uuid (id serial PRIMARY KEY, u uuid, tags uuid[], k int, body text);
+SET paradedb.plain_uuid_columns = on;
+CREATE INDEX plain_uuid_idx ON plain_uuid USING paradedb (id, u, tags, k, body)
+    WITH (sort_by = 'k ASC NULLS FIRST', background_layer_sizes = '0');
+RESET paradedb.plain_uuid_columns;
+DO $$ BEGIN FOR j IN 1..40 LOOP
+    INSERT INTO plain_uuid (u, tags, k, body)
+    SELECT CASE WHEN i % 13 = 0 THEN NULL ELSE md5('u' || j || '-' || i)::uuid END,
+           CASE WHEN i % 11 = 0 THEN NULL ELSE ARRAY[md5('t' || i)::uuid, md5('t' || j)::uuid] END,
+           (i * j) % 100,
+           'body'
+    FROM generate_series(1, 200) i;
+END LOOP; END $$;
+SELECT count(*) < 40 AS merged FROM pdb.index_info('plain_uuid_idx');
+ merged 
+--------
+ t
+(1 row)
+
+DELETE FROM plain_uuid WHERE id % 7 = 0;
+VACUUM plain_uuid;
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT count(*) AS rows, count(*) FILTER (WHERE i.u IS DISTINCT FROM h.u) AS mismatches
+FROM (SELECT id, u FROM plain_uuid WHERE body @@@ 'body' OFFSET 0) i
+JOIN plain_uuid h USING (id);
+                                                                        QUERY PLAN                                                                        
+----------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate
+   ->  Hash Join
+         Hash Cond: (plain_uuid.id = h.id)
+         ->  Custom Scan (ParadeDB Base Scan) on plain_uuid
+               Table: plain_uuid
+               Index: plain_uuid_idx
+               Exec Method: ColumnarExecState
+               Columnar: id, u
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+         ->  Hash
+               ->  Seq Scan on plain_uuid h
+(12 rows)
+
+SELECT count(*) AS rows, count(*) FILTER (WHERE i.u IS DISTINCT FROM h.u) AS mismatches
+FROM (SELECT id, u FROM plain_uuid WHERE body @@@ 'body' OFFSET 0) i
+JOIN plain_uuid h USING (id);
+ rows | mismatches 
+------+------------
+ 6858 |          0
+(1 row)
+
+-- Only an `unnest` reads a `uuid[]` column from the index.
+EXPLAIN (COSTS OFF, TIMING OFF)
+WITH i AS MATERIALIZED (
+    SELECT p.id, t FROM plain_uuid p CROSS JOIN LATERAL unnest(p.tags) AS t
+    WHERE p.body @@@ 'body' ORDER BY p.id, t LIMIT 100000
+), h AS MATERIALIZED (
+    SELECT id, unnest(tags) AS t FROM plain_uuid
+)
+SELECT (SELECT count(*) FROM i) AS rows,
+       (SELECT count(*) FROM (TABLE i EXCEPT ALL TABLE h) d) AS only_in_index,
+       (SELECT count(*) FROM (TABLE h EXCEPT ALL TABLE i) d) AS only_in_heap;
+                                                                                                   QUERY PLAN                                                                                                   
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Result
+   CTE i
+     ->  Custom Scan (ParadeDB Join Scan)
+           Relation Tree: p CROSS JOIN LATERAL UNNEST (tags)
+           Limit: 100000
+           Order By: p.id asc, tags asc
+           DataFusion Physical Plan: 
+             : ProjectionExec: expr=[id@2 as col_1, p_0_tags@1 as col_2, ctid_0@0 as ctid_0]
+             :   SortExec: TopK(fetch=100000), expr=[id@2 ASC NULLS LAST, p_0_tags@1 ASC NULLS LAST], preserve_partitioning=[false]
+             :     UnnestExec
+             :       ProjectionExec: expr=[ctid_0@0 as ctid_0, tags@1 as p_0_tags, id@2 as id]
+             :         CooperativeExec
+             :           PgSearchScan: table=p, segments=3, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+   CTE h
+     ->  ProjectSet
+           ->  Seq Scan on plain_uuid
+   InitPlan expr_1
+     ->  Aggregate
+           ->  CTE Scan on i
+   InitPlan expr_2
+     ->  Aggregate
+           ->  HashSetOp Except All
+                 ->  CTE Scan on i i_1
+                 ->  CTE Scan on h
+   InitPlan expr_3
+     ->  Aggregate
+           ->  HashSetOp Except All
+                 ->  CTE Scan on h h_1
+                 ->  CTE Scan on i i_2
+(29 rows)
+
+WITH i AS MATERIALIZED (
+    SELECT p.id, t FROM plain_uuid p CROSS JOIN LATERAL unnest(p.tags) AS t
+    WHERE p.body @@@ 'body' ORDER BY p.id, t LIMIT 100000
+), h AS MATERIALIZED (
+    SELECT id, unnest(tags) AS t FROM plain_uuid
+)
+SELECT (SELECT count(*) FROM i) AS rows,
+       (SELECT count(*) FROM (TABLE i EXCEPT ALL TABLE h) d) AS only_in_index,
+       (SELECT count(*) FROM (TABLE h EXCEPT ALL TABLE i) d) AS only_in_heap;
+ rows  | only_in_index | only_in_heap 
+-------+---------------+--------------
+ 12480 |             0 |            0
+(1 row)
+
+-- A filter still finds its rows, in the postings or in a scan of the column.
+SET paradedb.enable_aggregate_custom_scan = on;
+SELECT count(*) FROM plain_uuid WHERE body @@@ 'body' AND u = md5('u7-8')::uuid;
+ count 
+-------
+     1
+(1 row)
+
+SELECT count(*) FROM plain_uuid
+WHERE body @@@ 'body' AND u IN (md5('u7-8')::uuid, md5('u9-11')::uuid, md5('u99')::uuid);
+ count 
+-------
+     2
+(1 row)
+
+SELECT count(*) FROM plain_uuid WHERE body @@@ 'body' AND md5('t7')::uuid = ANY(tags);
+ count 
+-------
+   189
+(1 row)
+
+-- Top K compares term ordinals, so PostgreSQL sorts the rows.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, u FROM plain_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 3;
+WARNING:  Query has LIMIT 3 but is not using Top K scan (using Columnar instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. Remedies: Ensure ORDER BY columns are included in the ParadeDB index. Numeric columns are fast by default. For string columns, use pdb.literal tokenizer. To disable this warning: SET paradedb.planner_warnings = 'off' (table: plain_uuid)
+                                                                        QUERY PLAN                                                                        
+----------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: u DESC NULLS LAST, id
+         ->  Custom Scan (ParadeDB Base Scan) on plain_uuid
+               Table: plain_uuid
+               Index: plain_uuid_idx
+               Exec Method: ColumnarExecState
+               Columnar: id, u
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(10 rows)
+
+SELECT id, u FROM plain_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 3;
+WARNING:  Query has LIMIT 3 but is not using Top K scan (using Columnar instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. Remedies: Ensure ORDER BY columns are included in the ParadeDB index. Numeric columns are fast by default. For string columns, use pdb.literal tokenizer. To disable this warning: SET paradedb.planner_warnings = 'off' (table: plain_uuid)
+  id  |                  u                   
+------+--------------------------------------
+ 7381 | fff8bc3f-cfe1-0cc5-c32c-c2c67df7869d
+ 1899 | fff05eab-f6d7-d408-7114-45329f46aa30
+ 3270 | ffee8429-23fa-e511-87b1-e35bab360c68
+(3 rows)
+
+-- The scan returns the values, so the plan has no decode step.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT u, count(*) FROM plain_uuid WHERE body @@@ 'body' GROUP BY u ORDER BY u LIMIT 3;
+                                                                                                              QUERY PLAN                                                                                                              
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Aggregate Scan)
+         Backend: DataFusion
+         Indexes: plain_uuid_idx (plain_uuid)
+         Group By: u
+         Aggregates: COUNT(*)
+         DataFusion Physical Plan: 
+           : SortExec: TopK(fetch=3), expr=[u@0 ASC NULLS LAST], preserve_partitioning=[false]
+           :   AggregateExec: mode=Single, gby=[u@0 as u], aggr=[count(1) as agg_0]
+           :     CooperativeExec
+           :       PgSearchScan: table=plain_uuid, segments=3, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(11 rows)
+
+SELECT u, count(*) FROM plain_uuid WHERE body @@@ 'body' GROUP BY u ORDER BY u LIMIT 3;
+                  u                   | count 
+--------------------------------------+-------
+ 000615ea-07da-d633-a5cb-0ebb4c661702 |     1
+ 001019cb-673f-dc62-1b4e-f2a6f684db27 |     1
+ 001113f1-fa3c-5302-29c5-0fda069b7127 |     1
+(3 rows)
+
+-- The build side keeps 20 of the 2,000 keys. The join filter scans the column for them.
+CREATE TABLE plain_build (id uuid PRIMARY KEY, keep boolean NOT NULL, ordinal bigint NOT NULL)
+    WITH (autovacuum_enabled = false);
+CREATE TABLE plain_probe (id bigserial PRIMARY KEY, fk uuid NOT NULL, amount bigint NOT NULL)
+    WITH (autovacuum_enabled = false);
+INSERT INTO plain_build (id, keep, ordinal)
+SELECT md5('k' || i)::uuid, i <= 20, i FROM generate_series(1, 2000) i;
+INSERT INTO plain_probe (fk, amount)
+SELECT md5('k' || i)::uuid, i FROM generate_series(1, 2000) i;
+SET paradedb.plain_uuid_columns = on;
+CREATE INDEX plain_build_idx ON plain_build USING paradedb (id, keep, ordinal);
+CREATE INDEX plain_probe_idx ON plain_probe USING paradedb (id, fk, amount);
+RESET paradedb.plain_uuid_columns;
+ANALYZE plain_build;
+ANALYZE plain_probe;
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT b.ordinal
+FROM plain_build b
+JOIN plain_probe p ON p.fk = b.id
+WHERE b.id @@@ pdb.all() AND b.keep = true AND p.amount >= 0
+ORDER BY b.ordinal ASC
+LIMIT 10;
+                                                                                                                                                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                                                                                                                                                   
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan) (actual rows=10.00 loops=1)
+   Relation Tree: b INNER p
+   Join Cond: p.fk = b.id
+   Limit: 10
+   Order By: b.ordinal asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[ordinal@1 as col_1, ctid_0@0 as ctid_0], metrics=[output_rows=10, output_bytes=160.0 B, output_batches=1]
+     :   SortExec: TopK(fetch=10), expr=[ordinal@1 ASC NULLS LAST], preserve_partitioning=[false], filter=[ordinal@1 < 10], metrics=[output_rows=10, output_bytes=160.0 B, output_batches=1, row_replacements=10]
+     :     VisibilityFilterExec: tables=[b, p], pruned=[p], metrics=[output_rows=20, output_bytes=64.2 KB, output_batches=1, ctids_fetched=20, ctids_lazy=0]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, fk@0)], projection=[ctid_0@0, ordinal@2, ctid_1@4], metrics=[output_rows=20, output_bytes=192.0 KB, output_batches=1, build_mem_used=1328.0 B, array_map_created_count=0, build_input_batches=1, build_input_rows=20, input_batches=1, input_rows=20, avg_fanout=100% (20/20), output_rows_skew=0%, probe_hit_rate=100% (20/20)]
+     :         CooperativeExec
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=[DynamicFilter [ ordinal@2 < 10 ]], query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"keep","value":true}}]}}, metrics=[output_rows=20, output_bytes=640.0 B, output_batches=1, rows_pruned=0, rows_scanned=20]
+     :         CooperativeExec
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ fk@0 >= 0219E2F70FD952718097... AND fk@0 <= FF5E2C3E7CFF28F4D962... AND fk@0 IN (SET) ([B637B17AF08ACED8850C..., 61620957A1443C946A14..., F7AB469D1DC79166FC87..., C90B440E841A6B82E1F9..., 97B2F1EDF640580F6605..., 4D693A8619963F775046..., 0219E2F70FD952718097..., 0304E80268763562DD0B..., 533F4C9B5413D9ECBF62..., E2586F3A475714F9959F..., ... 10 more]) ]], query={"range":{"field":"amount","lower_bound":{"included":0},"upper_bound":null}}, metrics=[output_rows=20, output_bytes=480.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, rows_pruned=0, rows_scanned=20]
+(14 rows)
+
+SELECT b.ordinal
+FROM plain_build b
+JOIN plain_probe p ON p.fk = b.id
+WHERE b.id @@@ pdb.all() AND b.keep = true AND p.amount >= 0
+ORDER BY b.ordinal ASC
+LIMIT 10;
+ ordinal 
+---------
+       1
+       2
+       3
+       4
+       5
+       6
+       7
+       8
+       9
+      10
+(10 rows)
+
+-- A `sort_by` or `partition_by` field keeps its dictionary, so Top K sorts on it.
+SET paradedb.plain_uuid_columns = on;
+DROP INDEX plain_probe_idx;
+CREATE INDEX plain_probe_idx ON plain_probe USING paradedb (id, fk, amount)
+    WITH (sort_by = 'fk ASC NULLS FIRST');
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, fk FROM plain_probe WHERE amount @@@ '>= 0' ORDER BY fk NULLS FIRST, id LIMIT 3;
+                                                                      QUERY PLAN                                                                      
+------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on plain_probe
+         Table: plain_probe
+         Index: plain_probe_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: fk asc nulls first, id asc
+            TopK Limit: 3
+         Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"amount","query_string":">= 0","lenient":null,"conjunction_mode":null}}}}
+(9 rows)
+
+SELECT id, fk FROM plain_probe WHERE amount @@@ '>= 0' ORDER BY fk NULLS FIRST, id LIMIT 3;
+  id  |                  fk                  
+------+--------------------------------------
+  441 | 000f069c-0b32-888d-f986-167fb1610f9d
+ 1075 | 002e1dfc-696c-e42a-b344-3536d982c914
+ 1670 | 005227c1-8beb-adfd-16b0-94ed36396aff
+(3 rows)
+
+DROP INDEX plain_probe_idx;
+SET max_parallel_maintenance_workers TO 0;
+CREATE INDEX plain_probe_idx ON plain_probe USING paradedb (id, fk, amount)
+    WITH (partition_by = 'fk', target_segment_count = 4);
+WARNING:  only 0 parallel workers were available for index build
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, fk FROM plain_probe WHERE amount @@@ '>= 0' ORDER BY fk NULLS FIRST, id LIMIT 3;
+                                                                      QUERY PLAN                                                                      
+------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on plain_probe
+         Table: plain_probe
+         Index: plain_probe_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: fk asc nulls first, id asc
+            TopK Limit: 3
+         Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"amount","query_string":">= 0","lenient":null,"conjunction_mode":null}}}}
+(9 rows)
+
+SELECT id, fk FROM plain_probe WHERE amount @@@ '>= 0' ORDER BY fk NULLS FIRST, id LIMIT 3;
+  id  |                  fk                  
+------+--------------------------------------
+  441 | 000f069c-0b32-888d-f986-167fb1610f9d
+ 1075 | 002e1dfc-696c-e42a-b344-3536d982c914
+ 1670 | 005227c1-8beb-adfd-16b0-94ed36396aff
+(3 rows)
+
+DROP TABLE plain_uuid, plain_build, plain_probe CASCADE;

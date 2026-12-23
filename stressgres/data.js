@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797563523234,
+  "lastUpdate": 1797995505801,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -491106,6 +491106,89 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17189905678-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matt Hovany",
+            "username": "mhov",
+            "email": "matthovany@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1757e2b452df2f8786b34244dc80466c3b2bfa94",
+          "message": "feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o\u2026 (#7792)\n\nAdd `pdb.json_dynamic` for typing JSON leaves by key name or dotted\npath, including keys that appear after index creation.\n\n- `match(<pattern>)=<type>` selects leaves by key name at any depth.\n- `match_path(<pattern>)=<type>` selects leaves by full dotted path.\n- Patterns support `*` wildcards or anchored `/regex/` expressions. The\nfirst matching rule wins.\n- Types are `i64`, `u64`, `f64`, `bool`, `date`, or a tokenizer\nexpression.\n\nUnmatched leaves retain ordinary JSON type inference and field defaults,\nincluding `columnar=false`. Set `columnar=true` explicitly for ranges,\n`exists`, and aggregates. Tokenizer expressions reuse normal\nfield-option parsing, so settings such as\n`simple(stemmer=english,b=1,k1=2,bitmap_postings=false)` reach the\nmatched leaf's indexing options. Invalid and unsupported nested settings\nare rejected instead of ignored.\n\nMatching is delegated to Tantivy's `JsonDynamicMapping`. This PR pins\nTantivy to `f9778d73cd4e2b8d19621a1cf57f6ad5522fb105` from the companion\ndraft PR https://github.com/paradedb/tantivy/pull/461, which makes\nper-path BM25 parameters and bitmap settings take effect in scoring and\nserialization.\n\nValidation:\n\n- `cargo fmt --all --check`\n- `cargo check --locked -p pg_search`\n- JSON dynamic parser tests: 8 passed.\n- PostgreSQL 18 regressions: `json_dynamic`, `json_range`,\n`tokenizer-json`, `bm25-params`, and `columnar_defaults`.\n- Companion Tantivy validation: 29 JSON dynamic, 6 BM25, 27 bitmap, and\n26 synonym tests passed, including scores and bitmap output before and\nafter merges.\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-22T21:14:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/1757e2b452df2f8786b34244dc80466c3b2bfa94"
+        },
+        "date": 1797995503471,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Subscriber - tps",
+            "value": 761.5061260917477,
+            "unit": "median tps",
+            "extra": "avg tps: 762.9207020865848, max tps: 989.6407333922838, count: 54513"
+          },
+          {
+            "name": "Grouped Aggregate Scan - Subscriber - tps",
+            "value": 615.5834034332163,
+            "unit": "median tps",
+            "extra": "avg tps: 616.4523656562583, max tps: 779.0131248896383, count: 54513"
+          },
+          {
+            "name": "JoinScan - Subscriber - tps",
+            "value": 195.56124032990476,
+            "unit": "median tps",
+            "extra": "avg tps: 195.78204856067646, max tps: 222.40449125682608, count: 54513"
+          },
+          {
+            "name": "Key-ordered Top K Base Scan - Subscriber - tps",
+            "value": 691.6066495261302,
+            "unit": "median tps",
+            "extra": "avg tps: 692.4482784467405, max tps: 906.2307745868254, count: 54513"
+          },
+          {
+            "name": "Normal Base Scan - Subscriber - tps",
+            "value": 455.96281703170024,
+            "unit": "median tps",
+            "extra": "avg tps: 455.7417809983969, max tps: 547.4583484609354, count: 54513"
+          },
+          {
+            "name": "Parallel Normal Base Scan - Subscriber - tps",
+            "value": 14.520992997348772,
+            "unit": "median tps",
+            "extra": "avg tps: 14.53064940913551, max tps: 15.499384844318783, count: 54513"
+          },
+          {
+            "name": "Postgres Index Scan Fallback (Key Projection) - Subscriber - tps",
+            "value": 1011.1211946241259,
+            "unit": "median tps",
+            "extra": "avg tps: 1001.5043497945062, max tps: 1242.8638898325448, count: 54513"
+          },
+          {
+            "name": "Postgres Index Scan Fallback - Subscriber - tps",
+            "value": 1064.9646873264467,
+            "unit": "median tps",
+            "extra": "avg tps: 1056.5980345171777, max tps: 1474.8396257635184, count: 54513"
+          },
+          {
+            "name": "Postgres Sort over Normal Base Scan - Subscriber - tps",
+            "value": 337.7170912390784,
+            "unit": "median tps",
+            "extra": "avg tps: 339.34790400035905, max tps: 397.127728016084, count: 54513"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Subscriber - tps",
+            "value": 695.5159327856602,
+            "unit": "median tps",
+            "extra": "avg tps: 696.4194102819466, max tps: 870.9413583545177, count: 54513"
+          }
+        ],
+        "publication_id": "17621000702-tps"
       }
     ],
     "pg_search logical-replication-mixed-workload.toml Performance - Other Metrics": [
@@ -539270,6 +539353,281 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17189905678-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matt Hovany",
+            "username": "mhov",
+            "email": "matthovany@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1757e2b452df2f8786b34244dc80466c3b2bfa94",
+          "message": "feat: add `pdb.json_dynamic` for typing JSON sub-fields by key name o\u2026 (#7792)\n\nAdd `pdb.json_dynamic` for typing JSON leaves by key name or dotted\npath, including keys that appear after index creation.\n\n- `match(<pattern>)=<type>` selects leaves by key name at any depth.\n- `match_path(<pattern>)=<type>` selects leaves by full dotted path.\n- Patterns support `*` wildcards or anchored `/regex/` expressions. The\nfirst matching rule wins.\n- Types are `i64`, `u64`, `f64`, `bool`, `date`, or a tokenizer\nexpression.\n\nUnmatched leaves retain ordinary JSON type inference and field defaults,\nincluding `columnar=false`. Set `columnar=true` explicitly for ranges,\n`exists`, and aggregates. Tokenizer expressions reuse normal\nfield-option parsing, so settings such as\n`simple(stemmer=english,b=1,k1=2,bitmap_postings=false)` reach the\nmatched leaf's indexing options. Invalid and unsupported nested settings\nare rejected instead of ignored.\n\nMatching is delegated to Tantivy's `JsonDynamicMapping`. This PR pins\nTantivy to `f9778d73cd4e2b8d19621a1cf57f6ad5522fb105` from the companion\ndraft PR https://github.com/paradedb/tantivy/pull/461, which makes\nper-path BM25 parameters and bitmap settings take effect in scoring and\nserialization.\n\nValidation:\n\n- `cargo fmt --all --check`\n- `cargo check --locked -p pg_search`\n- JSON dynamic parser tests: 8 passed.\n- PostgreSQL 18 regressions: `json_dynamic`, `json_range`,\n`tokenizer-json`, `bm25-params`, and `columnar_defaults`.\n- Companion Tantivy validation: 29 JSON dynamic, 6 BM25, 27 bitmap, and\n26 synonym tests passed, including scores and bitmap output before and\nafter merges.\n\n---------\n\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Ming Ying <ming.ying.nyc@gmail.com>",
+          "timestamp": "2026-12-22T21:14:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/1757e2b452df2f8786b34244dc80466c3b2bfa94"
+        },
+        "date": 1797995505725,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Subscriber - cpu",
+            "value": 4.5519204,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.6871621684262745, max cpu: 9.204219, count: 54513"
+          },
+          {
+            "name": "Aggregate Scan - Subscriber - mem",
+            "value": 50.9375,
+            "unit": "median mem",
+            "extra": "avg mem: 50.93634352413645, max mem: 50.9375, count: 54513"
+          },
+          {
+            "name": "Delete values - Publisher - cpu",
+            "value": 4.524034,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.0589875945310165, max cpu: 4.5584044, count: 54513"
+          },
+          {
+            "name": "Delete values - Publisher - mem",
+            "value": 22.1328125,
+            "unit": "median mem",
+            "extra": "avg mem: 22.10723388228496, max mem: 22.1328125, count: 54513"
+          },
+          {
+            "name": "Find by ctid - Subscriber - cpu",
+            "value": 18.156029,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.57066767588871, max cpu: 27.285645, count: 54513"
+          },
+          {
+            "name": "Find by ctid - Subscriber - mem",
+            "value": 51.5703125,
+            "unit": "median mem",
+            "extra": "avg mem: 51.56108613140444, max mem: 51.5703125, count: 54513"
+          },
+          {
+            "name": "Grouped Aggregate Scan - Subscriber - cpu",
+            "value": 4.5540795,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.832497073617375, max cpu: 9.195402, count: 54513"
+          },
+          {
+            "name": "Grouped Aggregate Scan - Subscriber - mem",
+            "value": 51.890625,
+            "unit": "median mem",
+            "extra": "avg mem: 51.893893930690844, max mem: 53.890625, count: 54513"
+          },
+          {
+            "name": "Index Size Info - Subscriber - cpu",
+            "value": 4.5519204,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.65718254479346, max cpu: 9.186603, count: 54513"
+          },
+          {
+            "name": "Index Size Info - Subscriber - mem",
+            "value": 34.84765625,
+            "unit": "median mem",
+            "extra": "avg mem: 34.84701699594592, max mem: 34.84765625, count: 54513"
+          },
+          {
+            "name": "Index Size Info - Subscriber - pages",
+            "value": 566,
+            "unit": "median pages",
+            "extra": "avg pages: 560.0531983196669, max pages: 568.0, count: 54513"
+          },
+          {
+            "name": "Index Size Info - Subscriber - relation_size:MB",
+            "value": 4.421875,
+            "unit": "median relation_size:MB",
+            "extra": "avg relation_size:MB: 4.3754156118723975, max relation_size:MB: 4.4375, count: 54513"
+          },
+          {
+            "name": "Index Size Info - Subscriber - segment_count",
+            "value": 4,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 3.9141489186065708, max segment_count: 10.0, count: 54513"
+          },
+          {
+            "name": "Insert value A - Publisher - cpu",
+            "value": 0,
+            "unit": "median cpu",
+            "extra": "avg cpu: 0.0, max cpu: 0.0, count: 54513"
+          },
+          {
+            "name": "Insert value A - Publisher - mem",
+            "value": 21.44140625,
+            "unit": "median mem",
+            "extra": "avg mem: 21.42095327318713, max mem: 21.44140625, count: 54513"
+          },
+          {
+            "name": "Insert value B - Publisher - cpu",
+            "value": 4.5433035,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.058077719411985, max cpu: 4.5433035, count: 54513"
+          },
+          {
+            "name": "Insert value B - Publisher - mem",
+            "value": 21.44140625,
+            "unit": "median mem",
+            "extra": "avg mem: 21.419915676650525, max mem: 21.44140625, count: 54513"
+          },
+          {
+            "name": "JoinScan - Subscriber - cpu",
+            "value": 9.103841,
+            "unit": "median cpu",
+            "extra": "avg cpu: 9.079080294583788, max cpu: 18.25963, count: 54513"
+          },
+          {
+            "name": "JoinScan - Subscriber - mem",
+            "value": 91.62109375,
+            "unit": "median mem",
+            "extra": "avg mem: 91.61914768323611, max mem: 91.625, count: 54513"
+          },
+          {
+            "name": "Key-ordered Top K Base Scan - Subscriber - cpu",
+            "value": 4.5540795,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.851185006229793, max cpu: 9.217475, count: 54513"
+          },
+          {
+            "name": "Key-ordered Top K Base Scan - Subscriber - mem",
+            "value": 63.7265625,
+            "unit": "median mem",
+            "extra": "avg mem: 63.77987711933392, max mem: 65.73046875, count: 54513"
+          },
+          {
+            "name": "Normal Base Scan - Subscriber - cpu",
+            "value": 4.5540795,
+            "unit": "median cpu",
+            "extra": "avg cpu: 5.131302150601491, max cpu: 9.235209, count: 54513"
+          },
+          {
+            "name": "Normal Base Scan - Subscriber - mem",
+            "value": 50.046875,
+            "unit": "median mem",
+            "extra": "avg mem: 50.55756718867518, max mem: 52.046875, count: 54513"
+          },
+          {
+            "name": "Parallel Normal Base Scan - Subscriber - cpu",
+            "value": 18.164618,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.124873996437746, max cpu: 36.38086, count: 54513"
+          },
+          {
+            "name": "Parallel Normal Base Scan - Subscriber - mem",
+            "value": 51.60546875,
+            "unit": "median mem",
+            "extra": "avg mem: 51.59922625967659, max mem: 51.6640625, count: 54513"
+          },
+          {
+            "name": "Postgres Index Scan Fallback (Key Projection) - Subscriber - cpu",
+            "value": 4.5519204,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.691452380263647, max cpu: 9.204219, count: 54513"
+          },
+          {
+            "name": "Postgres Index Scan Fallback (Key Projection) - Subscriber - mem",
+            "value": 48.19140625,
+            "unit": "median mem",
+            "extra": "avg mem: 48.039995190367435, max mem: 48.19140625, count: 54513"
+          },
+          {
+            "name": "Postgres Index Scan Fallback - Subscriber - cpu",
+            "value": 4.5519204,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.677874704270133, max cpu: 9.204219, count: 54513"
+          },
+          {
+            "name": "Postgres Index Scan Fallback - Subscriber - mem",
+            "value": 48.12890625,
+            "unit": "median mem",
+            "extra": "avg mem: 47.950760885018255, max mem: 48.12890625, count: 54513"
+          },
+          {
+            "name": "Postgres Sort over Normal Base Scan - Subscriber - cpu",
+            "value": 4.5649076,
+            "unit": "median cpu",
+            "extra": "avg cpu: 6.075490392458911, max cpu: 13.806328, count: 54513"
+          },
+          {
+            "name": "Postgres Sort over Normal Base Scan - Subscriber - mem",
+            "value": 49.921875,
+            "unit": "median mem",
+            "extra": "avg mem: 50.031785064457104, max mem: 51.92578125, count: 54513"
+          },
+          {
+            "name": "Rotate join keys - Publisher - cpu",
+            "value": 4.5433035,
+            "unit": "median cpu",
+            "extra": "avg cpu: 2.7940933653598727, max cpu: 4.5584044, count: 54513"
+          },
+          {
+            "name": "Rotate join keys - Publisher - mem",
+            "value": 22.25390625,
+            "unit": "median mem",
+            "extra": "avg mem: 22.19757034732541, max mem: 22.25390625, count: 54513"
+          },
+          {
+            "name": "SELECT\n  pid,\n  pg_wal_lsn_diff(sent_lsn, replay_lsn) AS replication_lag,\n  application_name::text,\n  state::text\nFROM pg_stat_replication; - Publisher - replication_lag:MB",
+            "value": 0,
+            "unit": "median replication_lag:MB",
+            "extra": "avg replication_lag:MB: 0.00022075685895738172, max replication_lag:MB: 0.24871063232421875, count: 54513"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Subscriber - cpu",
+            "value": 4.5519204,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.887116972684202, max cpu: 9.204219, count: 54513"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Subscriber - mem",
+            "value": 62.76953125,
+            "unit": "median mem",
+            "extra": "avg mem: 62.816831678911456, max mem: 64.76953125, count: 54513"
+          },
+          {
+            "name": "Update 1..9 - Publisher - cpu",
+            "value": 4.539007,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.363150158554157, max cpu: 4.562738, count: 54513"
+          },
+          {
+            "name": "Update 1..9 - Publisher - mem",
+            "value": 22.1953125,
+            "unit": "median mem",
+            "extra": "avg mem: 22.168556410856127, max mem: 22.1953125, count: 54513"
+          },
+          {
+            "name": "Update 10,11 - Publisher - cpu",
+            "value": 4.5368624,
+            "unit": "median cpu",
+            "extra": "avg cpu: 3.4145353088184334, max cpu: 4.5757866, count: 54513"
+          },
+          {
+            "name": "Update 10,11 - Publisher - mem",
+            "value": 22.56640625,
+            "unit": "median mem",
+            "extra": "avg mem: 22.54488013466971, max mem: 22.56640625, count: 54513"
+          },
+          {
+            "name": "Update joined rows - Publisher - cpu",
+            "value": 0,
+            "unit": "median cpu",
+            "extra": "avg cpu: 0.0, max cpu: 0.0, count: 54513"
+          },
+          {
+            "name": "Update joined rows - Publisher - mem",
+            "value": 22.25390625,
+            "unit": "median mem",
+            "extra": "avg mem: 22.21594075037147, max mem: 22.25390625, count: 54513"
+          }
+        ],
+        "publication_id": "17621000702-other"
       }
     ],
     "pg_search partitioned-table.toml Performance - TPS": [

@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Fixed single-table `terms` window `pdb.agg(...) OVER ()` queries omitting the `null` bucket (and excluding `NULL` rows from `sum_other_doc_count`), matching the standalone aggregate and join window paths.

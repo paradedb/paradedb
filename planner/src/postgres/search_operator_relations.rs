@@ -157,6 +157,25 @@ fn rte_alias_bytes(rte: &pg_sys::RangeTblEntry) -> &[u8] {
     unsafe { CStr::from_ptr((*rte.eref).aliasname) }.to_bytes()
 }
 
+/// The table that `rti` was expanded from, or `None` when `rti` isn't a child.
+pub unsafe fn parent_table(
+    root: *mut pg_sys::PlannerInfo,
+    rti: pg_sys::Index,
+) -> Option<pg_sys::Oid> {
+    if rti == 0 || rti as i32 >= (*root).simple_rel_array_size || (*root).append_rel_array.is_null()
+    {
+        return None;
+    }
+    let appinfo = *(*root).append_rel_array.add(rti as usize);
+    if appinfo.is_null() {
+        return None;
+    }
+    let rte = *(*root)
+        .simple_rte_array
+        .add((*appinfo).parent_relid as usize);
+    (!rte.is_null() && (*rte).rtekind == pg_sys::RTEKind::RTE_RELATION).then(|| (*rte).relid)
+}
+
 /// The entry `rti` scans, or the top parent it was expanded from, when that is a relation.
 pub(crate) unsafe fn top_parent(
     root: *mut pg_sys::PlannerInfo,

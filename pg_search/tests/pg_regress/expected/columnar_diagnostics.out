@@ -111,6 +111,10 @@ WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). 
 SELECT id FROM columnar_diag WHERE (metadata->'color') @@@ pdb.exists();
 ERROR:  field "metadata.color" is not columnar in index "columnar_diag_idx", which pdb.exists() requires. Enable columnar storage as shown in the HINT.
 HINT:  Recreate index "columnar_diag_idx" and replace metadata with (metadata::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+-- pdb.agg() over a stemmed column without columnar storage.
+SELECT pdb.agg('{"terms": {"field": "body"}}') FROM columnar_diag WHERE body ||| 'database';
+ERROR:  field "body" is not columnar in index "columnar_diag_idx". Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_idx" and replace (body::pdb.simple('stemmer=english')) with (body::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
 SELECT id FROM columnar_diag WHERE body ||| 'databases' ORDER BY id;
  id 
 ----
@@ -198,6 +202,12 @@ SELECT id FROM columnar_diag WHERE (metadata->'color') @@@ pdb.exists() ORDER BY
   1
   3
 (2 rows)
+
+SELECT pdb.agg('{"terms": {"field": "body"}}') FROM columnar_diag WHERE body ||| 'database';
+                                                                                                    agg                                                                                                     
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": "a database", "doc_count": 1}, {"key": "database design", "doc_count": 1}, {"key": "running databases", "doc_count": 1}], "sum_other_doc_count": 0, "doc_count_error_upper_bound": 0}
+(1 row)
 
 SELECT id FROM columnar_diag WHERE body ||| 'databases' ORDER BY id;
  id 
@@ -303,6 +313,184 @@ RESET client_min_messages;
 SELECT id FROM columnar_diag_v1 WHERE body @@@ pdb.exists();
 ERROR:  field "body" is not columnar in index "columnar_diag_v1_idx", which pdb.exists() requires
 DROP TABLE columnar_diag_v1;
+-- pdb.json_dynamic takes no columnar option, so its fields get no HINT.
+CREATE TABLE columnar_diag_dyn (id int PRIMARY KEY, c jsonb, tag text);
+INSERT INTO columnar_diag_dyn VALUES (1, '{"k": "Red"}', 'x');
+CREATE INDEX columnar_diag_dyn_idx ON columnar_diag_dyn
+USING paradedb (id, (c::pdb.json_dynamic('match_key(k)=simple')), tag);
+EXPLAIN (COSTS OFF)
+SELECT c->>'k', COUNT(*) FROM columnar_diag_dyn WHERE tag ||| 'x' GROUP BY 1;
+WARNING:  Aggregate Scan not used: grouping column "c.k" is not columnar in index "columnar_diag_dyn_idx" (table: columnar_diag_dyn)
+                                                                                            QUERY PLAN                                                                                             
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate
+   Group Key: ((c ->> 'k'::text))
+   ->  Sort
+         Sort Key: ((c ->> 'k'::text))
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_dyn
+               Table: columnar_diag_dyn
+               Index: columnar_diag_dyn_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"tag","value":"x","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(10 rows)
+
+DROP TABLE columnar_diag_dyn;
+-- Top K ordered by columns that the index doesn't have. The HINT adds the column.
+CREATE TABLE columnar_diag_add (
+    id int PRIMARY KEY,
+    body text,
+    price int,
+    name text COLLATE "C",
+    added timestamptz
+);
+INSERT INTO columnar_diag_add VALUES
+    (1, 'shoes', 10, 'b', '2026-01-02'),
+    (2, 'shoes', 5, 'a', '2026-01-01');
+CREATE INDEX columnar_diag_add_idx ON columnar_diag_add USING paradedb (id, body);
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY price LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "price" is not in index "columnar_diag_add_idx". This may cause poor performance on large datasets. Add the column to the index as shown in the HINT. (table: columnar_diag_add)
+HINT:  Recreate index "columnar_diag_add_idx" and add price to its columns.
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: price
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_add
+               Table: columnar_diag_add
+               Index: columnar_diag_add_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY id, name LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "name" is not in index "columnar_diag_add_idx". This may cause poor performance on large datasets. Add the column to the index as shown in the HINT. (table: columnar_diag_add)
+HINT:  Recreate index "columnar_diag_add_idx" and add (name::pdb.literal) to its columns.
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: id, name COLLATE "C"
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_add
+               Table: columnar_diag_add
+               Index: columnar_diag_add_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY added LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "added" is not in index "columnar_diag_add_idx". This may cause poor performance on large datasets. Add the column to the index as shown in the HINT. (table: columnar_diag_add)
+HINT:  Recreate index "columnar_diag_add_idx" and add added to its columns.
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: added
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_add
+               Table: columnar_diag_add
+               Index: columnar_diag_add_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY price LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "price" is not in index "columnar_diag_add_idx". This may cause poor performance on large datasets. Add the column to the index as shown in the HINT. (table: columnar_diag_add)
+HINT:  Recreate index "columnar_diag_add_idx" and add price to its columns.
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY name LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "name" is not in index "columnar_diag_add_idx". This may cause poor performance on large datasets. Add the column to the index as shown in the HINT. (table: columnar_diag_add)
+HINT:  Recreate index "columnar_diag_add_idx" and add (name::pdb.literal) to its columns.
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY added LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "added" is not in index "columnar_diag_add_idx". This may cause poor performance on large datasets. Add the column to the index as shown in the HINT. (table: columnar_diag_add)
+HINT:  Recreate index "columnar_diag_add_idx" and add added to its columns.
+ id 
+----
+  2
+(1 row)
+
+-- Recreate the index as the HINTs show. Top K then uses it, and the results stay the same.
+DROP INDEX columnar_diag_add_idx;
+CREATE INDEX columnar_diag_add_idx ON columnar_diag_add
+USING paradedb (id, body, price, (name::pdb.literal), added);
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY price LIMIT 1;
+                                                                                            QUERY PLAN                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_add
+         Table: columnar_diag_add
+         Index: columnar_diag_add_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: price asc
+            TopK Limit: 1
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY id, name LIMIT 1;
+                                                                                            QUERY PLAN                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_add
+         Table: columnar_diag_add
+         Index: columnar_diag_add_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: id asc, name asc
+            TopK Limit: 1
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY added LIMIT 1;
+                                                                                            QUERY PLAN                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_add
+         Table: columnar_diag_add
+         Index: columnar_diag_add_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: added asc
+            TopK Limit: 1
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY price LIMIT 1;
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY name LIMIT 1;
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY added LIMIT 1;
+ id 
+----
+  2
+(1 row)
+
+DROP TABLE columnar_diag_add;
 -- A field of a composite type. The HINT changes the type of the field.
 CREATE TYPE columnar_diag_fields AS (summary pdb.simple('stemmer=english'));
 CREATE TABLE columnar_diag_comp (id int PRIMARY KEY, summary text);

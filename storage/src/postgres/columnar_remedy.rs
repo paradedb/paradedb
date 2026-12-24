@@ -25,10 +25,15 @@ use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::{FieldSource, strip_tokenizer_cast};
 use crate::schema::SearchFieldType;
 use pgrx::pg_sys;
+use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::spi::quote_identifier;
+use pgrx::{PgLogLevel, PgSqlErrorCode};
 
 /// The sentence that points to the HINT of [`columnar_remedy`].
 pub const ENABLE_COLUMNAR: &str = "Enable columnar storage as shown in the HINT.";
+
+/// The sentence that points to the HINT of [`add_column_remedy`].
+pub const ADD_COLUMN: &str = "Add the column to the index as shown in the HINT.";
 
 /// `reason`, with the columnar remedy of `field` in its HINT when there is one.
 pub fn not_columnar_text(reason: String, index: &PgSearchRelation, field: &str) -> WarningText {
@@ -39,6 +44,50 @@ pub fn not_columnar_text(reason: String, index: &PgSearchRelation, field: &str) 
         },
         None => WarningText::from(reason),
     }
+}
+
+/// Raises an ERROR with `reason` and the columnar remedy of `field` in its HINT.
+pub fn report_not_columnar(reason: String, index: &PgSearchRelation, field: &str) -> ! {
+    let text = not_columnar_text(reason, index, field);
+    let mut report = ErrorReport::new(
+        PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+        text.message,
+        pgrx::function_name!(),
+    );
+    if let Some(hint) = text.hint {
+        report = report.set_hint(hint);
+    }
+    report.report(PgLogLevel::ERROR);
+    unreachable!("an ERROR does not return")
+}
+
+/// How to add `column`, of type `type_oid`, to `index` so that a Top K scan can sort by it.
+/// `None` for a type that may not sort once indexed.
+pub fn add_column_remedy(
+    index: &PgSearchRelation,
+    column: &str,
+    type_oid: pg_sys::Oid,
+) -> Option<String> {
+    let column = quote_identifier(column);
+    let field = match type_oid {
+        pg_sys::INT2OID
+        | pg_sys::INT4OID
+        | pg_sys::INT8OID
+        | pg_sys::FLOAT4OID
+        | pg_sys::FLOAT8OID
+        | pg_sys::BOOLOID
+        | pg_sys::DATEOID
+        | pg_sys::TIMESTAMPOID
+        | pg_sys::TIMESTAMPTZOID => column,
+        // Text has no columnar storage by default. The column isn't searched yet, so a
+        // tokenizer that keeps the value as is changes no results.
+        pg_sys::TEXTOID | pg_sys::VARCHAROID => format!("({column}::pdb.literal)"),
+        _ => return None,
+    };
+    Some(format!(
+        "Recreate index \"{}\" and add {field} to its columns.",
+        root_index_name(index)
+    ))
 }
 
 /// How to add columnar storage to a text or JSON field of `index`. `None` when the field has no
@@ -57,7 +106,8 @@ pub fn columnar_remedy(index: &PgSearchRelation, field: &str) -> Option<String> 
 
     let schema = index.schema().ok()?;
     let (search_field, data) = schema.search_field_with_data(&root)?;
-    if data.is_array {
+    // `pdb.json_dynamic` takes no `columnar` option.
+    if data.is_array || search_field.has_dynamic_json_values() {
         return None;
     }
     let (tokenizer, options) = match search_field.field_type() {

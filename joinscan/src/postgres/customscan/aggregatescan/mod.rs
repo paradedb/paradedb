@@ -1740,8 +1740,8 @@ impl AggregateScan {
                     && gucs::planner_warnings() != gucs::PlannerWarnings::Off
                 {
                     let reason = reason();
-                    // The HINT has the remedy for missing columnar storage. Turning the warning
-                    // off is not one.
+                    // Turning the warning off fixes nothing, so a field without columnar storage
+                    // gets its remedy in the HINT, or no remedy.
                     let message = if not_columnar {
                         format!("Aggregate Scan not used: {}", reason.message)
                     } else {

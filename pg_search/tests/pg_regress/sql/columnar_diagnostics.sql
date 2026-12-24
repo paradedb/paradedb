@@ -43,6 +43,9 @@ SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY lower(category) 
 -- pdb.exists() on a path of a JSON column without columnar storage.
 SELECT id FROM columnar_diag WHERE (metadata->'color') @@@ pdb.exists();
 
+-- pdb.agg() over a stemmed column without columnar storage.
+SELECT pdb.agg('{"terms": {"field": "body"}}') FROM columnar_diag WHERE body ||| 'database';
+
 SELECT id FROM columnar_diag WHERE body ||| 'databases' ORDER BY id;
 SELECT id FROM columnar_diag WHERE metadata->>'color' ||| 'blue' ORDER BY id;
 
@@ -66,6 +69,7 @@ EXPLAIN (COSTS OFF)
 SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY body LIMIT 1;
 SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY body LIMIT 1;
 SELECT id FROM columnar_diag WHERE (metadata->'color') @@@ pdb.exists() ORDER BY id;
+SELECT pdb.agg('{"terms": {"field": "body"}}') FROM columnar_diag WHERE body ||| 'database';
 SELECT id FROM columnar_diag WHERE body ||| 'databases' ORDER BY id;
 SELECT id FROM columnar_diag WHERE metadata->>'color' ||| 'blue' ORDER BY id;
 DROP TABLE columnar_diag;
@@ -119,6 +123,51 @@ WITH (key_field = 'id', text_fields = '{"body": {"tokenizer": {"type": "default"
 RESET client_min_messages;
 SELECT id FROM columnar_diag_v1 WHERE body @@@ pdb.exists();
 DROP TABLE columnar_diag_v1;
+
+-- pdb.json_dynamic takes no columnar option, so its fields get no HINT.
+CREATE TABLE columnar_diag_dyn (id int PRIMARY KEY, c jsonb, tag text);
+INSERT INTO columnar_diag_dyn VALUES (1, '{"k": "Red"}', 'x');
+CREATE INDEX columnar_diag_dyn_idx ON columnar_diag_dyn
+USING paradedb (id, (c::pdb.json_dynamic('match_key(k)=simple')), tag);
+EXPLAIN (COSTS OFF)
+SELECT c->>'k', COUNT(*) FROM columnar_diag_dyn WHERE tag ||| 'x' GROUP BY 1;
+DROP TABLE columnar_diag_dyn;
+
+-- Top K ordered by columns that the index doesn't have. The HINT adds the column.
+CREATE TABLE columnar_diag_add (
+    id int PRIMARY KEY,
+    body text,
+    price int,
+    name text COLLATE "C",
+    added timestamptz
+);
+INSERT INTO columnar_diag_add VALUES
+    (1, 'shoes', 10, 'b', '2026-01-02'),
+    (2, 'shoes', 5, 'a', '2026-01-01');
+CREATE INDEX columnar_diag_add_idx ON columnar_diag_add USING paradedb (id, body);
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY price LIMIT 1;
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY id, name LIMIT 1;
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY added LIMIT 1;
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY price LIMIT 1;
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY name LIMIT 1;
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY added LIMIT 1;
+-- Recreate the index as the HINTs show. Top K then uses it, and the results stay the same.
+DROP INDEX columnar_diag_add_idx;
+CREATE INDEX columnar_diag_add_idx ON columnar_diag_add
+USING paradedb (id, body, price, (name::pdb.literal), added);
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY price LIMIT 1;
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY id, name LIMIT 1;
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY added LIMIT 1;
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY price LIMIT 1;
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY name LIMIT 1;
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY added LIMIT 1;
+DROP TABLE columnar_diag_add;
 
 -- A field of a composite type. The HINT changes the type of the field.
 CREATE TYPE columnar_diag_fields AS (summary pdb.simple('stemmer=english'));

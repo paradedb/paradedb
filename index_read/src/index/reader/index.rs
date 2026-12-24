@@ -44,7 +44,9 @@ use crate::index::reader::vector_scan_stats::VectorScanStats;
 use crate::index::segment_pruning::SegmentStatsSnapshot;
 use crate::index::setup_tokenizers;
 use crate::index::stats::{EmpiricalStats, PartitionSegments, SegmentStats};
+use crate::postgres::columnar_remedy::report_not_columnar;
 use crate::postgres::heap::VisibilityChecker;
+use crate::postgres::index::root_index_name;
 use crate::postgres::options::{SortByDirection, SortByField};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
@@ -98,25 +100,20 @@ const DEFAULT_VECTOR_MATCH_FRACTION: f64 = 0.01;
 
 #[cold]
 #[track_caller]
-fn report_segment_collection_error(error: TantivyError) -> ! {
+fn report_segment_collection_error(index: &PgSearchRelation, error: TantivyError) -> ! {
     // Tantivy exposes this failure as a string, not a distinct error variant.
     // Keep its quoted field name and leave unrelated collection errors intact.
     if let TantivyError::InvalidArgument(message) = &error
-        && let Some(field) = message
+        && let Some(quoted) = message
             .strip_prefix("Field ")
             .and_then(|message| message.strip_suffix(" is not configured as fast field"))
     {
-        pgrx::pg_sys::panic::ErrorReport::new(
-            pgrx::PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
-            format!("field {field} requires columnar storage"),
-            pgrx::function_name!(),
-        )
-        .set_hint(
-            "Recreate the index with 'columnar=true' on the field's tokenizer, or use \
-             pdb.literal or pdb.literal_normalized, which enable columnar storage by default. \
-             For a JSON path, configure its parent JSON field.",
-        )
-        .report(pgrx::PgLogLevel::ERROR);
+        let field = quoted.trim_matches('"');
+        let reason = format!(
+            "field \"{field}\" is not columnar in index \"{}\"",
+            root_index_name(index)
+        );
+        report_not_columnar(reason, index, field);
     }
     if let TantivyError::SchemaError(message) = error {
         panic!("{message}");
@@ -3969,7 +3966,9 @@ impl SearchIndexReader {
                 let fruit = collector
                     .collect_segment(weight, segment_ord, segment_reader)
                     .inspect_err(|error| report_vector_error(self.index_rel.name(), error))
-                    .unwrap_or_else(|error| report_segment_collection_error(error));
+                    .unwrap_or_else(|error| {
+                        report_segment_collection_error(&self.index_rel, error)
+                    });
                 if let Some(stats) = &self.directory.io_stats {
                     stats.end_segment(segment_reader.segment_id());
                 }
@@ -4009,7 +4008,9 @@ impl SearchIndexReader {
                 let fruit = collector
                     .collect_segment(weight, segment_ord, segment_reader)
                     .inspect_err(|error| report_vector_error(self.index_rel.name(), error))
-                    .unwrap_or_else(|error| report_segment_collection_error(error));
+                    .unwrap_or_else(|error| {
+                        report_segment_collection_error(&self.index_rel, error)
+                    });
                 if let Some(stats) = &self.directory.io_stats {
                     stats.end_segment(segment_reader.segment_id());
                 }

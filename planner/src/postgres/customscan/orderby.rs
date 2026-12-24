@@ -89,20 +89,32 @@ pub enum SortExpressionType {
     },
 }
 
+/// An `ORDER BY` field that a change to the index makes sortable.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FixableSortField {
+    /// A text field of the index without columnar storage.
+    NotColumnar(String),
+    /// A plain column that the index doesn't have.
+    NotIndexed {
+        column: String,
+        type_oid: pg_sys::Oid,
+    },
+}
+
 /// Reason why pathkeys cannot be used for Top K execution
 #[derive(Debug, Clone)]
 pub enum UnusableReason {
     /// ORDER BY has too many columns (more than MAX_TOPK_FEATURES)
     TooManyColumns { count: usize, max: usize },
-    /// Only a prefix of the ORDER BY columns can be pushed down. `not_columnar` is the first
-    /// ORDER BY field after the prefix that the index has without columnar storage.
+    /// Only a prefix of the ORDER BY columns can be pushed down. `fixable` is the first ORDER BY
+    /// field after the prefix that a change to the index makes sortable.
     PrefixOnly {
         matched: usize,
-        not_columnar: Option<String>,
+        fixable: Option<FixableSortField>,
     },
-    /// Columns are not columnar or not sortable. `not_columnar` is the first ORDER BY field
-    /// that the index has without columnar storage.
-    NotSortable { not_columnar: Option<String> },
+    /// Columns are not columnar or not sortable. `fixable` is the first ORDER BY field that a
+    /// change to the index makes sortable.
+    NotSortable { fixable: Option<FixableSortField> },
     /// A vector distance ORDER BY that the vector index does not serve.
     Vector(VectorSortDecline),
     /// We cannot pushdown collations that are not byte-ordered (C-like)
@@ -118,9 +130,9 @@ pub enum PathKeyInfo {
     /// There were PathKeys, but we cannot execute them.
     Unusable(UnusableReason),
     /// There were PathKeys, but we can only execute a non-empty prefix of them. The second
-    /// field is the first ORDER BY field after the prefix that the index has without
-    /// columnar storage.
-    UsablePrefix(Vec<OrderByStyle>, Option<String>),
+    /// field is the first ORDER BY field after the prefix that a change to the index makes
+    /// sortable.
+    UsablePrefix(Vec<OrderByStyle>, Option<FixableSortField>),
     /// There are some PathKeys, and we can execute all of them.
     UsableAll(Vec<OrderByStyle>),
 }
@@ -461,7 +473,7 @@ where
         let mut found_valid_member = false;
         // Why a vector distance member of this pathkey is not served, when one is not.
         let mut vector_decline: Option<VectorSortDecline> = None;
-        let mut not_columnar = None;
+        let mut fixable = None;
 
         // If the collation for this pathkey isn't "safe" (C-like), then we can't pushdown as Tantivy uses byte ordering
         let collation = (*equivclass).ec_collation;
@@ -530,28 +542,43 @@ where
                         }
                     }
                     SortExpressionType::Raw => {
-                        if let Some(field_name) = field_name_opt
-                            && let Some(hf) = context.resolve_column_field(&field_name)
-                        {
-                            if !hf.field.is_fast() && hf.field.is_text() {
-                                not_columnar.get_or_insert_with(|| field_name.to_string());
-                            }
-                            if !regular_sortability_check(&hf.field)
-                                || !sortable_at_position(
-                                    &hf.field.field_type(),
-                                    pathkey_styles.len(),
-                                )
+                        let Some(field_name) = field_name_opt else {
+                            continue;
+                        };
+                        let Some(hf) = context.resolve_column_field(&field_name) else {
+                            // An unaliased expression can hold the column's name, and a second
+                            // field can't take it.
+                            if let Some(column) =
+                                nodecast!(Var, strip_identity_wrappers(translated.cast()))
+                                && (*column).varattno > 0
+                                && context
+                                    .resolve_heap_field(ResTarget::Field(&field_name))
+                                    .is_none()
                             {
-                                continue;
+                                fixable.get_or_insert_with(|| FixableSortField::NotIndexed {
+                                    column: field_name.to_string(),
+                                    type_oid: (*column).vartype,
+                                });
                             }
-                            pathkey_styles.push(OrderByStyle::Field {
-                                pathkey,
-                                name: field_name,
-                                rti: context.heap_rti,
+                            continue;
+                        };
+                        if !hf.field.is_fast() && hf.field.is_text() {
+                            fixable.get_or_insert_with(|| {
+                                FixableSortField::NotColumnar(field_name.to_string())
                             });
-                            found_valid_member = true;
-                            break;
                         }
+                        if !regular_sortability_check(&hf.field)
+                            || !sortable_at_position(&hf.field.field_type(), pathkey_styles.len())
+                        {
+                            continue;
+                        }
+                        pathkey_styles.push(OrderByStyle::Field {
+                            pathkey,
+                            name: field_name,
+                            rti: context.heap_rti,
+                        });
+                        found_valid_member = true;
+                        break;
                     }
                     SortExpressionType::IndexedExpression => {
                         if let Some(field_name) = field_name_opt
@@ -655,9 +682,9 @@ where
                 if has_score {
                     return PathKeyInfo::Unusable(UnusableReason::UnsupportedScoreExpression);
                 }
-                return PathKeyInfo::Unusable(UnusableReason::NotSortable { not_columnar });
+                return PathKeyInfo::Unusable(UnusableReason::NotSortable { fixable });
             } else {
-                return PathKeyInfo::UsablePrefix(pathkey_styles, not_columnar);
+                return PathKeyInfo::UsablePrefix(pathkey_styles, fixable);
             }
         }
     }

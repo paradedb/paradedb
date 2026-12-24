@@ -57,7 +57,9 @@ use crate::postgres::customscan::basescan::exec_methods::{
 use crate::postgres::customscan::basescan::privdat::{PrivateData, VectorFilterPlan};
 use crate::postgres::customscan::expr_eval::PreparedPgExpr;
 
-use crate::postgres::columnar_remedy::{ENABLE_COLUMNAR, columnar_remedy};
+use crate::postgres::columnar_remedy::{
+    ADD_COLUMN, ENABLE_COLUMNAR, add_column_remedy, columnar_remedy,
+};
 use crate::postgres::customscan::basescan::projections::snippet::{
     SnippetType, snippet_funcoids, snippet_positions_funcoids, snippets_funcoids, uses_snippets,
 };
@@ -77,7 +79,7 @@ use crate::postgres::customscan::builders::custom_state::{
 use crate::postgres::customscan::explainer::{ExplainSegmentPruning, Explainer};
 use crate::postgres::customscan::mpp::MainThread;
 use crate::postgres::customscan::orderby::{
-    PathKeyInfo, UnusableReason, extract_pathkey_styles_with_sortability_check,
+    FixableSortField, PathKeyInfo, UnusableReason, extract_pathkey_styles_with_sortability_check,
 };
 use crate::postgres::customscan::parallel::{
     QualParallelDependency, RelParallelWorkers, RowEstimate, ScanParallelStructure,
@@ -100,7 +102,7 @@ use crate::postgres::customscan::{explain_score_funcoid, score_funcoids};
 use crate::postgres::heap::{HeapFetchState, VisibilityChecker};
 use crate::postgres::index::root_index_name;
 use crate::postgres::pgstat::{count_heap_fetch, count_index_scan, count_index_tuples};
-use crate::postgres::planner_warnings::WarningText;
+use crate::postgres::planner_warnings::{WarningText, shared_warning_text};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::search_operator_relations;
@@ -1323,11 +1325,21 @@ impl CustomScan for BaseScan {
                 custom_private.set_query(query.clone());
             }
 
+            // The partitions of a table share one warning text, because their indexes are members
+            // of one partitioned index. The planner gives that table, so finding it reads no
+            // catalog.
+            let warning_owner = if (*paradedb_index.rd_rel).relispartition {
+                search_operator_relations::parent_table(root, rti)
+            } else {
+                None
+            }
+            .unwrap_or_else(|| paradedb_index.oid());
             let exec_method_types = choose_exec_method(
                 &custom_private,
                 &topk_pathkey_info,
                 limit_is_explicit,
                 source_context.heaprel.name(),
+                warning_owner,
             );
 
             //
@@ -2650,7 +2662,8 @@ fn warn_vector_sort(decline: &VectorSortDecline, table_name: &str) {
 /// When `paradedb.planner_warnings` is not 'off', this function checks if a query with LIMIT
 /// that uses ParadeDB's search operators is using the Top K execution method. If Top K was
 /// expected but not chosen, it logs a warning with diagnostic information to help developers
-/// identify performance issues.
+/// identify performance issues. Scans with the same `warning_owner` share the text about an
+/// `ORDER BY` field.
 ///
 /// # Performance Note
 /// This function has minimal overhead as it returns early when the GUC is disabled.
@@ -2660,6 +2673,7 @@ fn validate_topk_expectation(
     limit_is_explicit: bool,
     chosen_method: &ExecMethodType,
     table_name: &str,
+    warning_owner: pg_sys::Oid,
 ) {
     // Fast path: if validation is disabled, return immediately
     if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Off {
@@ -2690,9 +2704,9 @@ fn validate_topk_expectation(
         ExecMethodType::TopK { .. } => "TopK",
     };
 
-    // Only a missing columnar storage has a remedy that keeps the query's results, so only it
-    // gets a HINT.
-    let (reason, hint) = match topk_pathkey_info {
+    // Only a change to the index keeps the query's results, so only a field that the index can
+    // sort after a change gets a HINT.
+    let (reason, remedy) = match topk_pathkey_info {
         PathKeyInfo::Unusable(UnusableReason::TooManyColumns { count, max }) => (
             format!(
                 "ORDER BY has {} columns but Top K supports maximum {}",
@@ -2702,10 +2716,10 @@ fn validate_topk_expectation(
         ),
         PathKeyInfo::Unusable(
             UnusableReason::NotSortable {
-                not_columnar: Some(field),
+                fixable: Some(field),
             }
             | UnusableReason::PrefixOnly {
-                not_columnar: Some(field),
+                fixable: Some(field),
                 ..
             },
         )
@@ -2713,13 +2727,14 @@ fn validate_topk_expectation(
             if privdata.indexrelid().is_some() =>
         {
             let index = PgSearchRelation::open(privdata.indexrelid().unwrap());
-            (
-                format!(
-                    "ORDER BY column \"{field}\" is not columnar in index \"{}\"",
-                    root_index_name(&index)
-                ),
-                columnar_remedy(&index, field),
-            )
+            let text = shared_warning_text((warning_owner, format!("{field:?}")), || {
+                fixable_sort_text(&index, field)
+            });
+            let pointer = match field {
+                FixableSortField::NotColumnar(_) => ENABLE_COLUMNAR,
+                FixableSortField::NotIndexed { .. } => ADD_COLUMN,
+            };
+            (text.message, text.hint.map(|hint| (pointer, hint)))
         }
         PathKeyInfo::Unusable(UnusableReason::PrefixOnly { matched, .. }) => (
             format!(
@@ -2770,10 +2785,29 @@ fn validate_topk_expectation(
          This may cause poor performance on large datasets.",
         limit, method_name, reason
     );
-    if hint.is_some() {
-        message = format!("{message} {ENABLE_COLUMNAR}");
-    }
+    let hint = remedy.map(|(pointer, hint)| {
+        message.push(' ');
+        message.push_str(pointer);
+        hint
+    });
     BaseScan::add_planner_warning(WarningText { message, hint }, table_name);
+}
+
+/// The reason and the HINT of a Top K warning about `field`.
+fn fixable_sort_text(index: &PgSearchRelation, field: &FixableSortField) -> WarningText {
+    let index_name = root_index_name(index);
+    match field {
+        FixableSortField::NotColumnar(field) => WarningText {
+            message: format!(
+                "ORDER BY column \"{field}\" is not columnar in index \"{index_name}\""
+            ),
+            hint: columnar_remedy(index, field),
+        },
+        FixableSortField::NotIndexed { column, type_oid } => WarningText {
+            message: format!("ORDER BY column \"{column}\" is not in index \"{index_name}\""),
+            hint: add_column_remedy(index, column, *type_oid),
+        },
+    }
 }
 
 ///
@@ -2796,6 +2830,7 @@ fn choose_exec_method(
     topk_pathkey_info: &PathKeyInfo,
     limit_is_explicit: bool,
     table_name: &str,
+    warning_owner: pg_sys::Oid,
 ) -> Vec<ExecMethodType> {
     // See if we can use Top K.
     // A known limit value or a parameterized limit (value resolved at execution time) both qualify.
@@ -2813,6 +2848,7 @@ fn choose_exec_method(
                 limit_is_explicit,
                 &method,
                 table_name,
+                warning_owner,
             );
             return vec![method];
         }
@@ -2829,6 +2865,7 @@ fn choose_exec_method(
                 limit_is_explicit,
                 &method,
                 table_name,
+                warning_owner,
             );
             return vec![method];
         }
@@ -2853,6 +2890,7 @@ fn choose_exec_method(
             limit_is_explicit,
             &methods[0],
             table_name,
+            warning_owner,
         );
 
         return methods;
@@ -2866,6 +2904,7 @@ fn choose_exec_method(
         limit_is_explicit,
         &method,
         table_name,
+        warning_owner,
     );
     vec![method]
 }
@@ -3283,12 +3322,12 @@ unsafe fn pullup_topk_pathkeys(
                 max: MAX_TOPK_FEATURES,
             })
         }
-        PathKeyInfo::UsablePrefix(prefix, not_columnar) => {
+        PathKeyInfo::UsablePrefix(prefix, fixable) => {
             // Top K cannot execute for a prefix of pathkeys, because it eliminates results before
             // the suffix of the pathkey comes into play.
             PathKeyInfo::Unusable(UnusableReason::PrefixOnly {
                 matched: prefix.len(),
-                not_columnar,
+                fixable,
             })
         }
         pki @ (PathKeyInfo::None | PathKeyInfo::Unusable(_)) => pki,

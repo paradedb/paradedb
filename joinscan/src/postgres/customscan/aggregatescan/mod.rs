@@ -535,7 +535,7 @@ unsafe fn unsupported_source(rte: *mut pg_sys::RangeTblEntry) -> String {
             source = format!("{table} AS {source}");
         }
     }
-    let kind = match ((*rte).rtekind, (*rte).relkind as u8) {
+    let kind = match ((*rte).rtekind, pg_sys::get_rel_relkind((*rte).relid) as u8) {
         (pg_sys::RTEKind::RTE_RELATION, pg_sys::RELKIND_PARTITIONED_TABLE) => "a partitioned table",
         (pg_sys::RTEKind::RTE_RELATION, pg_sys::RELKIND_FOREIGN_TABLE) => "a foreign table",
         (pg_sys::RTEKind::RTE_RELATION, _) if (*rte).inh => "a table with inheritance children",

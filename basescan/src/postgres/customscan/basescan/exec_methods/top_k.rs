@@ -22,9 +22,10 @@ use datafusion::execution::SendableRecordBatchStream;
 use datafusion::physical_plan::ExecutionPlan;
 
 use crate::aggregate::exec::AggregationExec;
-use crate::api::HashMap;
+use crate::aggregate::set_missing_on_terms;
 use crate::api::MvccVisibilityExt;
 use crate::api::version::VersionInfo;
+use crate::api::{HashMap, HashSet};
 use crate::gucs;
 use crate::gucs::WorkMem;
 use crate::index::fast_fields_helper::{FFHelper, WhichFastField, build_arrow_schema};
@@ -165,6 +166,11 @@ impl TopKScanExecState {
             }
             aggregations.insert(idx.to_string(), agg);
         }
+        let schema = state
+            .indexrel()
+            .schema()
+            .unwrap_or_else(|e| pgrx::error!("{e}"));
+        set_missing_on_terms(&mut aggregations, &schema, &HashSet::default());
 
         Some(PreparedAggregations {
             aggregations,

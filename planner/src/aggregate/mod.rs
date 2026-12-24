@@ -953,7 +953,7 @@ pub const NULL_SENTINEL_MIN: &str = "\u{0000}\u{0000}\u{0000}\u{0000}__PDB_NULL_
 pub const NULL_SENTINEL_MAX: &str = "\u{10FFFF}\u{10FFFF}\u{10FFFF}\u{10FFFF}__PDB_NULL__"; // Sorts AFTER other strings (max Unicode codepoint)
 
 // recursively set a `missing` bucket on all terms aggregations so NULL values produce a group
-fn set_missing_on_terms(
+pub fn set_missing_on_terms(
     aggs: &mut Aggregations,
     schema: &SearchIndexSchema,
     use_min_sentinel_fields: &HashSet<String>,

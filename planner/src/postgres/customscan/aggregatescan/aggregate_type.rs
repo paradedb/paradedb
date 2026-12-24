@@ -458,7 +458,12 @@ impl AggregateType {
             AggregateType::Custom {
                 mvcc_visibility, ..
             } => Some(mvcc_visibility),
-            _ => None,
+            AggregateType::CountAny { .. }
+            | AggregateType::Count { .. }
+            | AggregateType::Sum { .. }
+            | AggregateType::Avg { .. }
+            | AggregateType::Min { .. }
+            | AggregateType::Max { .. } => None,
         }
     }
 

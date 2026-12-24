@@ -414,9 +414,9 @@ impl ExecMethod for TopKScanExecState {
         self.window_aggregates = state.window_aggregates.clone();
         // Only Custom aggregates (pdb.agg) carry a setting; standard SQL aggregates
         // always use the default.
-        let aggregates = self.window_aggregates.iter();
+        let window_infos = self.window_aggregates.iter();
         self.agg_visibility = Some(AggVisibility::shared_at_execution(
-            aggregates
+            window_infos
                 .flat_map(|info| info.targetlist.aggregates())
                 .filter_map(AggregateType::visibility_setting),
             estate,

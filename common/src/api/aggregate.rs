@@ -105,7 +105,7 @@ impl AggVisibility {
 /// `second_arg` is the second argument's expression, or `None` for the one-argument
 /// overload. A NULL argument, and any overload without a visibility argument, yield
 /// the default: an undecodable mode must not silently downgrade accuracy. An argument
-/// that is neither a constant nor a query parameter is an error.
+/// that does not fold to a constant and is not a query parameter is an error.
 ///
 /// # Safety
 /// The caller must ensure `second_arg`, when present, is a valid `Node` pointer.
@@ -121,11 +121,10 @@ pub unsafe fn visibility_from_agg_arg(
     if aggfnoid == agg_funcoid().to_u32() {
         return default;
     }
+    // The window form is read from the parse tree, before Postgres folds constants.
+    let arg = pgrx::pg_sys::eval_const_expressions(std::ptr::null_mut(), arg);
     AggVisibility::from_bare_node(arg).unwrap_or_else(|| {
-        pgrx::error!(
-            "pdb.agg() visibility must be a literal or a bare query parameter such as $1, \
-             not an expression"
-        )
+        pgrx::error!("pdb.agg() visibility must be a constant or a bare query parameter such as $1")
     })
 }
 

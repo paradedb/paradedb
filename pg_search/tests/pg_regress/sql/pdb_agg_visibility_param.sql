@@ -97,6 +97,20 @@ DEALLOCATE one_table_mode;
 DROP DOMAIN vis_param_flag;
 DROP DOMAIN vis_param_mode;
 
+-- A constant expression is folded and read, in the aggregate form and in the
+-- window form.
+SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb, 'raw'::char(3))
+FROM vis_param_products WHERE description ||| 'shoes';
+SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb, 'raw'::char(3)) OVER ()
+FROM vis_param_products WHERE description ||| 'shoes'
+ORDER BY price DESC LIMIT 1;
+SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb, lower('RAW')) OVER ()
+FROM vis_param_products WHERE description ||| 'shoes'
+ORDER BY price DESC LIMIT 1;
+SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb, NOT true) OVER ()
+FROM vis_param_products WHERE description ||| 'shoes'
+ORDER BY price DESC LIMIT 1;
+
 -- An ORDER BY inside the aggregate is not a visibility.
 SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb ORDER BY id)
 FROM vis_param_products WHERE description ||| 'shoes';

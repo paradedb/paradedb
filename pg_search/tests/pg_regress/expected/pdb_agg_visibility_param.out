@@ -178,6 +178,39 @@ DEALLOCATE one_table_flag;
 DEALLOCATE one_table_mode;
 DROP DOMAIN vis_param_flag;
 DROP DOMAIN vis_param_mode;
+-- A constant expression is folded and read, in the aggregate form and in the
+-- window form.
+SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb, 'raw'::char(3))
+FROM vis_param_products WHERE description ||| 'shoes';
+       agg       
+-----------------
+ {"value": 10.0}
+(1 row)
+
+SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb, 'raw'::char(3)) OVER ()
+FROM vis_param_products WHERE description ||| 'shoes'
+ORDER BY price DESC LIMIT 1;
+ id |       agg       
+----+-----------------
+  6 | {"value": 10.0}
+(1 row)
+
+SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb, lower('RAW')) OVER ()
+FROM vis_param_products WHERE description ||| 'shoes'
+ORDER BY price DESC LIMIT 1;
+ id |       agg       
+----+-----------------
+  6 | {"value": 10.0}
+(1 row)
+
+SELECT id, pdb.agg('{"value_count": {"field": "id"}}'::jsonb, NOT true) OVER ()
+FROM vis_param_products WHERE description ||| 'shoes'
+ORDER BY price DESC LIMIT 1;
+ id |       agg       
+----+-----------------
+  6 | {"value": 10.0}
+(1 row)
+
 -- An ORDER BY inside the aggregate is not a visibility.
 SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb ORDER BY id)
 FROM vis_param_products WHERE description ||| 'shoes';
@@ -275,18 +308,18 @@ PREPARE not_a_parameter(text) AS
 SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb, coalesce($1, 'transaction'))
 FROM vis_param_products WHERE description ||| 'shoes';
 EXECUTE not_a_parameter('raw');
-ERROR:  pdb.agg() visibility must be a literal or a bare query parameter such as $1, not an expression
+ERROR:  pdb.agg() visibility must be a constant or a bare query parameter such as $1
 -- Nor does a parameter under a function call or a cast that converts it.
 PREPARE under_a_function(text) AS
 SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb, reverse($1))
 FROM vis_param_products WHERE description ||| 'shoes';
 EXECUTE under_a_function('war');
-ERROR:  pdb.agg() visibility must be a literal or a bare query parameter such as $1, not an expression
+ERROR:  pdb.agg() visibility must be a constant or a bare query parameter such as $1
 PREPARE under_a_cast(text) AS
 SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb, $1::boolean)
 FROM vis_param_products WHERE description ||| 'shoes';
 EXECUTE under_a_cast('false');
-ERROR:  pdb.agg() visibility must be a literal or a bare query parameter such as $1, not an expression
+ERROR:  pdb.agg() visibility must be a constant or a bare query parameter such as $1
 -- A custom plan folds such an expression to a constant, and reads it.
 SET plan_cache_mode = force_custom_plan;
 EXECUTE under_a_function('war');

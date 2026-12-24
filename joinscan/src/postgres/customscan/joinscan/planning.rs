@@ -2802,11 +2802,12 @@ pub(crate) unsafe fn resolve_target_entry_expr(
             match extract_window_agg(*wf, root, plan, WindowAggId::nested(0, ordinal)) {
                 Ok(wa) => window_deps.push(wa),
                 Err(e) => {
-                    return Err(JoinDeclineReason::new(format!(
-                        "JoinScan declined: window function in target list \
-                         expression cannot be absorbed: {} (tables: {})",
-                        e, tables_str
-                    )));
+                    return Err(JoinDeclineReason::new(e.text(|reason| {
+                        format!(
+                            "JoinScan declined: window function in target list \
+                             expression cannot be absorbed: {reason} (tables: {tables_str})"
+                        )
+                    })));
                 }
             }
         }

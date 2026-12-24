@@ -2912,7 +2912,7 @@ JOIN product_reviews r ON p.id = r.product_id
 WHERE p.description ||| 'laptop'
 ORDER BY r.score DESC
 LIMIT 3;
-WARNING:  JoinScan not used: window function FILTER clause depends on non-columnar field (tables: p, r)
+WARNING:  JoinScan not used: window function FILTER column r.content is not columnar in index "product_reviews_idx". Enable columnar storage as shown in the HINT. (tables: p, r)
                                                                                                             QUERY PLAN                                                                                                            
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -2942,7 +2942,7 @@ JOIN product_reviews r ON p.id = r.product_id
 WHERE p.description ||| 'laptop'
 ORDER BY r.score DESC
 LIMIT 3;
-WARNING:  JoinScan not used: window function FILTER clause depends on non-columnar field (tables: p, r)
+WARNING:  JoinScan not used: window function FILTER column r.content is not columnar in index "product_reviews_idx". Enable columnar storage as shown in the HINT. (tables: p, r)
  id | score | battery_count 
 ----+-------+---------------
   1 |    95 |             1

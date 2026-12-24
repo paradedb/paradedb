@@ -24,8 +24,7 @@
 //! of [`super::targetlist::TargetList`] (which assumes a single base relation).
 
 use super::datafusion_build::{
-    FilterExprBuildContext, ResolvedSourceField, collect_join_agg_sources, not_columnar_field,
-    resolve_source_field,
+    FilterExprBuildContext, collect_join_agg_sources, not_columnar_field, resolve_source_field,
 };
 use super::groupby::validate_grouping_casts;
 use super::pdb_agg::{PdbAggFieldRef, PdbAggRequest};
@@ -1212,7 +1211,7 @@ unsafe fn extract_raw_window_entry(
     group_columns: &[JoinGroupColumn],
     aggrefs: &[*mut pg_sys::Aggref],
     aggregates: &[JoinAggregateEntry],
-) -> Result<WindowAggEntry, String> {
+) -> Result<WindowAggEntry, CustomScanBuildError> {
     if !crate::postgres::customscan::joinscan::window_func::has_empty_over_clause(
         parse,
         (*wf).winref,
@@ -1255,9 +1254,7 @@ unsafe fn extract_raw_window_entry(
                 "`FILTER` on `pdb.agg()` inside `pdb.combine_agg()` is not supported".into(),
             );
         }
-        let mut request = lower_pdb_agg(inner_aggref, &|field| {
-            resolve_source_field(context.sources, field)
-        })?;
+        let mut request = lower_pdb_agg(inner_aggref, context.sources)?;
         request.assign_plan_positions(|field| {
             context
                 .plan
@@ -1283,9 +1280,9 @@ unsafe fn extract_raw_window_entry(
         SupportedWindowAggType::Min | SupportedWindowAggType::Max
     ) && !collation_supports((*wf).inputcollid, CollationOperation::Ordering)
     {
-        return Err(format!(
-            "{op} OVER () uses a collation whose ordering cannot be pushed down"
-        ));
+        return Err(
+            format!("{op} OVER () uses a collation whose ordering cannot be pushed down").into(),
+        );
     }
     if op == SupportedWindowAggType::CountStar {
         return Ok(WindowAggEntry {
@@ -1301,7 +1298,7 @@ unsafe fn extract_raw_window_entry(
 
     let args = PgList::<pg_sys::Node>::from_pg((*wf).args);
     if args.len() != 1 {
-        return Err(format!("{op} OVER () requires a single argument"));
+        return Err(format!("{op} OVER () requires a single argument").into());
     }
     let raw_arg = args.get_ptr(0).unwrap();
     let stripped_arg = strip_relabel(raw_arg);
@@ -1310,14 +1307,16 @@ unsafe fn extract_raw_window_entry(
     {
         let agg = &aggregates[agg_idx];
         if matches!(agg.agg_kind, AggKind::PdbAgg(_)) {
-            return Err(format!("`{op} OVER ()` cannot aggregate over `pdb.agg()`"));
+            return Err(format!("`{op} OVER ()` cannot aggregate over `pdb.agg()`").into());
         }
         if agg.numeric.is_some()
             || (matches!(agg.agg_kind, AggKind::Avg) && op != SupportedWindowAggType::Count)
         {
             return Err(format!(
-                "{op} OVER () on a NUMERIC or AVG aggregate is not supported in GROUP BY pushdown"
-            ));
+                "{op} OVER () on a NUMERIC or AVG aggregate is not supported in GROUP BY \
+                 pushdown"
+            )
+            .into());
         }
         (WindowAggInput::Aggregate(agg_idx), None)
     } else if let Some(gc_idx) =
@@ -1334,8 +1333,10 @@ unsafe fn extract_raw_window_entry(
         (WindowAggInput::GroupColumn(gc_idx), numeric)
     } else {
         return Err(format!(
-            "{op} OVER () argument in GROUP BY must be a direct GROUP BY expression or aggregate"
-        ));
+            "{op} OVER () argument in GROUP BY must be a direct GROUP BY expression or \
+             aggregate"
+        )
+        .into());
     };
     Ok(WindowAggEntry {
         func_oid: winfnoid,
@@ -1377,19 +1378,7 @@ unsafe fn extract_raw_aggregate_entry(
         }
         let mut request = match pdb_request {
             Some(request) => request,
-            None => {
-                // The lowering stops at the first field that doesn't resolve.
-                let not_columnar = Cell::new(None);
-                lower_pdb_agg(aggref, &|field| {
-                    resolve_source_field(context.sources, field).inspect_err(|_| {
-                        not_columnar.set(not_columnar_field(context.sources, field))
-                    })
-                })
-                .map_err(|reason| match not_columnar.take() {
-                    Some(field) => CustomScanBuildError::NotColumnar(field),
-                    None => reason.into(),
-                })?
-            }
+            None => lower_pdb_agg(aggref, context.sources)?,
         };
         request.assign_plan_positions(|field| {
             context
@@ -1524,9 +1513,9 @@ pub unsafe fn pdb_agg_route(
             if agg_funcoids.contains(&(*aggref).aggfnoid.to_u32())
                 && route.position(aggref).is_none()
             {
-                let request =
-                    lower_pdb_agg(aggref, &|field| resolve_source_field(&sources, field)).ok()?;
-                route.requests.push((aggref, request));
+                route
+                    .requests
+                    .push((aggref, lower_pdb_agg(aggref, &sources).ok()?));
             }
         }
     }
@@ -1538,15 +1527,15 @@ pub unsafe fn pdb_agg_route(
 /// time, the same as on the Tantivy backend.
 unsafe fn lower_pdb_agg(
     aggref: *mut pg_sys::Aggref,
-    resolve: &dyn Fn(&str) -> Result<ResolvedSourceField, String>,
-) -> Result<PdbAggRequest, String> {
+    sources: &[SourceContext],
+) -> Result<PdbAggRequest, CustomScanBuildError> {
     let args = PgList::<pg_sys::TargetEntry>::from_pg((*aggref).args);
     let arg_expr = |i: usize| args.get_ptr(i).map(|arg| (*arg).expr as *mut pg_sys::Node);
     lower_pdb_agg_call(
         (*aggref).aggfnoid.to_u32(),
         arg_expr(0),
         arg_expr(1),
-        resolve,
+        sources,
     )
 }
 
@@ -1560,13 +1549,16 @@ pub unsafe fn lower_pdb_agg_call(
     funcoid: u32,
     spec_arg: Option<*mut pg_sys::Node>,
     visibility_arg: Option<*mut pg_sys::Node>,
-    resolve: &dyn Fn(&str) -> Result<ResolvedSourceField, String>,
-) -> Result<PdbAggRequest, String> {
+    sources: &[SourceContext],
+) -> Result<PdbAggRequest, CustomScanBuildError> {
     let (spec, visibility) = spec_arg
         .and_then(|spec_arg| pdb_agg_spec(funcoid, spec_arg, visibility_arg))
         .ok_or("pdb.agg argument must be a constant for aggregate pushdown")?;
+    // The lowering stops at the first field that doesn't resolve.
+    let not_columnar = Cell::new(None);
     PdbAggRequest::lower(spec, visibility, &|field| {
-        let resolved = resolve(field)?;
+        let resolved = resolve_source_field(sources, field)
+            .inspect_err(|_| not_columnar.set(not_columnar_field(sources, field)))?;
         Ok(PdbAggFieldRef {
             rti: resolved.source_rti,
             attno: resolved.attno,
@@ -1575,6 +1567,10 @@ pub unsafe fn lower_pdb_agg_call(
             plan_position: 0,
             is_array: resolved.is_array,
         })
+    })
+    .map_err(|reason| match not_columnar.take() {
+        Some(field) => CustomScanBuildError::NotColumnar(field),
+        None => reason.into(),
     })
 }
 

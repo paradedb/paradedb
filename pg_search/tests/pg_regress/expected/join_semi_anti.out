@@ -448,7 +448,7 @@ WHERE a.id NOT IN (
 AND a.category ### 'target_category'
 ORDER BY a.id ASC
 LIMIT 10;
-WARNING:  JoinScan not used: arguments to window aggregate must be fast fields (tables: a, c)
+WARNING:  JoinScan not used: arguments to window aggregates must be columnar fields (tables: a, c)
                                                                         QUERY PLAN                                                                        
 ----------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -495,7 +495,7 @@ WHERE a.id NOT IN (
 AND a.category ### 'target_category'
 ORDER BY a.id ASC
 LIMIT 10;
-WARNING:  JoinScan not used: arguments to window aggregate must be fast fields (tables: a, c)
+WARNING:  JoinScan not used: arguments to window aggregates must be columnar fields (tables: a, c)
  id | cnt  | total 
 ----+------+-------
   2 | 1000 |  3000

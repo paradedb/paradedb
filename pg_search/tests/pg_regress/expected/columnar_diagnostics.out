@@ -1,0 +1,889 @@
+-- When a field has no columnar storage, the warning or error shows the index. Its HINT shows how
+-- to add columnar storage and keep the tokenizer and its options.
+-- pg_search looks up the citext type once per backend. Create citext before the first index.
+CREATE EXTENSION IF NOT EXISTS citext;
+SET max_parallel_workers_per_gather = 0;
+SET paradedb.enable_aggregate_custom_scan = on;
+\set VERBOSITY default
+CREATE TABLE columnar_diag (
+    id int PRIMARY KEY,
+    title text,
+    category text,
+    body text COLLATE "C",
+    metadata jsonb
+);
+INSERT INTO columnar_diag VALUES
+    (1, 'Product A', 'electronics', 'running databases', '{"color": "Blue"}'),
+    (2, 'Product B', 'electronics', 'a database', '{"size": "M"}'),
+    (3, 'Product A', 'books', 'database design', '{"color": "Red"}');
+CREATE INDEX columnar_diag_idx ON columnar_diag
+USING paradedb (id, title, (category::pdb.unicode_words('columnar=true')),
+                (body::pdb.simple('stemmer=english')), metadata);
+-- GROUP BY a column without columnar storage.
+EXPLAIN (COSTS OFF)
+SELECT title, COUNT(*) FROM columnar_diag
+WHERE category ||| 'electronics' GROUP BY title ORDER BY title;
+WARNING:  Aggregate Scan not used: grouping column "title" is not columnar in index "columnar_diag_idx". Enable columnar storage as shown in the HINT. (table: columnar_diag)
+HINT:  Recreate index "columnar_diag_idx" and replace title with (title::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+                                                                                                    QUERY PLAN                                                                                                    
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate
+   Group Key: title
+   ->  Sort
+         Sort Key: title
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag
+               Table: columnar_diag
+               Index: columnar_diag_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(10 rows)
+
+-- An aggregate over a column without columnar storage.
+EXPLAIN (COSTS OFF)
+SELECT COUNT(title) FROM columnar_diag WHERE category ||| 'electronics';
+WARNING:  Aggregate Scan not used: aggregate input field "title" is not columnar in index "columnar_diag_idx". Enable columnar storage as shown in the HINT. (table: columnar_diag)
+HINT:  Recreate index "columnar_diag_idx" and replace title with (title::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+                                                                                                 QUERY PLAN                                                                                                 
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Aggregate
+   ->  Custom Scan (ParadeDB Base Scan) on columnar_diag
+         Table: columnar_diag
+         Index: columnar_diag_idx
+         Exec Method: NormalScanExecState
+         Scores: false
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(7 rows)
+
+-- Top K ordered by a column without columnar storage, first or after a columnar one.
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY body LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "body" is not columnar in index "columnar_diag_idx". This may cause poor performance on large datasets. Enable columnar storage as shown in the HINT. (table: columnar_diag)
+HINT:  Recreate index "columnar_diag_idx" and replace (body::pdb.simple('stemmer=english')) with (body::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+                                                                                                QUERY PLAN                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: body COLLATE "C"
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag
+               Table: columnar_diag
+               Index: columnar_diag_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY id, body LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "body" is not columnar in index "columnar_diag_idx". This may cause poor performance on large datasets. Enable columnar storage as shown in the HINT. (table: columnar_diag)
+HINT:  Recreate index "columnar_diag_idx" and replace (body::pdb.simple('stemmer=english')) with (body::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+                                                                                                QUERY PLAN                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: id, body COLLATE "C"
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag
+               Table: columnar_diag
+               Index: columnar_diag_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+-- A columnar column sorted by lower(). The warning does not ask for columnar storage.
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY lower(category) LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. (table: columnar_diag)
+                                                                                                QUERY PLAN                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: (lower(category))
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag
+               Table: columnar_diag
+               Index: columnar_diag_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+-- pdb.exists() on a path of a JSON column without columnar storage.
+SELECT id FROM columnar_diag WHERE (metadata->'color') @@@ pdb.exists();
+ERROR:  field "metadata.color" is not columnar in index "columnar_diag_idx", which pdb.exists() requires. Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_idx" and replace metadata with (metadata::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+-- pdb.agg() over a stemmed column without columnar storage.
+SELECT pdb.agg('{"terms": {"field": "body"}}') FROM columnar_diag WHERE body ||| 'database';
+ERROR:  field "body" is not columnar in index "columnar_diag_idx". Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_idx" and replace (body::pdb.simple('stemmer=english')) with (body::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+SELECT id FROM columnar_diag WHERE body ||| 'databases' ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+(3 rows)
+
+SELECT id FROM columnar_diag WHERE metadata->>'color' ||| 'blue' ORDER BY id;
+ id 
+----
+  1
+(1 row)
+
+-- Recreate the index as the HINTs show. Every query above then uses the index, and the search
+-- results stay the same.
+DROP INDEX columnar_diag_idx;
+CREATE INDEX columnar_diag_idx ON columnar_diag
+USING paradedb (id, (title::pdb.unicode_words('columnar=true')),
+                (category::pdb.unicode_words('columnar=true')),
+                (body::pdb.simple('stemmer=english', 'columnar=true')),
+                (metadata::pdb.unicode_words('columnar=true')));
+EXPLAIN (COSTS OFF)
+SELECT title, COUNT(*) FROM columnar_diag
+WHERE category ||| 'electronics' GROUP BY title ORDER BY title;
+                                                                                              QUERY PLAN                                                                                              
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on columnar_diag
+   Index: columnar_diag_idx
+   Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     Applies to Aggregates: COUNT(*)
+     Group By: title
+     Aggregate Definition: {"grouped":{"terms":{"field":"title","order":{"_key":"asc"},"segment_size":65000,"size":65000}}}
+(6 rows)
+
+SELECT title, COUNT(*) FROM columnar_diag
+WHERE category ||| 'electronics' GROUP BY title ORDER BY title;
+   title   | count 
+-----------+-------
+ Product A |     1
+ Product B |     1
+(2 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT COUNT(title) FROM columnar_diag WHERE category ||| 'electronics';
+                                                                                              QUERY PLAN                                                                                              
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on columnar_diag
+   Index: columnar_diag_idx
+   Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     Applies to Aggregates: COUNT(title)
+     Aggregate Definition: {"0":{"value_count":{"field":"title","missing":null}}}
+(5 rows)
+
+SELECT COUNT(title) FROM columnar_diag WHERE category ||| 'electronics';
+ count 
+-------
+     2
+(1 row)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY body LIMIT 1;
+                                                                                             QUERY PLAN                                                                                              
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on columnar_diag
+         Table: columnar_diag
+         Index: columnar_diag_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: body asc
+            TopK Limit: 1
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY body LIMIT 1;
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM columnar_diag WHERE (metadata->'color') @@@ pdb.exists() ORDER BY id;
+ id 
+----
+  1
+  3
+(2 rows)
+
+SELECT pdb.agg('{"terms": {"field": "body"}}') FROM columnar_diag WHERE body ||| 'database';
+                                                                                                    agg                                                                                                     
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": "a database", "doc_count": 1}, {"key": "database design", "doc_count": 1}, {"key": "running databases", "doc_count": 1}], "sum_other_doc_count": 0, "doc_count_error_upper_bound": 0}
+(1 row)
+
+SELECT id FROM columnar_diag WHERE body ||| 'databases' ORDER BY id;
+ id 
+----
+  1
+  2
+  3
+(3 rows)
+
+SELECT id FROM columnar_diag WHERE metadata->>'color' ||| 'blue' ORDER BY id;
+ id 
+----
+  1
+(1 row)
+
+DROP TABLE columnar_diag;
+-- With pdb in search_path, the HINT still writes the tokenizer as pdb.<name>. It also
+-- shows a column that has an alias or an expression. It writes the expression as
+-- pg_get_indexdef does, before the planner folds constants and inlines SQL functions.
+CREATE FUNCTION columnar_diag_up(t text) RETURNS text IMMUTABLE LANGUAGE sql AS $$ SELECT upper(t) $$;
+CREATE TABLE columnar_diag_expr (id int PRIMARY KEY, lt text, ng text, ci citext, meta jsonb);
+INSERT INTO columnar_diag_expr VALUES (1, 'Foo Bar', 'abcdef', 'AbC', '{"color": "Blue"}');
+CREATE INDEX columnar_diag_expr_idx ON columnar_diag_expr
+USING paradedb (id, (lower(lt)::pdb.simple('alias=lt_lower')),
+                ((lt || ('a' || 'b'))::pdb.simple('alias=lt_ab')),
+                (columnar_diag_up(lt)::pdb.simple('alias=lt_up')),
+                (ng::pdb.ngram(3, 5, 'alias=ng3')), ci,
+                (meta::pdb.simple('stemmer=english')));
+SELECT pg_get_indexdef('columnar_diag_expr_idx'::regclass);
+                                                                                                                                                                pg_get_indexdef                                                                                                                                                                 
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ CREATE INDEX columnar_diag_expr_idx ON public.columnar_diag_expr USING paradedb (id, ((lower(lt))::pdb.simple('alias=lt_lower')), (((lt || ('a'::text || 'b'::text)))::pdb.simple('alias=lt_ab')), ((columnar_diag_up(lt))::pdb.simple('alias=lt_up')), ((ng)::pdb.ngram('3', '5', 'alias=ng3')), ci, ((meta)::pdb.simple('stemmer=english')))
+(1 row)
+
+SET search_path = public, pdb;
+SELECT id FROM columnar_diag_expr WHERE lower(lt) @@@ pdb.exists();
+ERROR:  field "lt_lower" is not columnar in index "columnar_diag_expr_idx", which pdb.exists() requires. Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_expr_idx" and replace (lower(lt)::pdb.simple('alias=lt_lower')) with (lower(lt)::pdb.simple('alias=lt_lower', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+SELECT id FROM columnar_diag_expr WHERE (lt || ('a' || 'b')) @@@ pdb.exists();
+ERROR:  field "lt_ab" is not columnar in index "columnar_diag_expr_idx", which pdb.exists() requires. Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_expr_idx" and replace ((lt || ('a'::text || 'b'::text))::pdb.simple('alias=lt_ab')) with ((lt || ('a'::text || 'b'::text))::pdb.simple('alias=lt_ab', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+SELECT id FROM columnar_diag_expr WHERE columnar_diag_up(lt) @@@ pdb.exists();
+ERROR:  field "lt_up" is not columnar in index "columnar_diag_expr_idx", which pdb.exists() requires. Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_expr_idx" and replace (columnar_diag_up(lt)::pdb.simple('alias=lt_up')) with (columnar_diag_up(lt)::pdb.simple('alias=lt_up', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+SELECT id FROM columnar_diag_expr WHERE ng @@@ pdb.exists();
+ERROR:  field "ng3" is not columnar in index "columnar_diag_expr_idx", which pdb.exists() requires. Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_expr_idx" and replace (ng::pdb.ngram('3', '5', 'alias=ng3')) with (ng::pdb.ngram('3', '5', 'alias=ng3', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+SELECT id FROM columnar_diag_expr WHERE (meta->'color') @@@ pdb.exists();
+ERROR:  field "meta.color" is not columnar in index "columnar_diag_expr_idx", which pdb.exists() requires. Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_expr_idx" and replace (meta::pdb.simple('stemmer=english')) with (meta::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+RESET search_path;
+-- A citext column has no tokenizer to add 'columnar=true' to, so the error has no HINT.
+SELECT id FROM columnar_diag_expr WHERE ci @@@ pdb.exists();
+ERROR:  field "ci" is not columnar in index "columnar_diag_expr_idx", which pdb.exists() requires
+-- Recreate the index as the HINTs show. The queries above then find the row.
+DROP INDEX columnar_diag_expr_idx;
+CREATE INDEX columnar_diag_expr_idx ON columnar_diag_expr
+USING paradedb (id, (lower(lt)::pdb.simple('alias=lt_lower', 'columnar=true')),
+                ((lt || ('a'::text || 'b'::text))::pdb.simple('alias=lt_ab', 'columnar=true')),
+                (columnar_diag_up(lt)::pdb.simple('alias=lt_up', 'columnar=true')),
+                (ng::pdb.ngram('3', '5', 'alias=ng3', 'columnar=true')), ci,
+                (meta::pdb.simple('stemmer=english', 'columnar=true')));
+SELECT id FROM columnar_diag_expr WHERE lower(lt) @@@ pdb.exists();
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM columnar_diag_expr WHERE (lt || ('a' || 'b')) @@@ pdb.exists();
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM columnar_diag_expr WHERE columnar_diag_up(lt) @@@ pdb.exists();
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM columnar_diag_expr WHERE ng @@@ pdb.exists();
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM columnar_diag_expr WHERE (meta->'color') @@@ pdb.exists();
+ id 
+----
+  1
+(1 row)
+
+DROP TABLE columnar_diag_expr;
+DROP FUNCTION columnar_diag_up;
+-- A field that the deprecated text_fields option configures. The error shows the field and the
+-- index, but no HINT.
+CREATE TABLE columnar_diag_v1 (id int PRIMARY KEY, body text);
+INSERT INTO columnar_diag_v1 VALUES (1, 'running fast');
+SET client_min_messages = error;
+CREATE INDEX columnar_diag_v1_idx ON columnar_diag_v1 USING bm25 (id, body)
+WITH (key_field = 'id', text_fields = '{"body": {"tokenizer": {"type": "default", "stemmer": "English"}, "fast": false}}');
+RESET client_min_messages;
+SELECT id FROM columnar_diag_v1 WHERE body @@@ pdb.exists();
+ERROR:  field "body" is not columnar in index "columnar_diag_v1_idx", which pdb.exists() requires
+DROP TABLE columnar_diag_v1;
+-- pdb.json_dynamic takes no columnar option, so its fields get no HINT.
+CREATE TABLE columnar_diag_dyn (id int PRIMARY KEY, c jsonb, tag text);
+INSERT INTO columnar_diag_dyn VALUES (1, '{"k": "Red"}', 'x');
+CREATE INDEX columnar_diag_dyn_idx ON columnar_diag_dyn
+USING paradedb (id, (c::pdb.json_dynamic('match_key(k)=simple')), tag);
+EXPLAIN (COSTS OFF)
+SELECT c->>'k', COUNT(*) FROM columnar_diag_dyn WHERE tag ||| 'x' GROUP BY 1;
+WARNING:  Aggregate Scan not used: grouping column "c.k" is not columnar in index "columnar_diag_dyn_idx" (table: columnar_diag_dyn)
+                                                                                            QUERY PLAN                                                                                             
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate
+   Group Key: ((c ->> 'k'::text))
+   ->  Sort
+         Sort Key: ((c ->> 'k'::text))
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_dyn
+               Table: columnar_diag_dyn
+               Index: columnar_diag_dyn_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"tag","value":"x","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(10 rows)
+
+DROP TABLE columnar_diag_dyn;
+-- Top K ordered by columns that the index doesn't have. The HINT adds the column.
+CREATE TABLE columnar_diag_add (
+    id int PRIMARY KEY,
+    body text,
+    price int,
+    name text COLLATE "C",
+    added timestamptz
+);
+INSERT INTO columnar_diag_add VALUES
+    (1, 'shoes', 10, 'b', '2026-01-02'),
+    (2, 'shoes', 5, 'a', '2026-01-01');
+CREATE INDEX columnar_diag_add_idx ON columnar_diag_add USING paradedb (id, body);
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY price LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "price" is not in index "columnar_diag_add_idx". This may cause poor performance on large datasets. Add the column to the index as shown in the HINT. (table: columnar_diag_add)
+HINT:  Recreate index "columnar_diag_add_idx" and add price to its columns.
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: price
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_add
+               Table: columnar_diag_add
+               Index: columnar_diag_add_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY id, name LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "name" is not in index "columnar_diag_add_idx". This may cause poor performance on large datasets. Add the column to the index as shown in the HINT. (table: columnar_diag_add)
+HINT:  Recreate index "columnar_diag_add_idx" and add (name::pdb.literal) to its columns.
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: id, name COLLATE "C"
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_add
+               Table: columnar_diag_add
+               Index: columnar_diag_add_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY added LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "added" is not in index "columnar_diag_add_idx". This may cause poor performance on large datasets. Add the column to the index as shown in the HINT. (table: columnar_diag_add)
+HINT:  Recreate index "columnar_diag_add_idx" and add added to its columns.
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: added
+         ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_add
+               Table: columnar_diag_add
+               Index: columnar_diag_add_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY price LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "price" is not in index "columnar_diag_add_idx". This may cause poor performance on large datasets. Add the column to the index as shown in the HINT. (table: columnar_diag_add)
+HINT:  Recreate index "columnar_diag_add_idx" and add price to its columns.
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY name LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "name" is not in index "columnar_diag_add_idx". This may cause poor performance on large datasets. Add the column to the index as shown in the HINT. (table: columnar_diag_add)
+HINT:  Recreate index "columnar_diag_add_idx" and add (name::pdb.literal) to its columns.
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY added LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "added" is not in index "columnar_diag_add_idx". This may cause poor performance on large datasets. Add the column to the index as shown in the HINT. (table: columnar_diag_add)
+HINT:  Recreate index "columnar_diag_add_idx" and add added to its columns.
+ id 
+----
+  2
+(1 row)
+
+-- Recreate the index as the HINTs show. Top K then uses it, and the results stay the same.
+DROP INDEX columnar_diag_add_idx;
+CREATE INDEX columnar_diag_add_idx ON columnar_diag_add
+USING paradedb (id, body, price, (name::pdb.literal), added);
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY price LIMIT 1;
+                                                                                            QUERY PLAN                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_add
+         Table: columnar_diag_add
+         Index: columnar_diag_add_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: price asc
+            TopK Limit: 1
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY id, name LIMIT 1;
+                                                                                            QUERY PLAN                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_add
+         Table: columnar_diag_add
+         Index: columnar_diag_add_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: id asc, name asc
+            TopK Limit: 1
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY added LIMIT 1;
+                                                                                            QUERY PLAN                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_add
+         Table: columnar_diag_add
+         Index: columnar_diag_add_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: added asc
+            TopK Limit: 1
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY price LIMIT 1;
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY name LIMIT 1;
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY added LIMIT 1;
+ id 
+----
+  2
+(1 row)
+
+DROP TABLE columnar_diag_add;
+-- A join or a DISTINCT runs on the DataFusion backend. Its warning and its pdb.agg() error give
+-- the same HINT.
+CREATE TABLE columnar_diag_a (id int PRIMARY KEY, t text, s text, k jsonb);
+CREATE TABLE columnar_diag_b (id int PRIMARY KEY, a_id int, t text);
+INSERT INTO columnar_diag_a VALUES
+    (1, 'x', 'running shoes', '{"c": "red"}'),
+    (2, 'y', 'run fast', '{"c": "blue"}');
+INSERT INTO columnar_diag_b VALUES (1, 1, 'x'), (2, 2, 'x');
+CREATE INDEX columnar_diag_a_idx ON columnar_diag_a
+USING paradedb (id, t, (s::pdb.simple('stemmer=english')), k);
+CREATE INDEX columnar_diag_b_idx ON columnar_diag_b USING paradedb (id, a_id, t);
+SELECT a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.t ORDER BY a.t;
+WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column a.t is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (table: join)
+HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+ t | count 
+---+-------
+ x |     1
+ y |     1
+(2 rows)
+
+SELECT a.id, a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.id ORDER BY a.id;
+WARNING:  Aggregate Scan (DataFusion) not used: functionally dependent output column a.t is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (table: join)
+HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+ id | t | count 
+----+---+-------
+  1 | x |     1
+  2 | y |     1
+(2 rows)
+
+SELECT COUNT(a.s) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x';
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument a.s is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (table: join)
+HINT:  Recreate index "columnar_diag_a_idx" and replace (s::pdb.simple('stemmer=english')) with (s::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+ count 
+-------
+     2
+(1 row)
+
+SELECT DISTINCT t FROM columnar_diag_a WHERE s ||| 'run' ORDER BY t;
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column columnar_diag_a.t is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (table: columnar_diag_a)
+HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+ t 
+---
+ x
+ y
+(2 rows)
+
+SELECT pdb.agg('{"terms": {"field": "s"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+ERROR:  Cannot execute pdb.agg: field "s" is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_a_idx" and replace (s::pdb.simple('stemmer=english')) with (s::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+SELECT pdb.agg('{"terms": {"field": "a.t"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+ERROR:  Cannot execute pdb.agg: field "t" is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+SELECT pdb.agg('{"terms": {"field": "k.c"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+ERROR:  Cannot execute pdb.agg: field "k.c" is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_a_idx" and replace k with (k::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+-- The same HINT for a window function.
+SELECT id, pdb.combine_agg(pdb.agg('{"terms": {"field": "s"}}')) OVER ()
+FROM columnar_diag_a WHERE s ||| 'run' GROUP BY id ORDER BY id;
+ERROR:  Cannot execute pdb.combine_agg: field "s" is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_a_idx" and replace (s::pdb.simple('stemmer=english')) with (s::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+SELECT a.id, pdb.combine_agg(pdb.agg('{"terms": {"field": "a.t"}}')) OVER ()
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x' GROUP BY a.id ORDER BY a.id;
+ERROR:  Cannot execute pdb.combine_agg: field "t" is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+SELECT a.id, pdb.agg('{"terms": {"field": "a.t"}}') OVER ()
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x' ORDER BY a.id LIMIT 1;
+WARNING:  JoinScan not used: field "t" is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (tables: a, b)
+HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+ERROR:  pdb.agg() must be handled by ParadeDB's custom scan. This error usually means the query syntax is not supported. Try adding '@@@ pdb.all()' to your WHERE clause to force custom scan usage, or file an issue at https://github.com/paradedb/paradedb/issues if this should be supported.
+SELECT a.id, COUNT(a.t) OVER ()
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x' ORDER BY a.id LIMIT 1;
+WARNING:  JoinScan not used: window aggregate argument a.t is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (tables: a, b)
+HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+ id | count 
+----+-------
+  1 |     2
+(1 row)
+
+SELECT a.id, COUNT(*) FILTER (WHERE a.t = 'x') OVER () + 1 AS n
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x' ORDER BY a.id LIMIT 1;
+WARNING:  JoinScan declined: window function in target list expression cannot be absorbed: window function FILTER column a.t is not columnar in index "columnar_diag_a_idx" (tables: columnar_diag_a, columnar_diag_b). Enable columnar storage as shown in the HINT. (tables: a, b)
+HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+ id | n 
+----+---
+  1 | 2
+(1 row)
+
+-- Recreate the index as the HINTs show. The DataFusion backend then runs every query above, and
+-- the search results stay the same.
+DROP INDEX columnar_diag_a_idx;
+CREATE INDEX columnar_diag_a_idx ON columnar_diag_a
+USING paradedb (id, (t::pdb.unicode_words('columnar=true')),
+                (s::pdb.simple('stemmer=english', 'columnar=true')),
+                (k::pdb.unicode_words('columnar=true')));
+EXPLAIN (COSTS OFF)
+SELECT a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.t;
+                                                                                                                          QUERY PLAN                                                                                                                          
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: columnar_diag_a_idx (a), columnar_diag_b_idx (b)
+   Group By: t
+   Aggregates: COUNT(*)
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[t@0 as t], aggr=[count(1) as agg_0]
+     :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, a_id@0)], projection=[t@0]
+     :     CooperativeExec
+     :       PgSearchScan: table=a, segments=1, eager=[t], visibility=eager, query="all"
+     :     CooperativeExec
+     :       PgSearchScan: table=b, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"t","value":"x","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(12 rows)
+
+SELECT a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.t ORDER BY a.t;
+ t | count 
+---+-------
+ x |     1
+ y |     1
+(2 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT a.id, a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.id;
+                                                                                                                           QUERY PLAN                                                                                                                           
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: columnar_diag_a_idx (a), columnar_diag_b_idx (b)
+   Group By: id
+   Aggregates: COUNT(*)
+   DataFusion Physical Plan: 
+     : TantivyDecodeExec: decode=[t]
+     :   AggregateExec: mode=Single, gby=[id@0 as id], aggr=[count(1) as agg_0, pdb_carry_value(a_0.t) as row_1]
+     :     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, a_id@0)], projection=[id@0, t@1]
+     :       CooperativeExec
+     :         PgSearchScan: table=a, segments=1, fetch=[t], visibility=eager, query="all"
+     :       CooperativeExec
+     :         PgSearchScan: table=b, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"t","value":"x","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(13 rows)
+
+SELECT a.id, a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.id ORDER BY a.id;
+ id | t | count 
+----+---+-------
+  1 | x |     1
+  2 | y |     1
+(2 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT COUNT(a.s) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x';
+                                                                                                                          QUERY PLAN                                                                                                                          
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: columnar_diag_a_idx (a), columnar_diag_b_idx (b)
+   Aggregates: COUNT(s)
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[], aggr=[count(a_0.s) as agg_0]
+     :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, a_id@0)], projection=[s@0]
+     :     CooperativeExec
+     :       PgSearchScan: table=a, segments=1, fetch=[s], visibility=eager, query="all"
+     :     CooperativeExec
+     :       PgSearchScan: table=b, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"t","value":"x","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(11 rows)
+
+SELECT COUNT(a.s) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x';
+ count 
+-------
+     2
+(1 row)
+
+EXPLAIN (COSTS OFF)
+SELECT DISTINCT t FROM columnar_diag_a WHERE s ||| 'run';
+                                                                                                                             QUERY PLAN                                                                                                                             
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: columnar_diag_a_idx (columnar_diag_a)
+   Group By: t
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[t@0 as t], aggr=[]
+     :   CooperativeExec
+     :     PgSearchScan: table=columnar_diag_a, segments=1, eager=[t], visibility=eager, query={"with_index":{"query":{"match":{"field":"s","value":"run","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(8 rows)
+
+SELECT DISTINCT t FROM columnar_diag_a WHERE s ||| 'run' ORDER BY t;
+ t 
+---
+ x
+ y
+(2 rows)
+
+SELECT pdb.agg('{"terms": {"field": "s"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+                                                                           agg                                                                            
+----------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": "run fast", "doc_count": 1}, {"key": "running shoes", "doc_count": 1}], "sum_other_doc_count": 0, "doc_count_error_upper_bound": 0}
+(1 row)
+
+SELECT pdb.agg('{"terms": {"field": "a.t"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+                                                                  agg                                                                  
+---------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": "x", "doc_count": 1}, {"key": "y", "doc_count": 1}], "sum_other_doc_count": 0, "doc_count_error_upper_bound": 0}
+(1 row)
+
+SELECT pdb.agg('{"terms": {"field": "k.c"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+                                                                    agg                                                                     
+--------------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": "blue", "doc_count": 1}, {"key": "red", "doc_count": 1}], "sum_other_doc_count": 0, "doc_count_error_upper_bound": 0}
+(1 row)
+
+SELECT id, pdb.combine_agg(pdb.agg('{"terms": {"field": "s"}}')) OVER ()
+FROM columnar_diag_a WHERE s ||| 'run' GROUP BY id ORDER BY id;
+ id |                                                                       combine_agg                                                                        
+----+----------------------------------------------------------------------------------------------------------------------------------------------------------
+  1 | {"buckets": [{"key": "run fast", "doc_count": 1}, {"key": "running shoes", "doc_count": 1}], "sum_other_doc_count": 0, "doc_count_error_upper_bound": 0}
+  2 | {"buckets": [{"key": "run fast", "doc_count": 1}, {"key": "running shoes", "doc_count": 1}], "sum_other_doc_count": 0, "doc_count_error_upper_bound": 0}
+(2 rows)
+
+SELECT a.id, pdb.combine_agg(pdb.agg('{"terms": {"field": "a.t"}}')) OVER ()
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x' GROUP BY a.id ORDER BY a.id;
+ id |                                                              combine_agg                                                              
+----+---------------------------------------------------------------------------------------------------------------------------------------
+  1 | {"buckets": [{"key": "x", "doc_count": 1}, {"key": "y", "doc_count": 1}], "sum_other_doc_count": 0, "doc_count_error_upper_bound": 0}
+  2 | {"buckets": [{"key": "x", "doc_count": 1}, {"key": "y", "doc_count": 1}], "sum_other_doc_count": 0, "doc_count_error_upper_bound": 0}
+(2 rows)
+
+SELECT a.id, pdb.agg('{"terms": {"field": "a.t"}}') OVER ()
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x' ORDER BY a.id LIMIT 1;
+ id |                                                                  agg                                                                  
+----+---------------------------------------------------------------------------------------------------------------------------------------
+  1 | {"buckets": [{"key": "x", "doc_count": 1}, {"key": "y", "doc_count": 1}], "sum_other_doc_count": 0, "doc_count_error_upper_bound": 0}
+(1 row)
+
+SELECT a.id, COUNT(a.t) OVER ()
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x' ORDER BY a.id LIMIT 1;
+ id | count 
+----+-------
+  1 |     2
+(1 row)
+
+SELECT a.id, COUNT(*) FILTER (WHERE a.t = 'x') OVER () + 1 AS n
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x' ORDER BY a.id LIMIT 1;
+ id | n 
+----+---
+  1 | 2
+(1 row)
+
+DROP TABLE columnar_diag_a, columnar_diag_b;
+-- PostgreSQL can't compute a window over a uuid column that is stored as bytes, so the reason of
+-- the join scan is in the DETAIL of an error. The error has the HINT of that reason.
+CREATE TABLE columnar_diag_uuid (id int PRIMARY KEY, u uuid, t text);
+INSERT INTO columnar_diag_uuid VALUES (1, '11111111-1111-1111-1111-111111111111', 'x');
+CREATE INDEX columnar_diag_uuid_idx ON columnar_diag_uuid USING paradedb (id, u, t);
+SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER (),
+       pdb.agg('{"terms": {"field": "t"}}') OVER ()
+FROM columnar_diag_uuid WHERE t ||| 'x' ORDER BY id LIMIT 1;
+ERROR:  field `u` stores `uuid` values as bytes, which this query cannot read. Add `(u::pdb.literal('alias=u_text'))` to the index, then use `u::pdb.alias('u_text')` in a text query or the field `u_text` in `pdb.agg` and `pdb.more_like_this`
+DETAIL:  JoinScan not used: field "t" is not columnar in index "columnar_diag_uuid_idx". Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_uuid_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+DROP INDEX columnar_diag_uuid_idx;
+CREATE INDEX columnar_diag_uuid_idx ON columnar_diag_uuid
+USING paradedb (id, u, (t::pdb.unicode_words('columnar=true')));
+SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER (),
+       pdb.agg('{"terms": {"field": "t"}}') OVER ()
+FROM columnar_diag_uuid WHERE t ||| 'x' ORDER BY id LIMIT 1;
+ id |      agg       |                                                   agg                                                   
+----+----------------+---------------------------------------------------------------------------------------------------------
+  1 | {"value": 1.0} | {"buckets": [{"key": "x", "doc_count": 1}], "sum_other_doc_count": 0, "doc_count_error_upper_bound": 0}
+(1 row)
+
+DROP TABLE columnar_diag_uuid;
+-- A field of a composite type. The HINT changes the type of the field.
+CREATE TYPE columnar_diag_fields AS (summary pdb.simple('stemmer=english'));
+CREATE TABLE columnar_diag_comp (id int PRIMARY KEY, summary text);
+INSERT INTO columnar_diag_comp VALUES (1, 'running databases');
+CREATE INDEX columnar_diag_comp_idx ON columnar_diag_comp
+USING paradedb (id, (ROW(summary)::columnar_diag_fields));
+SELECT id FROM columnar_diag_comp WHERE summary @@@ pdb.exists();
+ERROR:  field "summary" is not columnar in index "columnar_diag_comp_idx", which pdb.exists() requires. Enable columnar storage as shown in the HINT.
+HINT:  Drop index "columnar_diag_comp_idx", change field "summary" of type columnar_diag_fields to type pdb.simple('stemmer=english', 'columnar=true'), and create the index again. This adds columnar storage and keeps the tokenizer and its options.
+SELECT id FROM columnar_diag_comp WHERE summary ||| 'run';
+ id 
+----
+  1
+(1 row)
+
+DROP INDEX columnar_diag_comp_idx;
+ALTER TYPE columnar_diag_fields
+    ALTER ATTRIBUTE summary TYPE pdb.simple('stemmer=english', 'columnar=true');
+CREATE INDEX columnar_diag_comp_idx ON columnar_diag_comp
+USING paradedb (id, (ROW(summary)::columnar_diag_fields));
+SELECT id FROM columnar_diag_comp WHERE summary @@@ pdb.exists();
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM columnar_diag_comp WHERE summary ||| 'run';
+ id 
+----
+  1
+(1 row)
+
+DROP TABLE columnar_diag_comp;
+DROP TYPE columnar_diag_fields;
+-- A partitioned table. One warning shows the partitioned index, not the indexes of its
+-- partitions.
+CREATE TABLE columnar_diag_part (id int, category text, body text COLLATE "C")
+PARTITION BY RANGE (id);
+CREATE TABLE columnar_diag_part_1 PARTITION OF columnar_diag_part FOR VALUES FROM (0) TO (100);
+CREATE TABLE columnar_diag_part_2 PARTITION OF columnar_diag_part FOR VALUES FROM (100) TO (200);
+INSERT INTO columnar_diag_part VALUES (1, 'a', 'hello world'), (150, 'a', 'hello there');
+CREATE INDEX columnar_diag_part_idx ON columnar_diag_part
+USING paradedb (id, (category::pdb.unicode_words('columnar=true')),
+                (body::pdb.simple('stemmer=english')));
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_part WHERE category ||| 'a' ORDER BY body LIMIT 1;
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "body" is not columnar in index "columnar_diag_part_idx". This may cause poor performance on large datasets. Enable columnar storage as shown in the HINT. (tables: columnar_diag_part_1, columnar_diag_part_2)
+HINT:  Recreate index "columnar_diag_part_idx" and replace (body::pdb.simple('stemmer=english')) with (body::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+                                                                                                  QUERY PLAN                                                                                                  
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: columnar_diag_part.body COLLATE "C"
+         ->  Append
+               ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_part_1
+                     Table: columnar_diag_part_1
+                     Index: columnar_diag_part_1_id_category_body_idx
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"a","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_part_2
+                     Table: columnar_diag_part_2
+                     Index: columnar_diag_part_2_id_category_body_idx
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"a","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(16 rows)
+
+SELECT id FROM columnar_diag_part WHERE body @@@ pdb.exists();
+ERROR:  field "body" is not columnar in index "columnar_diag_part_idx", which pdb.exists() requires. Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_part_idx" and replace (body::pdb.simple('stemmer=english')) with (body::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+-- Recreate the index as the HINT shows. Top K and pdb.exists() then use it.
+DROP INDEX columnar_diag_part_idx;
+CREATE INDEX columnar_diag_part_idx ON columnar_diag_part
+USING paradedb (id, (category::pdb.unicode_words('columnar=true')),
+                (body::pdb.simple('stemmer=english', 'columnar=true')));
+EXPLAIN (COSTS OFF)
+SELECT id FROM columnar_diag_part WHERE category ||| 'a' ORDER BY body LIMIT 1;
+                                                                                                  QUERY PLAN                                                                                                  
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: columnar_diag_part.body COLLATE "C"
+         ->  Append
+               ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_part_1
+                     Table: columnar_diag_part_1
+                     Index: columnar_diag_part_1_id_category_body_idx
+                     Exec Method: TopKScanExecState
+                     Scores: false
+                        TopK Order By: body asc
+                        TopK Limit: 1
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"a","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Custom Scan (ParadeDB Base Scan) on columnar_diag_part_2
+                     Table: columnar_diag_part_2
+                     Index: columnar_diag_part_2_id_category_body_idx
+                     Exec Method: TopKScanExecState
+                     Scores: false
+                        TopK Order By: body asc
+                        TopK Limit: 1
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"a","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(20 rows)
+
+SELECT id FROM columnar_diag_part WHERE body @@@ pdb.exists() ORDER BY id;
+ id  
+-----
+   1
+ 150
+(2 rows)
+
+DROP TABLE columnar_diag_part;
+DROP EXTENSION citext;
+RESET paradedb.enable_aggregate_custom_scan;
+RESET max_parallel_workers_per_gather;

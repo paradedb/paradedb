@@ -31,9 +31,11 @@ pub mod targetlist;
 pub use aggregate_type::AggregateType;
 pub use groupby::{GroupByClause, GroupingColumn};
 
+use crate::postgres::columnar_remedy::UnreadableField;
 use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;
 use crate::postgres::customscan::pullup::SourceContext;
+use crate::postgres::planner_warnings::WarningText;
 
 /// Why AggregateScan cannot preserve PostgreSQL's grouping semantics.
 ///
@@ -76,6 +78,18 @@ impl From<&crate::postgres::rel::PgSearchRelation> for AggIndexInfo {
 pub enum CustomScanBuildError {
     NotInteresting,
     Incompatible(String),
+    NotColumnar(UnreadableField),
+}
+
+impl CustomScanBuildError {
+    /// The message that `wrap` makes from the reason, with the remedy in its HINT.
+    pub fn text(&self, wrap: impl Fn(&str) -> String) -> WarningText {
+        match self {
+            Self::NotInteresting => wrap("the query has no ParadeDB operator").into(),
+            Self::Incompatible(reason) => wrap(reason).into(),
+            Self::NotColumnar(field) => field.text(wrap),
+        }
+    }
 }
 
 impl From<String> for CustomScanBuildError {

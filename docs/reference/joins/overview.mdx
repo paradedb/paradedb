@@ -394,8 +394,8 @@ Inside `ParadeDB Join Scan`, ParadeDB chooses between two execution strategies f
 
 `RankJoinExec` applies when all of the following hold:
 
-- The join is an `INNER JOIN` (or a `SEMI JOIN` ordered by the outer table's score).
-- `ORDER BY` sorts descending on `pdb.score(...)` or a weighted sum of scores built from `+` and positive constant multipliers (`*`). For cross-table `OR` predicates, the score expression must include a positive additive term for every `OR` branch.
+- The join is an `INNER JOIN` (or a `SEMI JOIN`, an unprojected unique-key `LEFT`/`RIGHT JOIN` with a cross-table `OR`, or an `OR EXISTS` / `OR IN` query ordered by the outer table's score).
+- `ORDER BY` sorts descending on `pdb.score(...)` or a weighted sum of scores built from `+` and positive constant multipliers (`*`). For two-sided `INNER JOIN` cross-table `OR` predicates, the score expression must include a positive additive term for every `OR` branch.
 - `LIMIT` is `1000` or less.
 
 <Note>

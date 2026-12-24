@@ -596,6 +596,39 @@ impl JoinSource {
         true
     }
 
+    /// Re-estimates `scan_info` after mutating this source's search query during
+    /// planning (for example, pushing a disjunctive `LEFT JOIN` arm into the right
+    /// side when lowering to `LeftMark`). Falls back to `total_docs` if the new
+    /// query contains runtime `PostgresExpression`s or heap filters.
+    pub(crate) fn reestimate_query_rows(&mut self) {
+        if self.scan_info.indexrelid == pg_sys::InvalidOid {
+            return;
+        }
+        let query = self.scan_info.mode.query().clone();
+        let index_rel = PgSearchRelation::open(self.scan_info.indexrelid);
+        let heap_rel = PgSearchRelation::open(self.scan_info.heaprelid);
+        let row_estimate = RowEstimate::from_reltuples(heap_rel.reltuples().map(|r| r as f64));
+        if query.has_postgres_expressions() || query.has_heap_filters() {
+            let reader = SearchIndexReader::open(
+                &index_rel,
+                Arc::new(SearchQueryInput::All),
+                false,
+                MvccSatisfies::LargestSegment,
+            )
+            .expect("Failed to open index reader for estimation");
+            self.scan_info.segment_count = reader.estimated_segment_count();
+            self.scan_info.estimate =
+                RowEstimate::Known(reader.estimate_docs(row_estimate).total_docs);
+            self.scan_info.estimate_from_total_docs = true;
+            return;
+        }
+        let (segment_count, estimate) =
+            estimate_resolved_query(&index_rel, None, row_estimate, query);
+        self.scan_info.segment_count = segment_count;
+        self.scan_info.estimate = estimate;
+        self.scan_info.estimate_from_total_docs = false;
+    }
+
     /// Check if this source contains the given RTI.
     pub fn contains_rti(&self, rti: pg_sys::Index) -> bool {
         self.scan_info.heap_rti == rti
@@ -772,6 +805,9 @@ pub enum JoinLevelExpr {
         /// Attribute number of the outer column tested for IS NULL.
         null_test_attno: pgrx::pg_sys::AttrNumber,
     },
+    /// Reference to the synthetic boolean mark column produced by a `LeftMark` / `RightMark`
+    /// join.
+    MarkColumn { name: String },
     /// A PostgreSQL expression serialized via `nodeToString`, evaluated as a
     /// Arbitrary PostgreSQL expression serialized to nodeToString format.
     /// Lowered at execution time via stringToNode and PredicateTranslator
@@ -802,7 +838,7 @@ impl JoinLevelExpr {
                 children.iter().any(|c| c.has_search_predicate())
             }
             Self::Not(inner) => inner.has_search_predicate(),
-            Self::MarkOrNull { .. } | Self::PgExpression { .. } => false,
+            Self::MarkOrNull { .. } | Self::MarkColumn { .. } | Self::PgExpression { .. } => false,
         }
     }
 
@@ -814,7 +850,7 @@ impl JoinLevelExpr {
                 children.iter().any(|c| c.has_multi_table_predicate())
             }
             Self::Not(inner) => inner.has_multi_table_predicate(),
-            Self::MarkOrNull { .. } | Self::PgExpression { .. } => false,
+            Self::MarkOrNull { .. } | Self::MarkColumn { .. } | Self::PgExpression { .. } => false,
         }
     }
 
@@ -833,7 +869,77 @@ impl JoinLevelExpr {
                 }
             }
             Self::Not(inner) => inner.offset_plan_positions(offset),
-            Self::MarkOrNull { .. } | Self::PgExpression { .. } => {}
+            Self::MarkOrNull { .. } | Self::MarkColumn { .. } | Self::PgExpression { .. } => {}
+        }
+    }
+
+    pub fn remap_plan_positions(&mut self, mapping: &crate::api::HashMap<usize, usize>) {
+        match self {
+            Self::SingleTablePredicate { plan_position, .. } => {
+                if let Some(&new_pos) = mapping.get(plan_position) {
+                    *plan_position = new_pos;
+                }
+            }
+            Self::And(children) | Self::Or(children) => {
+                for c in children {
+                    c.remap_plan_positions(mapping);
+                }
+            }
+            Self::Not(inner) => inner.remap_plan_positions(mapping),
+            Self::MultiTablePredicate { .. }
+            | Self::MarkOrNull { .. }
+            | Self::MarkColumn { .. }
+            | Self::PgExpression { .. } => {}
+        }
+    }
+
+    /// Collect all synthetic mark column names referenced by this expression.
+    pub fn collect_mark_columns<'a>(&'a self, acc: &mut Vec<&'a str>) {
+        match self {
+            Self::MarkOrNull { .. } => acc.push("mark"),
+            Self::MarkColumn { name, .. } => acc.push(name.as_str()),
+            Self::And(children) | Self::Or(children) => {
+                for c in children {
+                    c.collect_mark_columns(acc);
+                }
+            }
+            Self::Not(inner) => inner.collect_mark_columns(acc),
+            Self::SingleTablePredicate { .. }
+            | Self::MultiTablePredicate { .. }
+            | Self::PgExpression { .. } => {}
+        }
+    }
+
+    /// Collect all `(rti, attno, root_id)` variable dependencies of `PgExpression` and `MarkOrNull`
+    /// leaves inside this expression tree.
+    pub fn collect_input_vars(
+        &self,
+        acc: &mut Vec<(pg_sys::Index, pg_sys::AttrNumber, Option<PlannerRootId>)>,
+    ) {
+        match self {
+            Self::PgExpression {
+                input_vars,
+                root_id,
+                ..
+            } => {
+                acc.extend(input_vars.iter().map(|v| (v.rti, v.attno, Some(*root_id))));
+            }
+            Self::MarkOrNull {
+                null_test_varno,
+                null_test_attno,
+                ..
+            } => {
+                acc.push((*null_test_varno, *null_test_attno, None));
+            }
+            Self::And(children) | Self::Or(children) => {
+                for c in children {
+                    c.collect_input_vars(acc);
+                }
+            }
+            Self::Not(inner) => inner.collect_input_vars(acc),
+            Self::SingleTablePredicate { .. }
+            | Self::MultiTablePredicate { .. }
+            | Self::MarkColumn { .. } => {}
         }
     }
 
@@ -856,6 +962,7 @@ impl JoinLevelExpr {
             Self::Not(inner) => inner.collect_search_predicates(acc),
             Self::MultiTablePredicate { .. }
             | Self::MarkOrNull { .. }
+            | Self::MarkColumn { .. }
             | Self::PgExpression { .. } => {}
         }
     }
@@ -871,6 +978,7 @@ impl JoinLevelExpr {
             Self::Not(inner) => inner.visit_queries_mut(f),
             Self::MultiTablePredicate { .. }
             | Self::MarkOrNull { .. }
+            | Self::MarkColumn { .. }
             | Self::PgExpression { .. } => {}
         }
     }
@@ -886,6 +994,7 @@ impl JoinLevelExpr {
             Self::Not(inner) => inner.visit_queries(f),
             Self::MultiTablePredicate { .. }
             | Self::MarkOrNull { .. }
+            | Self::MarkColumn { .. }
             | Self::PgExpression { .. } => {}
         }
     }
@@ -906,6 +1015,7 @@ impl JoinLevelExpr {
             Self::Not(inner) => inner.collect_multi_table_predicates(acc),
             Self::SingleTablePredicate { .. }
             | Self::MarkOrNull { .. }
+            | Self::MarkColumn { .. }
             | Self::PgExpression { .. } => {}
         }
     }
@@ -913,7 +1023,9 @@ impl JoinLevelExpr {
     /// Returns true if all RTI references in this expression are contained in `allowed_rtis`.
     pub fn references_only_rtis(&self, allowed_rtis: &[pg_sys::Index]) -> bool {
         match self {
-            Self::SingleTablePredicate { .. } | Self::MultiTablePredicate { .. } => true,
+            Self::SingleTablePredicate { .. }
+            | Self::MultiTablePredicate { .. }
+            | Self::MarkColumn { .. } => true,
             Self::And(children) | Self::Or(children) => children
                 .iter()
                 .all(|c| c.references_only_rtis(allowed_rtis)),
@@ -950,7 +1062,7 @@ impl JoinLevelExpr {
                 }
             }
             Self::Not(inner) => unsafe { inner.collect_parallel_hazard_exprs(out) },
-            Self::MarkOrNull { .. } => {}
+            Self::MarkOrNull { .. } | Self::MarkColumn { .. } => {}
         }
     }
 }
@@ -1020,11 +1132,20 @@ pub struct JoinNode {
     pub equi_keys: Vec<JoinKeyPair>,
     /// Any remaining non-equi join conditions.
     pub filter: Option<JoinLevelExpr>,
-    /// The `plan_id` of the PostgreSQL SubPlan that this join was extracted
-    /// from, if any.  Set for Semi/Anti/LeftMark joins created by
-    /// `wrap_with_semi_anti` and `wrap_with_mark_filter`; `None` for joins
-    /// that come from UPPERREL_FINAL or path reconstruction.
-    pub subplan_id: Option<i32>,
+    /// The `plan_id`s of the PostgreSQL SubPlan(s) that this join was extracted
+    /// from, if any. Set for Semi/Anti/LeftMark joins created by
+    /// `wrap_with_semi_anti` and `wrap_with_mark_filter` (multiple IDs when
+    /// PostgreSQL wrapped the subquery in an `AlternativeSubPlan`, e.g. PG19's
+    /// `EXISTS` + `exists_to_any` pair); empty for joins from UPPERREL_FINAL or
+    /// path reconstruction.
+    #[serde(default)]
+    pub subplan_ids: Vec<i32>,
+    /// Synthetic output name for a `LeftMark` / `RightMark` join's boolean mark
+    /// column (e.g. `"__mark_0"`). When `Some`, `build_join_df_with_filter`
+    /// immediately renames DataFusion's trailing `"mark"` column so chained mark
+    /// joins and user columns named `"mark"` do not collide.
+    #[serde(default)]
+    pub mark_column: Option<String>,
     /// Cross-table `@@@` predicates that PG placed on this sub-join's
     /// `joinrestrictinfo`. The reconstruction in
     /// `collect_join_sources_join_rel` parks them here.
@@ -1598,28 +1719,104 @@ impl RelNode {
         }
     }
 
-    /// Recursively collect every `(rti, attno)` referenced by a join-level
-    /// filter (`JoinNode.filter`). Used by `build_source_df` to keep the
-    /// referenced columns out of the deferred-output promotion - the filter
-    /// is evaluated before the join emits rows, so the columns must be
-    /// materialized in the per-source scan.
-    pub fn filter_input_vars(&self) -> Vec<(pg_sys::Index, pg_sys::AttrNumber)> {
+    /// Resolve `(plan_position, attno)` pairs referenced by `JoinNode.filter`
+    /// and `RelNode::Filter.predicate` structurally against each node's visible
+    /// sources, avoiding RTI collisions with inner SubPlan scans. Used by
+    /// `build_source_df` to keep referenced columns out of deferred-output
+    /// promotion because filters run before the join emits rows.
+    pub fn filter_input_vars(&self) -> Vec<(usize, pg_sys::AttrNumber)> {
         let mut result = Vec::new();
         self.collect_filter_input_vars(&mut result);
         result
     }
 
-    fn collect_filter_input_vars(&self, acc: &mut Vec<(pg_sys::Index, pg_sys::AttrNumber)>) {
+    /// Assign sequential zero-based `plan_position`s to every `RelNode::Scan` in
+    /// `sources_mut()` order, remapping `SingleTablePredicate.plan_position` in
+    /// every enclosing `RelNode::Filter` and `JoinNode.filter` to match.
+    pub fn assign_plan_positions(&mut self) {
+        let mut next_pos = 0usize;
+        self.assign_plan_positions_inner(&mut next_pos);
+    }
+
+    fn assign_plan_positions_inner(
+        &mut self,
+        next_pos: &mut usize,
+    ) -> crate::api::HashMap<usize, usize> {
+        match self {
+            RelNode::Scan(s) => {
+                let old = s.plan_position;
+                let new = *next_pos;
+                *next_pos += 1;
+                s.plan_position = new;
+                let mut map = crate::api::HashMap::default();
+                map.insert(old, new);
+                map
+            }
+            RelNode::Join(j) => {
+                let mut map = j.left.assign_plan_positions_inner(next_pos);
+                let right_map = j.right.assign_plan_positions_inner(next_pos);
+                map.extend(right_map);
+                if let Some(filter) = &mut j.filter {
+                    filter.remap_plan_positions(&map);
+                }
+                map
+            }
+            RelNode::Filter(f) => {
+                let map = f.input.assign_plan_positions_inner(next_pos);
+                f.predicate.remap_plan_positions(&map);
+                map
+            }
+            RelNode::Unnest(u) => u.input.assign_plan_positions_inner(next_pos),
+        }
+    }
+
+    fn collect_filter_input_vars(&self, acc: &mut Vec<(usize, pg_sys::AttrNumber)>) {
         match self {
             RelNode::Scan(_) => {}
             RelNode::Join(j) => {
-                if let Some(JoinLevelExpr::PgExpression { input_vars, .. }) = &j.filter {
-                    acc.extend(input_vars.iter().map(|v| (v.rti, v.attno)));
+                if let Some(filter) = &j.filter {
+                    let mut raw = Vec::new();
+                    filter.collect_input_vars(&mut raw);
+                    let visible: Vec<&JoinSource> = j
+                        .left
+                        .output_sources()
+                        .into_iter()
+                        .chain(j.right.output_sources())
+                        .collect();
+                    for (rti, attno, root_id) in raw {
+                        let source = match root_id {
+                            Some(root_id) => j
+                                .left
+                                .source_for_rti_in_subtree(rti, root_id)
+                                .or_else(|| j.right.source_for_rti_in_subtree(rti, root_id)),
+                            None => visible.iter().copied().find(|s| s.contains_rti(rti)),
+                        };
+                        if let Some(src) = source {
+                            acc.push((src.plan_position, attno));
+                        }
+                    }
                 }
                 j.left.collect_filter_input_vars(acc);
                 j.right.collect_filter_input_vars(acc);
             }
-            RelNode::Filter(f) => f.input.collect_filter_input_vars(acc),
+            RelNode::Filter(f) => {
+                let mut raw = Vec::new();
+                f.predicate.collect_input_vars(&mut raw);
+                let visible = f.input.output_sources();
+                for (rti, attno, root_id) in raw {
+                    let source = match root_id {
+                        Some(root_id) => visible
+                            .iter()
+                            .copied()
+                            .find(|s| s.contains_rti(rti) && s.root_id == Some(root_id)),
+                        None => visible.iter().copied().find(|s| s.contains_rti(rti)),
+                    };
+                    if let Some(src) = source {
+                        acc.push((src.plan_position, attno));
+                    }
+                }
+                f.input.collect_filter_input_vars(acc);
+            }
             RelNode::Unnest(u) => u.input.collect_filter_input_vars(acc),
         }
     }
@@ -1652,26 +1849,49 @@ impl RelNode {
                         acc.push((right_src.plan_position, right_att));
                     }
                 }
-                if let Some(JoinLevelExpr::PgExpression {
-                    input_vars,
-                    root_id,
-                    ..
-                }) = &j.filter
-                {
-                    for v in input_vars {
-                        if let Some(source) = j
-                            .left
-                            .source_for_rti_in_subtree(v.rti, *root_id)
-                            .or_else(|| j.right.source_for_rti_in_subtree(v.rti, *root_id))
-                        {
-                            acc.push((source.plan_position, v.attno));
+                if let Some(filter) = &j.filter {
+                    let mut vars = Vec::new();
+                    filter.collect_input_vars(&mut vars);
+                    let visible: Vec<&JoinSource> = j
+                        .left
+                        .output_sources()
+                        .into_iter()
+                        .chain(j.right.output_sources())
+                        .collect();
+                    for (rti, attno, root_id) in vars {
+                        let source = match root_id {
+                            Some(root_id) => j
+                                .left
+                                .source_for_rti_in_subtree(rti, root_id)
+                                .or_else(|| j.right.source_for_rti_in_subtree(rti, root_id)),
+                            None => visible.iter().copied().find(|s| s.contains_rti(rti)),
+                        };
+                        if let Some(source) = source {
+                            acc.push((source.plan_position, attno));
                         }
                     }
                 }
                 j.left.collect_join_key_projections(acc);
                 j.right.collect_join_key_projections(acc);
             }
-            RelNode::Filter(f) => f.input.collect_join_key_projections(acc),
+            RelNode::Filter(f) => {
+                let mut vars = Vec::new();
+                f.predicate.collect_input_vars(&mut vars);
+                let visible = f.input.output_sources();
+                for (rti, attno, root_id) in vars {
+                    let source = match root_id {
+                        Some(root_id) => visible
+                            .iter()
+                            .copied()
+                            .find(|s| s.contains_rti(rti) && s.root_id == Some(root_id)),
+                        None => visible.iter().copied().find(|s| s.contains_rti(rti)),
+                    };
+                    if let Some(source) = source {
+                        acc.push((source.plan_position, attno));
+                    }
+                }
+                f.input.collect_join_key_projections(acc);
+            }
             RelNode::Unnest(u) => u.input.collect_join_key_projections(acc),
         }
     }
@@ -1861,11 +2081,15 @@ impl RelNode {
         }
     }
 
-    /// Recursively collects all absorbed RTIs (base sources + lateral unnest function RTIs).
-    pub fn absorbed_rtis(&self) -> Vec<pg_sys::Index> {
+    /// Recursively collects all absorbed RTIs belonging to `outer_root_id` (base
+    /// sources whose `root_id` is `None` or matches `outer_root_id`, plus lateral
+    /// unnest function RTIs), excluding inner SubPlan scans that share RTIs from a
+    /// different `PlannerInfo`.
+    pub fn absorbed_rtis_for_root(&self, outer_root_id: PlannerRootId) -> Vec<pg_sys::Index> {
         let mut rtis: Vec<pg_sys::Index> = self
             .sources()
-            .iter()
+            .into_iter()
+            .filter(|s| s.root_id.is_none() || s.root_id == Some(outer_root_id))
             .map(|s| s.scan_info.heap_rti)
             .collect();
         for u in self.lateral_unnests() {
@@ -2097,6 +2321,31 @@ impl Default for RelNode {
     }
 }
 
+/// Whether `JoinScan` replaces PostgreSQL's `Limit` node or sits beneath one.
+///
+/// Paths added at `UPPERREL_FINAL` replace PostgreSQL's `Limit` node and must apply
+/// both `OFFSET` and `LIMIT` inside DataFusion. Paths added at `RELOPT_BASEREL`
+/// (from `try_create_subplan_join_paths`) sit beneath PostgreSQL's `Limit` node, so
+/// DataFusion must emit `offset + limit` rows with `skip = 0` to avoid applying
+/// `OFFSET` twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LimitOwnership {
+    #[default]
+    OwnedByScan,
+    OuterLimitNode,
+}
+
+impl LimitOwnership {
+    /// Converts `(offset, limit)` into the `(skip, fetch)` pair that DataFusion's
+    /// `Limit` node should enforce.
+    pub fn datafusion_skip_fetch(self, offset: usize, limit: usize) -> (usize, usize) {
+        match self {
+            Self::OwnedByScan => (offset, limit),
+            Self::OuterLimitNode => (0, offset.saturating_add(limit)),
+        }
+    }
+}
+
 /// The clause information for a Join Custom Scan.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct JoinCSClause {
@@ -2106,6 +2355,8 @@ pub struct JoinCSClause {
     /// `LimitOffset` form so parameterized values are resolved at execution
     /// time rather than dropped at planning time.
     pub limit_offset: Option<LimitOffset>,
+    /// Whether this scan replaces PostgreSQL's `Limit` node or sits beneath it.
+    pub limit_ownership: LimitOwnership,
     /// ORDER BY clause to be applied to the DataFusion plan.
     pub order_by: Vec<OrderByInfo>,
     /// Projection of output columns for this join.
@@ -2123,20 +2374,24 @@ impl JoinCSClause {
         let mut clause = Self {
             plan,
             limit_offset: None,
+            limit_ownership: LimitOwnership::OwnedByScan,
             order_by: Vec::new(),
             output_projection: None,
             has_distinct: false,
             window_aggs: WindowAggList::new(Vec::new()),
             pg_projected_resnos: Vec::new(),
         };
-        for (i, source) in clause.plan.sources_mut().into_iter().enumerate() {
-            source.plan_position = i;
-        }
+        clause.plan.assign_plan_positions();
         clause
     }
 
     pub fn with_limit_offset(mut self, lo: Option<LimitOffset>) -> Self {
         self.limit_offset = lo;
+        self
+    }
+
+    pub fn with_limit_ownership(mut self, ownership: LimitOwnership) -> Self {
+        self.limit_ownership = ownership;
         self
     }
 
@@ -2410,9 +2665,9 @@ pub fn assign_tagged_queries<'a>(
             .collect();
         if !local_queries.is_empty() {
             source.scan_info.has_search_predicate = true;
+            let base_query = source.scan_info.mode.query().clone();
+            source.scan_info.mode = crate::scan::ScanMode::tagged(base_query, local_queries);
         }
-        let base_query = source.scan_info.mode.query().clone();
-        source.scan_info.mode = crate::scan::ScanMode::tagged(base_query, local_queries);
     }
 }
 
@@ -2866,7 +3121,8 @@ mod tests {
             right,
             equi_keys: keys,
             filter: None,
-            subplan_id: None,
+            subplan_ids: Vec::new(),
+            mark_column: None,
             absorbed_search_clauses: Vec::new(),
         }
     }

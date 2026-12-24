@@ -93,31 +93,6 @@ pub unsafe fn transform_to_search_expr(
         }
     }
 
-    /// Check if an expression consists purely of search predicates
-    /// connected by boolean operations (AND, OR, NOT). Expressions containing
-    /// non-search predicates (such as `NullTest`, comparisons, etc.) return false.
-    fn is_pure_search_expr(mut node: *mut pg_sys::Node) -> bool {
-        if node.is_null() {
-            return false;
-        }
-        // The caller supplies an expression tree owned by the planner.
-        node = unsafe { super::build::strip_node_wrappers(node) };
-        if node.is_null() {
-            return false;
-        }
-        if unsafe { SearchPredicate::from_node(node) }.is_some() {
-            return true;
-        }
-        match unsafe { (*node).type_ } {
-            pg_sys::NodeTag::T_BoolExpr => {
-                let boolexpr = unsafe { &*(node as *mut pg_sys::BoolExpr) };
-                let args = unsafe { PgList::<pg_sys::Node>::from_pg(boolexpr.args) };
-                !args.is_empty() && args.iter_ptr().all(is_pure_search_expr)
-            }
-            _ => false,
-        }
-    }
-
     // If this is a single-table expression with search predicate, extract as a single
     // Tantivy search predicate so that table-local negation (with NULL-preserving exists guards),
     // conjunctions, and disjunctions are evaluated natively by Tantivy.
@@ -216,6 +191,31 @@ pub unsafe fn transform_to_search_expr(
         }
     } else {
         None
+    }
+}
+
+/// Check if an expression consists purely of search predicates
+/// connected by boolean operations (AND, OR, NOT). Expressions containing
+/// non-search predicates (such as `NullTest`, comparisons, etc.) return false.
+pub(super) fn is_pure_search_expr(mut node: *mut pg_sys::Node) -> bool {
+    if node.is_null() {
+        return false;
+    }
+    // The caller supplies an expression tree owned by the planner.
+    node = unsafe { super::build::strip_node_wrappers(node) };
+    if node.is_null() {
+        return false;
+    }
+    if unsafe { SearchPredicate::from_node(node) }.is_some() {
+        return true;
+    }
+    match unsafe { (*node).type_ } {
+        pg_sys::NodeTag::T_BoolExpr => {
+            let boolexpr = unsafe { &*(node as *mut pg_sys::BoolExpr) };
+            let args = unsafe { PgList::<pg_sys::Node>::from_pg(boolexpr.args) };
+            !args.is_empty() && args.iter_ptr().all(is_pure_search_expr)
+        }
+        _ => false,
     }
 }
 

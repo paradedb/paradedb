@@ -178,9 +178,9 @@ libc = "0.2"
 bytes = { version = "1", features = ["serde"] }
 # Here and the equivalent in our datafusion-distributed fork will need to be updated in sync so that
 # both point to the same datafusion ref.
-datafusion = { git = "https://github.com/paradedb/datafusion.git", branch = "paradedb.branch-56", default-features = false }
-datafusion-proto = { git = "https://github.com/paradedb/datafusion.git", branch = "paradedb.branch-56", default-features = false }
-datafusion-distributed = { git = "https://github.com/paradedb/datafusion-distributed.git", tag = "snapshot-main-2026-12-15-174800", default-features = false, features = [
+datafusion = { git = "https://github.com/paradedb/datafusion.git", branch = "stuhood.mark-filter", default-features = false }
+datafusion-proto = { git = "https://github.com/paradedb/datafusion.git", branch = "stuhood.mark-filter", default-features = false }
+datafusion-distributed = { git = "https://github.com/paradedb/datafusion-distributed.git", branch = "stuhood.mark-filter", default-features = false, features = [
   "grpc",
 ] }
 futures = "0.3.34"

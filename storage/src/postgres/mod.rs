@@ -35,7 +35,6 @@ pub mod deparse;
 pub mod heap;
 pub mod index;
 pub mod options;
-pub mod partial_index;
 pub mod pgstat;
 pub mod rel;
 pub use rel::PgSearchRelation;

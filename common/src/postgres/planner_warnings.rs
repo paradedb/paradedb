@@ -456,19 +456,15 @@ pub fn emit_planner_warnings() {
                 }
 
                 if !warning_data.contexts.is_empty() {
-                    let label = if warning_data.contexts.len() > 1 {
-                        "tables"
-                    } else {
-                        "table"
-                    };
-
-                    let context_str = warning_data
+                    // One context can list the tables of a join.
+                    let tables: BTreeSet<&str> = warning_data
                         .contexts
                         .iter()
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    output = format!("{output} ({label}: {context_str})");
+                        .flat_map(|context| context.split(", "))
+                        .collect();
+                    let label = if tables.len() > 1 { "tables" } else { "table" };
+                    let tables = tables.into_iter().collect::<Vec<_>>().join(", ");
+                    output = format!("{output} ({label}: {tables})");
                 }
 
                 messages.push(WarningText {

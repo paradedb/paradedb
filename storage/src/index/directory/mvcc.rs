@@ -35,7 +35,7 @@ use crate::postgres::storage::block::{
     bm25_max_free_space,
 };
 use crate::postgres::storage::buffer::{BufferManager, PinnedBuffer};
-use crate::postgres::storage::metadata::MetaPage;
+use crate::postgres::storage::metadata::{CleanupAdmission, MetaPage};
 use crate::postgres::storage::mutable_cache::{self, MutableCacheKey};
 use crate::postgres::utils::ActiveSnapshotGuard;
 use common::dst;
@@ -343,7 +343,8 @@ impl SegmentView {
 /// an index has many (thousands!) of segments.
 #[derive(Debug, PartialEq, Eq)]
 pub enum MvccSatisfies {
-    /// Replay exactly the given view; see [`SegmentView`].
+    /// Replay exactly the given view; see [`SegmentView`]. The publisher must keep its cleanup
+    /// lock until replay ends because a worker can open on the other lock.
     ParallelWorker(SegmentView),
     /// Read only the largest segment visible to the active snapshot (preferring non-empty
     /// persisted segments over mutable segments), for estimates.
@@ -504,10 +505,11 @@ impl MVCCDirectory {
     }
 
     /// Take over this directory's pins on the segments it loaded. See [`SegmentPins`].
-    pub fn segment_pins(&self) -> SegmentPins {
+    pub fn segment_pins(&self, cleanup_admission: Arc<CleanupAdmission>) -> SegmentPins {
         SegmentPins {
             _pin_cushion: self.pin_cushion.clone(),
             _mutable_entries: self.all_entries.clone(),
+            _cleanup_admission: cleanup_admission,
         }
     }
 
@@ -1453,13 +1455,13 @@ pub struct PinCushion(HashMap<pg_sys::BlockNumber, PinnedBuffer>);
 /// A merge marks the segments it consumed as deleted and leaves their blocks in place;
 /// [`SegmentMetaEntry::recyclable`] then reports them recyclable as soon as nothing pins them, and
 /// a [`MvccSatisfies::ParallelWorker`] replay skips a recyclable segment. So a scan that replaces
-/// its reader while the shared work queue still hands out those segments holds this until the
-/// replacement reader has taken its own pins. Dropping it releases them.
+/// its reader keeps these pins and the original cleanup admission until the last replay ends.
 #[must_use]
 pub struct SegmentPins {
     // Held for its `Drop`, never read: releasing the `PinnedBuffer`s is the whole point.
     _pin_cushion: Arc<Mutex<Option<PinCushion>>>,
     _mutable_entries: Arc<Mutex<HashMap<SegmentId, LoadedSegmentMetaEntry>>>,
+    _cleanup_admission: Arc<CleanupAdmission>,
 }
 
 impl PinCushion {

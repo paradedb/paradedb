@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize};
 use std::slice::from_raw_parts;
 use tantivy::index::SegmentId;
 
+/// Pins the exclusion list until VACUUM has drained the old readers and mergers.
+#[must_use]
 #[repr(transparent)]
 pub struct VacuumSentinel(pub PinnedBuffer);
 

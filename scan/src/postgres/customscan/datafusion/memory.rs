@@ -20,15 +20,16 @@ use crate::gucs;
 use crate::scan::rank_join_exec::RankJoinExec;
 use datafusion::common::DataFusionError;
 use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+use datafusion::execution::TaskContext;
 use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
 use datafusion::execution::memory_pool::{GreedyMemoryPool, MemoryPool, MemoryReservation};
 use datafusion::execution::runtime_env::{RuntimeEnv, RuntimeEnvBuilder};
 use datafusion::physical_plan::joins::{HashJoinExec, SortMergeJoinExec};
 use datafusion::physical_plan::sorts::sort::SortExec;
 use datafusion::physical_plan::{ExecutionPlan, ExecutionPlanProperties};
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use pgrx::pg_sys::panic::ErrorReport;
-use pgrx::{PgLogLevel, PgSqlErrorCode, function_name};
+use pgrx::{PgLogLevel, PgSqlErrorCode, function_name, pg_sys};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -57,14 +58,85 @@ fn is_excluded_transport_consumer(reservation: &MemoryReservation) -> bool {
 pub struct WorkMemMemoryPool {
     pool: RwLock<GreedyMemoryPool>,
     limit: AtomicUsize,
+    spill_headroom: AtomicUsize,
+    refusals: Mutex<Refusals>,
+}
+
+/// The pool budget of a plan.
+#[derive(Debug, Clone, Copy)]
+struct PlanMemory {
+    limit: usize,
+    /// The memory that the full sorts reserve to merge their spill files.
+    spill_headroom: usize,
+}
+
+/// The consumers that the pool refused, and whether spilling would have made room for them.
+#[derive(Debug, Default)]
+enum Refusals {
+    #[default]
+    None,
+    One {
+        consumer: String,
+        room_after_spill: bool,
+    },
+    Several,
 }
 
 impl WorkMemMemoryPool {
     pub fn new(limit: usize) -> Self {
+        Self::with_budget(PlanMemory {
+            limit,
+            spill_headroom: 0,
+        })
+    }
+
+    fn with_budget(budget: PlanMemory) -> Self {
         Self {
-            pool: RwLock::new(GreedyMemoryPool::new(limit)),
-            limit: AtomicUsize::new(limit),
+            pool: RwLock::new(GreedyMemoryPool::new(budget.limit)),
+            limit: AtomicUsize::new(budget.limit),
+            spill_headroom: AtomicUsize::new(budget.spill_headroom),
+            refusals: Mutex::new(Refusals::None),
         }
+    }
+
+    fn record_refusal(
+        &self,
+        reservation: &MemoryReservation,
+        additional: usize,
+        reserved: usize,
+        limit: usize,
+    ) {
+        // A spill writes out the memory of the refused consumer only. The other consumers keep
+        // theirs, and some of them, such as a hash join build, cannot spill.
+        let others = reserved.saturating_sub(reservation.size());
+        let spill_headroom = self.spill_headroom.load(Ordering::Relaxed);
+        let room_after_spill = others + additional + spill_headroom <= limit;
+        let consumer = reservation.consumer().name();
+        let mut refusals = self.refusals.lock();
+        *refusals = match &*refusals {
+            Refusals::None => Refusals::One {
+                consumer: consumer.to_owned(),
+                room_after_spill,
+            },
+            Refusals::One {
+                consumer: refused,
+                room_after_spill: had_room,
+            } if refused == consumer => Refusals::One {
+                consumer: refused.clone(),
+                room_after_spill: *had_room && room_after_spill,
+            },
+            _ => Refusals::Several,
+        };
+    }
+
+    fn spill_makes_room(&self) -> bool {
+        matches!(
+            *self.refusals.lock(),
+            Refusals::One {
+                room_after_spill: true,
+                ..
+            }
+        )
     }
 
     /// Resize the pool budget after an MPP worker stage plan has been decoded.
@@ -73,16 +145,20 @@ impl WorkMemMemoryPool {
         plan: &Arc<dyn ExecutionPlan>,
         work_mem: usize,
         hash_mem_multiplier: f64,
+        sort_spill_reservation: usize,
     ) {
-        let limit = estimate_plan_memory(plan, work_mem, hash_mem_multiplier);
-        self.limit.store(limit, Ordering::Relaxed);
+        let budget =
+            estimate_plan_memory(plan, work_mem, hash_mem_multiplier, sort_spill_reservation);
+        self.limit.store(budget.limit, Ordering::Relaxed);
+        self.spill_headroom
+            .store(budget.spill_headroom, Ordering::Relaxed);
         let mut pool = self.pool.write();
         debug_assert_eq!(
             pool.reserved(),
             0,
             "WorkMemMemoryPool::resize_for_plan called after reservations were already taken"
         );
-        *pool = GreedyMemoryPool::new(limit);
+        *pool = GreedyMemoryPool::new(budget.limit);
     }
 }
 
@@ -130,14 +206,13 @@ impl MemoryPool for WorkMemMemoryPool {
             return Ok(());
         }
         let limit = self.limit.load(Ordering::Relaxed);
-        self.pool
-            .read()
-            .try_grow(reservation, additional)
-            .map_err(|_| {
-                DataFusionError::ResourcesExhausted(format!(
-                    "query exceeded the work_mem limit of {limit} bytes; raise work_mem to run it",
-                ))
-            })
+        let pool = self.pool.read();
+        pool.try_grow(reservation, additional).map_err(|_| {
+            self.record_refusal(reservation, additional, pool.reserved(), limit);
+            DataFusionError::ResourcesExhausted(format!(
+                "query exceeded the work_mem limit of {limit} bytes",
+            ))
+        })
     }
 
     fn reserved(&self) -> usize {
@@ -155,8 +230,10 @@ fn estimate_plan_memory(
     plan: &Arc<dyn ExecutionPlan>,
     work_mem: usize,
     hash_mem_multiplier: f64,
-) -> usize {
+    sort_spill_reservation: usize,
+) -> PlanMemory {
     let mut total_memory = 0usize;
+    let mut full_sorts = 0usize;
     plan.apply(|node| {
         let partitions = node.output_partitioning().partition_count();
         // TODO: Also budget hash `AggregateExec` (`work_mem * hash_mem_multiplier * partitions`)
@@ -164,14 +241,23 @@ fn estimate_plan_memory(
         // thresholds are adjusted accordingly.
         if node.is::<HashJoinExec>() || node.is::<RankJoinExec>() {
             total_memory += (work_mem as f64 * hash_mem_multiplier) as usize * partitions;
-        } else if node.is::<SortExec>() || node.is::<SortMergeJoinExec>() {
+        } else if let Some(sort) = node.downcast_ref::<SortExec>() {
+            total_memory += work_mem * partitions;
+            // A sort with a fetch keeps only its top rows, and it never spills.
+            if sort.fetch().is_none() {
+                full_sorts += partitions;
+            }
+        } else if node.is::<SortMergeJoinExec>() {
             total_memory += work_mem * partitions;
         }
         Ok(TreeNodeRecursion::Continue)
     })
     .expect("Failed to traverse plan for estimating memory");
 
-    total_memory.max(work_mem)
+    PlanMemory {
+        limit: total_memory.max(work_mem),
+        spill_headroom: full_sorts * sort_spill_reservation,
+    }
 }
 
 /// Returns a memory pool that fails the query with a `ResourcesExhausted` error when the
@@ -179,16 +265,19 @@ fn estimate_plan_memory(
 ///
 /// Sized for `JoinScan` and `AggregateScan`. The estimate is per-operator: `HashJoinExec`
 /// reserves `work_mem * hash_mem_multiplier`, sorts reserve `work_mem`, each times their
-/// partition count.
+/// partition count. `sort_spill_reservation` is the merge memory that each full sort reserves
+/// when it can spill.
 pub fn create_memory_pool(
     plan: &Arc<dyn ExecutionPlan>,
     work_mem: usize,
     hash_mem_multiplier: f64,
+    sort_spill_reservation: usize,
 ) -> Arc<dyn MemoryPool> {
-    Arc::new(WorkMemMemoryPool::new(estimate_plan_memory(
+    Arc::new(WorkMemMemoryPool::with_budget(estimate_plan_memory(
         plan,
         work_mem,
         hash_mem_multiplier,
+        sort_spill_reservation,
     )))
 }
 
@@ -221,45 +310,107 @@ pub fn build_runtime_env(
 /// as text, so the leader cannot match on [`DataFusionError::ResourcesExhausted`].
 const RESOURCES_EXHAUSTED: &str = "Resources exhausted";
 
-/// Returns the message for a plan that needed more memory than its pool has, or `None` if
-/// `error` has another cause. The remedy is part of the message, not a `HINT`, because many
-/// clients and agents show only the primary message.
-fn work_mem_exceeded_message(
-    scan: &str,
-    disable_setting: &str,
-    spill_to_disk: bool,
-    error: &str,
-) -> Option<String> {
-    if !error.contains(RESOURCES_EXHAUSTED) {
-        return None;
-    }
-    let remedy = if spill_to_disk {
-        "Raise work_mem. paradedb.spill_to_disk is on, but a hash join cannot use temporary \
-         files, and a sort needs memory to merge its files."
-    } else {
-        "Raise work_mem, or SET paradedb.spill_to_disk = on to let the scan use temporary files."
-    };
-    Some(format!(
-        "{scan} needs more memory than work_mem allows. {remedy} To run the query without the \
-         {scan}, SET {disable_setting} = off, unless the query calls pdb.agg()."
-    ))
+/// DataFusion's error texts for an operator that had to spill while temporary files were off.
+const SPILL_REFUSED: [&str; 2] = [
+    "(DiskManager is disabled)",
+    "temporary files are not enabled",
+];
+
+/// Each error gives one path to follow, so that an agent cannot pick a wrong one. The message
+/// points to the `HINT`, which has the statements to run.
+#[derive(Debug, PartialEq)]
+enum Remedy {
+    /// A hash aggregate reserves memory to merge its spill files, and that size is known only
+    /// after it spills. So the `HINT` also gives a higher `work_mem` if spilling is not enough.
+    SpillToDisk { then_work_mem: String },
+    /// This works where an operator, such as a hash join, cannot spill. If double is still too
+    /// small, the next error doubles it again.
+    RaiseWorkMem { to: String },
 }
 
-/// Raises `error` from the DataFusion plan of `scan`. If the plan needed more memory than its
-/// pool has, the error shows the remedy.
-pub fn report_execution_error(scan: &str, disable_setting: &str, error: &DataFusionError) -> ! {
+impl Remedy {
+    fn message(&self, scan: &str) -> String {
+        let action = match self {
+            Remedy::SpillToDisk { .. } => "Turn on paradedb.spill_to_disk as shown in the HINT.",
+            Remedy::RaiseWorkMem { .. } => "Raise work_mem to the value shown in the HINT.",
+        };
+        format!("{scan} needs more memory than work_mem allows. {action}")
+    }
+
+    fn hint(&self) -> String {
+        match self {
+            Remedy::SpillToDisk { then_work_mem } => format!(
+                "Run SET paradedb.spill_to_disk = on and rerun the query. If it still fails, \
+                 also run SET work_mem = '{then_work_mem}'."
+            ),
+            Remedy::RaiseWorkMem { to } => {
+                format!("Run SET work_mem = '{to}' and rerun the query.")
+            }
+        }
+    }
+}
+
+fn doubled_work_mem(work_mem_kb: i32) -> String {
+    let doubled = i64::from(work_mem_kb)
+        .saturating_mul(2)
+        .min(i64::from(i32::MAX));
+    format_kb(doubled)
+}
+
+/// An MPP worker records refusals in its own pool, which the leader can't read. So an error
+/// from a worker gets the `work_mem` remedy, which works without spilling.
+fn spill_makes_room_for(task_ctx: Option<&TaskContext>, error: &str) -> bool {
+    let Some(runtime) = task_ctx.map(TaskContext::runtime_env) else {
+        return false;
+    };
+    !runtime.disk_manager.tmp_files_enabled()
+        && SPILL_REFUSED.iter().any(|text| error.contains(text))
+        && runtime
+            .memory_pool
+            .as_ref()
+            .downcast_ref::<WorkMemMemoryPool>()
+            .is_some_and(WorkMemMemoryPool::spill_makes_room)
+}
+
+/// Formats `kb` kilobytes with the largest unit that `SET work_mem` accepts without a fraction.
+fn format_kb(kb: i64) -> String {
+    const KB_PER_MB: i64 = 1024;
+    const KB_PER_GB: i64 = 1024 * KB_PER_MB;
+    if kb % KB_PER_GB == 0 {
+        format!("{}GB", kb / KB_PER_GB)
+    } else if kb % KB_PER_MB == 0 {
+        format!("{}MB", kb / KB_PER_MB)
+    } else {
+        format!("{kb}kB")
+    }
+}
+
+/// Raises `error` from the DataFusion plan of `scan`, which ran with `task_ctx`. If the plan
+/// needed more memory than its pool has, the error shows the remedy.
+pub fn report_execution_error(
+    scan: &str,
+    task_ctx: Option<&TaskContext>,
+    error: &DataFusionError,
+) -> ! {
     let error = error.to_string();
-    let Some(message) =
-        work_mem_exceeded_message(scan, disable_setting, gucs::spill_to_disk(), &error)
-    else {
+    if !error.contains(RESOURCES_EXHAUSTED) {
         pgrx::error!("{scan} failed in DataFusion: {error}");
+    }
+    let work_mem = doubled_work_mem(unsafe { pg_sys::work_mem });
+    let remedy = if spill_makes_room_for(task_ctx, &error) {
+        Remedy::SpillToDisk {
+            then_work_mem: work_mem,
+        }
+    } else {
+        Remedy::RaiseWorkMem { to: work_mem }
     };
     ErrorReport::new(
         PgSqlErrorCode::ERRCODE_INSUFFICIENT_RESOURCES,
-        message,
+        remedy.message(scan),
         function_name!(),
     )
     .set_detail(format!("DataFusion error: {error}"))
+    .set_hint(remedy.hint())
     .report(PgLogLevel::ERROR);
     unreachable!("an ERROR report does not return")
 }
@@ -267,27 +418,115 @@ pub fn report_execution_error(scan: &str, disable_setting: &str, error: &DataFus
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow_schema::{DataType, Field, Schema, SortOptions};
     use datafusion::execution::memory_pool::MemoryConsumer;
+    use datafusion::physical_expr::expressions::Column;
+    use datafusion::physical_expr::{LexOrdering, PhysicalSortExpr};
+    use datafusion::physical_plan::empty::EmptyExec;
 
     #[test]
-    fn work_mem_exceeded_message_has_the_remedy() {
-        const SETTING: &str = "paradedb.enable_join_custom_scan";
-        let sort = DataFusionError::ResourcesExhausted("no memory".into()).context("external sort");
-        let message =
-            work_mem_exceeded_message("Join Scan", SETTING, false, &sort.to_string()).unwrap();
-        assert!(message.starts_with("Join Scan needs more memory than work_mem allows. "));
-        assert!(message.contains("SET paradedb.spill_to_disk = on"));
-        assert!(message.contains("SET paradedb.enable_join_custom_scan = off"));
-        assert!(!message.contains("no memory"));
+    fn resize_for_plan_counts_only_the_full_sorts_in_the_headroom() {
+        let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+        let ordering = LexOrdering::new([PhysicalSortExpr::new(
+            Arc::new(Column::new("a", 0)),
+            SortOptions::default(),
+        )])
+        .unwrap();
+        let full_sort: Arc<dyn ExecutionPlan> = Arc::new(SortExec::new(
+            ordering.clone(),
+            Arc::new(EmptyExec::new(schema)),
+        ));
+        let top_k: Arc<dyn ExecutionPlan> =
+            Arc::new(SortExec::new(ordering, full_sort).with_fetch(Some(10)));
 
-        let worker = "Execution error: remote task 1.0 failed: Resources exhausted: no memory";
-        let message = work_mem_exceeded_message("Join Scan", SETTING, true, worker).unwrap();
-        assert!(!message.contains("SET paradedb.spill_to_disk = on"));
+        let pool = WorkMemMemoryPool::new(1);
+        pool.resize_for_plan(&top_k, 1000, 2.0, 300);
+        assert_eq!(pool.limit.load(Ordering::Relaxed), 2000);
+        assert_eq!(pool.spill_headroom.load(Ordering::Relaxed), 300);
+    }
 
-        let other = DataFusionError::Execution("division by zero".into());
-        assert!(
-            work_mem_exceeded_message("Join Scan", SETTING, false, &other.to_string()).is_none()
+    #[test]
+    fn each_remedy_points_to_its_hint() {
+        let raise = Remedy::RaiseWorkMem {
+            to: doubled_work_mem(4096),
+        };
+        assert_eq!(
+            raise.message("Join Scan"),
+            "Join Scan needs more memory than work_mem allows. Raise work_mem to the value \
+             shown in the HINT."
         );
+        assert_eq!(
+            raise.hint(),
+            "Run SET work_mem = '8MB' and rerun the query."
+        );
+        let spill = Remedy::SpillToDisk {
+            then_work_mem: doubled_work_mem(4096),
+        };
+        assert_eq!(
+            spill.message("Aggregate Scan"),
+            "Aggregate Scan needs more memory than work_mem allows. Turn on \
+             paradedb.spill_to_disk as shown in the HINT."
+        );
+        assert_eq!(
+            spill.hint(),
+            "Run SET paradedb.spill_to_disk = on and rerun the query. If it still fails, also \
+             run SET work_mem = '8MB'."
+        );
+    }
+
+    #[test]
+    fn doubled_work_mem_stops_at_the_max() {
+        assert_eq!(doubled_work_mem(64), "128kB");
+        assert_eq!(doubled_work_mem(i32::MAX), "2147483647kB");
+    }
+
+    #[test]
+    fn spill_refused_matches_the_disabled_disk_manager() {
+        let disk_manager = Arc::new(
+            DiskManagerBuilder::default()
+                .with_mode(DiskManagerMode::Disabled)
+                .build()
+                .unwrap(),
+        );
+        let error = disk_manager.create_tmp_file("Sorting").err().unwrap();
+        assert!(error.to_string().contains(SPILL_REFUSED[0]));
+    }
+
+    #[test]
+    fn spill_makes_room_only_for_one_consumer_that_fits() {
+        let fits = |held_by_others: usize, held: usize, asked: usize, headroom: usize| {
+            let pool = Arc::new(WorkMemMemoryPool::with_budget(PlanMemory {
+                limit: 1000,
+                spill_headroom: headroom,
+            }));
+            let as_dyn: Arc<dyn MemoryPool> = Arc::clone(&pool) as _;
+            let others = MemoryConsumer::new("HashJoinInput").register(&as_dyn);
+            others.try_grow(held_by_others).unwrap();
+            let refused = MemoryConsumer::new("ExternalSorter[0]").register(&as_dyn);
+            refused.try_grow(held).unwrap();
+            refused.try_grow(asked).unwrap_err();
+            pool.spill_makes_room()
+        };
+        assert!(fits(600, 300, 200, 0));
+        assert!(!fits(900, 50, 200, 0));
+        assert!(!fits(600, 300, 200, 300));
+
+        let pool = Arc::new(WorkMemMemoryPool::new(1000));
+        let as_dyn: Arc<dyn MemoryPool> = Arc::clone(&pool) as _;
+        let first = MemoryConsumer::new("a").register(&as_dyn);
+        let second = MemoryConsumer::new("b").register(&as_dyn);
+        first.try_grow(2000).unwrap_err();
+        second.try_grow(2000).unwrap_err();
+        assert!(!pool.spill_makes_room());
+    }
+
+    #[test]
+    fn format_kb_uses_the_largest_whole_unit() {
+        assert_eq!(format_kb(128), "128kB");
+        assert_eq!(format_kb(1536), "1536kB");
+        assert_eq!(format_kb(8192), "8MB");
+        assert_eq!(format_kb(2 * 1024 * 1024), "2GB");
+        assert_eq!(format_kb(i64::from(i32::MAX)), "2147483647kB");
     }
 
     #[test]

@@ -2535,7 +2535,7 @@ impl AggregateScan {
                 }
                 Some(Err(e)) => report_execution_error(
                     "Aggregate Scan",
-                    "paradedb.enable_aggregate_custom_scan",
+                    df_state.physical_task_ctx.as_deref(),
                     &e,
                 ),
                 None => {
@@ -2601,7 +2601,7 @@ impl AggregateScan {
                     Ok(batch) => batches.push(batch),
                     Err(e) => report_execution_error(
                         "Aggregate Scan",
-                        "paradedb.enable_aggregate_custom_scan",
+                        df_state.physical_task_ctx.as_deref(),
                         &e,
                     ),
                 }

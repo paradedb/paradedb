@@ -141,6 +141,7 @@ tokenizers = { path = "../tokenizers" }
 
 [build-dependencies]
 cc = "1"
+diffy = "0.5"
 pgrx-bindgen = "=0.20.1"
 
 [dev-dependencies]

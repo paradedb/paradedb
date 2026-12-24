@@ -1,0 +1,155 @@
+--- a/heapam_handler.c
++++ b/heapam_handler.c
+@@ -14,7 +14,6 @@ heapam_index_build_range_scan(Relation heapRelation,
+ 	HeapScanDesc hscan;
+ 	bool		is_system_catalog;
+ 	bool		checking_uniqueness;
+-	HeapTuple	heapTuple;
+ 	Datum		values[INDEX_MAX_KEYS];
+ 	bool		isnull[INDEX_MAX_KEYS];
+ 	double		reltuples;
+@@ -157,9 +156,11 @@ heapam_index_build_range_scan(Relation heapRelation,
+
+ 	/*
+ 	 * Scan all tuples in the base relation.
++	 * [ParadeDB] Use the slot API because heap_getnext checks heap AM identity.
+ 	 */
+-	while ((heapTuple = heap_getnext(scan, ForwardScanDirection)) != NULL)
++	while (table_scan_getnextslot(scan, ForwardScanDirection, slot))
+ 	{
++		HeapTuple	heapTuple = &hscan->rs_ctup;
+ 		bool		tupleIsAlive;
+
+ 		CHECK_FOR_INTERRUPTS();
+@@ -452,15 +453,14 @@ heapam_index_build_range_scan(Relation heapRelation,
+ 		}
+ 		else
+ 		{
+-			/* heap_getnext did the time qual check */
++			/* [ParadeDB] table_scan_getnextslot checked visibility. */
+ 			tupleIsAlive = true;
+ 			reltuples += 1;
+ 		}
+
+ 		MemoryContextReset(econtext->ecxt_per_tuple_memory);
+
+-		/* Set up for predicate or expression evaluation */
+-		ExecStoreBufferHeapTuple(heapTuple, slot, hscan->rs_cbuf);
++		/* [ParadeDB] The scan already called ExecStoreBufferHeapTuple. */
+
+ 		/*
+ 		 * In a partial index, discard tuples that don't satisfy the
+@@ -582,7 +582,6 @@ heapam_index_validate_scan(Relation heapRelation,
+ {
+ 	TableScanDesc scan;
+ 	HeapScanDesc hscan;
+-	HeapTuple	heapTuple;
+ 	Datum		values[INDEX_MAX_KEYS];
+ 	bool		isnull[INDEX_MAX_KEYS];
+ 	ExprState  *predicate;
+@@ -593,6 +592,8 @@ heapam_index_validate_scan(Relation heapRelation,
+ 	OffsetNumber root_offsets[MaxHeapTuplesPerPage];
+ 	bool		in_index[MaxHeapTuplesPerPage];
+ 	BlockNumber previous_blkno = InvalidBlockNumber;
++	/* [ParadeDB] Look up participation once per validation scan. */
++	bool		tracking = paradedb_tracks_index(indexRelation);
+
+ 	/* state variables for the merge */
+ 	ItemPointer indexcursor = NULL;
+@@ -610,8 +611,8 @@ heapam_index_validate_scan(Relation heapRelation,
+ 	 */
+ 	estate = CreateExecutorState();
+ 	econtext = GetPerTupleExprContext(estate);
+-	slot = MakeSingleTupleTableSlot(RelationGetDescr(heapRelation),
+-									&TTSOpsHeapTuple);
++	/* [ParadeDB] Use a buffer-backed slot for table_scan_getnextslot. */
++	slot = table_slot_create(heapRelation, NULL);
+
+ 	/* Arrange for econtext's scan tuple to be the tuple under test */
+ 	econtext->ecxt_scantuple = slot;
+@@ -638,12 +639,15 @@ heapam_index_validate_scan(Relation heapRelation,
+
+ 	/*
+ 	 * Scan all tuples matching the snapshot.
++	 * [ParadeDB] Use the slot API here too and read the TID from rs_ctup.
+ 	 */
+-	while ((heapTuple = heap_getnext(scan, ForwardScanDirection)) != NULL)
++	while (table_scan_getnextslot(scan, ForwardScanDirection, slot))
+ 	{
++		HeapTuple	heapTuple = &hscan->rs_ctup;
+ 		ItemPointer heapcursor = &heapTuple->t_self;
+ 		ItemPointerData rootTuple;
+ 		OffsetNumber root_offnum;
++		bool		missing;
+
+ 		CHECK_FOR_INTERRUPTS();
+
+@@ -721,14 +725,22 @@ heapam_index_validate_scan(Relation heapRelation,
+ 					in_index[ItemPointerGetOffsetNumber(indexcursor) - 1] = true;
+ 			}
+
++			/* [ParadeDB] PG15 has no copy argument. */
+ 			tuplesort_empty = !tuplesort_getdatum(state->tuplesort, true,
+-												  false, &ts_val, &ts_isnull,
++#if PG_VERSION_NUM >= 160000
++												  false,
++#endif
++												  &ts_val, &ts_isnull,
+ 												  NULL);
+ 			Assert(tuplesort_empty || !ts_isnull);
+ 			if (!tuplesort_empty)
+ 			{
+ 				itemptr_decode(&decoded, DatumGetInt64(ts_val));
+ 				indexcursor = &decoded;
++#if PG_VERSION_NUM < 160000 && !defined(USE_FLOAT8_BYVAL)
++				/* [ParadeDB] Free the by-reference copy returned by PG15. */
++				pfree(DatumGetPointer(ts_val));
++#endif
+ 			}
+ 			else
+ 			{
+@@ -741,14 +753,15 @@ heapam_index_validate_scan(Relation heapRelation,
+ 		 * If the tuplesort has overshot *and* we didn't see a match earlier,
+ 		 * then this tuple is missing from the index, so insert it.
+ 		 */
+-		if ((tuplesort_empty ||
+-			 ItemPointerCompare(indexcursor, &rootTuple) > 0) &&
+-			!in_index[root_offnum - 1])
++		/* [ParadeDB] Check the predicate for existing entries too when tracking. */
++		missing = (tuplesort_empty ||
++				   ItemPointerCompare(indexcursor, &rootTuple) > 0) &&
++			!in_index[root_offnum - 1];
++		if (missing || tracking)
+ 		{
+ 			MemoryContextReset(econtext->ecxt_per_tuple_memory);
+
+-			/* Set up for predicate or expression evaluation */
+-			ExecStoreHeapTuple(heapTuple, slot, false);
++			/* [ParadeDB] The scan populated the slot. Omit ExecStoreHeapTuple. */
+
+ 			/*
+ 			 * In a partial index, discard tuples that don't satisfy the
+@@ -760,6 +773,12 @@ heapam_index_validate_scan(Relation heapRelation,
+ 					continue;
+ 			}
+
++			/* [ParadeDB] Report membership without reinserting existing entries. */
++			if (tracking)
++				paradedb_validate_root(indexRelation, &rootTuple, snapshot, missing);
++			if (!missing)
++				continue;
++
+ 			/*
+ 			 * For the current heap tuple, extract all the attributes we use
+ 			 * in this index, and note which are null.  This also performs
+@@ -803,6 +822,10 @@ heapam_index_validate_scan(Relation heapRelation,
+ 		}
+ 	}
+
++	/* [ParadeDB] Signal successful completion even for an empty index. */
++	if (tracking)
++		paradedb_validation_complete(indexRelation, snapshot);
++
+ 	table_endscan(scan);
+
+ 	ExecDropSingleTupleTableSlot(slot);

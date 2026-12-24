@@ -15,7 +15,12 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+
 use cc::Build;
+use diffy::{Patch, apply};
 use pgrx_bindgen::detect_pg_config;
 
 fn main() {
@@ -35,7 +40,16 @@ fn main() {
         .expect("missing PostgreSQL server headers");
     println!("cargo:rerun-if-changed={}", headers.display());
 
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("missing OUT_DIR"));
+    let upstream = include_str!("src/postgres/upstream/heapam_handler.c");
+    let patch =
+        Patch::from_str(include_str!("src/postgres/heapam.patch")).expect("invalid heapam.patch");
+    let scans =
+        apply(upstream, &patch).expect("heapam.patch no longer applies to heapam_handler.c");
+    fs::write(out.join("paradedb_heap_scans.inc"), scans).expect("failed to write heap scans");
+
     Build::new()
+        .include(out)
         .include(headers)
         .flag_if_supported("-fno-strict-aliasing")
         .flag_if_supported("-fwrapv")

@@ -2077,9 +2077,11 @@ impl CustomScan for JoinScan {
                         state.custom_state_mut().current_batch = Some(batch);
                         state.custom_state_mut().batch_index = 0;
                     }
-                    Some(Err(e)) => {
-                        report_execution_error("Join Scan", "paradedb.enable_join_custom_scan", &e)
-                    }
+                    Some(Err(e)) => report_execution_error(
+                        "Join Scan",
+                        state.custom_state().physical_task_ctx.as_deref(),
+                        &e,
+                    ),
                     None => return std::ptr::null_mut(),
                 }
             }

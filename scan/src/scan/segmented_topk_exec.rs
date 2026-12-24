@@ -37,6 +37,9 @@
 //!    their deferred sort columns bulk-decoded via `decode_term_ordinals`, sorted with
 //!    `lexsort_to_indices(..., Some(K))`, and projected back to the input schema so
 //!    the lookup above only fetches/decodes `K` payload rows.
+//!
+//! A row of a plain segment has no term ordinal, so the core keeps it out of the buckets and
+//! this node sorts those rows by their decoded values and keeps the best `K`.
 
 use std::sync::Arc;
 
@@ -63,7 +66,7 @@ use datafusion::physical_plan::{
 use tantivy::SegmentOrdinal;
 
 use crate::api::{HashMap, HashSet};
-use crate::index::fast_fields_helper::FFHelper;
+use crate::index::fast_fields_helper::{FFHelper, TermKind};
 use crate::scan::deferred_lookup::{
     LookupRebuildContext, PhysicalDeferredField, rebuild_missing_ffhelpers,
 };
@@ -71,6 +74,10 @@ use crate::scan::execution_plan::UnsafeSendStream;
 use crate::scan::segmented_topk::{SegmentedTopK, TopKConfig};
 use crate::scan::tantivy_decode_exec::decode_term_ordinals;
 use crate::scan::tantivy_fetch_exec::fetch_term_ordinals;
+
+/// The plain rows held before a sort keeps the best `k`. A few thousand keep the sorts rare
+/// and the memory small.
+const PLAIN_ROWS_SORT_THRESHOLD: usize = 4096;
 
 pub struct SegmentedTopKExec {
     input: Arc<dyn ExecutionPlan>,
@@ -406,6 +413,8 @@ impl ExecutionPlan for SegmentedTopKExec {
             segmented_topk,
             dynamic_filter: Arc::clone(&self.dynamic_filter),
             cached_cutoffs: HashMap::default(),
+            looked_for_plain_segments: false,
+            plain_cutoff: None,
             last_published_global: None,
             rows_input,
             rows_output,
@@ -503,6 +512,11 @@ struct SegmentedTopKState {
     /// Pushed down through DataFusion's standard filter pushdown to the scanner.
     dynamic_filter: Arc<dyn PhysicalExpr>,
     cached_cutoffs: HashMap<Option<SegmentOrdinal>, CachedCutoff>,
+    /// Set by the first batch. `execute` can run off the main thread, where a column cannot
+    /// be opened.
+    looked_for_plain_segments: bool,
+    /// The worst of the `k` plain rows kept by `sort_plain_rows`, already decoded.
+    plain_cutoff: Option<CachedCutoff>,
     last_published_global: Option<Vec<ScalarValue>>,
     rows_input: Count,
     rows_output: Count,
@@ -519,6 +533,19 @@ impl SegmentedTopKState {
         self.rows_input.add(num_rows);
         if self.cfg.k == 0 || num_rows == 0 {
             return Ok(());
+        }
+
+        if !self.looked_for_plain_segments {
+            self.looked_for_plain_segments = true;
+            let has_plain_segment = self
+                .deferred_at_sort_pos
+                .iter()
+                .flatten()
+                .filter(|field| field.terms == TermKind::Uuid)
+                .any(|field| self.ffhelper.has_plain_segment(field.canonical.ff_index));
+            if has_plain_segment {
+                self.segmented_topk.split_plain_rows();
+            }
         }
 
         let mut columns = batch.columns().to_vec();
@@ -541,10 +568,66 @@ impl SegmentedTopKState {
         let combined =
             RecordBatch::try_new_with_options(Arc::clone(&self.cfg.schema), columns, &options)?;
         let updated_segs = self.segmented_topk.absorb(&self.cfg, combined)?;
-        if !updated_segs.is_empty() {
-            self.publish_global_threshold(&updated_segs)?;
+        let plain_cutoff_changed = self.sort_plain_rows()?;
+        if !updated_segs.is_empty() || plain_cutoff_changed {
+            self.publish_global_threshold(&updated_segs, plain_cutoff_changed)?;
         }
         Ok(())
+    }
+
+    /// Sorts the plain rows down to the best `k` once they outnumber the threshold and `2 * k`.
+    /// Returns whether the worst row kept changed, since it is a cutoff for every row.
+    fn sort_plain_rows(&mut self) -> Result<bool> {
+        if self.segmented_topk.num_plain_rows() <= PLAIN_ROWS_SORT_THRESHOLD.max(2 * self.cfg.k) {
+            return Ok(false);
+        }
+        let plain_rows = self.segmented_topk.take_plain_rows(&self.cfg)?;
+        let sort_columns = self.decoded_sort_columns(&plain_rows)?;
+        let order = lexsort_to_indices(&sort_columns, Some(self.cfg.k))?;
+        self.segmented_topk
+            .put_plain_rows(&self.cfg, take_record_batch(&plain_rows, &order)?)?;
+
+        let worst = order.value(order.len() - 1) as usize;
+        let decoded_scalars: Vec<ScalarValue> = sort_columns
+            .iter()
+            .map(|c| ScalarValue::try_from_array(&c.values, worst))
+            .collect::<Result<_>>()?;
+        if self
+            .plain_cutoff
+            .as_ref()
+            .is_some_and(|prev| prev.decoded_scalars == decoded_scalars)
+        {
+            return Ok(false);
+        }
+        let decoded_cols: Vec<ArrayRef> = decoded_scalars
+            .iter()
+            .map(ScalarValue::to_array)
+            .collect::<Result<_>>()?;
+        self.plain_cutoff = Some(CachedCutoff {
+            // Only a bucket has a raw worst key.
+            raw_scalars: Vec::new(),
+            decoded_cols,
+            decoded_scalars,
+        });
+        Ok(true)
+    }
+
+    /// The sort columns of `batch` with the deferred ones decoded, in `cfg.sort` order.
+    fn decoded_sort_columns(&self, batch: &RecordBatch) -> Result<Vec<SortColumn>> {
+        self.cfg
+            .sort
+            .iter()
+            .enumerate()
+            .map(|(i, &(col_pos, options))| {
+                let values = match &self.deferred_at_sort_pos[i] {
+                    Some(field) => {
+                        decode_term_ordinals(&self.ffhelper, field, batch.column(col_pos))?
+                    }
+                    None => normalize_floats(batch.column(col_pos)),
+                };
+                Ok(SortColumn { values, options })
+            })
+            .collect()
     }
 
     /// Build a chained lexicographic filter expression from threshold values.
@@ -621,10 +704,14 @@ impl SegmentedTopKState {
             .reduce(|a, b| Arc::new(BinaryExpr::new(a, Operator::Or, b)) as Arc<dyn PhysicalExpr>)
     }
 
-    /// Re-resolve cutoffs for any updated full bucket, find the tightest ("best of the
-    /// worst") cutoff across all full buckets, and push it to `dynamic_filter` if improved.
-    fn publish_global_threshold(&mut self, updated_segs: &[Option<SegmentOrdinal>]) -> Result<()> {
-        let mut any_changed = false;
+    /// Re-resolve cutoffs for any updated full bucket, find the tightest ("best of the worst")
+    /// cutoff of the full buckets and the plain rows, and push it to `dynamic_filter` if improved.
+    fn publish_global_threshold(
+        &mut self,
+        updated_segs: &[Option<SegmentOrdinal>],
+        plain_cutoff_changed: bool,
+    ) -> Result<()> {
+        let mut any_changed = plain_cutoff_changed;
         for &seg in updated_segs {
             let Some(raw_worst) = self.segmented_topk.bucket_worst_key(seg, self.cfg.k) else {
                 continue;
@@ -663,11 +750,14 @@ impl SegmentedTopKState {
             any_changed = true;
         }
 
-        if !any_changed || self.cached_cutoffs.is_empty() {
+        let entries: Vec<&CachedCutoff> = self
+            .cached_cutoffs
+            .values()
+            .chain(&self.plain_cutoff)
+            .collect();
+        if !any_changed || entries.is_empty() {
             return Ok(());
         }
-
-        let entries: Vec<&CachedCutoff> = self.cached_cutoffs.values().collect();
         let best_scalars = if entries.len() == 1 {
             &entries[0].decoded_scalars
         } else {
@@ -711,22 +801,7 @@ impl SegmentedTopKState {
             return Ok(None);
         }
 
-        let sort_columns: Vec<SortColumn> = self
-            .cfg
-            .sort
-            .iter()
-            .enumerate()
-            .map(|(i, &(col_pos, options))| {
-                let values = match &self.deferred_at_sort_pos[i] {
-                    Some(field) => {
-                        decode_term_ordinals(&self.ffhelper, field, candidates.column(col_pos))?
-                    }
-                    None => normalize_floats(candidates.column(col_pos)),
-                };
-                Ok(SortColumn { values, options })
-            })
-            .collect::<Result<_>>()?;
-
+        let sort_columns = self.decoded_sort_columns(&candidates)?;
         let order = lexsort_to_indices(&sort_columns, Some(self.cfg.k))?;
         let payload_indices: Vec<usize> = (0..self.cfg.num_payload_fields).collect();
         let payload = candidates.project(&payload_indices)?;

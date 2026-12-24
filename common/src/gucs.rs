@@ -196,8 +196,8 @@ static GLOBAL_ENABLE_BACKGROUND_MERGING: GucSetting<bool> = GucSetting::<bool>::
 /// Allows the user to stop `CREATE INDEX` from setting `vacuum_index_cleanup = on` on the table.
 static AUTO_SET_VACUUM_INDEX_CLEANUP: GucSetting<bool> = GucSetting::<bool>::new(true);
 static GLOBAL_MUTABLE_SEGMENT_ROWS: GucSetting<i32> = GucSetting::<i32>::new(-1);
-/// Development switch for the plain codec, which stores the values with no term dictionary.
-static PLAIN_UUID_COLUMNS: GucSetting<bool> = GucSetting::<bool>::new(false);
+static UUID_COLUMN_CODEC: GucSetting<UuidColumnCodec> =
+    GucSetting::<UuidColumnCodec>::new(UuidColumnCodec::Auto);
 static EXPLAIN_RECURSIVE_ESTIMATES: GucSetting<bool> = GucSetting::<bool>::new(false);
 
 /// When true, queries with expensive scorer construction (fuzzy, regex, range)
@@ -234,6 +234,19 @@ pub enum DeferredPlacement {
     On,
     #[name = c"off"]
     Off,
+}
+
+/// How a segment stores a `uuid` column: with a term dictionary, as the values themselves, or
+/// as whichever of the two fits the rows per distinct value of that segment.
+#[derive(pgrx::PostgresGucEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum UuidColumnCodec {
+    #[default]
+    #[name = c"auto"]
+    Auto,
+    #[name = c"dictionary"]
+    Dictionary,
+    #[name = c"plain"]
+    Plain,
 }
 
 static DEFER_COLUMN_FETCH: GucSetting<DeferredPlacement> =
@@ -1003,11 +1016,14 @@ pub fn init() {
         GucFlags::default(),
     );
 
-    GucRegistry::define_bool_guc(
-        c"paradedb.plain_uuid_columns",
-        c"Write uuid columns with the plain codec, which has no term dictionary",
-        c"Development switch. Checked when an index is built. A sort_by or partition_by field keeps its dictionary.",
-        &PLAIN_UUID_COLUMNS,
+    GucRegistry::define_enum_guc(
+        c"paradedb.uuid_column_codec",
+        c"The codec of the uuid columns of a new index",
+        c"Checked when an index is built. When 'auto' (default), each segment stores the values \
+          themselves if it has few rows per distinct value, and a term dictionary otherwise. \
+          'dictionary' and 'plain' use one codec for every segment. A sort_by or partition_by \
+          field keeps its dictionary.",
+        &UUID_COLUMN_CODEC,
         GucContext::Userset,
         GucFlags::default(),
     );
@@ -1482,9 +1498,9 @@ pub fn auto_set_vacuum_index_cleanup() -> bool {
     AUTO_SET_VACUUM_INDEX_CLEANUP.get()
 }
 
-/// Whether an index build writes `uuid` columns with the plain codec.
-pub fn plain_uuid_columns() -> bool {
-    PLAIN_UUID_COLUMNS.get()
+/// The codec an index build asks for on its `uuid` columns.
+pub fn uuid_column_codec() -> UuidColumnCodec {
+    UUID_COLUMN_CODEC.get()
 }
 
 // NB:  MEMORY_BUDGET_NUM_BYTES_MIN comes from [`tantivy::index_writer::MEMORY_BUDGET_NUM_BYTES_MIN`], which is not publicly exposed

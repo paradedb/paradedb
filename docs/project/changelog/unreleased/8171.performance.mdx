@@ -1,0 +1,5 @@
+---
+header: performance
+---
+
+- New and rebuilt indexes store a `uuid` column that has few rows per distinct value without a term dictionary, so joins and filters on these keys read the 16-byte values directly. Existing indexes change at `REINDEX`.

@@ -18,7 +18,7 @@
 
 use crate::api::version::VersionInfo;
 use crate::api::{CTID_FIELD_NAME, FieldName, HashSet};
-use crate::gucs;
+use crate::gucs::{self, UuidColumnCodec};
 use crate::index::index_settings;
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::synonym_index::rule_field_options;
@@ -425,9 +425,14 @@ fn create_index(index_relation: &PgSearchRelation) -> Result<()> {
 fn planned_schema(index_relation: &PgSearchRelation) -> Schema {
     let options = index_relation.options();
     let mut builder = Schema::builder();
-    let plain_uuid_columns = gucs::plain_uuid_columns();
-    // A sorted merge reads term ordinals and partition pruning reads `.stats`.
-    // A plain column has neither.
+    // `None` leaves the field as it is, which is a dictionary column.
+    let uuid_column_codec = match gucs::uuid_column_codec() {
+        UuidColumnCodec::Auto => Some(StrColumnCodec::Auto),
+        UuidColumnCodec::Dictionary => None,
+        UuidColumnCodec::Plain => Some(StrColumnCodec::Plain),
+    };
+    // A sorted merge reads term ordinals, which a plain column does not have. A dictionary also
+    // gives the bounds that partition pruning reads without a pass over the values.
     let dictionary_fields: HashSet<FieldName> = options
         .sort_by()
         .into_iter()
@@ -467,8 +472,11 @@ fn planned_schema(index_relation: &PgSearchRelation) -> Schema {
                     let mut bytes_options = BytesOptions::from(config.clone());
                     // `set_fast_codec` also makes the field columnar, so only a columnar
                     // field gets it.
-                    if *fast && plain_uuid_columns && !dictionary_fields.contains(&name) {
-                        bytes_options = bytes_options.set_fast_codec(StrColumnCodec::Plain);
+                    if let Some(codec) = uuid_column_codec
+                        && *fast
+                        && !dictionary_fields.contains(&name)
+                    {
+                        bytes_options = bytes_options.set_fast_codec(codec);
                     }
                     builder.add_bytes_field(name.as_ref(), bytes_options)
                 }

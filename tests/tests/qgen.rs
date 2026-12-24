@@ -37,7 +37,7 @@ use tests::fixtures::querygen::windowgen::arb_window_targets;
 use tests::fixtures::querygen::{
     Column, IndexExpression, PgGucs, QuerySide, Sides, arb_joins_and_wheres,
     compare_outcome_retrying, compare_outcome_retrying_on, compare_plan_retrying,
-    compare_plan_retrying_on, generated_queries_setup, generated_queries_setup_dictionary_uuid,
+    compare_plan_retrying_on, generated_queries_setup,
 };
 
 use tests::fixtures::*;
@@ -842,9 +842,8 @@ async fn generated_paging_large(database: Db, #[values(1, 2)] _part: u32) {
 
     let table_name = "users";
     // The queries read only `name` and `uuid`. The setup sorts the index by `age` and picks
-    // `partition_by` among `id`, `age` and `quantity`. Top K orders by `uuid` only on a
-    // dictionary column.
-    let setup_sql = generated_queries_setup_dictionary_uuid(
+    // `partition_by` among `id`, `age` and `quantity`.
+    let setup_sql = generated_queries_setup(
         &pool,
         &[(table_name, 100000)],
         &columns_named(vec!["id", "uuid", "name", "age", "quantity"]),
@@ -2061,14 +2060,10 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
                         && (vec_table == first_table
                             || join.equi_joined_on(first_table, group_col).contains(&vec_table))
                 });
-            // A plain column has no term ordinals, so the scan cannot order ties by it.
-            let tiebreaker_is_plain_uuid =
-                setup_sql.plain_uuid && extra_vector_tiebreaker && group_col == "uuid";
             distinct_plan_eligible = key_source == DistinctGroupKeySource::JoinKey
                 && !use_disjunctive
                 && vec_equi_cols.len() == 1
-                && !join_key_pinned
-                && !tiebreaker_is_plain_uuid;
+                && !join_key_pinned;
 
             let where_distinct = null_filters.append_to(&where_bm25, vec_table, group_col);
             let order_by_distinct = if extra_vector_tiebreaker {

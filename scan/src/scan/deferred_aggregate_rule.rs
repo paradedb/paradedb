@@ -42,6 +42,10 @@
 //! unresolved is a planning error and the rule fails rather than leaving the decode where
 //! it is.
 //!
+//! A segment that stores the column with the plain codec has no term ordinals, so its rows
+//! stay doc addresses after the fetch and each one is a partial group. The final aggregate
+//! merges those groups by value.
+//!
 //! Three aggregate roles can consume a deferred column without decoding below:
 //!
 //! 1. Plain group keys (State 1 scalar columns whose dictionaries are small relative to the
@@ -328,6 +332,17 @@ pub fn liftable_aggregate_columns(
             && roles[field.col_idx] & (GROUP | STATE1) != 0
         {
             roles[field.col_idx] |= INELIGIBLE;
+        }
+    }
+
+    // A partial `FusedTopK` compares term ordinals. A row of a plain segment has none, so the
+    // partial state would keep every such row, once for each row that a join pairs it with.
+    for idx in topk_compare_groups.iter().flatten() {
+        if by_col_idx
+            .get(idx)
+            .is_some_and(|field| decode.may_read_plain_segment(field))
+        {
+            roles[*idx] |= INELIGIBLE;
         }
     }
 
@@ -721,7 +736,8 @@ fn two_phase(
 }
 
 /// The number of terms in `field`'s dictionaries across its index's segments, which is the
-/// most partial groups the column can produce.
+/// most partial groups the column can produce. A plain segment counts every value, because
+/// each of its rows is a group of its own.
 fn dictionary_terms(decode: &TantivyDecodeExec, field: &PhysicalDeferredField) -> usize {
     let Some(ffhelper) = decode.ffhelper(field.canonical.indexrelid) else {
         return 0;
@@ -731,6 +747,7 @@ fn dictionary_terms(decode: &TantivyDecodeExec, field: &PhysicalDeferredField) -
             |segment_ord| match ffhelper.column(segment_ord as u32, field.canonical.ff_index) {
                 FFType::Text(column) => column.num_terms(),
                 FFType::Bytes(column) => column.num_terms(),
+                FFType::PlainUuid(column) => column.num_values(),
                 _ => 0,
             },
         )

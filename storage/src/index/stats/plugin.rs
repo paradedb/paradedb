@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use tantivy::columnar::{
-    Cardinality, ColumnType, ColumnarReader, DynamicColumn, DynamicColumnHandle,
+    Cardinality, ColumnType, ColumnarReader, DynamicColumn, DynamicColumnHandle, PlainBytesColumn,
 };
 use tantivy::directory::CompositeWrite;
 use tantivy::directory::error::OpenReadError;
@@ -297,14 +297,63 @@ fn column_stats(handle: &DynamicColumnHandle) -> tantivy::Result<Option<Empirica
                 c.ords().get_cardinality(),
             )
         }
-        // Without a sorted dictionary, the bounds would take a pass over every value.
-        DynamicColumn::PlainStr(_) | DynamicColumn::PlainBytes(_) => return Ok(None),
+        DynamicColumn::PlainBytes(c) => {
+            let Some((min, max)) = plain_bounds(&c)? else {
+                return Ok(None);
+            };
+            (
+                PdbOwnedValue::Bytes(min),
+                PdbOwnedValue::Bytes(max),
+                c.get_cardinality(),
+            )
+        }
+        // No field is written as a plain `Str` column.
+        DynamicColumn::PlainStr(_) => return Ok(None),
     };
     Ok(Some(EmpiricalStats {
         min,
         max,
         nullable: cardinality != Cardinality::Full,
     }))
+}
+
+/// How many values of a plain column one read of [`plain_bounds`] decodes.
+const PLAIN_BOUNDS_BATCH: u32 = 4096;
+
+/// The smallest and the largest value of a plain column. The column has no sorted dictionary
+/// to read them from, so this takes one pass over the values.
+fn plain_bounds(column: &PlainBytesColumn) -> tantivy::Result<Option<(Vec<u8>, Vec<u8>)>> {
+    let num_values = column.num_values();
+    let mut reader = column.reader();
+    let mut bounds: Option<(Vec<u8>, Vec<u8>)> = None;
+    let (mut data, mut end_offsets) = (Vec::new(), Vec::new());
+    let mut start = 0;
+    while start < num_values {
+        let end = num_values.min(start.saturating_add(PLAIN_BOUNDS_BATCH));
+        data.clear();
+        end_offsets.clear();
+        end_offsets.push(0);
+        reader.append_value_range(start..end, &mut data, &mut end_offsets)?;
+        for value in end_offsets
+            .windows(2)
+            .map(|ends| &data[ends[0] as usize..ends[1] as usize])
+        {
+            match &mut bounds {
+                None => bounds = Some((value.to_vec(), value.to_vec())),
+                Some((min, _)) if value < min.as_slice() => {
+                    min.clear();
+                    min.extend_from_slice(value);
+                }
+                Some((_, max)) if value > max.as_slice() => {
+                    max.clear();
+                    max.extend_from_slice(value);
+                }
+                Some(_) => {}
+            }
+        }
+        start = end;
+    }
+    Ok(bounds)
 }
 
 /// Unions proven bounds and retains a partition centroid only when every source shares it.

@@ -2072,7 +2072,7 @@ fn try_convert_predicate_to_query(
     )]));
 
     let field_type = resolved.search_field.field_type();
-    let bounds = if resolved.search_field.terms_order_matches_values() {
+    let bounds = if resolved.search_field.stats_order_matches_values() {
         extract_conjunct_term_bounds(
             root_expr,
             col,

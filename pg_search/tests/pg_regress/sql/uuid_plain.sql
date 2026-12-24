@@ -1,5 +1,5 @@
--- `paradedb.plain_uuid_columns` writes a `uuid` column with the plain codec.
--- The column then has no term dictionary and no term ordinals.
+-- `paradedb.uuid_column_codec = 'plain'` writes every segment of a `uuid` column with the
+-- plain codec. The column then has no term dictionary and no term ordinals.
 
 SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan TO OFF;
@@ -16,10 +16,10 @@ DROP TABLE IF EXISTS plain_probe CASCADE;
 -- The index must return the heap values after merges and deletes.
 SET paradedb.enable_aggregate_custom_scan = off;
 CREATE TABLE plain_uuid (id serial PRIMARY KEY, u uuid, tags uuid[], k int, body text);
-SET paradedb.plain_uuid_columns = on;
+SET paradedb.uuid_column_codec = 'plain';
 CREATE INDEX plain_uuid_idx ON plain_uuid USING paradedb (id, u, tags, k, body)
     WITH (sort_by = 'k ASC NULLS FIRST', background_layer_sizes = '0');
-RESET paradedb.plain_uuid_columns;
+RESET paradedb.uuid_column_codec;
 DO $$ BEGIN FOR j IN 1..40 LOOP
     INSERT INTO plain_uuid (u, tags, k, body)
     SELECT CASE WHEN i % 13 = 0 THEN NULL ELSE md5('u' || j || '-' || i)::uuid END,
@@ -67,12 +67,12 @@ SELECT count(*) FROM plain_uuid
 WHERE body @@@ 'body' AND u IN (md5('u7-8')::uuid, md5('u9-11')::uuid, md5('u99')::uuid);
 SELECT count(*) FROM plain_uuid WHERE body @@@ 'body' AND md5('t7')::uuid = ANY(tags);
 
--- Top K compares term ordinals, so PostgreSQL sorts the rows.
+-- Top K compares the values themselves.
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT id, u FROM plain_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 3;
 SELECT id, u FROM plain_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 3;
 
--- The scan returns the values, so the plan has no decode step.
+-- Each row of a plain column is a group of its own, so the scan reads the values.
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT u, count(*) FROM plain_uuid WHERE body @@@ 'body' GROUP BY u ORDER BY u LIMIT 3;
 SELECT u, count(*) FROM plain_uuid WHERE body @@@ 'body' GROUP BY u ORDER BY u LIMIT 3;
@@ -86,10 +86,10 @@ INSERT INTO plain_build (id, keep, ordinal)
 SELECT md5('k' || i)::uuid, i <= 20, i FROM generate_series(1, 2000) i;
 INSERT INTO plain_probe (fk, amount)
 SELECT md5('k' || i)::uuid, i FROM generate_series(1, 2000) i;
-SET paradedb.plain_uuid_columns = on;
+SET paradedb.uuid_column_codec = 'plain';
 CREATE INDEX plain_build_idx ON plain_build USING paradedb (id, keep, ordinal);
 CREATE INDEX plain_probe_idx ON plain_probe USING paradedb (id, fk, amount);
-RESET paradedb.plain_uuid_columns;
+RESET paradedb.uuid_column_codec;
 ANALYZE plain_build;
 ANALYZE plain_probe;
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
@@ -107,7 +107,7 @@ ORDER BY b.ordinal ASC
 LIMIT 10;
 
 -- A `sort_by` or `partition_by` field keeps its dictionary, so Top K sorts on it.
-SET paradedb.plain_uuid_columns = on;
+SET paradedb.uuid_column_codec = 'plain';
 DROP INDEX plain_probe_idx;
 CREATE INDEX plain_probe_idx ON plain_probe USING paradedb (id, fk, amount)
     WITH (sort_by = 'fk ASC NULLS FIRST');

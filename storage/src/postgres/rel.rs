@@ -603,7 +603,7 @@ impl PgSearchRelation {
                     && !options.is_multi_valued(name)
                     && schema
                         .search_field(name)
-                        .is_some_and(|f| f.is_raw_sortable() || f.has_plain_fast_column()))
+                        .is_some_and(|f| f.is_raw_sortable()))
                 .then(|| name.to_string())
             })
             .collect()

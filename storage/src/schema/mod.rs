@@ -571,11 +571,6 @@ impl SearchField {
         self.field_entry.is_fast() && !self.has_dynamic_json_values()
     }
 
-    /// Whether the column stores the values themselves, with no dictionary and no term ordinals.
-    pub fn has_plain_fast_column(&self) -> bool {
-        self.field_entry.field_type().has_plain_fast_column()
-    }
-
     /// returns the search field type only if that type is numeric
     pub fn numeric_field_type(&self) -> Option<SearchFieldType> {
         self.field_type.is_numeric().then(|| self.field_type())
@@ -601,11 +596,6 @@ impl SearchField {
         // `sortable_at_position` restricts it to the leading key.
         if matches!(self.field_type, SearchFieldType::Range(_)) {
             return matches!(desired_normalizer, SearchNormalizer::Raw) && self.is_fast();
-        }
-
-        // Top K compares term ordinals, and a plain column has none.
-        if self.has_plain_fast_column() {
-            return false;
         }
 
         // NOTE: This list of supported field types must be synced with the field types which are
@@ -719,12 +709,6 @@ impl SearchField {
     pub fn stats_order_matches_values(&self) -> bool {
         self.is_raw_sortable()
             || (matches!(self.field_type, SearchFieldType::Inet(_)) && self.is_fast())
-    }
-
-    /// Whether the terms of this field order the way query values compare. A plain column has
-    /// no `.stats`, but its terms have that order too.
-    pub fn terms_order_matches_values(&self) -> bool {
-        self.stats_order_matches_values() || (self.is_uuid_bytes() && self.has_plain_fast_column())
     }
 
     /// Whether `.stats` describe this field's indexed terms. Statistics hold whole columnar

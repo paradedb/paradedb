@@ -286,22 +286,6 @@ impl JoinDeclineReason {
         }
     }
 
-    pub fn with_hint(self, new_hint: impl Into<String>) -> Self {
-        match self {
-            Self::ContainsAggregate | Self::VectorSort(_) => {
-                debug_assert!(false, "Cannot add a hint to {self:?}");
-                self
-            }
-            Self::Message { message, details } => Self::Message {
-                message: WarningText {
-                    hint: Some(new_hint.into()),
-                    ..message
-                },
-                details,
-            },
-        }
-    }
-
     pub fn with_details(self, new_details: Vec<String>) -> Self {
         match self {
             Self::ContainsAggregate | Self::VectorSort(_) => {

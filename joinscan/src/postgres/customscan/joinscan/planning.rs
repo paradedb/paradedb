@@ -44,7 +44,7 @@ use crate::api::{
 };
 use crate::index::fast_fields_helper::WhichFastField;
 use crate::nodecast;
-use crate::postgres::columnar_remedy::not_columnar_text;
+use crate::postgres::columnar_remedy::{UnreadableField, sortable_type};
 use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::basescan::projections::score::is_score_func;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
@@ -57,7 +57,6 @@ use crate::postgres::customscan::qual_inspect::{
 use crate::postgres::customscan::range_table::{bms_iter, get_rte};
 use crate::postgres::customscan::score_funcoids;
 use crate::postgres::customscan::vector_sort::{VectorSortDecline, VectorSortReason};
-use crate::postgres::index::root_index_name;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::utils::{missing_partial_index_predicate, strip_wrappers};
@@ -2576,8 +2575,7 @@ unsafe fn source_table_name(source: &SourceContext) -> String {
     }
 }
 
-/// Why JoinScan cannot sort by column `varattno` of `source`. Only a column that JoinScan can
-/// sort by once it is in the index with columnar storage gets a hint.
+/// Why JoinScan cannot sort by column `varattno` of `source`.
 fn order_by_column_decline(
     source: &SourceContext,
     varattno: pg_sys::AttrNumber,
@@ -2588,81 +2586,34 @@ fn order_by_column_decline(
         .map(|name| name.to_string())
         .unwrap_or_else(|| varattno.to_string());
     let column = format!(
-        "{}.{}",
+        "ORDER BY column {}.{}",
         quote_identifier(&alias),
         quote_identifier(&attname)
     );
     let Some(index) = source.indexrel() else {
         return JoinDeclineReason::new(format!(
-            "JoinScan not used: ORDER BY column {column} is in table {}, which has no ParadeDB \
-             index",
+            "JoinScan not used: {column} is in table {}, which has no ParadeDB index",
             quote_identifier(source.heaprel.name())
         ));
     };
     let typid = unsafe { pg_sys::get_atttype(source.heaprel.oid(), varattno) };
-    let unsortable_type = || {
-        JoinDeclineReason::new(format!(
-            "JoinScan not used: cannot sort by ORDER BY column {column} of type {}",
+    let field = match source.resolve_heap_field(ResTarget::Attno(varattno)) {
+        Some(hf) if hf.field.is_fast() => None,
+        Some(hf) => Some(source.not_columnar(column.clone(), hf.field.field_name())),
+        None => {
+            let column = column.clone();
+            Some(UnreadableField::not_indexed(column, index, &attname, typid))
+        }
+    };
+    let sortable = sortable_type(unsafe { pg_sys::getBaseType(typid) });
+    JoinDeclineReason::new(match field.filter(|_| sortable) {
+        Some(field) => field.text(|reason| format!("JoinScan not used: {reason}")),
+        None => format!(
+            "JoinScan not used: cannot sort by {column} of type {}",
             type_name(typid)
-        ))
-    };
-    if !sortable_type(typid) {
-        return unsortable_type();
-    }
-    let index_name = root_index_name(index);
-    let Some(hf) = source.resolve_heap_field(ResTarget::Attno(varattno)) else {
-        let name = quote_identifier(&attname);
-        let hint = if matches!(
-            unsafe { pg_sys::getBaseType(typid) },
-            pg_sys::TEXTOID | pg_sys::VARCHAROID
-        ) {
-            format!("Recreate index \"{index_name}\" with ({name}::pdb.literal).")
-        } else {
-            format!("Recreate index \"{index_name}\" with {name} in the index column list.")
-        };
-        return JoinDeclineReason::new(format!(
-            "JoinScan not used: ORDER BY column {column} is not in index \"{index_name}\". \
-             Add the column to the index as shown in the HINT."
-        ))
-        .with_hint(hint);
-    };
-    if hf.field.is_fast() {
-        return unsortable_type();
-    }
-    let text = not_columnar_text(
-        format!(
-            "JoinScan not used: ORDER BY column {column} is not columnar in index \"{index_name}\""
-        ),
-        index,
-        hf.field.field_name(),
-    );
-    let reason = JoinDeclineReason::new(text.message);
-    match text.hint {
-        Some(hint) => reason.with_hint(hint),
-        None => reason,
-    }
-}
-
-/// Whether JoinScan can sort by a column of type `typid` once the column is in the index with
-/// columnar storage.
-fn sortable_type(typid: pg_sys::Oid) -> bool {
-    let base = unsafe { pg_sys::getBaseType(typid) };
-    [
-        pg_sys::TEXTOID,
-        pg_sys::VARCHAROID,
-        pg_sys::UUIDOID,
-        pg_sys::INT2OID,
-        pg_sys::INT4OID,
-        pg_sys::INT8OID,
-        pg_sys::FLOAT4OID,
-        pg_sys::FLOAT8OID,
-        pg_sys::NUMERICOID,
-        pg_sys::BOOLOID,
-        pg_sys::DATEOID,
-        pg_sys::TIMESTAMPOID,
-        pg_sys::TIMESTAMPTZOID,
-    ]
-    .contains(&base)
+        )
+        .into(),
+    })
 }
 
 fn type_name(typid: pg_sys::Oid) -> String {

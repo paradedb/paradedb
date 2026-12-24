@@ -7,7 +7,8 @@ SET paradedb.enable_join_custom_scan = on;
 
 CREATE TABLE jod_products (id int PRIMARY KEY, name text, description text, supplier_id int,
                            metadata jsonb, details jsonb, sizes int4range);
-CREATE TABLE jod_suppliers (id int PRIMARY KEY, name text, country text, tags text[]);
+CREATE TABLE jod_suppliers (id int PRIMARY KEY, name text, country text, tags text[],
+                            rating numeric DEFAULT 1);
 CREATE TABLE "Jod Plain" (id int PRIMARY KEY, name text);
 INSERT INTO jod_suppliers VALUES
     (151, 'TechCorp', 'USA', '{a}'),
@@ -43,6 +44,11 @@ SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s.country LIMIT 10;
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY s.rating LIMIT 10;
 
 -- With planner_warnings set to 'error', the error has the same HINT.
 SET paradedb.planner_warnings = 'error';
@@ -91,7 +97,8 @@ ORDER BY p.id, s.name LIMIT 10;
 SET paradedb.enable_join_custom_scan = on;
 DROP INDEX jod_suppliers_idx;
 CREATE INDEX jod_suppliers_idx ON jod_suppliers
-USING paradedb (id, (name::pdb.unicode_words('columnar=true')), tags, (country::pdb.literal));
+USING paradedb (id, (name::pdb.unicode_words('columnar=true')), tags, (country::pdb.literal),
+                rating);
 EXPLAIN (COSTS OFF)
 SELECT p.id, s.name FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
@@ -102,12 +109,17 @@ JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
 WHERE p.description ||| 'wireless'
 ORDER BY p.id, s.name LIMIT 10;
 
--- s.country is now in the index with the literal tokenizer, so JoinScan can sort by it.
+-- s.country and s.rating are now in the index as the HINTs show, so JoinScan can sort by them.
 EXPLAIN (COSTS OFF)
 SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s.country LIMIT 10;
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY s.rating LIMIT 10;
 
 -- A partition of a partitioned table. The warning and the HINT show the partitioned index.
 CREATE TABLE jod_part (id int, name text, supplier_id int) PARTITION BY RANGE (id);
@@ -120,6 +132,16 @@ JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.name ||| 'wireless'
 ORDER BY p.name LIMIT 10;
 DROP TABLE jod_part;
+
+-- The unaliased expression is the field "country", so the index can't take the column too. The
+-- warning has no HINT.
+DROP INDEX jod_suppliers_idx;
+CREATE INDEX jod_suppliers_idx ON jod_suppliers USING paradedb (id, (lower(country)::pdb.simple));
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY s.country LIMIT 10;
 
 DROP TABLE jod_products, jod_suppliers, "Jod Plain";
 RESET paradedb.enable_join_custom_scan;

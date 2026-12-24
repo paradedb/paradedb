@@ -6,7 +6,8 @@ SET enable_indexscan = off;
 SET paradedb.enable_join_custom_scan = on;
 CREATE TABLE jod_products (id int PRIMARY KEY, name text, description text, supplier_id int,
                            metadata jsonb, details jsonb, sizes int4range);
-CREATE TABLE jod_suppliers (id int PRIMARY KEY, name text, country text, tags text[]);
+CREATE TABLE jod_suppliers (id int PRIMARY KEY, name text, country text, tags text[],
+                            rating numeric DEFAULT 1);
 CREATE TABLE "Jod Plain" (id int PRIMARY KEY, name text);
 INSERT INTO jod_suppliers VALUES
     (151, 'TechCorp', 'USA', '{a}'),
@@ -80,12 +81,37 @@ JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s.country LIMIT 10;
 WARNING:  JoinScan not used: ORDER BY column s.country is not in index "jod_suppliers_idx". Add the column to the index as shown in the HINT. (tables: p, s)
-HINT:  Recreate index "jod_suppliers_idx" with (country::pdb.literal).
+HINT:  Recreate index "jod_suppliers_idx" and add (country::pdb.literal) to its columns.
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Sort
          Sort Key: s.country
+         ->  Nested Loop
+               Join Filter: (p.supplier_id = s.id)
+               ->  Custom Scan (ParadeDB Base Scan) on jod_products p
+                     Table: jod_products
+                     Index: jod_products_idx
+                     Exec Method: ColumnarExecState
+                     Columnar: id, supplier_id
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Materialize
+                     ->  Seq Scan on jod_suppliers s
+(14 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY s.rating LIMIT 10;
+WARNING:  JoinScan not used: ORDER BY column s.rating is not in index "jod_suppliers_idx". Add the column to the index as shown in the HINT. (tables: p, s)
+HINT:  Recreate index "jod_suppliers_idx" and add rating to its columns.
+                                                                                                       QUERY PLAN                                                                                                       
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: s.rating
          ->  Nested Loop
                Join Filter: (p.supplier_id = s.id)
                ->  Custom Scan (ParadeDB Base Scan) on jod_products p
@@ -106,7 +132,7 @@ JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s.country LIMIT 10;
 ERROR:  JoinScan not used: ORDER BY column s.country is not in index "jod_suppliers_idx". Add the column to the index as shown in the HINT. (tables: p, s)
-HINT:  Recreate index "jod_suppliers_idx" with (country::pdb.literal).
+HINT:  Recreate index "jod_suppliers_idx" and add (country::pdb.literal) to its columns.
 RESET paradedb.planner_warnings;
 -- JoinScan cannot sort by a JSON value, an array or a range, in the index or not. These
 -- columns get no HINT.
@@ -247,7 +273,8 @@ ORDER BY p.id, s.name LIMIT 10;
 SET paradedb.enable_join_custom_scan = on;
 DROP INDEX jod_suppliers_idx;
 CREATE INDEX jod_suppliers_idx ON jod_suppliers
-USING paradedb (id, (name::pdb.unicode_words('columnar=true')), tags, (country::pdb.literal));
+USING paradedb (id, (name::pdb.unicode_words('columnar=true')), tags, (country::pdb.literal),
+                rating);
 EXPLAIN (COSTS OFF)
 SELECT p.id, s.name FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
@@ -286,7 +313,7 @@ ORDER BY p.id, s.name LIMIT 10;
  207 | TechCorp
 (4 rows)
 
--- s.country is now in the index with the literal tokenizer, so JoinScan can sort by it.
+-- s.country and s.rating are now in the index as the HINTs show, so JoinScan can sort by them.
 EXPLAIN (COSTS OFF)
 SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
@@ -309,6 +336,30 @@ ORDER BY s.country LIMIT 10;
      :             PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :           CooperativeExec
      :             PgSearchScan: table=s, segments=1, fetch=[country], dynamic_filters=2, query="all"
+(15 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY s.rating LIMIT 10;
+                                                                                                                   QUERY PLAN                                                                                                                   
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: p INNER s
+   Join Cond: p.supplier_id = s.id
+   Limit: 10
+   Order By: s.rating asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[NULL as col_1, rating@2 as col_2, ctid_0@0 as ctid_0, ctid_1@1 as ctid_1]
+     :   TantivyDecodeExec: decode=[rating]
+     :     SegmentedTopKExec: expr=[rating@2 ASC NULLS LAST], k=10
+     :       VisibilityFilterExec: tables=[p, s]
+     :         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(supplier_id@1, id@1)], projection=[ctid_0@0, ctid_1@2, rating@4]
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           CooperativeExec
+     :             PgSearchScan: table=s, segments=1, fetch=[rating], dynamic_filters=2, query="all"
 (15 rows)
 
 -- A partition of a partitioned table. The warning and the HINT show the partitioned index.
@@ -341,6 +392,34 @@ HINT:  Recreate index "jod_part_idx" and replace name with (name::pdb.unicode_wo
 (13 rows)
 
 DROP TABLE jod_part;
+-- The unaliased expression is the field "country", so the index can't take the column too. The
+-- warning has no HINT.
+DROP INDEX jod_suppliers_idx;
+CREATE INDEX jod_suppliers_idx ON jod_suppliers USING paradedb (id, (lower(country)::pdb.simple));
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY s.country LIMIT 10;
+WARNING:  JoinScan not used: ORDER BY column s.country is not in index "jod_suppliers_idx" (tables: p, s)
+                                                                                                       QUERY PLAN                                                                                                       
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: s.country
+         ->  Nested Loop
+               Join Filter: (p.supplier_id = s.id)
+               ->  Custom Scan (ParadeDB Base Scan) on jod_products p
+                     Table: jod_products
+                     Index: jod_products_idx
+                     Exec Method: ColumnarExecState
+                     Columnar: id, supplier_id
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Materialize
+                     ->  Seq Scan on jod_suppliers s
+(14 rows)
+
 DROP TABLE jod_products, jod_suppliers, "Jod Plain";
 RESET paradedb.enable_join_custom_scan;
 RESET enable_indexscan;

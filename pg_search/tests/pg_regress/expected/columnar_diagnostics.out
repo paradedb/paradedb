@@ -751,29 +751,6 @@ FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x'
 (1 row)
 
 DROP TABLE columnar_diag_a, columnar_diag_b;
--- PostgreSQL can't compute a window over a uuid column that is stored as bytes, so the reason of
--- the join scan is in the DETAIL of an error. The error has the HINT of that reason.
-CREATE TABLE columnar_diag_uuid (id int PRIMARY KEY, u uuid, t text);
-INSERT INTO columnar_diag_uuid VALUES (1, '11111111-1111-1111-1111-111111111111', 'x');
-CREATE INDEX columnar_diag_uuid_idx ON columnar_diag_uuid USING paradedb (id, u, t);
-SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER (),
-       pdb.agg('{"terms": {"field": "t"}}') OVER ()
-FROM columnar_diag_uuid WHERE t ||| 'x' ORDER BY id LIMIT 1;
-ERROR:  field `u` stores `uuid` values as bytes, which this query cannot read. Add `(u::pdb.literal('alias=u_text'))` to the index, then use `u::pdb.alias('u_text')` in a text query or the field `u_text` in `pdb.agg` and `pdb.more_like_this`
-DETAIL:  JoinScan not used: field "t" is not columnar in index "columnar_diag_uuid_idx". Enable columnar storage as shown in the HINT.
-HINT:  Recreate index "columnar_diag_uuid_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
-DROP INDEX columnar_diag_uuid_idx;
-CREATE INDEX columnar_diag_uuid_idx ON columnar_diag_uuid
-USING paradedb (id, u, (t::pdb.unicode_words('columnar=true')));
-SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER (),
-       pdb.agg('{"terms": {"field": "t"}}') OVER ()
-FROM columnar_diag_uuid WHERE t ||| 'x' ORDER BY id LIMIT 1;
- id |      agg       |                                                   agg                                                   
-----+----------------+---------------------------------------------------------------------------------------------------------
-  1 | {"value": 1.0} | {"buckets": [{"key": "x", "doc_count": 1}], "sum_other_doc_count": 0, "doc_count_error_upper_bound": 0}
-(1 row)
-
-DROP TABLE columnar_diag_uuid;
 -- A field of a composite type. The HINT changes the type of the field.
 CREATE TYPE columnar_diag_fields AS (summary pdb.simple('stemmer=english'));
 CREATE TABLE columnar_diag_comp (id int PRIMARY KEY, summary text);

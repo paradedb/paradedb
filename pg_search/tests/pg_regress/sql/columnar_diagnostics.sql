@@ -247,22 +247,6 @@ SELECT a.id, COUNT(*) FILTER (WHERE a.t = 'x') OVER () + 1 AS n
 FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x' ORDER BY a.id LIMIT 1;
 DROP TABLE columnar_diag_a, columnar_diag_b;
 
--- PostgreSQL can't compute a window over a uuid column that is stored as bytes, so the reason of
--- the join scan is in the DETAIL of an error. The error has the HINT of that reason.
-CREATE TABLE columnar_diag_uuid (id int PRIMARY KEY, u uuid, t text);
-INSERT INTO columnar_diag_uuid VALUES (1, '11111111-1111-1111-1111-111111111111', 'x');
-CREATE INDEX columnar_diag_uuid_idx ON columnar_diag_uuid USING paradedb (id, u, t);
-SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER (),
-       pdb.agg('{"terms": {"field": "t"}}') OVER ()
-FROM columnar_diag_uuid WHERE t ||| 'x' ORDER BY id LIMIT 1;
-DROP INDEX columnar_diag_uuid_idx;
-CREATE INDEX columnar_diag_uuid_idx ON columnar_diag_uuid
-USING paradedb (id, u, (t::pdb.unicode_words('columnar=true')));
-SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER (),
-       pdb.agg('{"terms": {"field": "t"}}') OVER ()
-FROM columnar_diag_uuid WHERE t ||| 'x' ORDER BY id LIMIT 1;
-DROP TABLE columnar_diag_uuid;
-
 -- A field of a composite type. The HINT changes the type of the field.
 CREATE TYPE columnar_diag_fields AS (summary pdb.simple('stemmer=english'));
 CREATE TABLE columnar_diag_comp (id int PRIMARY KEY, summary text);

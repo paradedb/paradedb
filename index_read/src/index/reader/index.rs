@@ -1249,7 +1249,7 @@ impl SearchIndexReader {
         let _metadata = io_stats.as_ref().map(|stats| stats.external("Metadata"));
         #[cfg(any(test, feature = "pg_test"))]
         test_support::INDEX_COMPONENT_OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let cleanup_lock = Arc::new(MetaPage::open(index_relation).cleanup_lock_for_reader());
+        let cleanup_lock = Arc::new(MetaPage::admit_reader(index_relation));
 
         let mut directory = mvcc_style.directory(index_relation);
         directory.io_stats = io_stats;
@@ -1505,7 +1505,7 @@ impl SearchIndexReader {
     /// Take over this reader's pins on its segments, so they outlive the reader. See
     /// [`SegmentPins`].
     pub fn segment_pins(&self) -> SegmentPins {
-        self.directory.segment_pins()
+        self.directory.segment_pins(self._cleanup_lock.clone())
     }
 
     pub fn cleanup_admission(&self) -> Arc<CleanupAdmission> {

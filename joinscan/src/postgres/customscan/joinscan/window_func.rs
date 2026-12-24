@@ -22,7 +22,9 @@
 
 use crate::api::window_aggregate::{PlaceholderId, make_window_agg_placeholder};
 use crate::api::{MvccVisibility, is_agg_funcoid, is_combine_agg_funcoid, pdb_agg_spec};
+use crate::index::fast_fields_helper::WhichFastField;
 use crate::nodecast;
+use crate::postgres::customscan::aggregatescan::CustomScanBuildError;
 use crate::postgres::customscan::aggregatescan::datafusion_build::FilterExprBuildContext;
 use crate::postgres::customscan::aggregatescan::datafusion_exec::{
     numeric_avg_func_with_args, numeric_sum_func_with_args,
@@ -35,7 +37,7 @@ use crate::postgres::customscan::aggregatescan::privdat::FilterExpr;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
 use crate::postgres::customscan::joinscan::planning::resolve_fast_field_from_join_sources;
 use crate::postgres::customscan::pg_expr_udf::InputDecode;
-use crate::postgres::customscan::pullup::SourceContext;
+use crate::postgres::customscan::pullup::{ResTarget, SourceContext};
 use crate::postgres::deparse::deparse_planner_expr;
 use crate::postgres::node::{MutateControl, NodeExt};
 use crate::postgres::utils::strip_relabel;
@@ -50,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::Arc;
 
-use super::build::{PlannerRootId, RelNode};
+use super::build::{PlannerRootId, RelNode, RelationAlias};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SupportedWindowAggType {
@@ -157,7 +159,7 @@ impl WindowAggDef {
     fn try_pdb_agg_from_window_func(
         wf: &WindowFunc,
         sources: &[SourceContext],
-    ) -> Result<Self, String> {
+    ) -> Result<Self, CustomScanBuildError> {
         let args = unsafe { PgList::<pg_sys::Node>::from_pg(wf.args) };
         let request = unsafe {
             lower_pdb_agg_call(
@@ -169,7 +171,7 @@ impl WindowAggDef {
         };
         let known = request.visibility.static_value();
         if known.is_some_and(|visibility| *visibility != MvccVisibility::default()) {
-            return Err(Self::default_visibility_only_error());
+            return Err(Self::default_visibility_only_error().into());
         }
         Ok(Self::PdbAgg(Box::new(request)))
     }
@@ -455,22 +457,18 @@ pub fn extract_window_agg(
     root: *mut PlannerInfo,
     plan: &RelNode,
     id: WindowAggId,
-) -> Result<WindowAgg, String> {
+) -> Result<WindowAgg, CustomScanBuildError> {
     assert!(!wf.is_null());
     assert!(!root.is_null());
     let wf = unsafe { &*wf };
     let parse = unsafe { &*((*root).parse) };
 
     if !wf.winagg {
-        return Err(
-            "only simple (sum/min/max/avg/count) window functions are supported".to_string(),
-        );
+        return Err("only simple (sum/min/max/avg/count) window functions are supported".into());
     }
 
     if !unsafe { has_empty_over_clause(parse, wf.winref) } {
-        return Err(
-            "only bare window functions of the style 'agg OVER ()' are supported".to_string(),
-        );
+        return Err("only bare window functions of the style 'agg OVER ()' are supported".into());
     }
 
     let outer_root_id = PlannerRootId::from(root);
@@ -494,15 +492,18 @@ pub fn extract_window_agg(
         let f = match FilterExpr::from_pg_node(wf.aggfilter as *mut pg_sys::Node, &filter_ctx) {
             Some(filter) => filter,
             None => {
-                return Err("unsupported window function FILTER clause was provided".to_string());
+                return Err("unsupported window function FILTER clause was provided".into());
             }
         };
         // verify each field the filter needs is columnar
-        if f.collect_column_refs().iter().any(|cr| {
-            resolve_fast_field_from_join_sources(&sources, cr.rti as pg_sys::Index, cr.attno)
-                .is_none()
-        }) {
-            return Err("window function FILTER clause depends on non-columnar field".to_string());
+        for cr in f.collect_column_refs() {
+            resolve_window_column(
+                &sources,
+                cr.rti as pg_sys::Index,
+                cr.attno,
+                "window function FILTER column",
+                "window function FILTER clause depends on non-columnar field",
+            )?;
         }
         Some(f)
     } else {
@@ -517,7 +518,7 @@ pub fn extract_window_agg(
         None if is_agg_funcoid(wf.winfnoid.to_u32()) => {
             WindowAggDef::try_pdb_agg_from_window_func(wf, &sources)?
         }
-        None => return Err("unsupported window function was provided".to_string()),
+        None => return Err("unsupported window function was provided".into()),
     };
 
     Ok(WindowAgg {
@@ -528,12 +529,32 @@ pub fn extract_window_agg(
     })
 }
 
+/// The columnar field of a column that a window function reads. The error shows the column after
+/// `what` when columnar storage is all that the column lacks. Otherwise the error is `otherwise`.
+fn resolve_window_column(
+    sources: &[SourceContext],
+    rti: pg_sys::Index,
+    attno: pg_sys::AttrNumber,
+    what: &str,
+    otherwise: &str,
+) -> Result<WhichFastField, CustomScanBuildError> {
+    resolve_fast_field_from_join_sources(sources, rti, attno).ok_or_else(|| {
+        let source = sources.iter().find(|source| source.heap_rti == rti);
+        let not_columnar = source.and_then(|source| {
+            let alias = RelationAlias::new(source.alias.as_deref()).display(rti as usize);
+            let column = source.get_attname_for_display(attno, &alias);
+            source.lacks_columnar(format!("{what} {column}"), ResTarget::Attno(attno))
+        });
+        not_columnar.map_or_else(|| otherwise.into(), CustomScanBuildError::NotColumnar)
+    })
+}
+
 /// The column a SQL window aggregate reads, `None` for `COUNT(*)`.
 fn extract_column_info(
     wf: &WindowFunc,
     sources: &[SourceContext],
     agg_type: SupportedWindowAggType,
-) -> Result<Option<ColumnInfo>, String> {
+) -> Result<Option<ColumnInfo>, CustomScanBuildError> {
     let args = unsafe { PgList::<pg_sys::Node>::from_pg(wf.args) };
     match args.len() {
         0 => {
@@ -543,20 +564,31 @@ fn extract_column_info(
         1 => {
             let arg = args.get_ptr(0).unwrap();
 
-            let var = unwrap_to_var(arg).ok_or_else(|| {
-                "window aggregate argument must be a direct column reference".to_string()
-            })?;
+            let var = unwrap_to_var(arg)
+                .ok_or("window aggregate argument must be a direct column reference")?;
 
             assert!(!var.is_null());
             let var = unsafe { *var };
 
-            let Some(ff) = resolve_fast_field_from_join_sources(
+            // Columnar storage does not fix the collation, so check the collation first.
+            if matches!(
+                agg_type,
+                SupportedWindowAggType::Min | SupportedWindowAggType::Max
+            ) && !unsafe { collation_supports(wf.inputcollid, CollationOperation::Ordering) }
+            {
+                return Err(format!(
+                    "{agg_type} OVER () uses a collation whose ordering cannot be pushed down"
+                )
+                .into());
+            }
+
+            let ff = resolve_window_column(
                 sources,
                 var.varno as pg_sys::Index,
                 var.varattno,
-            ) else {
-                return Err("arguments to window aggregate must be fast fields".to_string());
-            };
+                "window aggregate argument",
+                "arguments to window aggregates must be columnar fields",
+            )?;
 
             // Unbounded NUMERIC has no declared scale to decode the
             // storage encoding with; reject at planning rather than
@@ -572,18 +604,8 @@ fn extract_column_info(
                 return Err(
                     "window aggregates on an unbounded NUMERIC column are not supported; \
                      declare a precision and scale"
-                        .to_string(),
+                        .into(),
                 );
-            }
-
-            if matches!(
-                agg_type,
-                SupportedWindowAggType::Min | SupportedWindowAggType::Max
-            ) && !unsafe { collation_supports(wf.inputcollid, CollationOperation::Ordering) }
-            {
-                return Err(format!(
-                    "{agg_type} OVER () uses a collation whose ordering cannot be pushed down"
-                ));
             }
 
             Ok(Some(ColumnInfo::new(
@@ -592,7 +614,7 @@ fn extract_column_info(
                 ff.field_type().cloned(),
             )))
         }
-        _ => Err("multi-argument window aggregates are not supported".to_string()),
+        _ => Err("multi-argument window aggregates are not supported".into()),
     }
 }
 

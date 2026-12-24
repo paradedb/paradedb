@@ -1,0 +1,5 @@
+---
+header: breaking
+---
+
+- During index cleanup, `VACUUM` now waits for earlier searches and mergers to finish even when it removes no index entries. This protects readers that may still see entries removed by an interrupted `VACUUM`.

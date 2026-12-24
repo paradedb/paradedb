@@ -122,6 +122,7 @@ use crate::postgres::customscan::{
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::pgstat::count_index_scan;
+use crate::postgres::planner_warnings::{WarningText, report_warning_text};
 use crate::postgres::serializable::predicate_lock_read_oid;
 use crate::postgres::types::{TantivyValue, is_datetime_type};
 use crate::postgres::utils::{ExprContextGuard, add_vars_to_tlist};
@@ -129,7 +130,7 @@ use crate::postgres::{lookup_paradedb_index, rel_get_paradedb_index};
 use crate::query::SearchQueryInput;
 use arrow_array::cast::AsArray;
 use arrow_array::{BooleanArray, RecordBatch};
-use pgrx::{PgList, PgMemoryContexts, PgTupleDesc, pg_sys};
+use pgrx::{PgList, PgLogLevel, PgMemoryContexts, PgTupleDesc, pg_sys};
 use std::ffi::CStr;
 
 use super::joinscan::build::FunctionRti;
@@ -455,9 +456,9 @@ enum AggregateDeclineReason {
     JoinPredicate(datafusion_build::PathPredicateDeclineReason),
     DistinctOn,
     NondeterministicCollation,
-    /// Errors carrying a free-form message (parse-tree extraction, target-list
-    /// extraction, fast-field population) — the underlying helper already
-    /// produces a contextual string.
+    TargetList(CustomScanBuildError),
+    /// Errors carrying a free-form message (parse-tree extraction, fast-field
+    /// population). The underlying helper already produces a contextual string.
     Other(String),
 }
 
@@ -477,8 +478,9 @@ impl RequiredPdbFunc {
 }
 
 impl AggregateDeclineReason {
-    fn detail(&self) -> std::borrow::Cow<'static, str> {
-        match self {
+    fn text(&self, wrap: impl Fn(&str) -> String) -> WarningText {
+        let detail: std::borrow::Cow<'static, str> = match self {
+            Self::TargetList(error) => return error.text(wrap),
             Self::NotAllParadeDb => "all tables in the join must have ParadeDB indexes".into(),
             Self::JoinPredicate(reason) => reason.detail().into(),
             Self::DistinctOn => "DISTINCT ON is not supported".into(),
@@ -486,18 +488,18 @@ impl AggregateDeclineReason {
                 "DISTINCT on a nondeterministic collation is not supported".into()
             }
             Self::Other(msg) => msg.clone().into(),
-        }
+        };
+        wrap(&detail).into()
     }
 
     fn emit(&self, alias: String) {
-        AggregateScan::add_planner_warning(
-            format!("Aggregate Scan (DataFusion) not used: {}", self.detail()),
-            alias,
-        );
+        let text = self.text(|detail| format!("Aggregate Scan (DataFusion) not used: {detail}"));
+        AggregateScan::add_planner_warning(text, alias);
     }
 
     fn emit_error(&self, func: RequiredPdbFunc) {
-        pgrx::error!("Cannot execute {}: {}", func.as_str(), self.detail());
+        let text = self.text(|detail| format!("Cannot execute {}: {detail}", func.as_str()));
+        report_warning_text(&text, PgLogLevel::ERROR);
     }
 }
 
@@ -1714,7 +1716,8 @@ impl AggregateScan {
 
                 vec![custom_path]
             }
-            Err(CustomScanBuildError::Incompatible(e)) => {
+            Err(CustomScanBuildError::NotInteresting) => Vec::new(),
+            Err(error) => {
                 if ungrouped_pdb_agg {
                     pgrx::error!(
                         "Cannot execute pdb.agg: the DataFusion backend cannot run this spec, \
@@ -1723,20 +1726,26 @@ impl AggregateScan {
                          one value"
                     );
                 } else if has_paradedb_agg {
-                    pgrx::error!("Cannot execute pdb.agg: {}", e);
+                    let text = error.text(|reason| format!("Cannot execute pdb.agg: {reason}"));
+                    report_warning_text(&text, PgLogLevel::ERROR);
                 } else if gucs::enable_aggregate_custom_scan()
                     && gucs::planner_warnings() != gucs::PlannerWarnings::Off
                 {
-                    let warning_msg = format!(
-                        "Aggregate Scan not used: {}. \
-                         To disable this warning: SET paradedb.planner_warnings = 'off'",
-                        e,
-                    );
-                    Self::add_planner_warning(warning_msg, _table.name().to_string());
+                    let text = error.text(|reason| match error {
+                        // Turning the warning off fixes nothing, so a field without columnar
+                        // storage gets its remedy in the HINT, or no remedy.
+                        CustomScanBuildError::NotColumnar(_) => {
+                            format!("Aggregate Scan not used: {reason}")
+                        }
+                        _ => format!(
+                            "Aggregate Scan not used: {reason}. \
+                             To disable this warning: SET paradedb.planner_warnings = 'off'"
+                        ),
+                    });
+                    Self::add_planner_warning(text, _table.name().to_string());
                 }
                 Vec::new()
             }
-            Err(CustomScanBuildError::NotInteresting) => Vec::new(),
         }
     }
 
@@ -2005,7 +2014,7 @@ impl AggregateScan {
                         false,
                     )
                 }
-                .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
+                .map_err(|e| warn(AggregateDeclineReason::TargetList(e)))?;
                 (extracted_target, None)
             }
         };
@@ -2538,7 +2547,7 @@ impl AggregateScan {
                 }
                 Some(Err(e)) => report_execution_error(
                     "Aggregate Scan",
-                    "paradedb.enable_aggregate_custom_scan",
+                    df_state.physical_task_ctx.as_deref(),
                     &e,
                 ),
                 None => {
@@ -2618,7 +2627,7 @@ impl AggregateScan {
                     Ok(batch) => batches.push(batch),
                     Err(e) => report_execution_error(
                         "Aggregate Scan",
-                        "paradedb.enable_aggregate_custom_scan",
+                        df_state.physical_task_ctx.as_deref(),
                         &e,
                     ),
                 }

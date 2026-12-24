@@ -24,6 +24,7 @@
 use crate::api::operator::row_expr_from_indexed_expr;
 use crate::api::{CTID_FIELD_NAME, FieldName};
 use crate::index::fast_fields_helper::{FieldCardinality, FieldDelivery, WhichFastField};
+use crate::postgres::columnar_remedy::UnreadableField;
 use crate::postgres::composite::get_composite_type_fields;
 use crate::postgres::node::NodeExt;
 use crate::postgres::rel::PgSearchRelation;
@@ -228,6 +229,26 @@ impl SourceContext {
             )),
             ResTarget::Score => Some(ResolvedFastField::new(None, WhichFastField::score(), false)),
         }
+    }
+
+    /// `field` of this source's index as a field without columnar storage. The message shows it
+    /// as `what`.
+    pub fn not_columnar(&self, what: String, field: &str) -> UnreadableField {
+        let index = self
+            .indexrel()
+            .expect("a resolved field should always have an index");
+        UnreadableField::not_columnar(what, index, field)
+    }
+
+    /// [`Self::not_columnar`] for a target that [`Self::resolve_fast_field`] turns down, when
+    /// columnar storage is all that the target lacks.
+    pub fn lacks_columnar(&self, what: String, target: ResTarget) -> Option<UnreadableField> {
+        let is_subfield =
+            matches!(target, ResTarget::Field(name) if FieldName::from(name).root() != name);
+        let hf = self.resolve_heap_field(target)?;
+        let readable = is_subfield || field_type_supported_for_pullup(Some(&hf.field.field_type()));
+        (readable && hf.attno.is_some() && !hf.field.is_fast())
+            .then(|| self.not_columnar(what, hf.field.field_name()))
     }
 
     /// Look up a 1-based attribute number by column name in a tuple descriptor.

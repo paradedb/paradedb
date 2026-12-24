@@ -32,6 +32,7 @@
 use crate::api::{FieldName, QueryVector, SortDirection};
 use crate::index::reader::index::MAX_TOPK_FEATURES;
 use crate::nodecast;
+use crate::postgres::columnar_remedy::UnreadableField;
 use crate::postgres::customscan::aggregatescan::join_targetlist::unwrap_to_var;
 use crate::postgres::customscan::builders::custom_path::OrderByStyle;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
@@ -94,10 +95,15 @@ pub enum SortExpressionType {
 pub enum UnusableReason {
     /// ORDER BY has too many columns (more than MAX_TOPK_FEATURES)
     TooManyColumns { count: usize, max: usize },
-    /// Only a prefix of the ORDER BY columns can be pushed down
-    PrefixOnly { matched: usize },
-    /// Columns are not indexed with fast=true or not sortable
-    NotSortable,
+    /// Only a prefix of the ORDER BY columns can be pushed down. `fixable` is the next one, when
+    /// a change to the index makes it sortable.
+    PrefixOnly {
+        matched: usize,
+        fixable: Option<UnreadableField>,
+    },
+    /// The first ORDER BY column is not columnar or not sortable. It's `fixable` when a change to
+    /// the index makes it sortable.
+    NotSortable { fixable: Option<UnreadableField> },
     /// A vector distance ORDER BY that the vector index does not serve.
     Vector(VectorSortDecline),
     /// We cannot pushdown collations that are not byte-ordered (C-like)
@@ -112,8 +118,9 @@ pub enum PathKeyInfo {
     None,
     /// There were PathKeys, but we cannot execute them.
     Unusable(UnusableReason),
-    /// There were PathKeys, but we can only execute a non-empty prefix of them.
-    UsablePrefix(Vec<OrderByStyle>),
+    /// There were PathKeys, but we can only execute a non-empty prefix of them. The field is the
+    /// next one, when a change to the index makes it sortable.
+    UsablePrefix(Vec<OrderByStyle>, Option<UnreadableField>),
     /// There are some PathKeys, and we can execute all of them.
     UsableAll(Vec<OrderByStyle>),
 }
@@ -121,17 +128,29 @@ pub enum PathKeyInfo {
 impl PathKeyInfo {
     pub fn is_usable(&self) -> bool {
         match self {
-            PathKeyInfo::UsablePrefix(_) | PathKeyInfo::UsableAll(_) => true,
+            PathKeyInfo::UsablePrefix(..) | PathKeyInfo::UsableAll(_) => true,
             PathKeyInfo::None | PathKeyInfo::Unusable(_) => false,
         }
     }
 
     pub fn pathkeys(&self) -> Option<&Vec<OrderByStyle>> {
         match self {
-            PathKeyInfo::UsablePrefix(pathkeys) | PathKeyInfo::UsableAll(pathkeys) => {
+            PathKeyInfo::UsablePrefix(pathkeys, _) | PathKeyInfo::UsableAll(pathkeys) => {
                 Some(pathkeys)
             }
             PathKeyInfo::None | PathKeyInfo::Unusable(_) => None,
+        }
+    }
+
+    /// The ORDER BY field that stops Top K, when a change to the index makes it sortable.
+    pub fn fixable(&self) -> Option<&UnreadableField> {
+        match self {
+            PathKeyInfo::UsablePrefix(_, fixable)
+            | PathKeyInfo::Unusable(
+                UnusableReason::PrefixOnly { fixable, .. }
+                | UnusableReason::NotSortable { fixable },
+            ) => fixable.as_ref(),
+            _ => None,
         }
     }
 }
@@ -454,6 +473,7 @@ where
         let mut found_valid_member = false;
         // Why a vector distance member of this pathkey is not served, when one is not.
         let mut vector_decline: Option<VectorSortDecline> = None;
+        let mut fixable = None;
 
         // If the collation for this pathkey isn't "safe" (C-like), then we can't pushdown as Tantivy uses byte ordering
         let collation = (*equivclass).ec_collation;
@@ -461,7 +481,7 @@ where
             if pathkey_styles.is_empty() {
                 return PathKeyInfo::Unusable(UnusableReason::UnsafeCollation);
             } else {
-                return PathKeyInfo::UsablePrefix(pathkey_styles);
+                return PathKeyInfo::UsablePrefix(pathkey_styles, None);
             }
         }
 
@@ -522,8 +542,10 @@ where
                         }
                     }
                     SortExpressionType::Raw => {
-                        if let Some(field_name) = field_name_opt
-                            && let Some(hf) = context.resolve_column_field(&field_name)
+                        let Some(field_name) = field_name_opt else {
+                            continue;
+                        };
+                        if let Some(hf) = context.resolve_column_field(&field_name)
                             && regular_sortability_check(&hf.field)
                             && sortable_at_position(&hf.field.field_type(), pathkey_styles.len())
                         {
@@ -535,6 +557,8 @@ where
                             found_valid_member = true;
                             break;
                         }
+                        fixable = fixable
+                            .or_else(|| fixable_sort_field(root, context, &field_name, translated));
                     }
                     SortExpressionType::IndexedExpression => {
                         if let Some(field_name) = field_name_opt
@@ -638,14 +662,49 @@ where
                 if has_score {
                     return PathKeyInfo::Unusable(UnusableReason::UnsupportedScoreExpression);
                 }
-                return PathKeyInfo::Unusable(UnusableReason::NotSortable);
+                return PathKeyInfo::Unusable(UnusableReason::NotSortable { fixable });
             } else {
-                return PathKeyInfo::UsablePrefix(pathkey_styles);
+                return PathKeyInfo::UsablePrefix(pathkey_styles, fixable);
             }
         }
     }
 
     PathKeyInfo::UsableAll(pathkey_styles)
+}
+
+/// The field `name`, which `expr` sorts by, when a change to the index makes it sortable.
+unsafe fn fixable_sort_field(
+    root: *mut pg_sys::PlannerInfo,
+    context: &SourceContext,
+    name: &FieldName,
+    expr: *mut pg_sys::Node,
+) -> Option<UnreadableField> {
+    let index = context.indexrel()?;
+    let what = format!("ORDER BY column \"{name}\"");
+    let field = match context.resolve_column_field(name) {
+        Some(hf) if hf.field.is_text() && !hf.field.is_fast() => context.not_columnar(what, name),
+        Some(_) => return None,
+        None => {
+            let column = nodecast!(Var, strip_identity_wrappers(expr))?;
+            // An unaliased expression can hold the column's name, and a second field can't take it.
+            if (*column).varattno <= 0
+                || context.resolve_heap_field(ResTarget::Field(name)).is_some()
+            {
+                return None;
+            }
+            UnreadableField::not_indexed(what, index, name, (*column).vartype)
+        }
+    };
+    // The planner gives the table of a partition, so finding it reads no catalog.
+    let children = (*root).append_rel_array;
+    if (*index.rd_rel).relispartition
+        && !children.is_null()
+        && let Some(child) = (*children.add(context.heap_rti as usize)).as_ref()
+        && child.parent_reloid != pg_sys::InvalidOid
+    {
+        return Some(field.shared_through(child.parent_reloid));
+    }
+    Some(field)
 }
 
 /// Check if the query is a valid Top K query compatible with ParadeDB execution.

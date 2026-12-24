@@ -20,7 +20,7 @@ use crate::api::tokenizers::typmod::load_typmod;
 use crate::postgres::catalog::{lookup_index_expressions, lookup_type_name};
 use crate::postgres::deparse::deparse_expr;
 use crate::postgres::index::root_index_name;
-use crate::postgres::planner_warnings::WarningText;
+use crate::postgres::planner_warnings::{WarningText, shared_warning_text};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::{FieldSource, strip_tokenizer_cast};
 use crate::schema::SearchFieldType;
@@ -29,41 +29,108 @@ use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::spi::quote_identifier;
 use pgrx::{PgLogLevel, PgSqlErrorCode};
 
-/// The sentence that points to the HINT of [`columnar_remedy`].
-pub const ENABLE_COLUMNAR: &str = "Enable columnar storage as shown in the HINT.";
-
-/// The sentence that points to the HINT of [`add_column_remedy`].
-pub const ADD_COLUMN: &str = "Add the column to the index as shown in the HINT.";
-
-/// `reason`, with the columnar remedy of `field` in its HINT when there is one.
-pub fn not_columnar_text(reason: String, index: &PgSearchRelation, field: &str) -> WarningText {
-    match columnar_remedy(index, field) {
-        Some(remedy) => WarningText {
-            message: format!("{reason}. {ENABLE_COLUMNAR}"),
-            hint: Some(remedy),
-        },
-        None => WarningText::from(reason),
-    }
+/// A field that a scan can't read from `index` until the index changes. The text of its message
+/// reads the catalog, so only a scan that reports the field builds the text.
+#[derive(Debug, Clone)]
+pub struct UnreadableField {
+    /// How the message shows the field.
+    what: String,
+    index: PgSearchRelation,
+    field: FieldName,
+    lacks: Lacks,
+    /// Fields with the same `owner` and message share one text.
+    owner: pg_sys::Oid,
 }
 
-/// Raises an ERROR with `reason` and the columnar remedy of `field` in its HINT.
-pub fn report_not_columnar(reason: String, index: &PgSearchRelation, field: &str) -> ! {
-    let text = not_columnar_text(reason, index, field);
-    let mut report = ErrorReport::new(
-        PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
-        text.message,
-        pgrx::function_name!(),
-    );
-    if let Some(hint) = text.hint {
-        report = report.set_hint(hint);
+#[derive(Debug, Clone, Copy)]
+enum Lacks {
+    ColumnarStorage,
+    /// The index doesn't have the column, which is of this type.
+    Column(pg_sys::Oid),
+}
+
+impl UnreadableField {
+    pub fn not_columnar(what: String, index: &PgSearchRelation, field: &str) -> Self {
+        Self::new(what, index, field, Lacks::ColumnarStorage)
     }
-    report.report(PgLogLevel::ERROR);
-    unreachable!("an ERROR does not return")
+
+    pub fn not_indexed(
+        what: String,
+        index: &PgSearchRelation,
+        column: &str,
+        type_oid: pg_sys::Oid,
+    ) -> Self {
+        Self::new(what, index, column, Lacks::Column(type_oid))
+    }
+
+    fn new(what: String, index: &PgSearchRelation, field: &str, lacks: Lacks) -> Self {
+        Self {
+            what,
+            index: index.clone(),
+            field: field.into(),
+            lacks,
+            owner: index.oid(),
+        }
+    }
+
+    /// The indexes of a table's partitions give the same text, so they can share it through the
+    /// table's OID.
+    pub fn shared_through(self, owner: pg_sys::Oid) -> Self {
+        Self { owner, ..self }
+    }
+
+    /// The message that `wrap` makes from the reason. It points to the HINT when there is one.
+    pub fn text(&self, wrap: impl Fn(&str) -> String) -> WarningText {
+        shared_warning_text((self.owner, wrap(&self.what)), || self.build_text(&wrap))
+    }
+
+    fn build_text(&self, wrap: impl Fn(&str) -> String) -> WarningText {
+        let (state, remedy, pointer) = match self.lacks {
+            Lacks::ColumnarStorage => (
+                "columnar in",
+                columnar_remedy(&self.index, &self.field),
+                "Enable columnar storage as shown in the HINT.",
+            ),
+            Lacks::Column(type_oid) => (
+                "in",
+                add_column_remedy(&self.index, &self.field, type_oid),
+                "Add the column to the index as shown in the HINT.",
+            ),
+        };
+        let index_name = root_index_name(&self.index);
+        let message = wrap(&format!(
+            "{} is not {state} index \"{index_name}\"",
+            self.what
+        ));
+        let message = match remedy {
+            Some(_) => format!("{}. {pointer}", message.trim_end_matches('.')),
+            None => message,
+        };
+        WarningText {
+            message,
+            hint: remedy,
+        }
+    }
+
+    /// Raises an ERROR with the message that `wrap` makes from the reason.
+    pub fn report(&self, wrap: impl Fn(&str) -> String) -> ! {
+        let text = self.build_text(wrap);
+        let mut report = ErrorReport::new(
+            PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+            text.message,
+            pgrx::function_name!(),
+        );
+        if let Some(hint) = text.hint {
+            report = report.set_hint(hint);
+        }
+        report.report(PgLogLevel::ERROR);
+        unreachable!("an ERROR does not return")
+    }
 }
 
 /// How to add `column`, of type `type_oid`, to `index` so that a Top K scan can sort by it.
 /// `None` for a type that may not sort once indexed.
-pub fn add_column_remedy(
+fn add_column_remedy(
     index: &PgSearchRelation,
     column: &str,
     type_oid: pg_sys::Oid,
@@ -97,7 +164,7 @@ pub fn add_column_remedy(
 /// The setting is on the JSON column, so the remedy for a JSON path changes its parent column.
 /// A different tokenizer changes which rows a search matches, so the remedy keeps the tokenizer
 /// and its options.
-pub fn columnar_remedy(index: &PgSearchRelation, field: &str) -> Option<String> {
+fn columnar_remedy(index: &PgSearchRelation, field: &str) -> Option<String> {
     let root = FieldName::from(field).root();
     if has_v1_field_config(index, &root) {
         return None;

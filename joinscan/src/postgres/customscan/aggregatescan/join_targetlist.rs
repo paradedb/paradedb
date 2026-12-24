@@ -24,13 +24,14 @@
 //! of [`super::targetlist::TargetList`] (which assumes a single base relation).
 
 use super::datafusion_build::{
-    FilterExprBuildContext, collect_join_agg_sources, resolve_source_field,
+    FilterExprBuildContext, ResolvedSourceField, collect_join_agg_sources, not_columnar_field,
+    resolve_source_field,
 };
 use super::groupby::validate_grouping_casts;
-use super::pdb_agg::{PdbAggFieldRef, PdbAggFieldResolver, PdbAggRequest};
+use super::pdb_agg::{PdbAggFieldRef, PdbAggRequest};
 use super::privdat::FilterExpr;
 use super::{CustomScanBuildError, GroupingShape};
-use crate::api::{FieldName, OrderByFeature, OrderByInfo, SortDirection, pdb_agg_spec};
+use crate::api::{OrderByFeature, OrderByInfo, SortDirection, pdb_agg_spec};
 use crate::nodecast;
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
@@ -39,9 +40,7 @@ use crate::postgres::customscan::joinscan::build::{
 };
 pub use crate::postgres::customscan::joinscan::window_func::SupportedWindowAggType;
 use crate::postgres::customscan::orderby::{SortExpressionType, extract_vector_distance};
-use crate::postgres::customscan::pullup::{
-    Access, ResTarget, SourceContext, field_type_supported_for_pullup,
-};
+use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
 use crate::postgres::customscan::qual_inspect::is_vector_not_null;
 use crate::postgres::node::{NodeExt, WalkControl};
 use crate::postgres::utils::{strip_relabel, strip_unnest_and_relabel};
@@ -59,6 +58,7 @@ use pgrx::pg_sys::{
     F_SUM_FLOAT4, F_SUM_FLOAT8, F_SUM_INT2, F_SUM_INT4, F_SUM_INT8, F_SUM_NUMERIC, Node,
     RestrictInfo, find_base_rel,
 };
+use std::cell::Cell;
 
 /// Look up a join source by RTI, returning a uniform error message that
 /// names the calling context (e.g. "GROUP BY column", "aggregate argument").
@@ -1017,29 +1017,18 @@ unsafe fn resolve_var_source<'a>(
 
     let field_name = match unnest_field {
         Some(field_name) => field_name,
-        None => match source.resolve_fast_field(ResTarget::Attno(attno), Access::Any) {
-            Some(resolved) => resolved.field.name(),
-            None => {
+        None => source
+            .resolve_fast_field(ResTarget::Attno(attno), Access::Any)
+            .map(|r| r.field.name())
+            .ok_or_else(|| {
                 let alias =
                     RelationAlias::new(source.alias.as_deref()).display(source.heap_rti as usize);
-                let column = source.get_attname_for_display(attno, &alias);
-                // A JSON or range column can't be read from the index even with columnar
-                // storage, so it gets no remedy.
-                return Err(match source.resolve_heap_field(ResTarget::Attno(attno)) {
-                    Some(hf)
-                        if !hf.field.is_fast()
-                            && field_type_supported_for_pullup(Some(&hf.field.field_type())) =>
-                    {
-                        CustomScanBuildError::not_columnar(
-                            format!("{what} {column}"),
-                            source,
-                            hf.field.field_name().as_ref(),
-                        )
-                    }
-                    _ => format!("{what} {column} is not columnar indexed").into(),
-                });
-            }
-        },
+                let what = format!("{what} {}", source.get_attname_for_display(attno, &alias));
+                match source.lacks_columnar(what.clone(), ResTarget::Attno(attno)) {
+                    Some(field) => CustomScanBuildError::NotColumnar(field),
+                    None => format!("{what} is not columnar indexed").into(),
+                }
+            })?,
     };
     let plan_position = context
         .plan
@@ -1266,18 +1255,9 @@ unsafe fn extract_raw_window_entry(
                 "`FILTER` on `pdb.agg()` inside `pdb.combine_agg()` is not supported".into(),
             );
         }
-        let inner_args = PgList::<pg_sys::TargetEntry>::from_pg((*inner_aggref).args);
-        let arg_expr = |i: usize| {
-            inner_args
-                .get_ptr(i)
-                .map(|arg| (*arg).expr as *mut pg_sys::Node)
-        };
-        let mut request = lower_pdb_agg_call(
-            (*inner_aggref).aggfnoid.to_u32(),
-            arg_expr(0),
-            arg_expr(1),
-            context.sources,
-        )?;
+        let mut request = lower_pdb_agg(inner_aggref, &|field| {
+            resolve_source_field(context.sources, field)
+        })?;
         request.assign_plan_positions(|field| {
             context
                 .plan
@@ -1397,7 +1377,19 @@ unsafe fn extract_raw_aggregate_entry(
         }
         let mut request = match pdb_request {
             Some(request) => request,
-            None => lower_pdb_agg(aggref, context.sources)?,
+            None => {
+                // The lowering stops at the first field that doesn't resolve.
+                let not_columnar = Cell::new(None);
+                lower_pdb_agg(aggref, &|field| {
+                    resolve_source_field(context.sources, field).inspect_err(|_| {
+                        not_columnar.set(not_columnar_field(context.sources, field))
+                    })
+                })
+                .map_err(|reason| match not_columnar.take() {
+                    Some(field) => CustomScanBuildError::NotColumnar(field),
+                    None => reason.into(),
+                })?
+            }
         };
         request.assign_plan_positions(|field| {
             context
@@ -1532,9 +1524,9 @@ pub unsafe fn pdb_agg_route(
             if agg_funcoids.contains(&(*aggref).aggfnoid.to_u32())
                 && route.position(aggref).is_none()
             {
-                route
-                    .requests
-                    .push((aggref, lower_pdb_agg(aggref, &sources).ok()?));
+                let request =
+                    lower_pdb_agg(aggref, &|field| resolve_source_field(&sources, field)).ok()?;
+                route.requests.push((aggref, request));
             }
         }
     }
@@ -1546,19 +1538,15 @@ pub unsafe fn pdb_agg_route(
 /// time, the same as on the Tantivy backend.
 unsafe fn lower_pdb_agg(
     aggref: *mut pg_sys::Aggref,
-    sources: &[SourceContext],
-) -> Result<PdbAggRequest, CustomScanBuildError> {
+    resolve: &dyn Fn(&str) -> Result<ResolvedSourceField, String>,
+) -> Result<PdbAggRequest, String> {
     let args = PgList::<pg_sys::TargetEntry>::from_pg((*aggref).args);
     let arg_expr = |i: usize| args.get_ptr(i).map(|arg| (*arg).expr as *mut pg_sys::Node);
-    lower_pdb_agg_args(
+    lower_pdb_agg_call(
         (*aggref).aggfnoid.to_u32(),
         arg_expr(0),
         arg_expr(1),
-        &|field| {
-            pdb_agg_field_ref(sources, field).map_err(|reason| {
-                not_columnar_field(sources, field).unwrap_or_else(|| reason.into())
-            })
-        },
+        resolve,
     )
 }
 
@@ -1572,76 +1560,22 @@ pub unsafe fn lower_pdb_agg_call(
     funcoid: u32,
     spec_arg: Option<*mut pg_sys::Node>,
     visibility_arg: Option<*mut pg_sys::Node>,
-    sources: &[SourceContext],
+    resolve: &dyn Fn(&str) -> Result<ResolvedSourceField, String>,
 ) -> Result<PdbAggRequest, String> {
-    lower_pdb_agg_args(funcoid, spec_arg, visibility_arg, &|field| {
-        pdb_agg_field_ref(sources, field)
-    })
-}
-
-unsafe fn lower_pdb_agg_args<E: From<String> + for<'s> From<&'s str>>(
-    funcoid: u32,
-    spec_arg: Option<*mut pg_sys::Node>,
-    visibility_arg: Option<*mut pg_sys::Node>,
-    resolve: &PdbAggFieldResolver<E>,
-) -> Result<PdbAggRequest, E> {
     let (spec, visibility) = spec_arg
         .and_then(|spec_arg| pdb_agg_spec(funcoid, spec_arg, visibility_arg))
         .ok_or("pdb.agg argument must be a constant for aggregate pushdown")?;
-    PdbAggRequest::lower(spec, visibility, resolve)
-}
-
-fn pdb_agg_field_ref(sources: &[SourceContext], field: &str) -> Result<PdbAggFieldRef, String> {
-    let resolved = resolve_source_field(sources, field)?;
-    Ok(PdbAggFieldRef {
-        rti: resolved.source_rti,
-        attno: resolved.attno,
-        field_name: resolved.field_name,
-        field_type: resolved.field_type,
-        plan_position: 0,
-        is_array: resolved.is_array,
+    PdbAggRequest::lower(spec, visibility, &|field| {
+        let resolved = resolve(field)?;
+        Ok(PdbAggFieldRef {
+            rti: resolved.source_rti,
+            attno: resolved.attno,
+            field_name: resolved.field_name,
+            field_type: resolved.field_type,
+            plan_position: 0,
+            is_array: resolved.is_array,
+        })
     })
-}
-
-/// The error for a `pdb.agg()` field that only lacks columnar storage, or `None` when
-/// columnar storage wouldn't make it readable. A computed expression has no column to
-/// read back, and a JSON column is read through a sub-field.
-fn not_columnar_field(sources: &[SourceContext], field: &str) -> Option<CustomScanBuildError> {
-    let lacks_columnar = |source: &SourceContext, name: &str| {
-        source
-            .resolve_heap_field(ResTarget::Field(name))
-            .is_some_and(|hf| {
-                !hf.field.is_fast()
-                    && hf.attno.is_some()
-                    && !(hf.data.is_json && FieldName::from(name).root() == name)
-            })
-    };
-    let mut matches: Vec<(&SourceContext, &str)> = sources
-        .iter()
-        .filter(|source| lacks_columnar(source, field))
-        .map(|source| (source, field))
-        .collect();
-    if matches.is_empty()
-        && let Some((prefix, rest)) = field.split_once('.')
-    {
-        matches = sources
-            .iter()
-            .filter(|source| {
-                RelationAlias::new(source.alias.as_deref()).display(source.heap_rti as usize)
-                    == prefix
-                    && lacks_columnar(source, rest)
-            })
-            .map(|source| (source, rest))
-            .collect();
-    }
-    let [(source, name)] = matches[..] else {
-        return None;
-    };
-    Some(CustomScanBuildError::not_columnar(
-        format!("field \"{name}\""),
-        source,
-        name,
-    ))
 }
 
 /// Extract the separator string from a STRING_AGG's second argument.

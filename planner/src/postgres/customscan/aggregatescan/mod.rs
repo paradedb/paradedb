@@ -31,11 +31,10 @@ pub mod targetlist;
 pub use aggregate_type::AggregateType;
 pub use groupby::{GroupByClause, GroupingColumn};
 
-use crate::postgres::columnar_remedy::not_columnar_text;
+use crate::postgres::columnar_remedy::UnreadableField;
 use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;
 use crate::postgres::customscan::pullup::SourceContext;
-use crate::postgres::index::root_index_name;
 use crate::postgres::planner_warnings::WarningText;
 
 /// Why AggregateScan cannot preserve PostgreSQL's grouping semantics.
@@ -76,43 +75,19 @@ impl From<&crate::postgres::rel::PgSearchRelation> for AggIndexInfo {
     }
 }
 
-/// Builds the text of a reason. Only a reason that gets reported calls it.
-pub type LazyReason = Box<dyn FnOnce() -> WarningText>;
-
 pub enum CustomScanBuildError {
     NotInteresting,
     Incompatible(String),
-    /// A field of the index has no columnar storage. Building the text and its HINT reads the
-    /// catalog.
-    NotColumnar(LazyReason),
+    NotColumnar(UnreadableField),
 }
 
 impl CustomScanBuildError {
-    /// The reason of an incompatible query, `None` for `NotInteresting`.
-    pub fn into_reason(self) -> Option<LazyReason> {
+    /// The message that `wrap` makes from the reason, with the remedy in its HINT.
+    pub fn text(&self, wrap: impl Fn(&str) -> String) -> WarningText {
         match self {
-            Self::NotInteresting => None,
-            Self::Incompatible(message) => Some(Box::new(move || WarningText::from(message))),
-            Self::NotColumnar(reason) => Some(reason),
-        }
-    }
-
-    /// `field` of the index of `source` needs columnar storage. The message shows the field as
-    /// `what`.
-    pub fn not_columnar(what: String, source: &SourceContext, field: &str) -> Self {
-        match source.indexrel() {
-            Some(index) => {
-                let index = index.clone();
-                let field = field.to_string();
-                Self::NotColumnar(Box::new(move || {
-                    let reason = format!(
-                        "{what} is not columnar in index \"{}\"",
-                        root_index_name(&index)
-                    );
-                    not_columnar_text(reason, &index, &field)
-                }))
-            }
-            None => Self::Incompatible(format!("{what} is not columnar")),
+            Self::NotInteresting => wrap("the query has no ParadeDB operator").into(),
+            Self::Incompatible(reason) => wrap(reason).into(),
+            Self::NotColumnar(field) => field.text(wrap),
         }
     }
 }

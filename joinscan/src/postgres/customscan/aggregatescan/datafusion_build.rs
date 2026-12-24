@@ -41,6 +41,7 @@ use crate::api::operator::{SearchPredicate, expr_contains_search_predicate};
 use crate::index::fast_fields_helper::WhichFastField;
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::SearchIndexReader;
+use crate::postgres::columnar_remedy::UnreadableField;
 use crate::postgres::customscan::builders::custom_path::RestrictInfoType;
 use crate::postgres::customscan::datafusion::translator::PredicateTranslator;
 use crate::postgres::customscan::joinscan::build::{
@@ -143,6 +144,30 @@ pub fn resolve_source_field(
              table alias, as in 'alias.{field}'."
         )),
     }
+}
+
+/// The field that [`resolve_source_field`] turns down as `field`, when columnar storage is all
+/// that it lacks. `None` when several tables have one, because the query needs an alias first.
+pub fn not_columnar_field(sources: &[SourceContext], field: &str) -> Option<UnreadableField> {
+    let find = |alias: Option<&str>, name: &str| -> Vec<UnreadableField> {
+        sources
+            .iter()
+            .filter(|source| {
+                let shown = RelationAlias::new(source.alias.as_deref());
+                alias.is_none_or(|alias| shown.display(source.heap_rti as usize) == alias)
+            })
+            .filter_map(|source| {
+                source.lacks_columnar(format!("field \"{name}\""), ResTarget::Field(name))
+            })
+            .collect()
+    };
+    let mut found = find(None, field);
+    if found.is_empty()
+        && let Some((alias, name)) = field.split_once('.')
+    {
+        found = find(Some(alias), name);
+    }
+    found.pop().filter(|_| found.is_empty())
 }
 
 /// The sources that carry `field`, and the reasons the others turned it down.

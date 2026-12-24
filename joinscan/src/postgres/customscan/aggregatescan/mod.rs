@@ -35,7 +35,6 @@ use crate::postgres::customscan::orderby::validate_topk_compatibility;
 use crate::postgres::node::NodeExt;
 use crate::postgres::search_operator_relations;
 use crate::scan::info::ScanMode;
-use planner::postgres::customscan::aggregatescan::LazyReason;
 pub use planner::postgres::customscan::aggregatescan::{
     AggIndexInfo, AggregateType, CustomScanBuildError, GroupByClause, GroupingColumn,
     GroupingPushdownDeclineReason, aggregate_type, build, exec, explain, filterquery, groupby,
@@ -457,26 +456,10 @@ enum AggregateDeclineReason {
     JoinPredicate(datafusion_build::PathPredicateDeclineReason),
     DistinctOn,
     NondeterministicCollation,
-    /// Errors carrying a free-form message (parse-tree extraction, target-list
-    /// extraction, fast-field population) — the underlying helper already
-    /// produces a contextual string.
+    TargetList(CustomScanBuildError),
+    /// Errors carrying a free-form message (parse-tree extraction, fast-field
+    /// population). The underlying helper already produces a contextual string.
     Other(String),
-    /// A field that the target list reads has no columnar storage.
-    NotColumnar(LazyReason),
-}
-
-impl From<CustomScanBuildError> for AggregatePathDecline {
-    fn from(error: CustomScanBuildError) -> Self {
-        match error {
-            CustomScanBuildError::NotInteresting => Self::Quiet,
-            CustomScanBuildError::Incompatible(message) => {
-                Self::Warn(AggregateDeclineReason::Other(message))
-            }
-            CustomScanBuildError::NotColumnar(reason) => {
-                Self::Warn(AggregateDeclineReason::NotColumnar(reason))
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -495,39 +478,28 @@ impl RequiredPdbFunc {
 }
 
 impl AggregateDeclineReason {
-    fn into_text(self) -> WarningText {
-        match self {
+    fn text(&self, wrap: impl Fn(&str) -> String) -> WarningText {
+        let detail: std::borrow::Cow<'static, str> = match self {
+            Self::TargetList(error) => return error.text(wrap),
             Self::NotAllParadeDb => "all tables in the join must have ParadeDB indexes".into(),
             Self::JoinPredicate(reason) => reason.detail().into(),
             Self::DistinctOn => "DISTINCT ON is not supported".into(),
             Self::NondeterministicCollation => {
                 "DISTINCT on a nondeterministic collation is not supported".into()
             }
-            Self::Other(msg) => msg.into(),
-            Self::NotColumnar(reason) => reason(),
-        }
+            Self::Other(msg) => msg.clone().into(),
+        };
+        wrap(&detail).into()
     }
 
-    fn emit(self, alias: String) {
-        let text = self.into_text();
-        AggregateScan::add_planner_warning(
-            WarningText {
-                message: format!("Aggregate Scan (DataFusion) not used: {}", text.message),
-                hint: text.hint,
-            },
-            alias,
-        );
+    fn emit(&self, alias: String) {
+        let text = self.text(|detail| format!("Aggregate Scan (DataFusion) not used: {detail}"));
+        AggregateScan::add_planner_warning(text, alias);
     }
 
-    fn emit_error(self, func: RequiredPdbFunc) {
-        let text = self.into_text();
-        report_warning_text(
-            &WarningText {
-                message: format!("Cannot execute {}: {}", func.as_str(), text.message),
-                hint: text.hint,
-            },
-            PgLogLevel::ERROR,
-        );
+    fn emit_error(&self, func: RequiredPdbFunc) {
+        let text = self.text(|detail| format!("Cannot execute {}: {detail}", func.as_str()));
+        report_warning_text(&text, PgLogLevel::ERROR);
     }
 }
 
@@ -1744,11 +1716,8 @@ impl AggregateScan {
 
                 vec![custom_path]
             }
+            Err(CustomScanBuildError::NotInteresting) => Vec::new(),
             Err(error) => {
-                let not_columnar = matches!(error, CustomScanBuildError::NotColumnar(_));
-                let Some(reason) = error.into_reason() else {
-                    return Vec::new();
-                };
                 if ungrouped_pdb_agg {
                     pgrx::error!(
                         "Cannot execute pdb.agg: the DataFusion backend cannot run this spec, \
@@ -1757,36 +1726,23 @@ impl AggregateScan {
                          one value"
                     );
                 } else if has_paradedb_agg {
-                    let reason = reason();
-                    report_warning_text(
-                        &WarningText {
-                            message: format!("Cannot execute pdb.agg: {}", reason.message),
-                            hint: reason.hint,
-                        },
-                        PgLogLevel::ERROR,
-                    );
+                    let text = error.text(|reason| format!("Cannot execute pdb.agg: {reason}"));
+                    report_warning_text(&text, PgLogLevel::ERROR);
                 } else if gucs::enable_aggregate_custom_scan()
                     && gucs::planner_warnings() != gucs::PlannerWarnings::Off
                 {
-                    let reason = reason();
-                    // Turning the warning off fixes nothing, so a field without columnar storage
-                    // gets its remedy in the HINT, or no remedy.
-                    let message = if not_columnar {
-                        format!("Aggregate Scan not used: {}", reason.message)
-                    } else {
-                        format!(
-                            "Aggregate Scan not used: {}. \
-                             To disable this warning: SET paradedb.planner_warnings = 'off'",
-                            reason.message,
-                        )
-                    };
-                    Self::add_planner_warning(
-                        WarningText {
-                            message,
-                            hint: reason.hint,
-                        },
-                        _table.name().to_string(),
-                    );
+                    let text = error.text(|reason| match error {
+                        // Turning the warning off fixes nothing, so a field without columnar
+                        // storage gets its remedy in the HINT, or no remedy.
+                        CustomScanBuildError::NotColumnar(_) => {
+                            format!("Aggregate Scan not used: {reason}")
+                        }
+                        _ => format!(
+                            "Aggregate Scan not used: {reason}. \
+                             To disable this warning: SET paradedb.planner_warnings = 'off'"
+                        ),
+                    });
+                    Self::add_planner_warning(text, _table.name().to_string());
                 }
                 Vec::new()
             }
@@ -2057,7 +2013,8 @@ impl AggregateScan {
                         pdb_route,
                         false,
                     )
-                }?;
+                }
+                .map_err(|e| warn(AggregateDeclineReason::TargetList(e)))?;
                 (extracted_target, None)
             }
         };

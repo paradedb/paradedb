@@ -98,9 +98,8 @@ impl PdbAggFieldRef {
 }
 
 /// Maps a spec field name to its join source. Supplied by the planner, which
-/// owns the sources. Its error type is the caller's, so a field without columnar
-/// storage can carry a HINT to a caller that reports one.
-pub type PdbAggFieldResolver<'a, E> = dyn Fn(&str) -> Result<PdbAggFieldRef, E> + 'a;
+/// owns the sources.
+pub type PdbAggFieldResolver<'a> = dyn Fn(&str) -> Result<PdbAggFieldRef, String> + 'a;
 
 /// The types DataFusion's grouping or metric accumulators cannot take. NUMERIC
 /// passes; its storage is grouped as-is and summed through the decimal
@@ -220,11 +219,11 @@ impl PartialEq for PdbAggRequest {
 }
 
 impl PdbAggRequest {
-    pub fn lower<E: From<String> + for<'s> From<&'s str>>(
+    pub fn lower(
         agg_json: serde_json::Value,
         visibility: MvccVisibility,
-        resolve: &PdbAggFieldResolver<E>,
-    ) -> Result<Self, E> {
+        resolve: &PdbAggFieldResolver,
+    ) -> Result<Self, String> {
         let agg: Aggregation = serde_json::from_value(agg_json.clone())
             .map_err(|e| format!("invalid pdb.agg specification: {e}"))?;
         let mut fields = HashMap::default();
@@ -319,12 +318,12 @@ fn check_missing(field: &PdbAggFieldRef, missing: Option<&Key>) -> Result<(), St
     }
 }
 
-fn resolve_field<E: From<String>>(
-    resolve: &PdbAggFieldResolver<E>,
+fn resolve_field(
+    resolve: &PdbAggFieldResolver,
     fields: &mut HashMap<String, PdbAggFieldRef>,
     name: &str,
     numeric_metric: bool,
-) -> Result<PdbAggFieldRef, E> {
+) -> Result<PdbAggFieldRef, String> {
     let field = resolve(name)?;
     check_field_type(name, &field.field_type, numeric_metric)?;
     fields.insert(name.to_string(), field.clone());
@@ -333,12 +332,12 @@ fn resolve_field<E: From<String>>(
 
 /// Resolve every field of the spec and turn down what this backend cannot run.
 /// `path` holds the keys of the enclosing `terms` nodes, outermost first.
-fn check_node<E: From<String> + for<'s> From<&'s str>>(
+fn check_node(
     agg: &Aggregation,
-    resolve: &PdbAggFieldResolver<E>,
+    resolve: &PdbAggFieldResolver,
     fields: &mut HashMap<String, PdbAggFieldRef>,
     path: &mut Vec<PdbKeySpec>,
-) -> Result<(), E> {
+) -> Result<(), String> {
     match &agg.agg {
         AggregationVariants::Terms(terms) => {
             if terms.include.is_some() || terms.exclude.is_some() {
@@ -365,8 +364,7 @@ fn check_node<E: From<String> + for<'s> From<&'s str>>(
                     "terms field '{}' repeats on one path of the spec, which is not supported \
                      over joins",
                     terms.field
-                )
-                .into());
+                ));
             }
             path.push(key);
             for sub in agg.sub_aggregation.values() {
@@ -386,14 +384,12 @@ fn check_node<E: From<String> + for<'s> From<&'s str>>(
                     Some(_) => {
                         return Err(format!(
                             "terms order target '{agg_name}' must be a metric sub-aggregation"
-                        )
-                        .into());
+                        ));
                     }
                     None => {
                         return Err(format!(
                             "terms order references unknown sub-aggregation '{agg_name}'"
-                        )
-                        .into());
+                        ));
                     }
                 }
             }
@@ -404,25 +400,22 @@ fn check_node<E: From<String> + for<'s> From<&'s str>>(
                 return Err(format!(
                     "`{}` aggregations are not supported over joins",
                     variant_name(other)
-                )
-                .into());
+                ));
             };
             if !agg.sub_aggregation.is_empty() {
                 return Err(format!(
                     "`{}` is a metric aggregation and cannot have sub-aggregations",
                     variant_name(other)
-                )
-                .into());
+                ));
             }
             let field = resolve_field(resolve, fields, name, kind.is_numeric())?;
             if field.is_array {
                 return Err(format!(
                     "Field '{name}' is an array, which cannot be used in a `{}` metric aggregation",
                     variant_name(other)
-                )
-                .into());
+                ));
             }
-            check_missing(&field, missing.as_ref()).map_err(E::from)
+            check_missing(&field, missing.as_ref())
         }
     }
 }

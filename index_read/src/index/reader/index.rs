@@ -44,9 +44,8 @@ use crate::index::reader::vector_scan_stats::VectorScanStats;
 use crate::index::segment_pruning::SegmentStatsSnapshot;
 use crate::index::setup_tokenizers;
 use crate::index::stats::{EmpiricalStats, PartitionSegments, SegmentStats};
-use crate::postgres::columnar_remedy::report_not_columnar;
+use crate::postgres::columnar_remedy::UnreadableField;
 use crate::postgres::heap::VisibilityChecker;
-use crate::postgres::index::root_index_name;
 use crate::postgres::options::{SortByDirection, SortByField};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
@@ -104,16 +103,12 @@ fn report_segment_collection_error(index: &PgSearchRelation, error: TantivyError
     // Tantivy exposes this failure as a string, not a distinct error variant.
     // Keep its quoted field name and leave unrelated collection errors intact.
     if let TantivyError::InvalidArgument(message) = &error
-        && let Some(quoted) = message
+        && let Some(field) = message
             .strip_prefix("Field ")
             .and_then(|message| message.strip_suffix(" is not configured as fast field"))
     {
-        let field = quoted.trim_matches('"');
-        let reason = format!(
-            "field \"{field}\" is not columnar in index \"{}\"",
-            root_index_name(index)
-        );
-        report_not_columnar(reason, index, field);
+        UnreadableField::not_columnar(format!("field {field}"), index, field.trim_matches('"'))
+            .report(str::to_string);
     }
     if let TantivyError::SchemaError(message) = error {
         panic!("{message}");

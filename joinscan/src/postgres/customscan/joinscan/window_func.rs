@@ -23,7 +23,9 @@
 use crate::api::window_aggregate::{PlaceholderId, make_window_agg_placeholder};
 use crate::api::{MvccVisibility, is_agg_funcoid, is_combine_agg_funcoid, pdb_agg_spec};
 use crate::nodecast;
-use crate::postgres::customscan::aggregatescan::datafusion_build::FilterExprBuildContext;
+use crate::postgres::customscan::aggregatescan::datafusion_build::{
+    FilterExprBuildContext, resolve_source_field,
+};
 use crate::postgres::customscan::aggregatescan::datafusion_exec::{
     numeric_avg_func_with_args, numeric_sum_func_with_args,
 };
@@ -164,7 +166,7 @@ impl WindowAggDef {
                 wf.winfnoid.to_u32(),
                 args.get_ptr(0),
                 args.get_ptr(1),
-                sources,
+                &|field| resolve_source_field(sources, field),
             )?
         };
         if request.visibility != MvccVisibility::default() {

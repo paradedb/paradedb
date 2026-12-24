@@ -285,13 +285,10 @@ impl ExtractedGroupBy {
                 let key_expr = unsafe { strip_relabel(member.em_expr.cast()) };
                 let key_type = unsafe { pg_sys::exprType(key_expr) };
                 if !TantivyValue::supports_oid(PgOid::from(key_type)) {
-                    last_error = Some(
-                        format!(
-                            "grouping column {} has unsupported type",
-                            resolved.field.name(),
-                        )
-                        .into(),
-                    );
+                    last_error = Some(CustomScanBuildError::Incompatible(format!(
+                        "grouping column {} has unsupported type",
+                        resolved.field.name(),
+                    )));
                     continue;
                 }
 
@@ -368,11 +365,8 @@ fn unresolved_reason(
         return Err(uuid_grouping_unsupported(name).into());
     }
     if !hf.field.is_fast() {
-        return Ok(CustomScanBuildError::not_columnar(
-            format!("grouping column \"{name}\""),
-            source,
-            name,
-        ));
+        let field = source.not_columnar(format!("grouping column \"{name}\""), name);
+        return Ok(CustomScanBuildError::NotColumnar(field));
     }
     if hf.data.is_array && !is_unnest {
         return Err(format!(

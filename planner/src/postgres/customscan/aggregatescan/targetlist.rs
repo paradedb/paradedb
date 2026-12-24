@@ -197,10 +197,9 @@ impl ExtractedTantivyTarget {
                                     context.resolve_heap_field(ResTarget::Field(&field_name))
                                 {
                                     if !hf.field.is_fast() {
-                                        walk_err = Some(CustomScanBuildError::not_columnar(
-                                            format!("aggregate input field \"{field_name}\""),
-                                            context,
-                                            &field_name,
+                                        let what = format!("aggregate input field \"{field_name}\"");
+                                        walk_err = Some(CustomScanBuildError::NotColumnar(
+                                            context.not_columnar(what, &field_name),
                                         ));
                                         return WalkControl::Break;
                                     }

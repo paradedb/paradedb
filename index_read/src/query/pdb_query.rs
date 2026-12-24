@@ -23,9 +23,9 @@ use crate::index::synonym_index::{
     expand_each_with_index, expand_each_with_rules, open_synonym_index, rule_tokenizer,
 };
 use crate::postgres::catalog::OidExt;
-use crate::postgres::columnar_remedy::report_not_columnar;
+use crate::postgres::columnar_remedy::UnreadableField;
 use crate::postgres::datetime::PostgresDateTime;
-use crate::postgres::index::{is_partitioned_index, leaf_partition_indexes, root_index_name};
+use crate::postgres::index::{is_partitioned_index, leaf_partition_indexes};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::types::{is_datetime_type, parse_json_dynamic_timestamp};
@@ -3277,11 +3277,8 @@ fn exists(
     let field_type = searcher.schema().get_field_entry(schema_field).field_type();
     if !field_type.is_fast() {
         let index = PgSearchRelation::open(index_oid);
-        let reason = format!(
-            "field \"{field}\" is not columnar in index \"{}\", which pdb.exists() requires",
-            root_index_name(&index)
-        );
-        report_not_columnar(reason, &index, &field);
+        UnreadableField::not_columnar(format!("field \"{field}\""), &index, &field)
+            .report(|reason| format!("{reason}, which pdb.exists() requires"));
     }
     if field_type.is_json() {
         return Ok(ExistsQuery::for_field(

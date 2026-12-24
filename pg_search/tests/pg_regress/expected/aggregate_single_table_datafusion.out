@@ -505,7 +505,7 @@ FROM df_fallback_products
 WHERE description @@@ 'laptop'
 GROUP BY id
 ORDER BY id;
-WARNING:  Aggregate Scan (DataFusion) not used: functionally dependent output column df_fallback_products.description is not columnar indexed (table: df_fallback_products)
+WARNING:  Aggregate Scan (DataFusion) not used: functionally dependent output column df_fallback_products.description is not columnar in index "df_fallback_products_idx". Enable columnar storage as shown in the HINT. (table: df_fallback_products)
  id |     description      | count 
 ----+----------------------+-------
   1 | Laptop computer fast |     1

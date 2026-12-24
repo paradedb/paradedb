@@ -491,6 +491,197 @@ SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY added LIMIT 1;
 (1 row)
 
 DROP TABLE columnar_diag_add;
+-- A join or a DISTINCT runs on the DataFusion backend. Its warning and its pdb.agg() error give
+-- the same HINT.
+CREATE TABLE columnar_diag_a (id int PRIMARY KEY, t text, s text, k jsonb);
+CREATE TABLE columnar_diag_b (id int PRIMARY KEY, a_id int, t text);
+INSERT INTO columnar_diag_a VALUES
+    (1, 'x', 'running shoes', '{"c": "red"}'),
+    (2, 'y', 'run fast', '{"c": "blue"}');
+INSERT INTO columnar_diag_b VALUES (1, 1, 'x'), (2, 2, 'x');
+CREATE INDEX columnar_diag_a_idx ON columnar_diag_a
+USING paradedb (id, t, (s::pdb.simple('stemmer=english')), k);
+CREATE INDEX columnar_diag_b_idx ON columnar_diag_b USING paradedb (id, a_id, t);
+SELECT a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.t ORDER BY a.t;
+WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column a.t is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (table: join)
+HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+ t | count 
+---+-------
+ x |     1
+ y |     1
+(2 rows)
+
+SELECT a.id, a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.id ORDER BY a.id;
+WARNING:  Aggregate Scan (DataFusion) not used: functionally dependent output column a.t is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (table: join)
+HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+ id | t | count 
+----+---+-------
+  1 | x |     1
+  2 | y |     1
+(2 rows)
+
+SELECT COUNT(a.s) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x';
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument a.s is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (table: join)
+HINT:  Recreate index "columnar_diag_a_idx" and replace (s::pdb.simple('stemmer=english')) with (s::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+ count 
+-------
+     2
+(1 row)
+
+SELECT DISTINCT t FROM columnar_diag_a WHERE s ||| 'run' ORDER BY t;
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column columnar_diag_a.t is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (table: columnar_diag_a)
+HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+ t 
+---
+ x
+ y
+(2 rows)
+
+SELECT pdb.agg('{"terms": {"field": "s"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+ERROR:  Cannot execute pdb.agg: field "s" is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_a_idx" and replace (s::pdb.simple('stemmer=english')) with (s::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+SELECT pdb.agg('{"terms": {"field": "a.t"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+ERROR:  Cannot execute pdb.agg: field "t" is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+SELECT pdb.agg('{"terms": {"field": "k.c"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+ERROR:  Cannot execute pdb.agg: field "k.c" is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "columnar_diag_a_idx" and replace k with (k::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+-- Recreate the index as the HINTs show. The DataFusion backend then runs every query above, and
+-- the search results stay the same.
+DROP INDEX columnar_diag_a_idx;
+CREATE INDEX columnar_diag_a_idx ON columnar_diag_a
+USING paradedb (id, (t::pdb.unicode_words('columnar=true')),
+                (s::pdb.simple('stemmer=english', 'columnar=true')),
+                (k::pdb.unicode_words('columnar=true')));
+EXPLAIN (COSTS OFF)
+SELECT a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.t;
+                                                                                                                          QUERY PLAN                                                                                                                          
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: columnar_diag_a_idx (a), columnar_diag_b_idx (b)
+   Group By: t
+   Aggregates: COUNT(*)
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[t@0 as t], aggr=[count(1) as agg_0]
+     :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, a_id@0)], projection=[t@0]
+     :     CooperativeExec
+     :       PgSearchScan: table=a, segments=1, eager=[t], visibility=eager, query="all"
+     :     CooperativeExec
+     :       PgSearchScan: table=b, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"t","value":"x","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(12 rows)
+
+SELECT a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.t ORDER BY a.t;
+ t | count 
+---+-------
+ x |     1
+ y |     1
+(2 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT a.id, a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.id;
+                                                                                                                           QUERY PLAN                                                                                                                           
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: columnar_diag_a_idx (a), columnar_diag_b_idx (b)
+   Group By: id
+   Aggregates: COUNT(*)
+   DataFusion Physical Plan: 
+     : TantivyDecodeExec: decode=[t]
+     :   AggregateExec: mode=Single, gby=[id@0 as id], aggr=[count(1) as agg_0, pdb_carry_value(a_0.t) as row_1]
+     :     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, a_id@0)], projection=[id@0, t@1]
+     :       CooperativeExec
+     :         PgSearchScan: table=a, segments=1, fetch=[t], visibility=eager, query="all"
+     :       CooperativeExec
+     :         PgSearchScan: table=b, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"t","value":"x","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(13 rows)
+
+SELECT a.id, a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.id ORDER BY a.id;
+ id | t | count 
+----+---+-------
+  1 | x |     1
+  2 | y |     1
+(2 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT COUNT(a.s) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x';
+                                                                                                                          QUERY PLAN                                                                                                                          
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: columnar_diag_a_idx (a), columnar_diag_b_idx (b)
+   Aggregates: COUNT(s)
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[], aggr=[count(a_0.s) as agg_0]
+     :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, a_id@0)], projection=[s@0]
+     :     CooperativeExec
+     :       PgSearchScan: table=a, segments=1, fetch=[s], visibility=eager, query="all"
+     :     CooperativeExec
+     :       PgSearchScan: table=b, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"t","value":"x","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(11 rows)
+
+SELECT COUNT(a.s) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x';
+ count 
+-------
+     2
+(1 row)
+
+EXPLAIN (COSTS OFF)
+SELECT DISTINCT t FROM columnar_diag_a WHERE s ||| 'run';
+                                                                                                                             QUERY PLAN                                                                                                                             
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: columnar_diag_a_idx (columnar_diag_a)
+   Group By: t
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[t@0 as t], aggr=[]
+     :   CooperativeExec
+     :     PgSearchScan: table=columnar_diag_a, segments=1, eager=[t], visibility=eager, query={"with_index":{"query":{"match":{"field":"s","value":"run","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(8 rows)
+
+SELECT DISTINCT t FROM columnar_diag_a WHERE s ||| 'run' ORDER BY t;
+ t 
+---
+ x
+ y
+(2 rows)
+
+SELECT pdb.agg('{"terms": {"field": "s"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+                                                                           agg                                                                            
+----------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": "run fast", "doc_count": 1}, {"key": "running shoes", "doc_count": 1}], "sum_other_doc_count": 0, "doc_count_error_upper_bound": 0}
+(1 row)
+
+SELECT pdb.agg('{"terms": {"field": "a.t"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+                                                                  agg                                                                  
+---------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": "x", "doc_count": 1}, {"key": "y", "doc_count": 1}], "sum_other_doc_count": 0, "doc_count_error_upper_bound": 0}
+(1 row)
+
+SELECT pdb.agg('{"terms": {"field": "k.c"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+                                                                    agg                                                                     
+--------------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": "blue", "doc_count": 1}, {"key": "red", "doc_count": 1}], "sum_other_doc_count": 0, "doc_count_error_upper_bound": 0}
+(1 row)
+
+DROP TABLE columnar_diag_a, columnar_diag_b;
 -- A field of a composite type. The HINT changes the type of the field.
 CREATE TYPE columnar_diag_fields AS (summary pdb.simple('stemmer=english'));
 CREATE TABLE columnar_diag_comp (id int PRIMARY KEY, summary text);

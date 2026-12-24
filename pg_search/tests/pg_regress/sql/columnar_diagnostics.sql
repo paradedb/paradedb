@@ -169,6 +169,63 @@ SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY name LIMIT 1;
 SELECT id FROM columnar_diag_add WHERE body ||| 'shoes' ORDER BY added LIMIT 1;
 DROP TABLE columnar_diag_add;
 
+-- A join or a DISTINCT runs on the DataFusion backend. Its warning and its pdb.agg() error give
+-- the same HINT.
+CREATE TABLE columnar_diag_a (id int PRIMARY KEY, t text, s text, k jsonb);
+CREATE TABLE columnar_diag_b (id int PRIMARY KEY, a_id int, t text);
+INSERT INTO columnar_diag_a VALUES
+    (1, 'x', 'running shoes', '{"c": "red"}'),
+    (2, 'y', 'run fast', '{"c": "blue"}');
+INSERT INTO columnar_diag_b VALUES (1, 1, 'x'), (2, 2, 'x');
+CREATE INDEX columnar_diag_a_idx ON columnar_diag_a
+USING paradedb (id, t, (s::pdb.simple('stemmer=english')), k);
+CREATE INDEX columnar_diag_b_idx ON columnar_diag_b USING paradedb (id, a_id, t);
+SELECT a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.t ORDER BY a.t;
+SELECT a.id, a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.id ORDER BY a.id;
+SELECT COUNT(a.s) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x';
+SELECT DISTINCT t FROM columnar_diag_a WHERE s ||| 'run' ORDER BY t;
+SELECT pdb.agg('{"terms": {"field": "s"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+SELECT pdb.agg('{"terms": {"field": "a.t"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+SELECT pdb.agg('{"terms": {"field": "k.c"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+-- Recreate the index as the HINTs show. The DataFusion backend then runs every query above, and
+-- the search results stay the same.
+DROP INDEX columnar_diag_a_idx;
+CREATE INDEX columnar_diag_a_idx ON columnar_diag_a
+USING paradedb (id, (t::pdb.unicode_words('columnar=true')),
+                (s::pdb.simple('stemmer=english', 'columnar=true')),
+                (k::pdb.unicode_words('columnar=true')));
+EXPLAIN (COSTS OFF)
+SELECT a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.t;
+SELECT a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.t ORDER BY a.t;
+EXPLAIN (COSTS OFF)
+SELECT a.id, a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.id;
+SELECT a.id, a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x' GROUP BY a.id ORDER BY a.id;
+EXPLAIN (COSTS OFF)
+SELECT COUNT(a.s) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x';
+SELECT COUNT(a.s) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
+WHERE b.t ||| 'x';
+EXPLAIN (COSTS OFF)
+SELECT DISTINCT t FROM columnar_diag_a WHERE s ||| 'run';
+SELECT DISTINCT t FROM columnar_diag_a WHERE s ||| 'run' ORDER BY t;
+SELECT pdb.agg('{"terms": {"field": "s"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+SELECT pdb.agg('{"terms": {"field": "a.t"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+SELECT pdb.agg('{"terms": {"field": "k.c"}}')
+FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x';
+DROP TABLE columnar_diag_a, columnar_diag_b;
+
 -- A field of a composite type. The HINT changes the type of the field.
 CREATE TYPE columnar_diag_fields AS (summary pdb.simple('stemmer=english'));
 CREATE TABLE columnar_diag_comp (id int PRIMARY KEY, summary text);

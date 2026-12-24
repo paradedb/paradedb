@@ -2,4 +2,4 @@
 header: stability
 ---
 
-- When a `GROUP BY` or an aggregate over one table, a Top K `ORDER BY`, `pdb.agg()` or `pdb.exists()` needs a text or JSON field without columnar storage, the warning or error now shows the field and the index. Its `HINT` shows how to add `'columnar=true'` and keep the tokenizer and its options. When a Top K `ORDER BY` column isn't in the index, the `HINT` shows how to add it. A Top K warning gives a remedy only when it keeps the query's results.
+- When a `GROUP BY`, a `DISTINCT`, an aggregate, a Top K `ORDER BY`, `pdb.agg()` or `pdb.exists()` needs a text or JSON field without columnar storage, the warning or error now shows the field and the index, also over a join. Its `HINT` shows how to add `'columnar=true'` and keep the tokenizer and its options. When a Top K `ORDER BY` column isn't in the index, the `HINT` shows how to add it. A Top K warning gives a remedy only when it keeps the query's results.

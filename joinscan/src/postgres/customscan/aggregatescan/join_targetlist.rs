@@ -23,14 +23,14 @@
 //! column and aggregate argument belongs to. This is the join-aware counterpart
 //! of [`super::targetlist::TargetList`] (which assumes a single base relation).
 
-use super::GroupingShape;
 use super::datafusion_build::{
     FilterExprBuildContext, collect_join_agg_sources, resolve_source_field,
 };
 use super::groupby::validate_grouping_casts;
-use super::pdb_agg::{PdbAggFieldRef, PdbAggRequest};
+use super::pdb_agg::{PdbAggFieldRef, PdbAggFieldResolver, PdbAggRequest};
 use super::privdat::FilterExpr;
-use crate::api::{OrderByFeature, OrderByInfo, SortDirection, pdb_agg_spec};
+use super::{CustomScanBuildError, GroupingShape};
+use crate::api::{FieldName, OrderByFeature, OrderByInfo, SortDirection, pdb_agg_spec};
 use crate::nodecast;
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
@@ -39,7 +39,9 @@ use crate::postgres::customscan::joinscan::build::{
 };
 pub use crate::postgres::customscan::joinscan::window_func::SupportedWindowAggType;
 use crate::postgres::customscan::orderby::{SortExpressionType, extract_vector_distance};
-use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
+use crate::postgres::customscan::pullup::{
+    Access, ResTarget, SourceContext, field_type_supported_for_pullup,
+};
 use crate::postgres::customscan::qual_inspect::is_vector_not_null;
 use crate::postgres::node::{NodeExt, WalkControl};
 use crate::postgres::utils::{strip_relabel, strip_unnest_and_relabel};
@@ -637,7 +639,7 @@ pub unsafe fn extract_aggregate_targetlist(
     shape: GroupingShape,
     mut pdb_route: Option<PdbAggRoute>,
     vector_distinct: bool,
-) -> Result<ExtractedDataFusionTarget, String> {
+) -> Result<ExtractedDataFusionTarget, CustomScanBuildError> {
     let target_exprs = shape.target_exprs();
     if target_exprs.is_empty() {
         return Err("target list is empty".into());
@@ -669,7 +671,8 @@ pub unsafe fn extract_aggregate_targetlist(
                 return Err(format!(
                     "DISTINCT column {} is an expression; only plain columns are pushed down",
                     idx + 1
-                ));
+                )
+                .into());
             }
             if position_equal(&group_exprs, expr.cast()).is_none() {
                 group_exprs.push(expr.cast());
@@ -796,7 +799,8 @@ pub unsafe fn extract_aggregate_targetlist(
         return Err(format!(
             "{} target contains no supported grouping columns or aggregates",
             shape.clause_name()
-        ));
+        )
+        .into());
     }
     let has_group_by = !shape.is_distinct() && !(*parse).groupClause.is_null();
     Ok(ExtractedDataFusionTarget {
@@ -1000,7 +1004,7 @@ unsafe fn resolve_var_source<'a>(
     rti: pg_sys::Index,
     attno: pg_sys::AttrNumber,
     what: &str,
-) -> Result<ResolvedVar<'a>, String> {
+) -> Result<ResolvedVar<'a>, CustomScanBuildError> {
     let (source_rti, attno, unnest_field) = match context.plan.find_lateral_unnest(rti) {
         Some(unnest) => (
             unnest.source_rti.0,
@@ -1013,17 +1017,29 @@ unsafe fn resolve_var_source<'a>(
 
     let field_name = match unnest_field {
         Some(field_name) => field_name,
-        None => source
-            .resolve_fast_field(ResTarget::Attno(attno), Access::Any)
-            .map(|r| r.field.name())
-            .ok_or_else(|| {
+        None => match source.resolve_fast_field(ResTarget::Attno(attno), Access::Any) {
+            Some(resolved) => resolved.field.name(),
+            None => {
                 let alias =
                     RelationAlias::new(source.alias.as_deref()).display(source.heap_rti as usize);
-                format!(
-                    "{what} {} is not columnar indexed",
-                    source.get_attname_for_display(attno, &alias)
-                )
-            })?,
+                let column = source.get_attname_for_display(attno, &alias);
+                // A JSON or range column can't be read from the index even with columnar
+                // storage, so it gets no remedy.
+                return Err(match source.resolve_heap_field(ResTarget::Attno(attno)) {
+                    Some(hf)
+                        if !hf.field.is_fast()
+                            && field_type_supported_for_pullup(Some(&hf.field.field_type())) =>
+                    {
+                        CustomScanBuildError::not_columnar(
+                            format!("{what} {column}"),
+                            source,
+                            hf.field.field_name().as_ref(),
+                        )
+                    }
+                    _ => format!("{what} {column} is not columnar indexed").into(),
+                });
+            }
+        },
     };
     let plan_position = context
         .plan
@@ -1046,7 +1062,7 @@ unsafe fn extract_raw_group_column(
     context: &RawColumnContext<'_>,
     expr: *mut pg_sys::Node,
     origin: GroupColumnOrigin,
-) -> Result<JoinGroupColumn, String> {
+) -> Result<JoinGroupColumn, CustomScanBuildError> {
     let label = match origin {
         GroupColumnOrigin::Clause { .. } => format!("{} column", context.shape.clause_name()),
         GroupColumnOrigin::Dependent => "functionally dependent output column".to_string(),
@@ -1105,7 +1121,7 @@ unsafe fn extract_raw_group_column(
                 )
             };
             if is_cast && nodecast!(Var, stripped).is_some() {
-                return Err(cast());
+                return Err(cast().into());
             }
             let unsupported = || {
                 format!(
@@ -1131,7 +1147,7 @@ unsafe fn extract_raw_group_column(
                 let field_name =
                     match source.resolve_fast_field(ResTarget::Expr(expr), Access::Scalar) {
                         Some(resolved) => resolved.field.name(),
-                        None if is_cast => return Err(cast()),
+                        None if is_cast => return Err(cast().into()),
                         None => find_one_fieldname(var_context, expr)
                             .map(|f| f.into_inner())
                             .ok_or_else(unsupported)?,
@@ -1145,7 +1161,7 @@ unsafe fn extract_raw_group_column(
                 )
             } else {
                 if is_cast {
-                    return Err(cast());
+                    return Err(cast().into());
                 }
                 let field_name = find_one_fieldname(var_context, expr)
                     .map(|f| f.into_inner())
@@ -1158,9 +1174,9 @@ unsafe fn extract_raw_group_column(
     // and expressions: an array subscript can have a scalar result type.
     // PostgreSQL must evaluate and group these values from the heap.
     if pg_sys::get_element_type(pg_sys::getBaseType((*var).vartype)) != pg_sys::InvalidOid {
-        return Err(format!(
-            "{label} {field_name} is an array, which is not read from the index"
-        ));
+        return Err(
+            format!("{label} {field_name} is an array, which is not read from the index").into(),
+        );
     }
     let numeric_info = numeric_source
         .and_then(|source| source.resolve_heap_field(ResTarget::Field(&field_name)))
@@ -1250,7 +1266,18 @@ unsafe fn extract_raw_window_entry(
                 "`FILTER` on `pdb.agg()` inside `pdb.combine_agg()` is not supported".into(),
             );
         }
-        let mut request = lower_pdb_agg(inner_aggref, context.sources)?;
+        let inner_args = PgList::<pg_sys::TargetEntry>::from_pg((*inner_aggref).args);
+        let arg_expr = |i: usize| {
+            inner_args
+                .get_ptr(i)
+                .map(|arg| (*arg).expr as *mut pg_sys::Node)
+        };
+        let mut request = lower_pdb_agg_call(
+            (*inner_aggref).aggfnoid.to_u32(),
+            arg_expr(0),
+            arg_expr(1),
+            context.sources,
+        )?;
         request.assign_plan_positions(|field| {
             context
                 .plan
@@ -1345,7 +1372,7 @@ unsafe fn extract_raw_aggregate_entry(
     context: &RawColumnContext<'_>,
     aggref: *mut pg_sys::Aggref,
     pdb_request: Option<PdbAggRequest>,
-) -> Result<JoinAggregateEntry, String> {
+) -> Result<JoinAggregateEntry, CustomScanBuildError> {
     let aggfnoid = (*aggref).aggfnoid.to_u32();
     let has_distinct = !(*aggref).aggdistinct.is_null();
     let filter = (!(*aggref).aggfilter.is_null())
@@ -1397,9 +1424,9 @@ unsafe fn extract_raw_aggregate_entry(
     if matches!(agg_kind, AggKind::Min | AggKind::Max)
         && !collation_supports((*aggref).inputcollid, CollationOperation::Ordering)
     {
-        return Err(format!(
-            "{agg_kind} uses a collation whose ordering cannot be pushed down"
-        ));
+        return Err(
+            format!("{agg_kind} uses a collation whose ordering cannot be pushed down").into(),
+        );
     }
 
     // PostgreSQL's group pathkeys can include sort keys from one aggregate.
@@ -1520,14 +1547,18 @@ pub unsafe fn pdb_agg_route(
 unsafe fn lower_pdb_agg(
     aggref: *mut pg_sys::Aggref,
     sources: &[SourceContext],
-) -> Result<PdbAggRequest, String> {
+) -> Result<PdbAggRequest, CustomScanBuildError> {
     let args = PgList::<pg_sys::TargetEntry>::from_pg((*aggref).args);
     let arg_expr = |i: usize| args.get_ptr(i).map(|arg| (*arg).expr as *mut pg_sys::Node);
-    lower_pdb_agg_call(
+    lower_pdb_agg_args(
         (*aggref).aggfnoid.to_u32(),
         arg_expr(0),
         arg_expr(1),
-        sources,
+        &|field| {
+            pdb_agg_field_ref(sources, field).map_err(|reason| {
+                not_columnar_field(sources, field).unwrap_or_else(|| reason.into())
+            })
+        },
     )
 }
 
@@ -1543,20 +1574,74 @@ pub unsafe fn lower_pdb_agg_call(
     visibility_arg: Option<*mut pg_sys::Node>,
     sources: &[SourceContext],
 ) -> Result<PdbAggRequest, String> {
+    lower_pdb_agg_args(funcoid, spec_arg, visibility_arg, &|field| {
+        pdb_agg_field_ref(sources, field)
+    })
+}
+
+unsafe fn lower_pdb_agg_args<E: From<String> + for<'s> From<&'s str>>(
+    funcoid: u32,
+    spec_arg: Option<*mut pg_sys::Node>,
+    visibility_arg: Option<*mut pg_sys::Node>,
+    resolve: &PdbAggFieldResolver<E>,
+) -> Result<PdbAggRequest, E> {
     let (spec, visibility) = spec_arg
         .and_then(|spec_arg| pdb_agg_spec(funcoid, spec_arg, visibility_arg))
         .ok_or("pdb.agg argument must be a constant for aggregate pushdown")?;
-    PdbAggRequest::lower(spec, visibility, &|field| {
-        let resolved = resolve_source_field(sources, field)?;
-        Ok(PdbAggFieldRef {
-            rti: resolved.source_rti,
-            attno: resolved.attno,
-            field_name: resolved.field_name,
-            field_type: resolved.field_type,
-            plan_position: 0,
-            is_array: resolved.is_array,
-        })
+    PdbAggRequest::lower(spec, visibility, resolve)
+}
+
+fn pdb_agg_field_ref(sources: &[SourceContext], field: &str) -> Result<PdbAggFieldRef, String> {
+    let resolved = resolve_source_field(sources, field)?;
+    Ok(PdbAggFieldRef {
+        rti: resolved.source_rti,
+        attno: resolved.attno,
+        field_name: resolved.field_name,
+        field_type: resolved.field_type,
+        plan_position: 0,
+        is_array: resolved.is_array,
     })
+}
+
+/// The error for a `pdb.agg()` field that only lacks columnar storage, or `None` when
+/// columnar storage wouldn't make it readable. A computed expression has no column to
+/// read back, and a JSON column is read through a sub-field.
+fn not_columnar_field(sources: &[SourceContext], field: &str) -> Option<CustomScanBuildError> {
+    let lacks_columnar = |source: &SourceContext, name: &str| {
+        source
+            .resolve_heap_field(ResTarget::Field(name))
+            .is_some_and(|hf| {
+                !hf.field.is_fast()
+                    && hf.attno.is_some()
+                    && !(hf.data.is_json && FieldName::from(name).root() == name)
+            })
+    };
+    let mut matches: Vec<(&SourceContext, &str)> = sources
+        .iter()
+        .filter(|source| lacks_columnar(source, field))
+        .map(|source| (source, field))
+        .collect();
+    if matches.is_empty()
+        && let Some((prefix, rest)) = field.split_once('.')
+    {
+        matches = sources
+            .iter()
+            .filter(|source| {
+                RelationAlias::new(source.alias.as_deref()).display(source.heap_rti as usize)
+                    == prefix
+                    && lacks_columnar(source, rest)
+            })
+            .map(|source| (source, rest))
+            .collect();
+    }
+    let [(source, name)] = matches[..] else {
+        return None;
+    };
+    Some(CustomScanBuildError::not_columnar(
+        format!("field \"{name}\""),
+        source,
+        name,
+    ))
 }
 
 /// Extract the separator string from a STRING_AGG's second argument.
@@ -1597,7 +1682,7 @@ unsafe fn extract_aggref_field_refs(
     context: &RawColumnContext<'_>,
     aggref: *mut pg_sys::Aggref,
     is_string_agg: bool,
-) -> Result<Vec<JoinAggColRef>, String> {
+) -> Result<Vec<JoinAggColRef>, CustomScanBuildError> {
     // COUNT(*) has no arguments
     if (*aggref).aggstar {
         return Ok(Vec::new());

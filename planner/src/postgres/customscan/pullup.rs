@@ -504,7 +504,7 @@ fn resolve_fast_field_by_name(
 ///
 /// Returns `Some(SearchFieldType)` if the type is supported for fast field execution,
 /// `None` otherwise (e.g. arrays, JSON which require special handling).
-fn field_type_supported_for_pullup(field_type: Option<&SearchFieldType>) -> bool {
+pub fn field_type_supported_for_pullup(field_type: Option<&SearchFieldType>) -> bool {
     match field_type {
         // The field did not have a field type (ctid, score, etc.), which is allowed for pullup
         None => true,

@@ -35,6 +35,7 @@ use crate::postgres::customscan::orderby::validate_topk_compatibility;
 use crate::postgres::node::NodeExt;
 use crate::postgres::search_operator_relations;
 use crate::scan::info::ScanMode;
+use planner::postgres::customscan::aggregatescan::LazyReason;
 pub use planner::postgres::customscan::aggregatescan::{
     AggIndexInfo, AggregateType, CustomScanBuildError, GroupByClause, GroupingColumn,
     GroupingPushdownDeclineReason, aggregate_type, build, exec, explain, filterquery, groupby,
@@ -460,6 +461,22 @@ enum AggregateDeclineReason {
     /// extraction, fast-field population) — the underlying helper already
     /// produces a contextual string.
     Other(String),
+    /// A field that the target list reads has no columnar storage.
+    NotColumnar(LazyReason),
+}
+
+impl From<CustomScanBuildError> for AggregatePathDecline {
+    fn from(error: CustomScanBuildError) -> Self {
+        match error {
+            CustomScanBuildError::NotInteresting => Self::Quiet,
+            CustomScanBuildError::Incompatible(message) => {
+                Self::Warn(AggregateDeclineReason::Other(message))
+            }
+            CustomScanBuildError::NotColumnar(reason) => {
+                Self::Warn(AggregateDeclineReason::NotColumnar(reason))
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -478,7 +495,7 @@ impl RequiredPdbFunc {
 }
 
 impl AggregateDeclineReason {
-    fn detail(&self) -> std::borrow::Cow<'static, str> {
+    fn into_text(self) -> WarningText {
         match self {
             Self::NotAllParadeDb => "all tables in the join must have ParadeDB indexes".into(),
             Self::JoinPredicate(reason) => reason.detail().into(),
@@ -486,19 +503,31 @@ impl AggregateDeclineReason {
             Self::NondeterministicCollation => {
                 "DISTINCT on a nondeterministic collation is not supported".into()
             }
-            Self::Other(msg) => msg.clone().into(),
+            Self::Other(msg) => msg.into(),
+            Self::NotColumnar(reason) => reason(),
         }
     }
 
-    fn emit(&self, alias: String) {
+    fn emit(self, alias: String) {
+        let text = self.into_text();
         AggregateScan::add_planner_warning(
-            format!("Aggregate Scan (DataFusion) not used: {}", self.detail()),
+            WarningText {
+                message: format!("Aggregate Scan (DataFusion) not used: {}", text.message),
+                hint: text.hint,
+            },
             alias,
         );
     }
 
-    fn emit_error(&self, func: RequiredPdbFunc) {
-        pgrx::error!("Cannot execute {}: {}", func.as_str(), self.detail());
+    fn emit_error(self, func: RequiredPdbFunc) {
+        let text = self.into_text();
+        report_warning_text(
+            &WarningText {
+                message: format!("Cannot execute {}: {}", func.as_str(), text.message),
+                hint: text.hint,
+            },
+            PgLogLevel::ERROR,
+        );
     }
 }
 
@@ -2028,8 +2057,7 @@ impl AggregateScan {
                         pdb_route,
                         false,
                     )
-                }
-                .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
+                }?;
                 (extracted_target, None)
             }
         };

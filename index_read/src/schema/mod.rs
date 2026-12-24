@@ -17,7 +17,7 @@
 
 pub use storage::schema::*;
 
-use crate::query::{QueryError, SearchQueryInput, pdb_query::pdb};
+use crate::query::{QueryError, Remedy, SearchQueryInput, pdb_query::pdb};
 use tokenizers::SearchTokenizer;
 
 pub trait SearchIndexSchemaQueryExt {
@@ -74,25 +74,48 @@ impl SearchFieldQueryExt for SearchField {
         if self.supports_positions() {
             return Ok(self);
         }
-
-        let record_has_positions = self
-            .field_entry()
-            .field_type()
-            .get_index_record_option()
-            .is_some_and(|record| record.has_positions());
-        if !record_has_positions {
-            return Err(QueryError::PositionsRequired {
-                field: self.field_name().clone(),
-            });
+        let field = self.field_name().clone();
+        let mut cause = String::new();
+        let mut remedy = None;
+        match self.field_config().tokenizer() {
+            // Only a fixed-size ngram records positions, and adding them keeps its matches.
+            Some(SearchTokenizer::Ngram {
+                min_gram,
+                max_gram,
+                prefix_only,
+                ..
+            }) if min_gram == max_gram => {
+                let prefix_only = if *prefix_only {
+                    "'prefix_only=true',"
+                } else {
+                    ""
+                };
+                remedy = Some(Remedy {
+                    action: "Recreate the index as shown in the HINT.",
+                    hint: format!(
+                        "Recreate the index with field '{field}' as \
+                         pdb.ngram({min_gram},{max_gram},{prefix_only}'positions=true'), and keep \
+                         the other options of its tokenizer."
+                    ),
+                });
+            }
+            Some(SearchTokenizer::Ngram {
+                min_gram, max_gram, ..
+            }) => {
+                cause = format!(
+                    ". pdb.ngram({min_gram},{max_gram}) cannot record positions because its grams \
+                     have different sizes"
+                );
+            }
+            _ if !self.is_text() && !self.is_json() => {
+                cause = ". Phrase and proximity queries apply only to text and JSON fields".into();
+            }
+            _ => {}
         }
-
-        let tokenizer = self
-            .field_config()
-            .tokenizer()
-            .map(|t| t.name().to_string());
-        Err(QueryError::TokenizerDoesNotSupportQueryType {
-            field: self.field_name().clone(),
-            tokenizer,
+        Err(QueryError::PositionsRequired {
+            field,
+            cause,
+            remedy,
         })
     }
 
@@ -160,7 +183,7 @@ mod tests {
         }));
         assert!(matches!(
             ngram_no_pos.with_phrase_positions(false),
-            Err(QueryError::TokenizerDoesNotSupportQueryType { .. })
+            Err(QueryError::PositionsRequired { .. })
         ));
     }
 }

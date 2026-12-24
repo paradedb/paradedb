@@ -128,44 +128,34 @@ impl UnreadableField {
     }
 }
 
-/// Whether a scan can sort by a column of type `type_oid` once the index has the column with
-/// columnar storage.
-pub fn sortable_type(type_oid: pg_sys::Oid) -> bool {
-    [
-        pg_sys::INT2OID,
-        pg_sys::INT4OID,
-        pg_sys::INT8OID,
-        pg_sys::FLOAT4OID,
-        pg_sys::FLOAT8OID,
-        pg_sys::NUMERICOID,
-        pg_sys::BOOLOID,
-        pg_sys::DATEOID,
-        pg_sys::TIMESTAMPOID,
-        pg_sys::TIMESTAMPTZOID,
-        pg_sys::UUIDOID,
-        pg_sys::TEXTOID,
-        pg_sys::VARCHAROID,
-    ]
-    .contains(&type_oid)
-}
-
-/// How to add `column`, of type `type_oid`, to `index` so that a scan can sort by it. `None` for
-/// a type that may not sort once indexed.
+/// How to add `column`, of type `type_oid`, to `index` so that a scan can sort by it.
+/// `None` for a type that may not sort once indexed.
 fn add_column_remedy(
     index: &PgSearchRelation,
     column: &str,
     type_oid: pg_sys::Oid,
 ) -> Option<String> {
     // An unaliased expression can hold the column's name, and a second field can't take it.
-    if !sortable_type(type_oid) || index.schema().ok()?.search_field(column).is_some() {
+    if index.schema().ok()?.search_field(column).is_some() {
         return None;
     }
     let column = quote_identifier(column);
     let field = match type_oid {
+        pg_sys::INT2OID
+        | pg_sys::INT4OID
+        | pg_sys::INT8OID
+        | pg_sys::FLOAT4OID
+        | pg_sys::FLOAT8OID
+        | pg_sys::NUMERICOID
+        | pg_sys::BOOLOID
+        | pg_sys::DATEOID
+        | pg_sys::TIMESTAMPOID
+        | pg_sys::TIMESTAMPTZOID
+        | pg_sys::UUIDOID => column,
         // Text has no columnar storage by default. The column isn't searched yet, so a
         // tokenizer that keeps the value as is changes no results.
         pg_sys::TEXTOID | pg_sys::VARCHAROID => format!("({column}::pdb.literal)"),
-        _ => column,
+        _ => return None,
     };
     Some(format!(
         "Recreate index \"{}\" and add {field} to its columns.",

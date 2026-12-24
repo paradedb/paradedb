@@ -44,7 +44,7 @@ use crate::api::{
 };
 use crate::index::fast_fields_helper::WhichFastField;
 use crate::nodecast;
-use crate::postgres::columnar_remedy::{UnreadableField, sortable_type};
+use crate::postgres::columnar_remedy::UnreadableField;
 use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::basescan::projections::score::is_score_func;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
@@ -2299,7 +2299,7 @@ pub(super) unsafe fn validate_order_by(
                                     tiebreaker: Some(col_name),
                                 })
                             }
-                            _ => order_by_column_decline(source, varattno),
+                            _ => order_by_column_decline(source, &*var, &col_name),
                         });
                         break;
                     }
@@ -2575,51 +2575,44 @@ unsafe fn source_table_name(source: &SourceContext) -> String {
     }
 }
 
-/// Why JoinScan cannot sort by column `varattno` of `source`.
-fn order_by_column_decline(
+/// Why JoinScan cannot sort by `var`, the column `name` of `source`.
+unsafe fn order_by_column_decline(
     source: &SourceContext,
-    varattno: pg_sys::AttrNumber,
+    var: &pg_sys::Var,
+    name: &str,
 ) -> JoinDeclineReason {
-    let alias = RelationAlias::new(source.alias.as_deref()).warning_context(source.heaprel.oid());
-    let attname = source
-        .get_attname(varattno)
-        .map(|name| name.to_string())
-        .unwrap_or_else(|| varattno.to_string());
-    let column = format!(
-        "ORDER BY column {}.{}",
-        quote_identifier(&alias),
-        quote_identifier(&attname)
-    );
+    let table = source.heaprel.name();
+    let alias = quote_identifier(source.alias.as_deref().unwrap_or(table));
+    let column = format!("ORDER BY column {alias}.{}", quote_identifier(name));
     let Some(index) = source.indexrel() else {
         return JoinDeclineReason::new(format!(
             "JoinScan not used: {column} is in table {}, which has no ParadeDB index",
-            quote_identifier(source.heaprel.name())
+            quote_identifier(table)
         ));
     };
-    let typid = unsafe { pg_sys::get_atttype(source.heaprel.oid(), varattno) };
-    let field = match source.resolve_heap_field(ResTarget::Attno(varattno)) {
-        Some(hf) if hf.field.is_fast() => None,
-        Some(hf) => Some(source.not_columnar(column.clone(), hf.field.field_name())),
-        None => {
-            let column = column.clone();
-            Some(UnreadableField::not_indexed(column, index, &attname, typid))
-        }
+    let base_type = pg_sys::getBaseType(var.vartype);
+    let sortable = var.varattno > 0
+        && !matches!(base_type, pg_sys::JSONOID | pg_sys::JSONBOID)
+        && !pg_sys::type_is_range(base_type)
+        && pg_sys::get_element_type(base_type) == pg_sys::InvalidOid;
+    let field = match source.resolve_heap_field(ResTarget::Attno(var.varattno)) {
+        _ if !sortable => None,
+        Some(_) => source.lacks_columnar(column.clone(), ResTarget::Attno(var.varattno)),
+        None => Some(UnreadableField::not_indexed(
+            column.clone(),
+            index,
+            name,
+            var.vartype,
+        )),
     };
-    let sortable = sortable_type(unsafe { pg_sys::getBaseType(typid) });
-    JoinDeclineReason::new(match field.filter(|_| sortable) {
+    JoinDeclineReason::new(match field {
         Some(field) => field.text(|reason| format!("JoinScan not used: {reason}")),
         None => format!(
             "JoinScan not used: cannot sort by {column} of type {}",
-            type_name(typid)
+            format_type_name(var.vartype)
         )
         .into(),
     })
-}
-
-fn type_name(typid: pg_sys::Oid) -> String {
-    unsafe { std::ffi::CStr::from_ptr(pg_sys::format_type_be(typid)) }
-        .to_string_lossy()
-        .into_owned()
 }
 
 /// Get a "table.column" name for a Var reference, for diagnostic messages.

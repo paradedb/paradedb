@@ -58,9 +58,16 @@ fn is_excluded_transport_consumer(reservation: &MemoryReservation) -> bool {
 pub struct WorkMemMemoryPool {
     pool: RwLock<GreedyMemoryPool>,
     limit: AtomicUsize,
+    spill_headroom: AtomicUsize,
+    refusals: Mutex<Refusals>,
+}
+
+/// The pool budget of a plan.
+#[derive(Debug, Clone, Copy)]
+struct PlanMemory {
+    limit: usize,
     /// The memory that the full sorts reserve to merge their spill files.
     spill_headroom: usize,
-    refusals: Mutex<Refusals>,
 }
 
 /// The consumers that the pool refused, and whether spilling would have made room for them.
@@ -77,17 +84,19 @@ enum Refusals {
 
 impl WorkMemMemoryPool {
     pub fn new(limit: usize) -> Self {
-        Self {
-            pool: RwLock::new(GreedyMemoryPool::new(limit)),
-            limit: AtomicUsize::new(limit),
+        Self::with_budget(PlanMemory {
+            limit,
             spill_headroom: 0,
-            refusals: Mutex::new(Refusals::None),
-        }
+        })
     }
 
-    fn with_spill_headroom(mut self, spill_headroom: usize) -> Self {
-        self.spill_headroom = spill_headroom;
-        self
+    fn with_budget(budget: PlanMemory) -> Self {
+        Self {
+            pool: RwLock::new(GreedyMemoryPool::new(budget.limit)),
+            limit: AtomicUsize::new(budget.limit),
+            spill_headroom: AtomicUsize::new(budget.spill_headroom),
+            refusals: Mutex::new(Refusals::None),
+        }
     }
 
     fn record_refusal(
@@ -100,7 +109,8 @@ impl WorkMemMemoryPool {
         // A spill writes out the memory of the refused consumer only. The other consumers keep
         // theirs, and some of them, such as a hash join build, cannot spill.
         let others = reserved.saturating_sub(reservation.size());
-        let room_after_spill = others + additional + self.spill_headroom <= limit;
+        let spill_headroom = self.spill_headroom.load(Ordering::Relaxed);
+        let room_after_spill = others + additional + spill_headroom <= limit;
         let consumer = reservation.consumer().name();
         let mut refusals = self.refusals.lock();
         *refusals = match &*refusals {
@@ -119,8 +129,6 @@ impl WorkMemMemoryPool {
         };
     }
 
-    /// Returns `true` if the pool refused only one consumer, and that consumer would fit its
-    /// request after it spilled its own memory.
     fn spill_makes_room(&self) -> bool {
         matches!(
             *self.refusals.lock(),
@@ -137,16 +145,20 @@ impl WorkMemMemoryPool {
         plan: &Arc<dyn ExecutionPlan>,
         work_mem: usize,
         hash_mem_multiplier: f64,
+        sort_spill_reservation: usize,
     ) {
-        let limit = estimate_plan_memory(plan, work_mem, hash_mem_multiplier);
-        self.limit.store(limit, Ordering::Relaxed);
+        let budget =
+            estimate_plan_memory(plan, work_mem, hash_mem_multiplier, sort_spill_reservation);
+        self.limit.store(budget.limit, Ordering::Relaxed);
+        self.spill_headroom
+            .store(budget.spill_headroom, Ordering::Relaxed);
         let mut pool = self.pool.write();
         debug_assert_eq!(
             pool.reserved(),
             0,
             "WorkMemMemoryPool::resize_for_plan called after reservations were already taken"
         );
-        *pool = GreedyMemoryPool::new(limit);
+        *pool = GreedyMemoryPool::new(budget.limit);
     }
 }
 
@@ -218,8 +230,10 @@ fn estimate_plan_memory(
     plan: &Arc<dyn ExecutionPlan>,
     work_mem: usize,
     hash_mem_multiplier: f64,
-) -> usize {
+    sort_spill_reservation: usize,
+) -> PlanMemory {
     let mut total_memory = 0usize;
+    let mut full_sorts = 0usize;
     plan.apply(|node| {
         let partitions = node.output_partitioning().partition_count();
         // TODO: Also budget hash `AggregateExec` (`work_mem * hash_mem_multiplier * partitions`)
@@ -227,14 +241,23 @@ fn estimate_plan_memory(
         // thresholds are adjusted accordingly.
         if node.is::<HashJoinExec>() || node.is::<RankJoinExec>() {
             total_memory += (work_mem as f64 * hash_mem_multiplier) as usize * partitions;
-        } else if node.is::<SortExec>() || node.is::<SortMergeJoinExec>() {
+        } else if let Some(sort) = node.downcast_ref::<SortExec>() {
+            total_memory += work_mem * partitions;
+            // A sort with a fetch keeps only its top rows, and it never spills.
+            if sort.fetch().is_none() {
+                full_sorts += partitions;
+            }
+        } else if node.is::<SortMergeJoinExec>() {
             total_memory += work_mem * partitions;
         }
         Ok(TreeNodeRecursion::Continue)
     })
     .expect("Failed to traverse plan for estimating memory");
 
-    total_memory.max(work_mem)
+    PlanMemory {
+        limit: total_memory.max(work_mem),
+        spill_headroom: full_sorts * sort_spill_reservation,
+    }
 }
 
 /// Returns a memory pool that fails the query with a `ResourcesExhausted` error when the
@@ -250,21 +273,12 @@ pub fn create_memory_pool(
     hash_mem_multiplier: f64,
     sort_spill_reservation: usize,
 ) -> Arc<dyn MemoryPool> {
-    let mut full_sorts = 0;
-    plan.apply(|node| {
-        // A sort with a fetch keeps only its top rows, and it never spills.
-        if let Some(sort) = node.downcast_ref::<SortExec>()
-            && sort.fetch().is_none()
-        {
-            full_sorts += node.output_partitioning().partition_count();
-        }
-        Ok(TreeNodeRecursion::Continue)
-    })
-    .expect("Failed to traverse plan for counting sorts");
-    Arc::new(
-        WorkMemMemoryPool::new(estimate_plan_memory(plan, work_mem, hash_mem_multiplier))
-            .with_spill_headroom(full_sorts * sort_spill_reservation),
-    )
+    Arc::new(WorkMemMemoryPool::with_budget(estimate_plan_memory(
+        plan,
+        work_mem,
+        hash_mem_multiplier,
+        sort_spill_reservation,
+    )))
 }
 
 /// Build the DataFusion `RuntimeEnv` for JoinScan and AggregateScan: the `work_mem` pool,
@@ -343,6 +357,8 @@ fn doubled_work_mem(work_mem_kb: i32) -> String {
     format_kb(doubled)
 }
 
+/// An MPP worker records refusals in its own pool, which the leader can't read. So an error
+/// from a worker gets the `work_mem` remedy, which works without spilling.
 fn spill_makes_room_for(task_ctx: Option<&TaskContext>, error: &str) -> bool {
     let Some(runtime) = task_ctx.map(TaskContext::runtime_env) else {
         return false;
@@ -402,7 +418,32 @@ pub fn report_execution_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use arrow_schema::{DataType, Field, Schema, SortOptions};
     use datafusion::execution::memory_pool::MemoryConsumer;
+    use datafusion::physical_expr::expressions::Column;
+    use datafusion::physical_expr::{LexOrdering, PhysicalSortExpr};
+    use datafusion::physical_plan::empty::EmptyExec;
+
+    #[test]
+    fn resize_for_plan_counts_only_the_full_sorts_in_the_headroom() {
+        let schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, false)]));
+        let ordering = LexOrdering::new([PhysicalSortExpr::new(
+            Arc::new(Column::new("a", 0)),
+            SortOptions::default(),
+        )])
+        .unwrap();
+        let full_sort: Arc<dyn ExecutionPlan> = Arc::new(SortExec::new(
+            ordering.clone(),
+            Arc::new(EmptyExec::new(schema)),
+        ));
+        let top_k: Arc<dyn ExecutionPlan> =
+            Arc::new(SortExec::new(ordering, full_sort).with_fetch(Some(10)));
+
+        let pool = WorkMemMemoryPool::new(1);
+        pool.resize_for_plan(&top_k, 1000, 2.0, 300);
+        assert_eq!(pool.limit.load(Ordering::Relaxed), 2000);
+        assert_eq!(pool.spill_headroom.load(Ordering::Relaxed), 300);
+    }
 
     #[test]
     fn each_remedy_points_to_its_hint() {
@@ -454,7 +495,10 @@ mod tests {
     #[test]
     fn spill_makes_room_only_for_one_consumer_that_fits() {
         let fits = |held_by_others: usize, held: usize, asked: usize, headroom: usize| {
-            let pool = Arc::new(WorkMemMemoryPool::new(1000).with_spill_headroom(headroom));
+            let pool = Arc::new(WorkMemMemoryPool::with_budget(PlanMemory {
+                limit: 1000,
+                spill_headroom: headroom,
+            }));
             let as_dyn: Arc<dyn MemoryPool> = Arc::clone(&pool) as _;
             let others = MemoryConsumer::new("HashJoinInput").register(&as_dyn);
             others.try_grow(held_by_others).unwrap();

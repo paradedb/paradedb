@@ -5111,7 +5111,7 @@ dependencies = [
 [[package]]
 name = "ownedbytes"
 version = "0.9.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=adcc42f91481184ffa0e1a2cb2555068cf158ae9#adcc42f91481184ffa0e1a2cb2555068cf158ae9"
+source = "git+https://github.com/paradedb/tantivy.git?rev=c92eda77017e947190333727ed9d74c61fa5eeb3#c92eda77017e947190333727ed9d74c61fa5eeb3"
 dependencies = [
  "stable_deref_trait",
 ]
@@ -7345,7 +7345,7 @@ checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 [[package]]
 name = "tantivy"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=adcc42f91481184ffa0e1a2cb2555068cf158ae9#adcc42f91481184ffa0e1a2cb2555068cf158ae9"
+source = "git+https://github.com/paradedb/tantivy.git?rev=c92eda77017e947190333727ed9d74c61fa5eeb3#c92eda77017e947190333727ed9d74c61fa5eeb3"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -7405,7 +7405,7 @@ dependencies = [
 [[package]]
 name = "tantivy-bitpacker"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=adcc42f91481184ffa0e1a2cb2555068cf158ae9#adcc42f91481184ffa0e1a2cb2555068cf158ae9"
+source = "git+https://github.com/paradedb/tantivy.git?rev=c92eda77017e947190333727ed9d74c61fa5eeb3#c92eda77017e947190333727ed9d74c61fa5eeb3"
 dependencies = [
  "bitpacking",
 ]
@@ -7413,7 +7413,7 @@ dependencies = [
 [[package]]
 name = "tantivy-columnar"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=adcc42f91481184ffa0e1a2cb2555068cf158ae9#adcc42f91481184ffa0e1a2cb2555068cf158ae9"
+source = "git+https://github.com/paradedb/tantivy.git?rev=c92eda77017e947190333727ed9d74c61fa5eeb3#c92eda77017e947190333727ed9d74c61fa5eeb3"
 dependencies = [
  "datasketches",
  "downcast-rs",
@@ -7433,7 +7433,7 @@ dependencies = [
 [[package]]
 name = "tantivy-common"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=adcc42f91481184ffa0e1a2cb2555068cf158ae9#adcc42f91481184ffa0e1a2cb2555068cf158ae9"
+source = "git+https://github.com/paradedb/tantivy.git?rev=c92eda77017e947190333727ed9d74c61fa5eeb3#c92eda77017e947190333727ed9d74c61fa5eeb3"
 dependencies = [
  "async-trait",
  "byteorder",
@@ -7467,7 +7467,7 @@ dependencies = [
 [[package]]
 name = "tantivy-quant"
 version = "0.1.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=adcc42f91481184ffa0e1a2cb2555068cf158ae9#adcc42f91481184ffa0e1a2cb2555068cf158ae9"
+source = "git+https://github.com/paradedb/tantivy.git?rev=c92eda77017e947190333727ed9d74c61fa5eeb3#c92eda77017e947190333727ed9d74c61fa5eeb3"
 dependencies = [
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",
@@ -7476,7 +7476,7 @@ dependencies = [
 [[package]]
 name = "tantivy-query-grammar"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=adcc42f91481184ffa0e1a2cb2555068cf158ae9#adcc42f91481184ffa0e1a2cb2555068cf158ae9"
+source = "git+https://github.com/paradedb/tantivy.git?rev=c92eda77017e947190333727ed9d74c61fa5eeb3#c92eda77017e947190333727ed9d74c61fa5eeb3"
 dependencies = [
  "fnv",
  "nom 7.1.3",
@@ -7488,7 +7488,7 @@ dependencies = [
 [[package]]
 name = "tantivy-sstable"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=adcc42f91481184ffa0e1a2cb2555068cf158ae9#adcc42f91481184ffa0e1a2cb2555068cf158ae9"
+source = "git+https://github.com/paradedb/tantivy.git?rev=c92eda77017e947190333727ed9d74c61fa5eeb3#c92eda77017e947190333727ed9d74c61fa5eeb3"
 dependencies = [
  "futures-util",
  "itertools 0.14.0",
@@ -7501,7 +7501,7 @@ dependencies = [
 [[package]]
 name = "tantivy-stacker"
 version = "0.27.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=adcc42f91481184ffa0e1a2cb2555068cf158ae9#adcc42f91481184ffa0e1a2cb2555068cf158ae9"
+source = "git+https://github.com/paradedb/tantivy.git?rev=c92eda77017e947190333727ed9d74c61fa5eeb3#c92eda77017e947190333727ed9d74c61fa5eeb3"
 dependencies = [
  "fixedbitset",
  "murmurhash32",
@@ -7537,7 +7537,7 @@ dependencies = [
 [[package]]
 name = "tantivy-tokenizer-api"
 version = "0.7.0"
-source = "git+https://github.com/paradedb/tantivy.git?rev=adcc42f91481184ffa0e1a2cb2555068cf158ae9#adcc42f91481184ffa0e1a2cb2555068cf158ae9"
+source = "git+https://github.com/paradedb/tantivy.git?rev=c92eda77017e947190333727ed9d74c61fa5eeb3#c92eda77017e947190333727ed9d74c61fa5eeb3"
 dependencies = [
  "serde",
 ]

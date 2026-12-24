@@ -2437,8 +2437,8 @@ SELECT 1 AS backend_still_alive;
 DEALLOCATE agg_param_g;
 RESET plan_cache_mode;
 DROP TABLE agg_param_test;
-\echo '--- pdb.agg inside CTE with outer GROUP BY on non-BM25 table ---'
---- pdb.agg inside CTE with outer GROUP BY on non-BM25 table ---
+\echo '--- pdb.agg inside CTE with outer GROUP BY on table without a ParadeDB index ---'
+--- pdb.agg inside CTE with outer GROUP BY on table without a ParadeDB index ---
 CREATE TABLE cte_bm25_logs (id INT, description TEXT, category TEXT);
 INSERT INTO cte_bm25_logs VALUES (1, 'error event', 'cat1'), (2, 'warning event', 'cat2');
 CREATE INDEX cte_bm25_logs_idx ON cte_bm25_logs USING paradedb (id, description, (category::pdb.unicode_words('columnar=true')));

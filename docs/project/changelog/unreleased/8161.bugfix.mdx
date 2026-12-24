@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Join Scan no longer runs in a subquery, CTE or `UNION` branch that has no `LIMIT` of its own when the enclosing query can read all of its rows, such as a `UNION` under `COUNT(*)`, a `MATERIALIZED` CTE or a cursor over a `UNION`. PostgreSQL's own join runs instead. These joins could fail with `Resources exhausted`. This is not a memory limit: a Join Scan under a `LIMIT` can still exceed `work_mem`, because its hash join loads the build side first.

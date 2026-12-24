@@ -22,9 +22,16 @@ SELECT pdb.agg('{"min": {"field": "rating"}}') FROM mock_items
 WHERE id @@@ pdb.all();
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select(() => ({ agg: facets.min("rating") }))
+    .where((f) => search.all(f.id))
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     agg: search.agg({ min: { field: "rating" } }),
@@ -43,7 +50,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, pdb, search
 
 stmt = (
@@ -52,8 +58,7 @@ stmt = (
     .where(search.all(MockItem.id))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -63,10 +68,10 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.All(item.Id))
     .Select(item => EF.Functions.Agg(new { min = new { field = "rating" } }))
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

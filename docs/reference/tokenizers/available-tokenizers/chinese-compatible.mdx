@@ -36,18 +36,28 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.chinese_compatible('chinese_convert=t2s')));
 ```
 
-```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField(
+    "description",
+    tokenizer.chineseCompatible({ chinese_convert: "t2s" }),
+  ),
+]);
+```
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      mockItems.description,
-      tokenizer.chineseCompatible({ chinese_convert: "t2s" }),
+```ts Drizzle
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(
+        table.description,
+        tokenizer.chineseCompatible({ chinese_convert: "t2s" }),
+      ),
     ),
-  );
+);
 ```
 
 ```python Django
@@ -93,9 +103,11 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description, Tokenizer.ChineseCompatible(new() { ["chinese_convert"] = "t2s" }));
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index.HasField(e => e.Description, Tokenizer.ChineseCompatible(new() { ["chinese_convert"] = "t2s" }))
+);
 ```
 
 </CodeGroup>

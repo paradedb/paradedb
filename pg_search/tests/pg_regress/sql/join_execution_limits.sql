@@ -69,6 +69,19 @@ WHERE lo.description ||| 'wireless'
 ORDER BY lo.id
 LIMIT 10;
 
+-- With paradedb.spill_to_disk on, the error does not suggest it. The DETAIL shows the
+-- DataFusion error.
+SET paradedb.spill_to_disk = on;
+\set VERBOSITY default
+SELECT lo.id, lo.description, ls.name AS supplier_name
+FROM large_orders lo
+JOIN large_suppliers ls ON lo.supplier_id = ls.id
+WHERE lo.description ||| 'wireless'
+ORDER BY lo.id
+LIMIT 10;
+\set VERBOSITY terse
+RESET paradedb.spill_to_disk;
+
 -- Reset work_mem
 RESET work_mem;
 
@@ -126,12 +139,15 @@ WHERE p.description ||| 'wireless'
 LIMIT 100;
 
 -- Verify actual results are correct
+-- The error code is insufficient_resources (53000).
+\set VERBOSITY sqlstate
 SELECT p.name, s.name AS supplier_name
 FROM mem_test_products p
 JOIN mem_test_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY p.id
 LIMIT 5;
+\set VERBOSITY terse
 
 RESET work_mem;
 

@@ -17,6 +17,9 @@ Without that external index, ParadeDB still returns correct results, but it chec
 
 As an example, let's start with the built-in `mock_items` table and create a larger example table with one specialized `location` column.
 
+<Tabs>
+<Tab title="SQL">
+
 ```sql
 DROP TABLE IF EXISTS mock_items_geo;
 
@@ -26,7 +29,7 @@ SELECT
   mock_items.description || ' ' || sample_id AS description,
   mock_items.rating,
   mock_items.category,
-  point(sample_id % 100, sample_id / 100) AS location
+  point(mod(sample_id, 100), sample_id / 100) AS location
 FROM mock_items
 CROSS JOIN generate_series(1, 2500) AS sample_id;
 
@@ -34,11 +37,263 @@ CREATE INDEX geo_search_idx ON mock_items_geo
 USING paradedb (id, description, category);
 ```
 
+</Tab>
+
+<Tab title="Prisma">
+
+```ts
+await db.execute(
+  db.raw.sql`
+    DROP TABLE IF EXISTS mock_items_geo;
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    CREATE TABLE mock_items_geo AS
+    SELECT
+      row_number() OVER (ORDER BY mock_items.id, sample_id) AS id,
+      mock_items.description || ' ' || sample_id AS description,
+      mock_items.rating,
+      mock_items.category,
+      point(mod(sample_id, 100), sample_id / 100) AS location
+    FROM mock_items
+    CROSS JOIN generate_series(1, 2500) AS sample_id;
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    CREATE INDEX geo_search_idx ON mock_items_geo
+    USING paradedb (id, description, category);
+  `
+    .affectedCount()
+    .build(),
+);
+```
+
+Map the table in the same REPL:
+
+```ts
+var mockItemsGeo = postgres(
+  withModels({
+    GeoItem: model("GeoItem", {
+      fields: {
+        id: field.column(int8BigIntColumn),
+        description: field.column(textColumn),
+        location: field.column(rawColumn(sql`point`)),
+      },
+    }).sql({ table: "mock_items_geo" }),
+  }),
+);
+```
+
+</Tab>
+
+<Tab title="Drizzle">
+
+```ts
+await db.execute(sql`
+  DROP TABLE IF EXISTS mock_items_geo;
+`);
+
+await db.execute(sql`
+  CREATE TABLE mock_items_geo AS
+  SELECT
+    row_number() OVER (ORDER BY mock_items.id, sample_id) AS id,
+    mock_items.description || ' ' || sample_id AS description,
+    mock_items.rating,
+    mock_items.category,
+    point(mod(sample_id, 100), sample_id / 100) AS location
+  FROM mock_items
+  CROSS JOIN generate_series(1, 2500) AS sample_id;
+`);
+
+await db.execute(sql`
+  CREATE INDEX geo_search_idx ON mock_items_geo
+  USING paradedb (id, description, category);
+`);
+```
+
+Map the table in the same REPL:
+
+```ts
+var mockItemsGeo = pgTable("mock_items_geo", {
+  id: integer("id"),
+  description: text("description"),
+  location: text("location"),
+});
+```
+
+</Tab>
+
+<Tab title="Django">
+
+```python
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("""
+        DROP TABLE IF EXISTS mock_items_geo;
+
+        CREATE TABLE mock_items_geo AS
+        SELECT
+          row_number() OVER (ORDER BY mock_items.id, sample_id) AS id,
+          mock_items.description || ' ' || sample_id AS description,
+          mock_items.rating,
+          mock_items.category,
+          point(mod(sample_id, 100), sample_id / 100) AS location
+        FROM mock_items
+        CROSS JOIN generate_series(1, 2500) AS sample_id;
+
+        CREATE INDEX geo_search_idx ON mock_items_geo
+        USING paradedb (id, description, category);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
+from django.db import models
+
+class MockItemGeo(models.Model):
+    description = models.TextField()
+    class Meta:
+        app_label = "myapp"
+        db_table = "mock_items_geo"
+        managed = False
+```
+
+</Tab>
+
+<Tab title="SQLAlchemy">
+
+```python
+with engine.begin() as conn:
+    conn.exec_driver_sql("""
+        DROP TABLE IF EXISTS mock_items_geo;
+
+        CREATE TABLE mock_items_geo AS
+        SELECT
+          row_number() OVER (ORDER BY mock_items.id, sample_id) AS id,
+          mock_items.description || ' ' || sample_id AS description,
+          mock_items.rating,
+          mock_items.category,
+          point(mod(sample_id, 100), sample_id / 100) AS location
+        FROM mock_items
+        CROSS JOIN generate_series(1, 2500) AS sample_id;
+
+        CREATE INDEX geo_search_idx ON mock_items_geo
+        USING paradedb (id, description, category);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
+from models import Base
+from sqlalchemy import BigInteger, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+class MockItemGeo(Base):
+    __tablename__ = "mock_items_geo"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    description: Mapped[str | None] = mapped_column(Text)
+```
+
+</Tab>
+
+<Tab title="Rails">
+
+```ruby
+ActiveRecord::Base.connection.execute(<<~SQL)
+  DROP TABLE IF EXISTS mock_items_geo;
+
+  CREATE TABLE mock_items_geo AS
+  SELECT
+    row_number() OVER (ORDER BY mock_items.id, sample_id) AS id,
+    mock_items.description || ' ' || sample_id AS description,
+    mock_items.rating,
+    mock_items.category,
+    point(mod(sample_id, 100), sample_id / 100) AS location
+  FROM mock_items
+  CROSS JOIN generate_series(1, 2500) AS sample_id;
+
+  CREATE INDEX geo_search_idx ON mock_items_geo
+  USING paradedb (id, description, category);
+SQL
+```
+
+Map the table in the same console:
+
+```ruby
+class MockItemGeo < ApplicationRecord
+  include ParadeDB::Model
+  self.table_name = "mock_items_geo"
+  self.primary_key = "id"
+end
+```
+
+</Tab>
+
+<Tab title="EF Core">
+
+Replace the query block in `Program.cs` with the following code and run `dotnet run`:
+
+```cs
+await dbContext.Database.ExecuteSqlRawAsync(
+    """
+    DROP TABLE IF EXISTS mock_items_geo;
+
+    CREATE TABLE mock_items_geo AS
+    SELECT
+      row_number() OVER (ORDER BY mock_items.id, sample_id) AS id,
+      mock_items.description || ' ' || sample_id AS description,
+      mock_items.rating,
+      mock_items.category,
+      point(mod(sample_id, 100), sample_id / 100) AS location
+    FROM mock_items
+    CROSS JOIN generate_series(1, 2500) AS sample_id;
+
+    CREATE INDEX geo_search_idx ON mock_items_geo
+    USING paradedb (id, description, category);
+    """
+);
+```
+
+Save the mapping in `MockItemGeo.cs` next to `Program.cs`:
+
+```cs MockItemGeo.cs
+using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+
+public sealed partial class AppDbContext
+{
+    public DbSet<MockItemGeo> MockItemsGeo => Set<MockItemGeo>();
+}
+
+[Table("mock_items_geo")]
+public sealed class MockItemGeo
+{
+    [Key, Column("id")]
+    public long Id { get; set; }
+    [Column("description")]
+    public string Description { get; set; } = "";
+}
+```
+
+</Tab>
+</Tabs>
+
 Next, run a query that combines a ParadeDB text search with a geometric filter:
 
 <CodeGroup>
 ```sql SQL
-SET paradedb.planner_warnings = 'off';
 SELECT id, description
 FROM mock_items_geo
 WHERE description ||| 'running shoes'
@@ -47,10 +302,23 @@ ORDER BY id
 LIMIT 10;
 ```
 
-```ts Drizzle
-import { and, sql } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await mockItemsGeo.query(
+  mockItemsGeo.sql.public.mock_items_geo
+    .select("id", "description")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.raw`${f.location} <@ circle(point(50, 20), 4)`.returns("pg/bool@1"),
+      ),
+    )
+    .orderBy("id")
+    .limit(10)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItemsGeo.id,
@@ -80,7 +348,6 @@ MockItemGeo.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select, text
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -93,8 +360,7 @@ stmt = (
     .limit(10)
 )
 
-with Session(engine) as session:
-    session.execute(stmt, {"x": 50, "y": 20, "radius": 4}).all()
+session.execute(stmt, {"x": 50, "y": 20, "radius": 4}).all()
 ```
 
 ```ruby Rails
@@ -111,8 +377,8 @@ var x = 50;
 var y = 20;
 var radius = 4;
 
-await dbContext
-    .MockItemsGeo.FromSqlInterpolated($"""
+PrintResults(await dbContext
+    .MockItemsGeo.FromSql($"""
         SELECT *
         FROM mock_items_geo
         WHERE description ||| {"running shoes"}
@@ -121,12 +387,14 @@ await dbContext
     .OrderBy(item => item.Id)
     .Take(10)
     .Select(item => new { item.Id, item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
 
-To inspect the plan before adding a separate index on `location`, run:
+You may see a warning that the index doesn't cover the `location` filter. Without a separate index on `location`, ParadeDB finds the text matches first and then checks the filter row by row.
+
+To inspect the plan, run:
 
 ```sql
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF)
@@ -137,7 +405,6 @@ WHERE description ||| 'running shoes'
 ORDER BY id LIMIT 10;
 ```
 
-Without a separate index on `location`, ParadeDB finds the text matches first and then checks the `location` filter row by row. The `EXPLAIN` warns that this `location` predicate is not covered by the index.
 Now add an index on `location` that can answer this kind of containment filter.
 
 ```sql
@@ -174,6 +441,9 @@ For hierarchical filters, combine the ParadeDB index with a PostgreSQL GiST inde
 
 Starting with `mock_items`, create a table with a product hierarchy and separate indexes for text search and path filtering:
 
+<Tabs>
+<Tab title="SQL">
+
 ```sql
 CREATE EXTENSION IF NOT EXISTS ltree;
 
@@ -194,11 +464,297 @@ CREATE INDEX paths_path_idx ON mock_items_paths
 USING gist (path);
 ```
 
+</Tab>
+
+<Tab title="Prisma">
+
+```ts
+await db.execute(
+  db.raw.sql`
+    CREATE EXTENSION IF NOT EXISTS ltree;
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    DROP TABLE IF EXISTS mock_items_paths;
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    CREATE TABLE mock_items_paths AS
+    SELECT id, description,
+      CASE WHEN category = 'Footwear'
+        THEN 'Products.Footwear'::ltree
+        ELSE 'Products.Other'::ltree
+      END AS path
+    FROM mock_items;
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    CREATE INDEX paths_search_idx ON mock_items_paths
+    USING paradedb (id, description);
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    CREATE INDEX paths_path_idx ON mock_items_paths
+    USING gist (path);
+  `
+    .affectedCount()
+    .build(),
+);
+```
+
+Map the table in the same REPL:
+
+```ts
+var mockItemsPaths = postgres(
+  withModels({
+    PathItem: model("PathItem", {
+      fields: {
+        id: field.column(int4Column),
+        description: field.column(textColumn),
+        path: field.column(rawColumn(sql`ltree`)),
+      },
+    }).sql({ table: "mock_items_paths" }),
+  }),
+);
+```
+
+</Tab>
+
+<Tab title="Drizzle">
+
+```ts
+await db.execute(sql`
+  CREATE EXTENSION IF NOT EXISTS ltree;
+`);
+
+await db.execute(sql`
+  DROP TABLE IF EXISTS mock_items_paths;
+`);
+
+await db.execute(sql`
+  CREATE TABLE mock_items_paths AS
+  SELECT id, description,
+    CASE WHEN category = 'Footwear'
+      THEN 'Products.Footwear'::ltree
+      ELSE 'Products.Other'::ltree
+    END AS path
+  FROM mock_items;
+`);
+
+await db.execute(sql`
+  CREATE INDEX paths_search_idx ON mock_items_paths
+  USING paradedb (id, description);
+`);
+
+await db.execute(sql`
+  CREATE INDEX paths_path_idx ON mock_items_paths
+  USING gist (path);
+`);
+```
+
+Map the table in the same REPL:
+
+```ts
+var mockItemsPaths = pgTable("mock_items_paths", {
+  id: integer("id"),
+  description: text("description"),
+  path: text("path"),
+});
+```
+
+</Tab>
+
+<Tab title="Django">
+
+```python
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("""
+        CREATE EXTENSION IF NOT EXISTS ltree;
+
+        DROP TABLE IF EXISTS mock_items_paths;
+
+        CREATE TABLE mock_items_paths AS
+        SELECT id, description,
+          CASE WHEN category = 'Footwear'
+            THEN 'Products.Footwear'::ltree
+            ELSE 'Products.Other'::ltree
+          END AS path
+        FROM mock_items;
+
+        CREATE INDEX paths_search_idx ON mock_items_paths
+        USING paradedb (id, description);
+
+        CREATE INDEX paths_path_idx ON mock_items_paths
+        USING gist (path);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
+from django.db import models
+
+class MockItemPath(models.Model):
+    description = models.TextField()
+    class Meta:
+        app_label = "myapp"
+        db_table = "mock_items_paths"
+        managed = False
+```
+
+</Tab>
+
+<Tab title="SQLAlchemy">
+
+```python
+with engine.begin() as conn:
+    conn.exec_driver_sql("""
+        CREATE EXTENSION IF NOT EXISTS ltree;
+
+        DROP TABLE IF EXISTS mock_items_paths;
+
+        CREATE TABLE mock_items_paths AS
+        SELECT id, description,
+          CASE WHEN category = 'Footwear'
+            THEN 'Products.Footwear'::ltree
+            ELSE 'Products.Other'::ltree
+          END AS path
+        FROM mock_items;
+
+        CREATE INDEX paths_search_idx ON mock_items_paths
+        USING paradedb (id, description);
+
+        CREATE INDEX paths_path_idx ON mock_items_paths
+        USING gist (path);
+    """)
+```
+
+Map the table in the same shell:
+
+```python
+from models import Base
+from sqlalchemy import Integer, Text
+from sqlalchemy.orm import Mapped, mapped_column
+
+class MockItemPath(Base):
+    __tablename__ = "mock_items_paths"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    description: Mapped[str | None] = mapped_column(Text)
+```
+
+</Tab>
+
+<Tab title="Rails">
+
+```ruby
+ActiveRecord::Base.connection.execute(<<~SQL)
+  CREATE EXTENSION IF NOT EXISTS ltree;
+
+  DROP TABLE IF EXISTS mock_items_paths;
+
+  CREATE TABLE mock_items_paths AS
+  SELECT id, description,
+    CASE WHEN category = 'Footwear'
+      THEN 'Products.Footwear'::ltree
+      ELSE 'Products.Other'::ltree
+    END AS path
+  FROM mock_items;
+
+  CREATE INDEX paths_search_idx ON mock_items_paths
+  USING paradedb (id, description);
+
+  CREATE INDEX paths_path_idx ON mock_items_paths
+  USING gist (path);
+SQL
+```
+
+Map the table in the same console:
+
+```ruby
+class MockItemPath < ApplicationRecord
+  include ParadeDB::Model
+  self.table_name = "mock_items_paths"
+  self.primary_key = "id"
+end
+```
+
+</Tab>
+
+<Tab title="EF Core">
+
+Replace the query block in `Program.cs` with the following code and run `dotnet run`:
+
+```cs
+await dbContext.Database.ExecuteSqlRawAsync(
+    """
+    CREATE EXTENSION IF NOT EXISTS ltree;
+
+    DROP TABLE IF EXISTS mock_items_paths;
+
+    CREATE TABLE mock_items_paths AS
+    SELECT id, description,
+      CASE WHEN category = 'Footwear'
+        THEN 'Products.Footwear'::ltree
+        ELSE 'Products.Other'::ltree
+      END AS path
+    FROM mock_items;
+
+    CREATE INDEX paths_search_idx ON mock_items_paths
+    USING paradedb (id, description);
+
+    CREATE INDEX paths_path_idx ON mock_items_paths
+    USING gist (path);
+    """
+);
+```
+
+Save the mapping in `MockItemPath.cs` next to `Program.cs`:
+
+```cs MockItemPath.cs
+using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+
+public sealed partial class AppDbContext
+{
+    public DbSet<MockItemPath> MockItemsPaths => Set<MockItemPath>();
+}
+
+[Table("mock_items_paths")]
+public sealed class MockItemPath
+{
+    [Key, Column("id")]
+    public int Id { get; set; }
+    [Column("description")]
+    public string Description { get; set; } = "";
+}
+```
+
+</Tab>
+</Tabs>
+
 Combine text search with a descendant filter using `AND`:
 
 <CodeGroup>
 ```sql SQL
-SET paradedb.planner_warnings = 'off';
 SELECT id, description
 FROM mock_items_paths
 WHERE description ||| 'running shoes'
@@ -207,11 +763,25 @@ ORDER BY id
 LIMIT 10;
 ```
 
-```ts Drizzle
-import { and, sql } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+var path = "Products.Footwear";
+await mockItemsPaths.query(
+  mockItemsPaths.sql.public.mock_items_paths
+    .select("id", "description")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "running shoes"),
+        fn.raw`${f.path} <@ ${path}::ltree`.returns("pg/bool@1"),
+      ),
+    )
+    .orderBy("id")
+    .limit(10)
+    .build(),
+);
+```
 
-const path = "Products.Footwear";
+```ts Drizzle
+var path = "Products.Footwear";
 
 await db
   .select({
@@ -232,7 +802,7 @@ await db
 ```python Django
 from paradedb import MatchAny, ParadeDB
 
-list(
+(
     MockItemPath.objects.filter(
         description=ParadeDB(MatchAny("running shoes")),
     ).extra(
@@ -244,7 +814,6 @@ list(
 
 ```python SQLAlchemy
 from sqlalchemy import select, text
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -257,8 +826,7 @@ stmt = (
     .limit(10)
 )
 
-with Session(engine) as session:
-    session.execute(stmt, {"path": "Products.Footwear"}).all()
+session.execute(stmt, {"path": "Products.Footwear"}).all()
 ```
 
 ```ruby Rails
@@ -268,14 +836,13 @@ MockItemPath.search(:description)
             .order(:id)
             .limit(10)
             .select(:id, :description)
-            .to_a
 ```
 
 ```cs EF Core
 var path = "Products.Footwear";
 
-await dbContext
-    .MockItemsPaths.FromSqlInterpolated($"""
+PrintResults(await dbContext
+    .MockItemsPaths.FromSql($"""
         SELECT id, description
         FROM mock_items_paths
         WHERE description ||| {"running shoes"}
@@ -284,12 +851,15 @@ await dbContext
     .OrderBy(item => item.Id)
     .Take(10)
     .Select(item => new { item.Id, item.Description })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
 
 As with geometric filters, ParadeDB can combine the GiST index candidates with its text search matches when the path filter is selective enough.
+On this small table, you may see a warning that the index doesn't cover the `path` filter.
+That means ParadeDB checked the path row by row instead of using the GiST index.
+
 The GiST index also supports ancestor filters (`@>`), path patterns (`~`, `?`), and text queries over paths (`@`). See the [PostgreSQL `ltree` reference](https://www.postgresql.org/docs/current/ltree.html#LTREE-INDEXES).
 
 ## Limitations

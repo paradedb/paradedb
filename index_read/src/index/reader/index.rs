@@ -86,7 +86,8 @@ use tantivy::vector::{
 };
 use tantivy::{
     DateTime, DocAddress, DocId, DocSet, IndexReader, ReloadPolicy, Score, Searcher,
-    SegmentOrdinal, SegmentReader, TantivyDocument, Term, query::Query, schema::OwnedValue,
+    SegmentOrdinal, SegmentReader, TantivyDocument, TantivyError, Term, query::Query,
+    schema::OwnedValue,
 };
 
 /// The maximum number of sort-features/`OrderByInfo`s supported for
@@ -97,10 +98,10 @@ const DEFAULT_VECTOR_MATCH_FRACTION: f64 = 0.01;
 
 #[cold]
 #[track_caller]
-fn report_segment_collection_error(error: tantivy::TantivyError) -> ! {
+fn report_segment_collection_error(error: TantivyError) -> ! {
     // Tantivy exposes this failure as a string, not a distinct error variant.
     // Keep its quoted field name and leave unrelated collection errors intact.
-    if let tantivy::TantivyError::InvalidArgument(message) = &error
+    if let TantivyError::InvalidArgument(message) = &error
         && let Some(field) = message
             .strip_prefix("Field ")
             .and_then(|message| message.strip_suffix(" is not configured as fast field"))
@@ -116,6 +117,9 @@ fn report_segment_collection_error(error: tantivy::TantivyError) -> ! {
              For a JSON path, configure its parent JSON field.",
         )
         .report(pgrx::PgLogLevel::ERROR);
+    }
+    if let TantivyError::SchemaError(message) = error {
+        panic!("{message}");
     }
     panic!("should be able to collect in segment: {error:?}");
 }
@@ -1614,7 +1618,9 @@ impl SearchIndexReader {
         )
     }
 
-    fn is_candidate(&self, ord: SegmentOrdinal) -> bool {
+    /// Whether a search would visit `ord`: it has live docs and the static `pruning_query`
+    /// does not exclude it.
+    pub fn is_candidate(&self, ord: SegmentOrdinal) -> bool {
         *self.candidate_segments[ord as usize].get_or_init(|| {
             self.segment_num_docs(self.searcher.segment_reader(ord)) > 0
                 && self
@@ -2816,8 +2822,8 @@ impl SearchIndexReader {
                 ..
             } => {
                 if orderby_info[1..].iter().any(|o| o.is_score()) {
-                    panic!(
-                        "pdb.score() cannot tie-break a vector distance ORDER BY: no score is computed when ordering by a vector field"
+                    unreachable!(
+                        "the planner declines pdb.score() as a tiebreaker of a vector distance ORDER BY"
                     );
                 }
                 // Only the field ID is needed; constructing a SearchField loads PostgreSQL
@@ -3874,7 +3880,9 @@ impl SearchIndexReader {
                     feature: OrderByFeature::VectorDistance { .. },
                     ..
                 } => {
-                    unimplemented!("Vector distance ORDER BY can only be the primary sort key")
+                    unreachable!(
+                        "the planner declines a vector distance ORDER BY that is not the first key"
+                    )
                 }
             }
         }

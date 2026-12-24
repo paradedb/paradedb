@@ -16,7 +16,7 @@
   "navigation": {
     "versions": [
       {
-        "version": "v0.28.2",
+        "version": "v0.28.4",
         "tabs": [
           {
             "tab": "Start",
@@ -337,6 +337,8 @@
                   {
                     "group": "v0.28",
                     "pages": [
+                      "project/changelog/0.28.4",
+                      "project/changelog/0.28.3",
                       "project/changelog/0.28.2",
                       "project/changelog/0.28.1",
                       "project/changelog/0.28.0"
@@ -623,40 +625,23 @@
   },
   "contextual": {
     "options": [
+      "view",
       "copy",
       "mcp",
-      "cursor",
-      "vscode",
-      "perplexity",
+      "add-mcp",
       "chatgpt",
       "claude",
-      {
-        "title": "Share on X",
-        "description": "Share this page on X",
-        "icon": "x",
-        "iconType": "brands",
-        "href": {
-          "base": "https://x.com/intent/tweet",
-          "query": [
-            {
-              "key": "text",
-              "value": "Check out this ParadeDB doc!"
-            },
-            {
-              "key": "url",
-              "value": "https://www.paradedb.com/docs$path"
-            }
-          ]
-        }
-      }
+      "grok",
+      "perplexity"
     ]
   },
   "footer": {
     "socials": {
+      "slack": "https://www.paradedb.com/slack",
       "github": "https://github.com/paradedb/paradedb",
-      "twitter": "https://x.com/paradedb",
-      "linkedin": "https://www.linkedin.com/company/paradedb",
-      "slack": "https://www.paradedb.com/slack"
+      "x": "https://x.com/paradedb",
+      "bluesky": "https://bsky.app/profile/paradedb.com",
+      "linkedin": "https://www.linkedin.com/company/paradedb"
     }
   },
   "seo": {

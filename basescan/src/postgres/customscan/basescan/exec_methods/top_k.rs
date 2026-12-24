@@ -30,6 +30,7 @@ use crate::gucs::WorkMem;
 use crate::index::fast_fields_helper::{FFHelper, WhichFastField, build_arrow_schema};
 use crate::index::reader::index::TopKAuxiliaryCollector;
 use crate::postgres::customscan::aggregatescan::exec::AggregationResults;
+use crate::postgres::customscan::aggregatescan::filterquery::rewrite_uuid_filters;
 use crate::postgres::customscan::aggregatescan::{AggIndexInfo, AggregateType};
 use crate::postgres::customscan::basescan::exec_methods::{
     ExecMethod, ExecState, shared_task_context,
@@ -148,18 +149,12 @@ impl TopKScanExecState {
         // Convert aggregates to Tantivy Aggregations
         let mut aggregations: tantivy::aggregation::agg_req::Aggregations = Default::default();
         for (idx, agg_type) in combined_agg_types.iter().enumerate() {
-            let mut agg = if let AggregateType::Custom { agg_json, .. } = agg_type {
-                // For Custom aggregates, Tantivy's deserializer handles nested "aggs" automatically
-                serde_json::from_value(agg_json.clone())
-                    .unwrap_or_else(|e| panic!("Failed to deserialize custom aggregate: {}", e))
-            } else {
-                // For standard aggregates, convert to variant and wrap with empty sub_aggregation
-                let agg_variant = agg_type.clone().into();
-                tantivy::aggregation::agg_req::Aggregation {
-                    agg: agg_variant,
-                    sub_aggregation: Default::default(),
-                }
-            };
+            let mut request = agg_type.clone();
+            if let AggregateType::Custom { agg_json, .. } = &mut request {
+                rewrite_uuid_filters(agg_json, state.indexrel())
+                    .unwrap_or_else(|e| pgrx::error!("{e}"));
+            }
+            let mut agg = request.into();
             if state
                 .indexrel()
                 .created_by_version()

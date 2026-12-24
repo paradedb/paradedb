@@ -1,9 +1,4 @@
--- Hash-join InList dynamic filters on string-backed join keys.
---
--- `uuid` and tokenizer-cast text columns both store their terms as text, the
--- same as a plain `text` field, but only `text` used to convert the join-derived
--- InList into a TermSetQuery. The others fell back to a post-search pre-filter,
--- so the probe side read every document in the index.
+-- Hash-join InList dynamic filters on `uuid` and tokenizer-cast text join keys.
 --
 -- The `dynamic_filter_pushdown_*` token plus a small `rows_scanned` on the probe
 -- scan is what proves the term set reached tantivy. A `uuid` foreign key is the
@@ -110,6 +105,42 @@ ORDER BY b.ordinal ASC
 LIMIT 10;
 
 RESET paradedb.hash_join_inlist_max_distinct_values;
+
+-- =============================================================================
+-- TEST 4: dense uuid InList
+-- =============================================================================
+-- A numeric key of this density stays a pre-filter. A `uuid` key is pushed into the index.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT b.ordinal
+FROM strkey_build b
+JOIN strkey_probe p ON p.fk_uuid = b.id
+WHERE b.id @@@ pdb.all() AND b.ordinal <= 1000 AND p.amount >= 0
+ORDER BY b.ordinal ASC
+LIMIT 10;
+
+SELECT b.ordinal
+FROM strkey_build b
+JOIN strkey_probe p ON p.fk_uuid = b.id
+WHERE b.id @@@ pdb.all() AND b.ordinal <= 1000 AND p.amount >= 0
+ORDER BY b.ordinal ASC
+LIMIT 10;
+
+-- A majority of the terms makes a linear scan cheaper than reading the postings.
+
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT b.ordinal
+FROM strkey_build b
+JOIN strkey_probe p ON p.fk_uuid = b.id
+WHERE b.id @@@ pdb.all() AND b.ordinal <= 3000 AND p.amount >= 0
+ORDER BY b.ordinal ASC
+LIMIT 10;
+
+SELECT b.ordinal
+FROM strkey_build b
+JOIN strkey_probe p ON p.fk_uuid = b.id
+WHERE b.id @@@ pdb.all() AND b.ordinal <= 3000 AND p.amount >= 0
+ORDER BY b.ordinal ASC
+LIMIT 10;
 
 DROP TABLE strkey_probe;
 DROP TABLE strkey_build;

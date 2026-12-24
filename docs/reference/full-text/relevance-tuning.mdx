@@ -22,10 +22,28 @@ ORDER BY score DESC
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { desc, or } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      score: search.score(f.id),
+      description: f.description,
+      category: f.category,
+    }))
+    .where((f, fn) =>
+      fn.or(
+        search.matchAny(f.description, search.boost("shoes", 2)),
+        search.matchAny(f.category, "footwear"),
+      ),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -58,7 +76,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import desc, or_, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -78,22 +95,21 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_any(ParadeDB.boost("shoes", 2))
         .or(MockItem.search(:category).match_any("footwear"))
-        .with_score
         .select(:id, :description, :category)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, Pdb.Boost("shoes", 2))
         || EF.Functions.MatchAny(item.Category, "footwear")
@@ -107,7 +123,7 @@ await dbContext
     })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -125,10 +141,23 @@ ORDER BY score DESC
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { desc } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      description: f.description,
+      category: f.category,
+      score: search.score(f.id),
+    }))
+    .where((f) => search.regex(f.description, "key.*", { boost: 2 }))
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -154,7 +183,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import desc, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -169,21 +197,20 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
-        .regex(ParadeDB.boost("key.*", 2))
-        .with_score
+        .regex("key.*", boost: 2)
         .select(:id, :description, :category)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         Pdb.Boost(EF.Functions.Regex(item.Description, "key.*"), 2)
     )
@@ -196,7 +223,7 @@ await dbContext
     })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -212,10 +239,25 @@ ORDER BY score DESC
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { desc } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      description: f.description,
+      category: f.category,
+      score: search.score(f.id),
+    }))
+    .where((f) =>
+      search.matchAny(f.description, search.boost(search.fuzzy("shose", 2), 2)),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -246,7 +288,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import desc, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -261,21 +302,20 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_any(ParadeDB.boost(ParadeDB.fuzzy("shose", 2), 2))
-        .with_score
         .select(:id, :description, :category)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, Pdb.Boost(Pdb.Fuzzy("shose", 2), 2))
     )
@@ -288,7 +328,7 @@ await dbContext
     })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -309,10 +349,23 @@ ORDER BY score DESC
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { desc } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      score: search.score(f.id),
+      description: f.description,
+      category: f.category,
+    }))
+    .where((f) => search.matchAny(f.description, search.constant("shoes", 1)))
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -338,7 +391,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import desc, select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -353,21 +405,20 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 MockItem.search(:description)
         .match_any(ParadeDB.constant("shoes", 1))
-        .with_score
         .select(:id, :description, :category)
+        .with_score
         .order(search_score: :desc)
         .limit(5)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MatchAny(item.Description, Pdb.Const("shoes", 1)))
     .Select(item => new
     {
@@ -378,7 +429,7 @@ await dbContext
     })
     .OrderByDescending(item => item.Score)
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

@@ -318,6 +318,9 @@ pub unsafe fn row_to_search_document<'a>(
                 SearchFieldType::NumericBytes(..) => {
                     TantivyValue::try_from_numeric_array_bytes(actual_datum, created_by_version)
                 }
+                SearchFieldType::UuidBytes(_) => {
+                    TantivyValue::try_from_uuid_array_bytes(actual_datum)
+                }
                 // Legacy pre-v0.22.0 indexes stored NUMERIC arrays as F64 in the tantivy schema.
                 SearchFieldType::F64(oid) if oid == pg_sys::NUMERICOID => {
                     TantivyValue::try_from_numeric_array_f64(actual_datum)
@@ -334,11 +337,14 @@ pub unsafe fn row_to_search_document<'a>(
                 );
             }
         } else if *is_json {
-            for value in
-                TantivyValue::try_from_datum_json(actual_datum, *base_oid).unwrap_or_else(|e| {
-                    panic!("could not parse field `{}`: {e}", search_field.field_name())
-                })
-            {
+            for value in TantivyValue::try_from_datum_json(
+                actual_datum,
+                *base_oid,
+                search_field.json_dynamic(),
+            )
+            .unwrap_or_else(|e| {
+                panic!("could not parse field `{}`: {e}", search_field.field_name())
+            }) {
                 document.add_field_value(
                     search_field.field(),
                     &value.into_tantivy_value(created_by_version),

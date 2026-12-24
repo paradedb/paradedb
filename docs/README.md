@@ -19,10 +19,9 @@ mint dev
 
 ## 😎 Publishing Changes
 
-The `Publish ParadeDB (Docs)` workflow asks Mintlify to rebuild `docs/` from
-`main` when we push a release tag, excluding release candidates. You can also
-run the workflow manually. Check that the features documented on `main` are
-available before publishing.
+After a stable release updates `main`, the release workflow runs
+`Publish ParadeDB (Docs)` on `main` to rebuild the docs in Mintlify.
+Release candidates skip this step. You can also run the docs workflow manually.
 
 Keep `paradedb/paradedb` out of the Mintlify GitHub app's repository selection.
 Giving the app access publishes docs on pushes to `main`, independently of

@@ -27,7 +27,8 @@
 use super::JoinDeclineReason;
 use super::build::{
     self as build, FilterNode, FunctionRti, InputVarInfo, JoinCSClause, JoinKeyPair, JoinLevelExpr,
-    JoinNode, JoinSource, JoinSourceCandidate, JoinType, RelNode, RelationAlias, UnnestNode,
+    JoinNode, JoinSource, JoinSourceCandidate, JoinType, PlannerRootId, RelNode, RelationAlias,
+    UnnestNode,
 };
 use super::predicate::{all_vars_are_fast_fields_recursive, resolve_join_conditions};
 use super::privdat::{OutputColumnInfo, PrivateData};
@@ -38,7 +39,9 @@ use crate::postgres::node::{NodeExt, WalkControl};
 
 use crate::api::operator::expr_contains_search_predicate;
 use crate::api::version::VersionInfo;
-use crate::api::{NullTestKind, OrderByFeature, OrderByInfo, ScoreOrderExpr, SortDirection};
+use crate::api::{
+    FieldName, NullTestKind, OrderByFeature, OrderByInfo, ScoreOrderExpr, SortDirection,
+};
 use crate::index::fast_fields_helper::WhichFastField;
 use crate::nodecast;
 use crate::postgres::customscan::CustomScan;
@@ -52,14 +55,17 @@ use crate::postgres::customscan::qual_inspect::{
 };
 use crate::postgres::customscan::range_table::{bms_iter, get_rte};
 use crate::postgres::customscan::score_funcoids;
+use crate::postgres::customscan::vector_sort::{VectorSortDecline, VectorSortReason};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::utils::{missing_partial_index_predicate, strip_wrappers};
 use crate::postgres::var::strip_identity_wrappers;
 use crate::query::SearchQueryInput;
 use crate::schema::SearchFieldType;
+use crate::vector::metric::VectorMetric;
 use std::sync::Arc;
 
+use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
 use pgrx::{PgList, pg_sys};
 
 const PVC_RECURSE_ALL: i32 = (pg_sys::PVC_RECURSE_AGGREGATES
@@ -167,7 +173,7 @@ pub(super) unsafe fn collect_join_sources_base_rel(
         side_info = side_info.with_index(&paradedb_index);
 
         let baserestrictinfo = PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo);
-        if missing_partial_index_predicate(paradedb_index.rd_indpred, &baserestrictinfo) {
+        if missing_partial_index_predicate(paradedb_index.rd_indpred, rti, &baserestrictinfo) {
             return None;
         }
 
@@ -743,47 +749,6 @@ unsafe fn collect_join_sources_join_rel(
             }
         }
 
-        // Validate that all join keys are fast fields.
-        for jk in &join_conditions.equi_keys {
-            // Find source by RTI
-            let outer_source = all_sources
-                .iter()
-                .find(|s| s.contains_rti(jk.outer_rti))
-                .map(|s| s.to_source_context());
-            let inner_source = all_sources
-                .iter()
-                .find(|s| s.contains_rti(jk.inner_rti))
-                .map(|s| s.to_source_context());
-
-            match (outer_source, inner_source) {
-                (Some(outer), Some(inner)) => {
-                    let (Some(outer_resolved), Some(inner_resolved)) = (
-                        outer.resolve_fast_field(ResTarget::Attno(jk.outer_attno), Access::Scalar),
-                        inner.resolve_fast_field(ResTarget::Attno(jk.inner_attno), Access::Scalar),
-                    ) else {
-                        return None;
-                    };
-
-                    // A `NumericBytes` key is hashed on its stored bytes, so both indexes must
-                    // encode negative values the same way or equal values never match.
-                    if numeric_bytes_layouts_differ(
-                        &outer_resolved.field,
-                        outer.indexrel()?,
-                        &inner_resolved.field,
-                        inner.indexrel()?,
-                    ) {
-                        crate::postgres::customscan::joinscan::JoinScan::add_planner_warning(
-                            "join key NUMERIC columns are stored in different byte layouts; \
-                             reindex the older index",
-                            (),
-                        );
-                        return None;
-                    }
-                }
-                _ => return None,
-            }
-        }
-
         let parsed_jointype = match build::JoinType::try_from(jointype) {
             Ok(v) => v,
             Err(e) => {
@@ -852,10 +817,15 @@ unsafe fn collect_join_sources_join_rel(
         join_node.canonicalize_orientation();
 
         let mut plan = RelNode::Join(Box::new(join_node));
-        if !plan.unsupported_join_types().is_empty() {
+        if let Err(reason) = rewrite_and_validate_join_keys(&mut plan, root) {
+            crate::postgres::customscan::joinscan::JoinScan::add_planner_warning(
+                format!("join cannot be pushed down: {reason}"),
+                (),
+            );
             return None;
         }
-        if !plan.rewrite_pruned_join_keys(root) {
+
+        if !plan.unsupported_join_types().is_empty() {
             return None;
         }
         plan.prune_redundant_transitive_equi_keys();
@@ -1335,10 +1305,7 @@ unsafe fn try_extract_null_and_subplan(
 
 /// Whether two `NumericBytes` join keys come from indexes that encode negative values
 /// differently. See `NUMERIC_BYTES_SORTABLE_NEGATIVES_VERSION`.
-///
-/// `pub(super)` so `mod.rs`'s `numeric_pushdown_safe` can reuse this same
-/// compatibility check instead of re-deriving it.
-pub(super) fn numeric_bytes_layouts_differ(
+fn numeric_bytes_layouts_differ(
     outer_ff: &WhichFastField,
     outer_ir: &PgSearchRelation,
     inner_ff: &WhichFastField,
@@ -1354,6 +1321,102 @@ pub(super) fn numeric_bytes_layouts_differ(
             != inner_ir
                 .created_by_version()
                 .stores_sortable_negative_numeric_bytes()
+}
+
+/// Numeric pushdown is only safe in the following cases:
+/// - both sides are numeric64 representations using the same scale,
+/// - OR both sides are numeric bytes that use the same layout
+fn confirm_numeric_pushdown_safe(
+    outer_ff: &WhichFastField,
+    outer_ir: &PgSearchRelation,
+    inner_ff: &WhichFastField,
+    inner_ir: &PgSearchRelation,
+) -> Result<(), String> {
+    match (outer_ff.field_type(), inner_ff.field_type()) {
+        (
+            Some(SearchFieldType::Numeric64(_, outer_scale)),
+            Some(SearchFieldType::Numeric64(_, inner_scale)),
+        ) => {
+            if outer_scale == inner_scale {
+                Ok(())
+            } else {
+                Err("join key NUMERIC columns use incompatible scales".to_string())
+            }
+        }
+        (Some(SearchFieldType::NumericBytes(..)), Some(SearchFieldType::NumericBytes(..))) => {
+            if !numeric_bytes_layouts_differ(outer_ff, outer_ir, inner_ff, inner_ir) {
+                Ok(())
+            } else {
+                Err(
+                    "join key NUMERIC columns are stored in different byte layouts; \
+                             reindex the older index"
+                        .to_string(),
+                )
+            }
+        }
+        _ => Err("join keys use incompatible representations".to_string()),
+    }
+}
+
+/// Validate that the plan's join keys meet the required criteria:
+/// - are all fast fields,
+/// - if numeric, have compatible representations
+pub(crate) fn rewrite_and_validate_join_keys(
+    plan: &mut RelNode,
+    root: *mut pg_sys::PlannerInfo,
+) -> Result<(), String> {
+    if !plan.rewrite_pruned_join_keys(root) {
+        return Err("a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found".into());
+    }
+
+    let mut result = Ok(());
+    let _ = plan.apply(|node| {
+        let RelNode::Join(j) = node else {
+            return Ok(TreeNodeRecursion::Continue);
+        };
+
+        for key in &j.equi_keys {
+            let Some(((left_source, left_attno), (right_source, right_attno))) =
+                key.resolve_against(&j.left, &j.right)
+            else {
+                result = Err("failed to resolve join keys against base relations".to_string());
+                return Ok(TreeNodeRecursion::Stop);
+            };
+
+            let left = left_source.to_source_context();
+            let right = right_source.to_source_context();
+
+            let left_resolved =
+                left.resolve_fast_field(ResTarget::Attno(left_attno), Access::Scalar);
+            let right_resolved =
+                right.resolve_fast_field(ResTarget::Attno(right_attno), Access::Scalar);
+
+            let (Some(left_resolved), Some(right_resolved), Some(left_ir), Some(right_ir)) = (
+                left_resolved,
+                right_resolved,
+                left.indexrel(),
+                right.indexrel(),
+            ) else {
+                result = Err("join conditions must reference columnar indexed fields".to_string());
+                return Ok(TreeNodeRecursion::Stop);
+            };
+
+            let (left_ff, right_ff) = (&left_resolved.field, &right_resolved.field);
+            let either_numeric = left_ff.field_type().is_some_and(|ft| ft.is_numeric())
+                || right_ff.field_type().is_some_and(|ft| ft.is_numeric());
+            if either_numeric
+                && let Err(reason) =
+                    confirm_numeric_pushdown_safe(left_ff, left_ir, right_ff, right_ir)
+            {
+                result = Err(reason);
+                return Ok(TreeNodeRecursion::Stop);
+            }
+        }
+
+        Ok(TreeNodeRecursion::Continue)
+    });
+
+    result
 }
 
 /// Extracts equi-join keys from a subplan's testexpr for `Semi`/`Anti` joins.
@@ -1400,8 +1463,10 @@ unsafe fn extract_equi_keys_from_subplan(
                         },
                     );
 
-                    if let (Some((outer_rti, outer_attno)), Some((inner_rti, inner_attno))) =
-                        (outer_source, inner_source)
+                    if let (
+                        Some((outer_rti, outer_attno, outer_root_id)),
+                        Some((inner_rti, inner_attno, inner_root_id)),
+                    ) = (outer_source, inner_source)
                     {
                         let type_oid = (*var_node).vartype;
                         let (typlen, typbyval) = get_type_info(type_oid);
@@ -1411,8 +1476,10 @@ unsafe fn extract_equi_keys_from_subplan(
                         equi_keys.push(JoinKeyPair {
                             outer_rti,
                             outer_attno,
+                            outer_root_id,
                             inner_rti,
                             inner_attno,
+                            inner_root_id,
                             same_type_oid,
                             typlen,
                             typbyval,
@@ -1513,7 +1580,7 @@ unsafe fn extract_join_conditions_from_list(
 
         let mut is_equi_join = false;
         let equi_pair = if (*clause).type_ == pg_sys::NodeTag::T_OpExpr {
-            build::try_extract_equi_key(clause.cast(), &valid_rtis)
+            build::try_extract_equi_key(clause.cast(), &valid_rtis, PlannerRootId::from(root))
         } else {
             None
         };
@@ -1538,10 +1605,10 @@ fn find_source_for_var(
     sources: &[&JoinSource],
     varno: pg_sys::Index,
     attno: pg_sys::AttrNumber,
-) -> Option<(pg_sys::Index, pg_sys::AttrNumber)> {
+) -> Option<(pg_sys::Index, pg_sys::AttrNumber, PlannerRootId)> {
     for source in sources {
         if let Some(mapped_attno) = source.map_var(varno, attno) {
-            return Some((varno, mapped_attno));
+            return Some((varno, mapped_attno, source.root_id()));
         }
     }
     None
@@ -2029,8 +2096,26 @@ unsafe fn pathkey_is_asc(pathkey: *const pg_sys::PathKey) -> bool {
     }
 }
 
+/// The vector distance accepted as the first ORDER BY key: its relation, column and operator.
+struct VectorOrder {
+    rti: pg_sys::Index,
+    column: FieldName,
+    operator: VectorMetric,
+}
+
+impl VectorOrder {
+    /// Declines the ORDER BY of this distance for `reason`.
+    fn decline(&self, reason: VectorSortReason) -> JoinDeclineReason {
+        JoinDeclineReason::VectorSort(VectorSortDecline {
+            column: self.column.clone(),
+            operator: self.operator,
+            reason,
+        })
+    }
+}
+
 fn validate_vector_tiebreaker(
-    v_rti: pg_sys::Index,
+    vector_order: &VectorOrder,
     source: &SourceContext,
     field_name: &str,
     is_null_test: bool,
@@ -2041,7 +2126,7 @@ fn validate_vector_tiebreaker(
             "JoinScan not used: IS NULL / IS NOT NULL tie-breakers are not supported with vector distance ORDER BY",
         ));
     }
-    if source.heap_rti != v_rti {
+    if source.heap_rti != vector_order.rti {
         return Err(JoinDeclineReason::new(
             "JoinScan not used: tie-breaker columns for vector distance ORDER BY must belong to the same table as the vector column",
         ));
@@ -2057,9 +2142,11 @@ fn validate_vector_tiebreaker(
                 )
         });
     if !is_sortable {
-        return Err(JoinDeclineReason::new(format!(
-            "JoinScan not used: ORDER BY tie-breaker '{field_name}' is not sortable in vector Top-K",
-        )));
+        return Err(
+            vector_order.decline(VectorSortReason::TiebreakerNotSortable {
+                tiebreaker: Some(field_name.to_string()),
+            }),
+        );
     }
     Ok(())
 }
@@ -2084,7 +2171,8 @@ pub(super) unsafe fn validate_order_by(
     let has_window_aggs = !join_clause.window_aggs.is_empty();
     let has_distinct = join_clause.has_distinct;
     let source_rtis = collect_source_rtis(&sources);
-    let mut vector_order_rti: Option<pg_sys::Index> = None;
+    // The vector distance first key, once one is accepted.
+    let mut vector_order: Option<VectorOrder> = None;
     let mut relevant_pathkey_idx: usize = 0;
 
     'pathkey: for pathkey_ptr in pathkeys.iter_ptr() {
@@ -2103,13 +2191,12 @@ pub(super) unsafe fn validate_order_by(
             continue;
         }
 
-        if vector_order_rti.is_some()
+        if let Some(vector_order) = &vector_order
             && relevant_pathkey_idx >= crate::index::reader::index::MAX_TOPK_FEATURES
         {
-            return Err(JoinDeclineReason::new(format!(
-                "JoinScan not used: vector distance ORDER BY supports at most {} sort columns",
-                crate::index::reader::index::MAX_TOPK_FEATURES,
-            )));
+            return Err(vector_order.decline(VectorSortReason::TooManyKeys {
+                max: crate::index::reader::index::MAX_TOPK_FEATURES,
+            }));
         }
 
         let is_asc = pathkey_is_asc(pathkey_ptr);
@@ -2145,10 +2232,8 @@ pub(super) unsafe fn validate_order_by(
                     .iter()
                     .any(|s| is_score_func_recursive(expr.cast(), s));
             if is_score {
-                if vector_order_rti.is_some() {
-                    return Err(JoinDeclineReason::new(
-                        "JoinScan not used: pdb.score() cannot be used as a tie-breaker with vector distance ORDER BY",
-                    ));
+                if let Some(vector_order) = &vector_order {
+                    return Err(vector_order.decline(VectorSortReason::ScoreTiebreak));
                 }
                 relevant_pathkey_idx += 1;
                 continue 'pathkey;
@@ -2165,7 +2250,7 @@ pub(super) unsafe fn validate_order_by(
                     )
                     && source_rtis.contains(&unnest_info.source_rti.0)
                 {
-                    if vector_order_rti.is_some() {
+                    if vector_order.is_some() {
                         candidate_decline = Some(JoinDeclineReason::new(
                             "JoinScan not used: lateral unnest columns cannot be used as tie-breakers with vector distance ORDER BY",
                         ));
@@ -2189,9 +2274,9 @@ pub(super) unsafe fn validate_order_by(
                         if let Some(resolved) =
                             source.resolve_fast_field(ResTarget::Attno(varattno), Access::Scalar)
                         {
-                            if let Some(v_rti) = vector_order_rti
+                            if let Some(vector_order) = &vector_order
                                 && let Err(err) = validate_vector_tiebreaker(
-                                    v_rti,
+                                    vector_order,
                                     source,
                                     &resolved.field.name(),
                                     is_null_test,
@@ -2204,9 +2289,18 @@ pub(super) unsafe fn validate_order_by(
                             is_fast = true;
                             break;
                         }
-                        candidate_decline = Some(JoinDeclineReason::new(format!(
-                            "JoinScan not used: ORDER BY column '{col_name}' is not columnar indexed (fast = true)",
-                        )));
+                        candidate_decline = Some(match &vector_order {
+                            // After the distance, a column the index cannot sort by is a
+                            // tiebreaker it cannot use.
+                            Some(vector_order) if vector_order.rti == varno && !is_null_test => {
+                                vector_order.decline(VectorSortReason::TiebreakerNotSortable {
+                                    tiebreaker: Some(col_name),
+                                })
+                            }
+                            _ => JoinDeclineReason::new(format!(
+                                "JoinScan not used: ORDER BY column '{col_name}' is not columnar indexed (fast = true)",
+                            )),
+                        });
                         break;
                     }
                 }
@@ -2228,41 +2322,55 @@ pub(super) unsafe fn validate_order_by(
                         if source.heap_rti != varno {
                             continue;
                         }
+                        // The vector warnings need a LIMIT at this query level, as in Base Scan.
+                        let limit_decline = || {
+                            JoinDeclineReason::new(
+                                "JoinScan not used: vector distance ORDER BY requires a LIMIT clause",
+                            )
+                        };
+                        let Some(column) = source.get_attname((*var).varattno) else {
+                            continue;
+                        };
                         match vec_sort {
                             crate::postgres::customscan::orderby::SortExpressionType::VectorMetricMismatch {
                                 field_metric,
                                 op_metric,
                             } => {
-                                return Err(JoinDeclineReason::new(format!(
-                                    "JoinScan not used: ORDER BY uses the {} ({:?}) operator but the index attribute was built with the {} opclass ({:?}). Either change the ORDER BY operator to {} (matching the index opclass), or rebuild the index with the {} opclass on the vector column.",
-                                    op_metric.operator(),
-                                    op_metric,
-                                    field_metric.opclass_name(),
-                                    field_metric,
-                                    field_metric.operator(),
-                                    op_metric.opclass_name(),
-                                )));
+                                if !has_limit {
+                                    return Err(limit_decline());
+                                }
+                                return Err(JoinDeclineReason::VectorSort(VectorSortDecline {
+                                    column,
+                                    operator: op_metric,
+                                    reason: VectorSortReason::MetricMismatch {
+                                        index: field_metric,
+                                    },
+                                }));
                             }
-                            crate::postgres::customscan::orderby::SortExpressionType::VectorDistance { .. } => {
+                            crate::postgres::customscan::orderby::SortExpressionType::VectorDistance { metric, .. } => {
                                 if is_null_test {
                                     return Err(JoinDeclineReason::new(
                                         "JoinScan not used: IS NULL / IS NOT NULL on vector distance ORDER BY is not supported",
                                     ));
                                 }
-                                if relevant_pathkey_idx != 0 {
-                                    return Err(JoinDeclineReason::new(
-                                        "JoinScan not used: vector distance ORDER BY can only be the primary sort key",
-                                    ));
-                                }
-                                if !is_asc {
-                                    return Err(JoinDeclineReason::new(
-                                        "JoinScan not used: vector distance ORDER BY only supports ascending (ASC) order",
-                                    ));
-                                }
                                 if !has_limit {
-                                    return Err(JoinDeclineReason::new(
-                                        "JoinScan not used: vector distance ORDER BY requires a LIMIT clause",
-                                    ));
+                                    return Err(limit_decline());
+                                }
+                                let direction = SortDirection::from(arrow_schema::SortOptions {
+                                    descending: !is_asc,
+                                    nulls_first: (*pathkey_ptr).pk_nulls_first,
+                                });
+                                if let Some(reason) = VectorSortReason::for_distance_key(
+                                    root,
+                                    varno,
+                                    relevant_pathkey_idx,
+                                    direction,
+                                ) {
+                                    return Err(JoinDeclineReason::VectorSort(VectorSortDecline {
+                                        column,
+                                        operator: metric,
+                                        reason,
+                                    }));
                                 }
                                 if has_distinct {
                                     return Err(JoinDeclineReason::new(
@@ -2279,14 +2387,11 @@ pub(super) unsafe fn validate_order_by(
                                         "JoinScan not used: vector distance ORDER BY is only supported on the preserved side of INNER and SEMI equi-joins",
                                     ));
                                 }
-                                if ((*root).processed_tlist as *mut pg_sys::Node)
-                                    .contains_score_for_relation(score_funcoids(), source.heap_rti)
-                                {
-                                    return Err(JoinDeclineReason::new(
-                                        "JoinScan not used: pdb.score() on the same table as a vector distance ORDER BY is not supported",
-                                    ));
-                                }
-                                vector_order_rti = Some(varno);
+                                vector_order = Some(VectorOrder {
+                                    rti: varno,
+                                    column,
+                                    operator: metric,
+                                });
                                 relevant_pathkey_idx += 1;
                                 continue 'pathkey;
                             }
@@ -2295,10 +2400,10 @@ pub(super) unsafe fn validate_order_by(
                     }
                 }
 
-                if vector_order_rti.is_some() && expr.contains_score() {
-                    return Err(JoinDeclineReason::new(
-                        "JoinScan not used: pdb.score() cannot be used as a tie-breaker with vector distance ORDER BY",
-                    ));
+                if let Some(vector_order) = &vector_order
+                    && expr.contains_score()
+                {
+                    return Err(vector_order.decline(VectorSortReason::ScoreTiebreak));
                 }
 
                 let mut found = false;
@@ -2306,9 +2411,9 @@ pub(super) unsafe fn validate_order_by(
                     if let Some(resolved) =
                         source.resolve_fast_field(ResTarget::Expr(expr), Access::Scalar)
                     {
-                        if let Some(v_rti) = vector_order_rti
+                        if let Some(vector_order) = &vector_order
                             && let Err(err) = validate_vector_tiebreaker(
-                                v_rti,
+                                vector_order,
                                 source,
                                 &resolved.field.name(),
                                 is_null_test,
@@ -2324,7 +2429,7 @@ pub(super) unsafe fn validate_order_by(
                 }
 
                 if !found
-                    && vector_order_rti.is_none()
+                    && vector_order.is_none()
                     && has_distinct
                     && expression_vars_all_fast(expr.cast(), &sources)
                 {
@@ -2336,7 +2441,31 @@ pub(super) unsafe fn validate_order_by(
                     continue 'pathkey;
                 }
 
-                if expr.contains_score() {
+                // A distance the arms above did not take, such as a wrapped distance or a query
+                // vector that is a subquery. Past the first key, the position is the reason.
+                let vector_decline = if has_limit {
+                    sources.iter().find_map(|source| {
+                        VectorSortDecline::for_expression(
+                            expr,
+                            crate::postgres::var::VarContext::from_planner(root),
+                            source,
+                            false,
+                        )
+                    })
+                } else {
+                    None
+                };
+                if let Some(decline) = vector_decline {
+                    let decline = if relevant_pathkey_idx == 0 {
+                        decline
+                    } else {
+                        VectorSortDecline {
+                            reason: VectorSortReason::NotFirstKey,
+                            ..decline
+                        }
+                    };
+                    candidate_decline = Some(JoinDeclineReason::VectorSort(decline));
+                } else if expr.contains_score() {
                     candidate_decline = Some(JoinDeclineReason::new(
                         "JoinScan not used: unsupported ORDER BY expression shape containing pdb.score(); only standalone pdb.score() or sums of pdb.score() across tables ('pdb.score(a) + pdb.score(b)') are supported",
                     ));

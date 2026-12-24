@@ -30,10 +30,20 @@ ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 
-const queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+await db.query(
+  items
+    .select("id", "description")
+    .orderBy((f) => search.cosineDistance(f.embedding, queryEmbedding))
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 
 await db
   .select({ id: mockItems.id, description: mockItems.description })
@@ -54,7 +64,6 @@ MockItem.objects.order_by(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import vector
 
 query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
@@ -65,8 +74,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -80,12 +88,12 @@ MockItem.nearest(:embedding, query_embedding, metric: :cosine)
 ```cs EF Core
 var queryEmbedding = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -120,10 +128,21 @@ ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 
-const queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+await db.query(
+  items
+    .select("id", "description")
+    .where((f) => search.term(f.category, "footwear"))
+    .orderBy((f) => search.cosineDistance(f.embedding, queryEmbedding))
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 
 await db
   .select({ id: mockItems.id, description: mockItems.description })
@@ -148,7 +167,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search, vector
 
 query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
@@ -160,8 +178,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -177,12 +194,12 @@ MockItem.search(:category)
 ```cs EF Core
 var queryEmbedding = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Term(item.Category, "footwear"))
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -219,10 +236,21 @@ ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]', id
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 
-const queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+await db.query(
+  items
+    .select("id", "description")
+    .orderBy((f) => search.cosineDistance(f.embedding, queryEmbedding))
+    .orderBy("id")
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
 
 await db
   .select({ id: mockItems.id, description: mockItems.description })
@@ -246,7 +274,6 @@ MockItem.objects.order_by(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import vector
 
 query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
@@ -257,8 +284,7 @@ stmt = (
     .limit(5)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -273,13 +299,13 @@ MockItem.nearest(:embedding, query_embedding, metric: :cosine)
 ```cs EF Core
 var queryEmbedding = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .ThenBy(item => item.Id)
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -355,7 +381,7 @@ ORDER BY m.embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]', m.id
 LIMIT 5;
 ```
 
-Tiebreakers must come from the same table as the vector column. When a join cannot be pushed down, ParadeDB raises a warning beginning with `JoinScan not used:` that states the reason.
+Tiebreakers must come from the same table as the vector column. When the vector index cannot serve the join's `ORDER BY`, ParadeDB raises the same [warning](/reference/vector/troubleshooting#a-query-does-not-use-the-vector-index) as for a single table, naming every table in the join. A join that cannot be pushed down for another reason raises a warning beginning with `JoinScan not used:` that states the reason.
 
 ## Exact Search
 
@@ -379,9 +405,10 @@ COMMIT;
 A query uses the vector index when all of these hold. Otherwise it returns correct results, but Postgres sorts the rows itself.
 
 - The query has a `LIMIT`.
-- The distance is the first `ORDER BY` key, ascending, on the indexed column itself.
+- The distance is the first `ORDER BY` key, ascending with `NULLS LAST`, on the indexed column itself.
 - The distance operator [matches the index](#distance-operators).
-- The [query vector](#the-query-vector) is a literal or a parameter.
+- The query does not compute `pdb.score()` of the table ordered by distance.
+- The [query vector](#the-query-vector) is a literal, a parameter, or a scalar subquery that does not reference the outer query. In a join, it is a literal or a parameter.
 
 <Warning>
   A query with no `LIMIT` raises no warning. Check new queries with
@@ -396,14 +423,22 @@ Click a highlighted part of the query to see how changing it affects the `EXPLAI
 
 ### Unsupported Query Shapes
 
-These shapes are not supported together with a ParadeDB search operator:
+These shapes don't use the vector index: PostgreSQL computes the distance for every matching row and sorts them, and the planner raises a [warning](/reference/vector/troubleshooting#a-query-does-not-use-the-vector-index) that names the reason:
 
-| Query shape                                                                   | What happens                                          |
-| ----------------------------------------------------------------------------- | ----------------------------------------------------- |
-| Descending distance, as in `ORDER BY embedding <=> '...' DESC`                | The query returns the nearest rows, not the farthest. |
-| Distance after another sort key, as in `ORDER BY rating, embedding <=> '...'` | The query fails with an error.                        |
-| `pdb.score()` in the `SELECT` list                                            | The value is not a text relevance score.              |
-| `pdb.score()` as a tiebreaker                                                 | The query fails with an error.                        |
+| Shape                                            | Example                                                                      |
+| ------------------------------------------------ | ---------------------------------------------------------------------------- |
+| Descending distance                              | `ORDER BY embedding <=> '...' DESC`                                          |
+| `NULLS FIRST`                                    | `ORDER BY embedding <=> '...' NULLS FIRST`                                   |
+| Distance after another sort key                  | `ORDER BY rating, embedding <=> '...'`                                       |
+| A tiebreaker that is not a sortable index column | `ORDER BY embedding <=> '...', description`                                  |
+| More than four tiebreakers                       | `ORDER BY embedding <=> '...', a, b, c, d, e`                                |
+| `pdb.score()` as a tiebreaker                    | `ORDER BY embedding <=> '...', pdb.score(id)`                                |
+| `pdb.score()` in the `SELECT` list               | `SELECT id, pdb.score(id) ... ORDER BY embedding <=> '...'`                  |
+| A similarity expression                          | `ORDER BY 1 - (embedding <=> '...') DESC`                                    |
+| Distance on a cast or a function of the column   | `ORDER BY embedding::halfvec(8) <=> '...'::halfvec(8)`                       |
+| A query vector from each outer row               | `CROSS JOIN LATERAL (... ORDER BY embedding <=> o.embedding LIMIT 5)`        |
+| A volatile query vector                          | `ORDER BY embedding <=> embed('running shoes')`, where `embed` is `VOLATILE` |
+| A subquery query vector in a join                | `ORDER BY m.embedding <=> (SELECT embedding FROM mock_items WHERE id = 3)`   |
 
 To rank by both text relevance and vector distance, see [Hybrid Search](/reference/hybrid/overview).
 

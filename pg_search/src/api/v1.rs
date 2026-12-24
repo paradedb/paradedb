@@ -20,7 +20,7 @@
 use crate::gucs::{PlannerWarnings, planner_warnings};
 use crate::nodecast;
 use crate::postgres::catalog::lookup_namespace;
-use crate::postgres::planner_warnings::{ExplainMode, explain_mode};
+use crate::postgres::planner_warnings::{ExplainMode, explain_mode, feature_request};
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::{PgList, PgLogLevel, PgSqlErrorCode, pg_guard, pg_sys};
 use std::cell::RefCell;
@@ -86,12 +86,6 @@ impl MigrationHint {
             }
         }
     }
-}
-
-fn feature_request(features: &str) -> String {
-    format!(
-        "To request support for {features}, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml"
-    )
 }
 
 const REWRITE_OPERATOR: &str = "Rewrite this predicate using the operator shown in the HINT.";

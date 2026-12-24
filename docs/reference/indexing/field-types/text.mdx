@@ -18,16 +18,24 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.icu), category);
 ```
 
-```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField("description", tokenizer.icu()),
+  "category",
+]);
+```
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(mockItems.description, tokenizer.icu()),
-    mockItems.category,
-  );
+```ts Drizzle
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(table.description, tokenizer.icu()),
+      table.category,
+    ),
+);
 ```
 
 ```python Django
@@ -81,10 +89,13 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description, Tokenizer.Icu())
-    .HasField(e => e.Category);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description, Tokenizer.Icu())
+        .HasField(e => e.Category)
+);
 ```
 
 </CodeGroup>
@@ -100,19 +111,30 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.simple('stemmer=english')), category);
 ```
 
-```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField(
+    "description",
+    tokenizer.simple({ stemmer: "english" }),
+  ),
+  "category",
+]);
+```
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      mockItems.description,
-      tokenizer.simple({ stemmer: "english" }),
+```ts Drizzle
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(
+        table.description,
+        tokenizer.simple({ stemmer: "english" }),
+      ),
+      table.category,
     ),
-    mockItems.category,
-  );
+);
 ```
 
 ```python Django
@@ -172,10 +194,13 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description, Tokenizer.Simple(new() { ["stemmer"] = "english" }))
-    .HasField(e => e.Category);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description, Tokenizer.Simple(new() { ["stemmer"] = "english" }))
+        .HasField(e => e.Category)
+);
 ```
 
 </CodeGroup>
@@ -204,22 +229,30 @@ USING paradedb (
 );
 ```
 
-```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField("description", tokenizer.simple({ k1: 0.9, b: 0.3 })),
+  indexing.paradedbField("category", tokenizer.simple({ k1: 1.5, b: 0.75 })),
+]);
+```
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      mockItems.description,
-      tokenizer.simple({ k1: 0.9, b: 0.3 }),
+```ts Drizzle
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(
+        table.description,
+        tokenizer.simple({ k1: 0.9, b: 0.3 }),
+      ),
+      indexing.paradedbField(
+        table.category,
+        tokenizer.simple({ k1: 1.5, b: 0.75 }),
+      ),
     ),
-    indexing.paradedbField(
-      mockItems.category,
-      tokenizer.simple({ k1: 1.5, b: 0.75 }),
-    ),
-  );
+);
 ```
 
 ```python Django
@@ -276,10 +309,13 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description, Tokenizer.Simple(new() { ["k1"] = 0.9f, ["b"] = 0.3f }))
-    .HasField(e => e.Category, Tokenizer.Simple(new() { ["k1"] = 1.5f, ["b"] = 0.75f }));
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description, Tokenizer.Simple(new() { ["k1"] = 0.9f, ["b"] = 0.3f }))
+        .HasField(e => e.Category, Tokenizer.Simple(new() { ["k1"] = 1.5f, ["b"] = 0.75f }))
+);
 ```
 
 </CodeGroup>
@@ -306,19 +342,30 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.unicode_words('pnorms=true')), category);
 ```
 
-```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField(
+    "description",
+    tokenizer.unicodeWords({ pnorms: true }),
+  ),
+  "category",
+]);
+```
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      mockItems.description,
-      tokenizer.unicodeWords({ pnorms: true }),
+```ts Drizzle
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(
+        table.description,
+        tokenizer.unicodeWords({ pnorms: true }),
+      ),
+      table.category,
     ),
-    mockItems.category,
-  );
+);
 ```
 
 ```python Django
@@ -366,10 +413,13 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description, Tokenizer.Unicode(new() { ["pnorms"] = true }))
-    .HasField(e => e.Category);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description, Tokenizer.Unicode(new() { ["pnorms"] = true }))
+        .HasField(e => e.Category)
+);
 ```
 
 </CodeGroup>

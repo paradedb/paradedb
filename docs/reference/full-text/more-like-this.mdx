@@ -24,9 +24,17 @@ WHERE id @@@ pdb.more_like_this(3)
 ORDER BY id;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) => search.moreLikeThisId(f.id, 3))
+    .orderBy("id")
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -49,7 +57,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -58,8 +65,7 @@ stmt = (
     .order_by(MockItem.id)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -69,11 +75,11 @@ MockItem.more_like_this(3)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MoreLikeThisId(item.Id, 3))
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -108,9 +114,17 @@ WHERE id @@@ pdb.more_like_this(3, ARRAY['description'])
 ORDER BY id;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) => search.moreLikeThisId(f.id, 3, { fields: ["description"] }))
+    .orderBy("id")
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -133,7 +147,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -142,8 +155,7 @@ stmt = (
     .order_by(MockItem.id)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -155,11 +167,11 @@ MockItem.more_like_this(3, fields: [:description])
 ```cs EF Core
 var moreLikeThisOptions = new MoreLikeThisOptions { Fields = new[] { "description" } };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MoreLikeThisId(item.Id, 3, moreLikeThisOptions))
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -201,9 +213,22 @@ WHERE id @@@ pdb.more_like_this('{"description": "Sleek running shoes", "categor
 ORDER BY id;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) =>
+      search.moreLikeThisDocument(f.id, {
+        description: "Sleek running shoes",
+        category: "footwear",
+      }),
+    )
+    .orderBy("id")
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -231,7 +256,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -245,8 +269,7 @@ stmt = (
     .order_by(MockItem.id)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -256,7 +279,7 @@ MockItem.more_like_this({ description: "Sleek running shoes", category: "footwea
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MoreLikeThisDocument(
             item.Id,
@@ -265,7 +288,7 @@ await dbContext
     )
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -287,9 +310,17 @@ WHERE id @@@ pdb.more_like_this(3, min_term_frequency => 2)
 ORDER BY id;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) => search.moreLikeThisId(f.id, 3, { minTermFrequency: 2 }))
+    .orderBy("id")
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -312,7 +343,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -321,8 +351,7 @@ stmt = (
     .order_by(MockItem.id)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -334,11 +363,11 @@ MockItem.more_like_this(3, min_term_freq: 2)
 ```cs EF Core
 var moreLikeThisOptions = new MoreLikeThisOptions { MinTermFrequency = 2 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MoreLikeThisId(item.Id, 3, moreLikeThisOptions))
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -357,9 +386,17 @@ WHERE id @@@ pdb.more_like_this(3, min_doc_frequency => 3)
 ORDER BY id;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) => search.moreLikeThisId(f.id, 3, { minDocFrequency: 3 }))
+    .orderBy("id")
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -382,7 +419,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -391,8 +427,7 @@ stmt = (
     .order_by(MockItem.id)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -404,11 +439,11 @@ MockItem.more_like_this(3, min_doc_freq: 3)
 ```cs EF Core
 var moreLikeThisOptions = new MoreLikeThisOptions { MinDocFrequency = 3 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MoreLikeThisId(item.Id, 3, moreLikeThisOptions))
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -429,9 +464,17 @@ WHERE id @@@ pdb.more_like_this(3, max_query_terms => 10)
 ORDER BY id;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) => search.moreLikeThisId(f.id, 3, { maxQueryTerms: 10 }))
+    .orderBy("id")
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -454,7 +497,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -463,8 +505,7 @@ stmt = (
     .order_by(MockItem.id)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -476,11 +517,11 @@ MockItem.more_like_this(3, max_query_terms: 10)
 ```cs EF Core
 var moreLikeThisOptions = new MoreLikeThisOptions { MaxQueryTerms = 10 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MoreLikeThisId(item.Id, 3, moreLikeThisOptions))
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -498,9 +539,17 @@ WHERE id @@@ pdb.more_like_this(3, min_word_length => 5)
 ORDER BY id;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) => search.moreLikeThisId(f.id, 3, { minWordLength: 5 }))
+    .orderBy("id")
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -523,7 +572,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -532,8 +580,7 @@ stmt = (
     .order_by(MockItem.id)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -545,11 +592,11 @@ MockItem.more_like_this(3, min_word_length: 5)
 ```cs EF Core
 var moreLikeThisOptions = new MoreLikeThisOptions { MinWordLength = 5 };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MoreLikeThisId(item.Id, 3, moreLikeThisOptions))
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -566,9 +613,17 @@ WHERE id @@@ pdb.more_like_this(3, stopwords => ARRAY['the', 'a'])
 ORDER BY id;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select("id", "description", "rating", "category")
+    .where((f) => search.moreLikeThisId(f.id, 3, { stopwords: ["the", "a"] }))
+    .orderBy("id")
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     id: mockItems.id,
@@ -591,7 +646,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search
 
 stmt = (
@@ -600,8 +654,7 @@ stmt = (
     .order_by(MockItem.id)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -613,11 +666,11 @@ MockItem.more_like_this(3, stopwords: %w[the a])
 ```cs EF Core
 var moreLikeThisOptions = new MoreLikeThisOptions { Stopwords = new[] { "the", "a" } };
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.MoreLikeThisId(item.Id, 3, moreLikeThisOptions))
     .Select(item => new { item.Id, item.Description, item.Rating, item.Category })
     .OrderBy(item => item.Id)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

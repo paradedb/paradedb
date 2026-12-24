@@ -30,6 +30,7 @@ use crate::index::reader::index::SearchIndexReader;
 use crate::postgres::PgSearchRelation;
 use crate::postgres::utils::ExprContextGuard;
 use crate::query::SearchQueryInput;
+use crate::schema::SearchIndexSchema;
 
 use pgrx::pg_sys;
 use serde::Deserialize;
@@ -40,6 +41,7 @@ use tantivy::TantivyError;
 use tantivy::aggregation::agg_req::AggregationVariants;
 use tantivy::aggregation::bucket::{FilterAggregation, QueryBuilder};
 use tantivy::query::{EnableScoring, Query, QueryParser, Weight};
+use tantivy::query_grammar::{self, UserInputAst, UserInputLeaf};
 use tantivy::schema::Schema;
 use tantivy::tokenizer::TokenizerManager;
 
@@ -67,6 +69,53 @@ pub fn new_filter_query(
         query: serde_json::to_value(query)?,
         indexrelid: indexrelid.to_u32(),
     })
+}
+
+fn references_uuid_bytes(ast: &UserInputAst, schema: &SearchIndexSchema) -> bool {
+    match ast {
+        UserInputAst::Clause(children) => children
+            .iter()
+            .any(|(_, child)| references_uuid_bytes(child, schema)),
+        UserInputAst::Boost(child, _) => references_uuid_bytes(child, schema),
+        UserInputAst::Leaf(leaf) => {
+            let field = match leaf.as_ref() {
+                UserInputLeaf::Literal(lit) => &lit.field_name,
+                UserInputLeaf::Range { field, .. } | UserInputLeaf::Set { field, .. } => field,
+                _ => return false,
+            };
+            field
+                .as_ref()
+                .and_then(|name| schema.search_field(name))
+                .is_some_and(|field| field.is_uuid_bytes())
+        }
+    }
+}
+
+// Tantivy expects Base64 in a bytes filter. The ParadeDB parser accepts UUID literals.
+pub fn rewrite_uuid_filters(
+    agg: &mut serde_json::Value,
+    index: &PgSearchRelation,
+) -> anyhow::Result<()> {
+    if let Some(serde_json::Value::String(query_string)) = agg.get_mut("filter")
+        && query_string != "*"
+        && let Ok(ast) = query_grammar::parse_query(query_string)
+        && references_uuid_bytes(&ast, &index.schema()?)
+    {
+        let query = SearchQueryInput::Parse {
+            query_string: std::mem::take(query_string),
+            lenient: None,
+            conjunction_mode: None,
+        };
+        let builder = new_filter_query(&query, index.oid())?;
+        agg["filter"] =
+            serde_json::to_value(FilterAggregation::new_with_builder(Box::new(builder)))?;
+    }
+    if let Some(children) = agg.get_mut("aggs").and_then(|v| v.as_object_mut()) {
+        for child in children.values_mut() {
+            rewrite_uuid_filters(child, index)?;
+        }
+    }
+    Ok(())
 }
 
 /// A QueryBuilder wrapping SearchQueryInput as JSON to avoid link-time PostgreSQL dependencies.

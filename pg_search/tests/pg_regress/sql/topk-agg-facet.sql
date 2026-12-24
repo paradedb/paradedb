@@ -1377,8 +1377,9 @@ WHERE p.description ||| 'laptop'
 ORDER BY p.id DESC
 LIMIT 2;
 
--- A filtered window aggregate in a subquery without a LIMIT: no Top-K
--- aggregate, so JoinScan computes it in a DataFusion window node.
+-- A filtered window aggregate in a subquery without a LIMIT. The outer ORDER BY
+-- reads every row of the subquery, so JoinScan declines and PostgreSQL's
+-- WindowAgg computes the value.
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT * FROM (
     SELECT
@@ -1402,6 +1403,31 @@ SELECT * FROM (
     WHERE p.description ||| 'laptop'
 ) s
 ORDER BY score DESC
+LIMIT 5;
+
+-- Without the outer ORDER BY, the outer LIMIT bounds the subquery. There is no
+-- Top-K aggregate, so JoinScan computes the window in a DataFusion window node.
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT * FROM (
+    SELECT
+        p.id,
+        r.score,
+        COUNT(*) FILTER (WHERE r.score > 80) OVER () AS high_count
+    FROM products p
+    JOIN product_reviews r ON p.id = r.product_id
+    WHERE p.description ||| 'laptop'
+) s
+LIMIT 5;
+
+SELECT * FROM (
+    SELECT
+        p.id,
+        r.score,
+        COUNT(*) FILTER (WHERE r.score > 80) OVER () AS high_count
+    FROM products p
+    JOIN product_reviews r ON p.id = r.product_id
+    WHERE p.description ||| 'laptop'
+) s
 LIMIT 5;
 
 -- A filter on a columnar text field. The scan compares the stored value, so

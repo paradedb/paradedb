@@ -4,12 +4,14 @@ description: Create a ParadeDB index over your table
 canonical: https://www.paradedb.com/docs/start/create-your-first-index
 ---
 
-Create a ParadeDB index over the `mock_items` table from [Configure Your
-Environment](/start/configure-your-environment). The same index supports text
-search, vector search, filtering, sorting, and aggregations in the next page.
+Using the client you configured, run this once on the `mock_items` table from
+[Configure Your Environment](/start/configure-your-environment).
+The same index supports text search, vector search, filtering, sorting, aggregations, and joins.
 
-<CodeGroup>
-```sql SQL
+<Tabs>
+<Tab title="SQL">
+
+```sql
 CREATE INDEX search_idx ON mock_items
 USING paradedb (
   id,
@@ -19,132 +21,218 @@ USING paradedb (
   rating,
   in_stock,
   created_at,
-  last_updated_date,
-  latest_available_time,
-  metadata,
-  weight_range
+  (metadata::pdb.unicode_words('columnar=true')),
+  weight_range,
+  (description::pdb.simple('alias=description_simple')),
+  (lower(description)::pdb.literal('alias=literal_description'))
 );
 ```
 
-```ts Drizzle
-import { sql } from "drizzle-orm";
+</Tab>
 
-await db.execute(sql`
-  CREATE INDEX search_idx ON mock_items
-  USING paradedb (
-    id,
-    description,
-    embedding pdb.vector_cosine_ops,
-    category,
-    rating,
-    in_stock,
-    created_at,
-    last_updated_date,
-    latest_available_time,
-    metadata,
-    weight_range
-  )
-`);
+<Tab title="Prisma">
+
+```ts
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  "description",
+  indexing.vectorField("embedding", "cosine"),
+  "category",
+  "rating",
+  "in_stock",
+  "created_at",
+  indexing.paradedbField(
+    "metadata",
+    tokenizer.unicodeWords({ columnar: true }),
+  ),
+  "weight_range",
+  indexing.paradedbField(
+    "description",
+    tokenizer.simple({ alias: "description_simple" }),
+  ),
+  indexing.paradedbField(
+    sql`lower(description)`,
+    tokenizer.literal({ alias: "literal_description" }),
+  ),
+]);
 ```
 
-```python Django
+</Tab>
+
+<Tab title="Drizzle">
+
+```ts
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      table.description,
+      indexing.vectorField(table.embedding, "cosine"),
+      table.category,
+      table.rating,
+      table.inStock,
+      table.createdAt,
+      indexing.paradedbField(
+        table.metadata,
+        tokenizer.unicodeWords({ columnar: true }),
+      ),
+      table.weightRange,
+      indexing.paradedbField(
+        table.description,
+        tokenizer.simple({ alias: "description_simple" }),
+      ),
+      indexing.paradedbField(
+        sql`lower(${table.description})`,
+        tokenizer.literal({ alias: "literal_description" }),
+      ),
+    ),
+);
+```
+
+</Tab>
+
+<Tab title="Django">
+
+```python
 from django.db import connection
+from django.db.models.functions import Lower
+from paradedb.indexes import IndexExpression, ParadeDBIndex
+from paradedb.search import Tokenizer
 
-with connection.cursor() as cursor:
-    cursor.execute("""
-        CREATE INDEX search_idx ON mock_items
-        USING paradedb (
-          id,
-          description,
-          embedding pdb.vector_cosine_ops,
-          category,
-          rating,
-          in_stock,
-          created_at,
-          last_updated_date,
-          latest_available_time,
-          metadata,
-          weight_range
-        )
-    """)
+index = ParadeDBIndex(
+    name="search_idx",
+    fields={
+        "id": {},
+        "description": {},
+        "embedding": {"metric": "cosine"},
+        "category": {},
+        "rating": {},
+        "in_stock": {},
+        "created_at": {},
+        "metadata": {"tokenizer": Tokenizer.unicode_words(options={"columnar": True})},
+        "weight_range": {},
+    },
+    expressions=[
+        IndexExpression(
+            "description",
+            alias="description_simple",
+            tokenizer=Tokenizer.simple(options={"alias": "description_simple"}),
+        ),
+        IndexExpression(
+            Lower("description"),
+            alias="literal_description",
+            tokenizer=Tokenizer.literal(options={"alias": "literal_description"}),
+        ),
+    ],
+)
+
+with connection.schema_editor() as schema_editor:
+    schema_editor.add_index(MockItem, index)
 ```
 
-```python SQLAlchemy
-from sqlalchemy import text
+</Tab>
 
-with engine.begin() as conn:
-    conn.execute(text("""
-        CREATE INDEX search_idx ON mock_items
-        USING paradedb (
-          id,
-          description,
-          embedding pdb.vector_cosine_ops,
-          category,
-          rating,
-          in_stock,
-          created_at,
-          last_updated_date,
-          latest_available_time,
-          metadata,
-          weight_range
-        )
-    """))
+<Tab title="SQLAlchemy">
+
+```python
+from sqlalchemy import Index, func
+from paradedb.sqlalchemy import indexing, tokenizer
+
+idx = Index(
+    "search_idx",
+    indexing.ParadeDBField(MockItem.id),
+    indexing.ParadeDBField(MockItem.description),
+    indexing.VectorField(MockItem.embedding, metric="cosine"),
+    indexing.ParadeDBField(MockItem.category),
+    indexing.ParadeDBField(MockItem.rating),
+    indexing.ParadeDBField(MockItem.in_stock),
+    indexing.ParadeDBField(MockItem.created_at),
+    indexing.ParadeDBField(
+        MockItem.metadata_,
+        tokenizer=tokenizer.unicode_words(options={"columnar": True}),
+    ),
+    indexing.ParadeDBField(MockItem.weight_range),
+    indexing.ParadeDBField(
+        MockItem.description,
+        tokenizer=tokenizer.simple(options={"alias": "description_simple"}),
+    ),
+    indexing.ParadeDBField(
+        func.lower(MockItem.description),
+        tokenizer=tokenizer.literal(options={"alias": "literal_description"}),
+    ),
+    postgresql_using="paradedb",
+)
+
+idx.create(engine)
 ```
 
-```ruby Rails
-ActiveRecord::Base.connection.execute <<~SQL
-  CREATE INDEX search_idx ON mock_items
-  USING paradedb (
-    id,
-    description,
-    embedding pdb.vector_cosine_ops,
-    category,
-    rating,
-    in_stock,
-    created_at,
-    last_updated_date,
-    latest_available_time,
-    metadata,
-    weight_range
-  );
-SQL
+</Tab>
+
+<Tab title="Rails">
+
+```ruby
+ActiveRecord::Base.connection.add_paradedb_index(
+  :mock_items,
+  fields: {
+    id: {},
+    description: {},
+    embedding: { metric: :cosine },
+    category: {},
+    rating: {},
+    in_stock: {},
+    created_at: {},
+    metadata: { tokenizer: ParadeDB::Tokenizer.unicode_words(options: { columnar: true }) },
+    weight_range: {},
+    "(description)" => {
+      tokenizer: ParadeDB::Tokenizer.simple(options: { alias: "description_simple" })
+    },
+    "lower(description)" => {
+      tokenizer: ParadeDB::Tokenizer.literal(options: { alias: "literal_description" })
+    }
+  },
+  name: :search_idx
+)
 ```
 
-```cs EF Core
-await dbContext.Database.ExecuteSqlRawAsync("""
-    CREATE INDEX search_idx ON mock_items
-    USING paradedb (
-      id,
-      description,
-      embedding pdb.vector_cosine_ops,
-      category,
-      rating,
-      in_stock,
-      created_at,
-      last_updated_date,
-      latest_available_time,
-      metadata,
-      weight_range
-    );
-    """);
+</Tab>
+
+<Tab title="EF Core">
+Replace the query block in `Program.cs` with the following code and run `dotnet run`.
+
+```cs
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField(e => e.Embedding, VectorMetric.Cosine)
+        .HasField(e => e.Category)
+        .HasField(e => e.Rating)
+        .HasField(e => e.InStock)
+        .HasField(e => e.CreatedAt)
+        .HasField(e => e.Metadata, Tokenizer.Unicode(new() { ["columnar"] = true }))
+        .HasField(e => e.WeightRange)
+        .HasField(e => e.Description, Tokenizer.Simple(new() { ["alias"] = "description_simple" }))
+        .HasField("lower(description)", Tokenizer.Literal(new() { ["alias"] = "literal_description" }))
+);
 ```
 
-</CodeGroup>
-
-<Note>
-  If `search_idx` already exists, drop it first with `DROP INDEX search_idx;`.
-</Note>
+</Tab>
+</Tabs>
 
 Every indexed column is a field you can search, filter, sort, group, or
-aggregate. The `key_field` index option is deprecated and ignored.
+aggregate.
 
 The `description` column is indexed for full-text search, `embedding`
 is indexed for vector search, and fields like `rating`, `category`, and
 `created_at` are available for filters, Top K queries, and facets.
 
-For production schemas, define this index in your migration system instead of
-running ad hoc SQL. The full [Create an
-Index](/reference/indexing/create-index) reference includes framework-native
-examples and tokenizer options.
+Columnar storage lets you aggregate on JSON keys in `metadata`. The last two
+fields let you search `description` with a second tokenizer and sort by
+`lower(description)` without changing how the original column is searched.
 
-Next, [run your first queries](/start/run-queries).
+For more ways to define an index, see
+[Create an Index](/reference/indexing/create-index).
+
+You can now [run your first queries](/start/run-queries).

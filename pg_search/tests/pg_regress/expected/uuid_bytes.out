@@ -1,0 +1,570 @@
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan TO OFF;
+CREATE EXTENSION IF NOT EXISTS pg_search;
+SET paradedb.enable_join_custom_scan = on;
+SET paradedb.enable_aggregate_custom_scan = on;
+DROP TABLE IF EXISTS bytes_uuid CASCADE;
+DROP TABLE IF EXISTS bytes_side CASCADE;
+DROP TABLE IF EXISTS text_side CASCADE;
+CREATE TABLE bytes_uuid (
+    id   serial PRIMARY KEY,
+    u    uuid,
+    tags uuid[],
+    body text
+);
+INSERT INTO bytes_uuid (u, tags, body)
+SELECT CASE WHEN i % 13 = 0 THEN NULL ELSE md5('u' || (i % 40))::uuid END,
+       CASE WHEN i % 11 = 0 THEN NULL
+            ELSE ARRAY[md5('t' || (i % 3))::uuid, md5('t' || (i % 7))::uuid] END,
+       'body ' || (i % 5)
+FROM generate_series(1, 500) i;
+CREATE INDEX bytes_uuid_idx ON bytes_uuid USING paradedb (id, u, tags, body);
+SELECT pdb.index_fields('bytes_uuid_idx') -> 'u';
+                 ?column?                  
+-------------------------------------------
+ {"Uuid": {"fast": true, "indexed": true}}
+(1 row)
+
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, u, tags FROM bytes_uuid WHERE body @@@ 'body' AND id IN (1, 11, 13) ORDER BY id;
+                                                                                                     QUERY PLAN                                                                                                      
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: id
+   ->  Custom Scan (ParadeDB Base Scan) on bytes_uuid
+         Table: bytes_uuid
+         Index: bytes_uuid_idx
+         Exec Method: NormalScanExecState
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}},{"term_set":{"termset":{"id":[1,11,13]}}}]}}
+(8 rows)
+
+SELECT id, u, tags FROM bytes_uuid WHERE body @@@ 'body' AND id IN (1, 11, 13) ORDER BY id;
+ id |                  u                   |                                    tags                                     
+----+--------------------------------------+-----------------------------------------------------------------------------
+  1 | e4774cdd-a079-3f86-414e-8b9140bb6db4 | {83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7,83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7}
+ 11 | a4cb5cf0-c26c-1301-89bc-9536bd787515 | 
+ 13 |                                      | {83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7,a77cca9b-d375-665b-36f4-239eeda0c996}
+(3 rows)
+
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT count(*) FROM bytes_uuid WHERE body @@@ 'body' AND u = md5('u7')::uuid;
+                                                                                                                QUERY PLAN                                                                                                                 
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on bytes_uuid
+   Index: bytes_uuid_idx
+   Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}},{"term":{"field":"u","value":"6bce05df-9831-da77-99a5-edc4f7abfbec"}}]}}
+     Applies to Aggregates: COUNT(*)
+     Aggregate Definition: {"0":{"filter":"*"}}
+(5 rows)
+
+SELECT count(*) FROM bytes_uuid WHERE body @@@ 'body' AND u = md5('u7')::uuid;
+ count 
+-------
+    12
+(1 row)
+
+SELECT count(*) FROM bytes_uuid
+WHERE body @@@ 'body' AND u IN (md5('u7')::uuid, md5('u8')::uuid, md5('u99')::uuid);
+ count 
+-------
+    24
+(1 row)
+
+SELECT count(*) FROM bytes_uuid WHERE u @@@ pdb.term_set(ARRAY[md5('u7')::uuid, md5('u8')::uuid]);
+ count 
+-------
+    24
+(1 row)
+
+SELECT count(*) FROM bytes_uuid WHERE body @@@ 'body' AND md5('t1')::uuid = ANY(tags);
+ count 
+-------
+   196
+(1 row)
+
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT count(*) FROM bytes_uuid
+WHERE body @@@ 'body' AND u >= '80000000-0000-0000-0000-000000000000';
+                                                                                                                                    QUERY PLAN                                                                                                                                    
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on bytes_uuid
+   Index: bytes_uuid_idx
+   Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}},{"range":{"field":"u","lower_bound":{"included":"80000000-0000-0000-0000-000000000000"},"upper_bound":null}}]}}
+     Applies to Aggregates: COUNT(*)
+     Aggregate Definition: {"0":{"filter":"*"}}
+(5 rows)
+
+SELECT count(*) FROM bytes_uuid
+WHERE body @@@ 'body' AND u >= '80000000-0000-0000-0000-000000000000';
+ count 
+-------
+   186
+(1 row)
+
+SELECT count(*) FROM bytes_uuid
+WHERE body @@@ 'body'
+  AND u BETWEEN '40000000-0000-0000-0000-000000000000' AND 'c0000000-0000-0000-0000-000000000000';
+ count 
+-------
+   219
+(1 row)
+
+SELECT count(*) FROM bytes_uuid WHERE body @@@ 'body' AND u IS NULL;
+ count 
+-------
+    38
+(1 row)
+
+SELECT count(*) FROM bytes_uuid WHERE body @@@ 'body' AND u <> md5('u7')::uuid;
+ count 
+-------
+   450
+(1 row)
+
+-- The parser must convert only the UUID literals in a mixed query.
+SELECT count(*) FROM bytes_uuid WHERE u @@@ md5('u7')::uuid::text;
+ count 
+-------
+    12
+(1 row)
+
+SELECT count(*) FROM bytes_uuid WHERE tags @@@ md5('t1')::uuid::text;
+ count 
+-------
+   196
+(1 row)
+
+SELECT count(*) FROM bytes_uuid
+WHERE id @@@ pdb.parse('u:' || md5('u7')::uuid::text || ' AND body:body');
+ count 
+-------
+    12
+(1 row)
+
+SELECT count(*) FROM bytes_uuid
+WHERE id @@@ pdb.parse('u:IN [' || md5('u7')::uuid::text || ' ' || md5('u8')::uuid::text || ']');
+ count 
+-------
+    24
+(1 row)
+
+SELECT count(*) FROM bytes_uuid
+WHERE id @@@ pdb.parse('u:[40000000-0000-0000-0000-000000000000 TO c0000000-0000-0000-0000-000000000000]');
+ count 
+-------
+   219
+(1 row)
+
+SELECT count(*) FROM bytes_uuid WHERE id @@@ pdb.parse(md5('u7')::uuid::text);
+ count 
+-------
+    12
+(1 row)
+
+SELECT count(*) FROM bytes_uuid WHERE id @@@ pdb.parse('u:shoes');
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM bytes_uuid WHERE u @@@ pdb.term('shoes');
+ count 
+-------
+     0
+(1 row)
+
+SELECT count(*) FROM bytes_uuid WHERE u @@@ pdb.term_set(ARRAY['shoes', md5('u7')::uuid::text]);
+ count 
+-------
+    12
+(1 row)
+
+SELECT count(*) FROM bytes_uuid WHERE id @@@ pdb.parse('u:[a TO b]');
+ERROR:  invalid uuid value 'a' for field 'u'
+SELECT count(*) FROM bytes_uuid WHERE u @@@ pdb.regex('1.*');
+ERROR:  field `u` stores `uuid` values as bytes, which this query cannot read. Add `(u::pdb.literal('alias=u_text'))` to the index, then use `u::pdb.alias('u_text')` in a text query or the field `u_text` in `pdb.agg` and `pdb.more_like_this`
+SELECT count(*) FROM bytes_uuid WHERE tags @@@ pdb.match(md5('t1')::uuid::text);
+ERROR:  field `tags` stores `uuid` values as bytes, which this query cannot read. Add `(tags::text[]::pdb.literal('alias=tags_text'))` to the index, then use `tags::text[]::pdb.alias('tags_text')` in a text query or the field `tags_text` in `pdb.agg` and `pdb.more_like_this`
+SELECT count(*) FROM bytes_uuid WHERE id @@@ pdb.more_like_this(1, ARRAY['u']);
+ERROR:  field `u` stores `uuid` values as bytes, which this query cannot read. Add `(u::pdb.literal('alias=u_text'))` to the index, then use `u::pdb.alias('u_text')` in a text query or the field `u_text` in `pdb.agg` and `pdb.more_like_this`
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, u FROM bytes_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 5;
+                                                                     QUERY PLAN                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on bytes_uuid
+         Table: bytes_uuid
+         Index: bytes_uuid_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: u desc nulls last, id asc
+            TopK Limit: 5
+         Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(9 rows)
+
+SELECT id, u FROM bytes_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 5;
+ id  |                  u                   
+-----+--------------------------------------
+  35 | edb8602c-5cea-5301-0666-ee663aaeadc6
+  75 | edb8602c-5cea-5301-0666-ee663aaeadc6
+ 115 | edb8602c-5cea-5301-0666-ee663aaeadc6
+ 155 | edb8602c-5cea-5301-0666-ee663aaeadc6
+ 235 | edb8602c-5cea-5301-0666-ee663aaeadc6
+(5 rows)
+
+-- Tantivy cannot group byte values, even with a small `LIMIT`.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT u, count(*) FROM bytes_uuid WHERE body @@@ 'body' GROUP BY u ORDER BY u LIMIT 3;
+                                                                                                                 QUERY PLAN                                                                                                                 
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Aggregate Scan)
+         Backend: DataFusion
+         Indexes: bytes_uuid_idx (bytes_uuid)
+         Group By: u
+         Aggregates: COUNT(*)
+         DataFusion Physical Plan: 
+           : SortExec: TopK(fetch=3), expr=[u@0 ASC NULLS LAST], preserve_partitioning=[false]
+           :   AggregateExec: mode=Final, gby=[u@0 as u], aggr=[count(1) as agg_0]
+           :     TantivyDecodeExec: decode=[u]
+           :       AggregateExec: mode=Partial, gby=[u@0 as u], aggr=[count(1) as agg_0]
+           :         TantivyFetchExec: fetch=[u]
+           :           CooperativeExec
+           :             PgSearchScan: table=bytes_uuid, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(14 rows)
+
+SELECT u, count(*) FROM bytes_uuid WHERE body @@@ 'body' GROUP BY u ORDER BY u LIMIT 3;
+                  u                   | count 
+--------------------------------------+-------
+ 07739385-2be2-0e37-026d-6281827662f2 |    12
+ 0d716c72-20ab-3b52-1fb5-6b6a4c8afa2b |    12
+ 105f6040-608a-f9a4-5223-776467560ad5 |    11
+(3 rows)
+
+-- Neither backend reads a cast of the bytes, so PostgreSQL runs the aggregate.
+SELECT u::text, count(*) FROM bytes_uuid WHERE body @@@ 'body' GROUP BY u::text ORDER BY 1 LIMIT 2;
+WARNING:  Aggregate Scan not used: grouping field u is a uuid stored as bytes, which this aggregate cannot group. To disable this warning: SET paradedb.planner_warnings = 'off' (table: bytes_uuid)
+                  u                   | count 
+--------------------------------------+-------
+ 07739385-2be2-0e37-026d-6281827662f2 |    12
+ 0d716c72-20ab-3b52-1fb5-6b6a4c8afa2b |    12
+(2 rows)
+
+SELECT count(u::text) FROM bytes_uuid WHERE body @@@ 'body';
+WARNING:  Aggregate Scan not used: field 'u' is a uuid stored as bytes, which this aggregate cannot read. To disable this warning: SET paradedb.planner_warnings = 'off' (table: bytes_uuid)
+ count 
+-------
+   462
+(1 row)
+
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT count(u), count(DISTINCT u), count(*) FROM bytes_uuid WHERE body @@@ 'body';
+                                                                                                QUERY PLAN                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: bytes_uuid_idx (bytes_uuid)
+   Aggregates: COUNT(u), COUNT(DISTINCT)(u), COUNT(*)
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[], aggr=[count(bytes_uuid_0.u) as agg_0, count(DISTINCT bytes_uuid_0.u) as agg_1, count(1) as agg_2]
+     :   CooperativeExec
+     :     PgSearchScan: table=bytes_uuid, segments=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(8 rows)
+
+SELECT count(u), count(DISTINCT u), count(*) FROM bytes_uuid WHERE body @@@ 'body';
+ count | count | count 
+-------+-------+-------
+   462 |    40 |   500
+(1 row)
+
+SELECT pdb.agg('{"terms": {"field": "u", "size": 2, "order": {"_key": "asc"}}}'),
+       pdb.agg('{"cardinality": {"field": "u"}}')
+FROM bytes_uuid WHERE body @@@ 'body';
+                                                                                      agg                                                                                      |       agg       
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+-----------------
+ {"buckets": [{"key": "07739385-2be2-0e37-026d-6281827662f2", "doc_count": 12}, {"key": "0d716c72-20ab-3b52-1fb5-6b6a4c8afa2b", "doc_count": 12}], "sum_other_doc_count": 476} | {"value": 40.0}
+(1 row)
+
+-- The first two rows each contain the same tag twice. Each row counts once per tag.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT pdb.agg('{"terms":{"field":"tags","order":{"_key":"asc"}}}')
+FROM bytes_uuid WHERE body @@@ 'body' AND id IN (1, 2, 11);
+                                                                                                                                      QUERY PLAN                                                                                                                                       
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: bytes_uuid_idx (bytes_uuid)
+   Aggregates: pdb.agg({"terms":{"field":"tags","order":{"_key":"asc"}}})
+   DataFusion Physical Plan: 
+     : CoalescePartitionsExec
+     :   ProjectionExec: expr=[__grouping_id@1 as __grouping_id, __pdb_k0@0 as __pdb_k0, __pdb_m0@2 as __pdb_m0]
+     :     UnionExec
+     :       ProjectionExec: expr=[NULL as __pdb_k0, 1 as __grouping_id, __pdb_m0@0 as __pdb_m0]
+     :         AggregateExec: mode=Single, gby=[], aggr=[count(1) as __pdb_m0]
+     :           CooperativeExec
+     :             PgSearchScan: table=bytes_uuid, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}},{"term_set":{"termset":{"id":[1,2,11]}}}]}}
+     :       ProjectionExec: expr=[__pdb_k0@0 as __pdb_k0, 0 as __grouping_id, __pdb_m0@1 as __pdb_m0]
+     :         AggregateExec: mode=Single, gby=[bytes_uuid_0_tags@0 as __pdb_k0], aggr=[count(1) as __pdb_m0]
+     :           UnnestExec
+     :             ProjectionExec: expr=[array_distinct(tags@0) as bytes_uuid_0_tags]
+     :               CooperativeExec
+     :                 PgSearchScan: table=bytes_uuid, segments=1, visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}},{"term_set":{"termset":{"id":[1,2,11]}}}]}}
+(18 rows)
+
+SELECT pdb.agg('{"terms":{"field":"tags","order":{"_key":"asc"}}}')
+FROM bytes_uuid WHERE body @@@ 'body' AND id IN (1, 2, 11);
+                                                                                                   agg                                                                                                    
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": "0f826a89-cf68-c399-c5f4-cf320c1a5842", "doc_count": 1}, {"key": "83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7", "doc_count": 1}, {"key": null, "doc_count": 1}], "sum_other_doc_count": 0}
+(1 row)
+
+-- A window counts each row once per tag too.
+SELECT id, pdb.agg('{"terms":{"field":"tags","order":{"_key":"asc"}}}') OVER ()
+FROM bytes_uuid WHERE body @@@ 'body' AND id IN (1, 2, 11) ORDER BY id LIMIT 1;
+ id |                                                                                                   agg                                                                                                    
+----+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+  1 | {"buckets": [{"key": "0f826a89-cf68-c399-c5f4-cf320c1a5842", "doc_count": 1}, {"key": "83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7", "doc_count": 1}, {"key": null, "doc_count": 1}], "sum_other_doc_count": 0}
+(1 row)
+
+SELECT pdb.agg('{"value_count":{"field":"u"}}') FILTER (WHERE u = md5('u7')::uuid)
+FROM bytes_uuid WHERE body @@@ 'body';
+       agg       
+-----------------
+ {"value": 12.0}
+(1 row)
+
+SELECT pdb.agg('{
+  "filter": "u:e4774cdd-a079-3f86-414e-8b9140bb6db4",
+  "aggs": {"by_id": {
+    "terms": {"field": "id", "size": 1, "order": {"_key": "asc"}},
+    "aggs": {"first": {"top_hits": {"size": 1, "sort": [{"id": "asc"}], "docvalue_fields": ["u", "tags"]}}}
+  }}
+}')
+FROM bytes_uuid WHERE body @@@ 'body';
+                                                                                                                                           agg                                                                                                                                            
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": 1, "first": {"hits": [{"sort": [9223372036854775809], "docvalue_fields": {"u": ["e4774cdd-a079-3f86-414e-8b9140bb6db4"], "tags": ["83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7", "83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7"]}}]}, "doc_count": 1}], "sum_other_doc_count": 11}
+(1 row)
+
+SELECT pdb.agg('{"top_hits":{"size":1,"sort":[{"u":"asc"}]}}')
+FROM bytes_uuid WHERE body @@@ 'body';
+ERROR:  top_hits.sort field 'u' has an unsupported type for sorting. Only numeric and date fields can be used as top_hits.sort keys.
+-- PostgreSQL can evaluate `count(u)` when Tantivy cannot read the column.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, count(u) OVER () FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 2;
+                                                                           QUERY PLAN                                                                           
+----------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: id
+         ->  WindowAgg
+               Window: w1 AS ()
+               ->  Custom Scan (ParadeDB Base Scan) on bytes_uuid
+                     Table: bytes_uuid
+                     Index: bytes_uuid_idx
+                     Exec Method: ColumnarExecState
+                     Columnar: id, u
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(12 rows)
+
+SELECT id, count(u) OVER () FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 2;
+ id | count 
+----+-------
+  1 |   462
+  2 |   462
+(2 rows)
+
+SELECT id, count(u::text) OVER () FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 2;
+ id | count 
+----+-------
+  1 |   462
+  2 |   462
+(2 rows)
+
+-- The Join Scan computes a window `pdb.agg` on the column. A request that it cannot compute returns the error.
+SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER ()
+FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
+ id |       agg        
+----+------------------
+  1 | {"value": 462.0}
+(1 row)
+
+\set VERBOSITY default
+SELECT id, pdb.agg('{"value_count": {"field": "tags"}}') OVER ()
+FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
+ERROR:  field `tags` stores `uuid` values as bytes, which this query cannot read. Add `(tags::text[]::pdb.literal('alias=tags_text'))` to the index, then use `tags::text[]::pdb.alias('tags_text')` in a text query or the field `tags_text` in `pdb.agg` and `pdb.more_like_this`
+DETAIL:  JoinScan not used: Field 'tags' is an array, which cannot be used in a `value_count` metric aggregation
+\set VERBOSITY terse
+-- No scan computes a window with a `PARTITION BY`. A text field returns the same error.
+SELECT id, pdb.agg('{"value_count": {"field": "u"}}') OVER (PARTITION BY id)
+FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
+ERROR:  pdb.agg() must be handled by ParadeDB's custom scan. This error usually means the query syntax is not supported. Try adding '@@@ pdb.all()' to your WHERE clause to force custom scan usage, or file an issue at https://github.com/paradedb/paradedb/issues if this should be supported.
+SELECT id, pdb.agg('{"filter":"u:e4774cdd-a079-3f86-414e-8b9140bb6db4"}') OVER ()
+FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
+ id |        agg        
+----+-------------------
+  1 | {"doc_count": 12}
+(1 row)
+
+SET paradedb.enable_custom_scan_without_operator = off;
+EXPLAIN (COSTS OFF)
+SELECT count(u) FROM bytes_uuid;
+          QUERY PLAN          
+------------------------------
+ Aggregate
+   ->  Seq Scan on bytes_uuid
+(2 rows)
+
+SELECT count(u) FROM bytes_uuid;
+ count 
+-------
+   462
+(1 row)
+
+SELECT count(u::text) FROM bytes_uuid;
+ count 
+-------
+   462
+(1 row)
+
+RESET paradedb.enable_custom_scan_without_operator;
+DROP INDEX bytes_uuid_idx;
+CREATE INDEX bytes_uuid_idx ON bytes_uuid USING paradedb (id, u, tags, body)
+    WITH (sort_by = 'u ASC NULLS FIRST');
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, u FROM bytes_uuid WHERE body @@@ 'body' ORDER BY u NULLS FIRST, id LIMIT 3;
+                                                                     QUERY PLAN                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on bytes_uuid
+         Table: bytes_uuid
+         Index: bytes_uuid_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: u asc nulls first, id asc
+            TopK Limit: 3
+         Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(9 rows)
+
+SELECT id, u FROM bytes_uuid WHERE body @@@ 'body' ORDER BY u NULLS FIRST, id LIMIT 3;
+ id | u 
+----+---
+ 13 | 
+ 26 | 
+ 39 | 
+(3 rows)
+
+DROP INDEX bytes_uuid_idx;
+CREATE INDEX bytes_uuid_idx ON bytes_uuid
+    USING paradedb (id, u, (u::pdb.literal('alias=u_text')), tags, body);
+SELECT count(*) FROM bytes_uuid WHERE u::pdb.alias('u_text') @@@ pdb.regex('1.*');
+ count 
+-------
+    34
+(1 row)
+
+SELECT id, pdb.agg('{"value_count": {"field": "u_text"}}') OVER ()
+FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
+ id |       agg        
+----+------------------
+  1 | {"value": 462.0}
+(1 row)
+
+-- `ORDER BY u` sorts on `u`, not on the alias of the same column.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, u FROM bytes_uuid WHERE body @@@ 'body' ORDER BY u NULLS FIRST, id LIMIT 3;
+                                                                     QUERY PLAN                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on bytes_uuid
+         Table: bytes_uuid
+         Index: bytes_uuid_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: u asc nulls first, id asc
+            TopK Limit: 3
+         Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(9 rows)
+
+SELECT count(*) FROM bytes_uuid WHERE body @@@ 'body' AND u = md5('u7')::uuid;
+ count 
+-------
+    12
+(1 row)
+
+-- Both keys have the same Arrow type, but their index split points differ.
+CREATE TABLE bytes_side (id serial PRIMARY KEY, u uuid, body text);
+CREATE TABLE text_side (id serial PRIMARY KEY, u uuid, body text);
+INSERT INTO bytes_side (u, body)
+SELECT md5('u' || (i % 50))::uuid, 'body ' || i FROM generate_series(1, 2000) i;
+INSERT INTO text_side (u, body)
+SELECT md5('u' || (i % 50))::uuid, 'body ' || i FROM generate_series(1, 3000) i;
+SET max_parallel_maintenance_workers TO 0;
+CREATE INDEX bytes_side_idx ON bytes_side USING paradedb (id, u, body)
+    WITH (partition_by = 'u', target_segment_count = 4);
+WARNING:  only 0 parallel workers were available for index build
+CREATE INDEX text_side_idx ON text_side USING paradedb (id, (u::pdb.literal), body)
+    WITH (partition_by = 'u', target_segment_count = 4);
+WARNING:  only 0 parallel workers were available for index build
+-- A join counts each row once per tag too.
+SELECT pdb.agg('{"terms":{"field":"a.tags","order":{"_key":"asc"}}}')
+FROM bytes_uuid a JOIN bytes_side b ON a.id = b.id
+WHERE a.body @@@ 'body' AND a.id IN (1, 2, 11);
+                                                                                                   agg                                                                                                    
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": "0f826a89-cf68-c399-c5f4-cf320c1a5842", "doc_count": 1}, {"key": "83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7", "doc_count": 1}, {"key": null, "doc_count": 1}], "sum_other_doc_count": 0}
+(1 row)
+
+SET paradedb.enable_range_partitioned_join TO on;
+SET paradedb.mpp_min_rows TO 0;
+SET max_parallel_workers TO 8;
+SET max_parallel_workers_per_gather TO 3;
+SET min_parallel_table_scan_size TO 0;
+SET parallel_setup_cost TO 0;
+SET parallel_tuple_cost TO 0;
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT count(*) FROM bytes_side a JOIN text_side b ON a.u = b.u
+WHERE a.body @@@ 'body' AND b.body @@@ 'body';
+                                                                                                          QUERY PLAN                                                                                                           
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: bytes_side_idx (a), text_side_idx (b)
+   Aggregates: COUNT(*)
+   DataFusion Physical Plan: 
+     : ┌───── DistributedExec
+     : │ AggregateExec: mode=Final, gby=[], aggr=[count(1) as agg_0]
+     : │   CoalescePartitionsExec
+     : │     [Stage 2] => NetworkCoalesceExec: output_partitions=4, input_tasks=4
+     : └──────────────────────────────────────────────────
+     :   ┌───── Stage 2 ── tasks=4, partitions=4
+     :   │ AggregateExec: mode=Partial, gby=[], aggr=[count(1) as agg_0]
+     :   │   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(u@0, u@0)], projection=[]
+     :   │     CoalescePartitionsExec
+     :   │       [Stage 1] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=4, input_tasks=4
+     :   │     DistributedLeafExec:
+     :   │       t0: PgSearchScan: table=b, segments=4, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+     :   │       t1: PgSearchScan: table=b, segments=4, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+     :   │       t2: PgSearchScan: table=b, segments=4, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+     :   │       t3: PgSearchScan: table=b, segments=4, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+     :   └──────────────────────────────────────────────────
+     :     ┌───── Stage 1 ── tasks=4, partitions=16
+     :     │ BroadcastExec: input_partitions=1, consumer_tasks=4, output_partitions=4
+     :     │   DistributedLeafExec:
+     :     │     t0: PgSearchScan: table=a, segments=4, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+     :     │     t1: PgSearchScan: table=a, segments=4, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+     :     │     t2: PgSearchScan: table=a, segments=4, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+     :     │     t3: PgSearchScan: table=a, segments=4, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+     :     └──────────────────────────────────────────────────
+(29 rows)
+
+SELECT count(*) FROM bytes_side a JOIN text_side b ON a.u = b.u
+WHERE a.body @@@ 'body' AND b.body @@@ 'body';
+ count  
+--------
+ 120000
+(1 row)
+
+DROP TABLE bytes_uuid, bytes_side, text_side CASCADE;

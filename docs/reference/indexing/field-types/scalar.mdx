@@ -19,12 +19,20 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, description, rating);
 ```
 
-```ts Drizzle
-import { indexing } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  "description",
+  "rating",
+]);
+```
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(mockItems.id, mockItems.description, mockItems.rating);
+```ts Drizzle
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(table.id, table.description, table.rating),
+);
 ```
 
 ```python Django
@@ -74,13 +82,38 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Rating);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField(e => e.Rating)
+);
 ```
 
 </CodeGroup>
+
+## UUID Values
+
+By default, `CREATE INDEX` and `REINDEX` store each `uuid` in 16 bytes.
+Existing indexes keep the text layout until `REINDEX`.
+In a query string, use a complete `uuid` for each range bound.
+A `terms` [window aggregate](/reference/aggregates/facets) on the field counts rows without a value in a `null` bucket.
+
+<Note>
+  For joins on a `uuid` [`partition_by`](/reference/indexing/partition-by) key,
+  run `REINDEX` on both indexes to match their partition formats.
+</Note>
+
+A text query on a 16-byte `uuid` field, such as [regex](/reference/full-text/regex) or [more like this](/reference/full-text/more-like-this), returns an error.
+It's unusual to need one, because a `uuid` is an identifier.
+First, check that an equality, `IN` or range filter on the column isn't enough.
+
+If you do need the text of the `uuid`, add a text field for the column:
+
+- Index `(customer_id::pdb.literal('alias=customer_id_text'))` next to `customer_id`. Use `customer_id::pdb.alias('customer_id_text')` in text queries. Use `customer_id_text` in any `pdb.agg` request that returns an error for the `uuid` field.
+- For a `uuid[]` column, cast the array to `text[]` first, in the index and in the query. Index `(tags::text[]::pdb.literal('alias=tags_text'))` and query `tags::text[]::pdb.alias('tags_text')`.
+- For `GROUP BY customer_id` with a `pdb.agg` such as `filter`, index `(customer_id::pdb.literal)` in place of `customer_id`, because PostgreSQL cannot group by `pdb.alias`. With that index, a filter such as `customer_id = '...'` reads the table rows, and `customer_id @@@` returns an error.
 
 ## Text and JSON Values
 
@@ -100,19 +133,30 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.unicode_words('columnar=true')), rating);
 ```
 
-```ts Drizzle
-import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField(
+    "description",
+    tokenizer.unicodeWords({ columnar: true }),
+  ),
+  "rating",
+]);
+```
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(
-    mockItems.id,
-    indexing.paradedbField(
-      mockItems.description,
-      tokenizer.unicodeWords({ columnar: true }),
+```ts Drizzle
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(
+      table.id,
+      indexing.paradedbField(
+        table.description,
+        tokenizer.unicodeWords({ columnar: true }),
+      ),
+      table.rating,
     ),
-    mockItems.rating,
-  );
+);
 ```
 
 ```python Django
@@ -172,10 +216,13 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description, Tokenizer.Unicode(new() { ["columnar"] = true }))
-    .HasField(e => e.Rating);
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description, Tokenizer.Unicode(new() { ["columnar"] = true }))
+        .HasField(e => e.Rating)
+);
 ```
 
 </CodeGroup>

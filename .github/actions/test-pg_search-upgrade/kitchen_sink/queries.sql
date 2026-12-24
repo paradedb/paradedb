@@ -6,6 +6,17 @@ BEGIN
 END;
 $$;
 
+-- The config of a `uuid` field has to match the layout that the index stores.
+DO $$
+BEGIN
+    IF (pdb.index_fields('search_idx') -> 'external_id' ? 'Text') IS DISTINCT FROM
+        (SELECT field_type = 'Str' FROM pdb.schema('search_idx') WHERE name = 'external_id')
+    THEN
+        RAISE EXCEPTION 'the config of external_id does not match its stored layout';
+    END IF;
+END;
+$$;
+
 SELECT id, description, pdb.score(id), pdb.snippet(description)
 FROM mock_items
 WHERE description ||| 'running shoes'

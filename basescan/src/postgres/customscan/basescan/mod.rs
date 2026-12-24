@@ -91,6 +91,7 @@ use crate::postgres::customscan::qual_inspect::{
     optimize_quals_with_heap_expr,
 };
 use crate::postgres::customscan::solve_expr::SolvePostgresExpressions;
+use crate::postgres::customscan::vector_sort::{VectorSortDecline, VectorSortReason};
 use crate::postgres::customscan::{
     self, CustomScan, CustomScanState, RelPathlistHookArgs, range_table,
 };
@@ -948,27 +949,25 @@ impl CustomScan for BaseScan {
                 });
             let has_vector_orderby = raw_limit_offset.is_some() && ascending_vector_field.is_some();
 
+            #[cfg(feature = "pg15")]
+            let baserels = (*builder.args().root).all_baserels;
+            #[cfg(not(feature = "pg15"))]
+            let baserels = (*builder.args().root).all_query_rels;
+
+            let vector_decline = match &topk_pathkey_info {
+                PathKeyInfo::Unusable(UnusableReason::Vector(decline))
+                    if raw_limit_offset.is_some() =>
+                {
+                    Some(decline)
+                }
+                _ => None,
+            };
             if matches!(ri_type, RestrictInfoType::None)
                 && !has_window_aggs
                 && !whole_where_folded_away
                 && !has_vector_orderby
+                && vector_decline.is_none()
             {
-                if let (
-                    Some(limit_offset),
-                    PathKeyInfo::Unusable(UnusableReason::VectorMetricMismatch {
-                        field_metric,
-                        op_metric,
-                    }),
-                ) = (&raw_limit_offset, &topk_pathkey_info)
-                {
-                    warn_vector_metric_mismatch(
-                        limit_offset,
-                        *field_metric,
-                        *op_metric,
-                        "PostgreSQL",
-                        source_context.heaprel.name(),
-                    );
-                }
                 return None;
             }
 
@@ -989,7 +988,7 @@ impl CustomScan for BaseScan {
             // Predicates implied by the partial index predicate are never evaluated, so they
             // can't leak.
             let filtered_restrict_info =
-                filter_implied_predicates(paradedb_index.rd_indpred, &restrict_info);
+                filter_implied_predicates(paradedb_index.rd_indpred, rti, &restrict_info);
 
             // SECURITY: keep leaky clauses out of the scan; they run in `plan.qual` instead.
             let (pushable_restrict_info, mut deferred_plan_quals) = split_leaky_quals(
@@ -1020,6 +1019,7 @@ impl CustomScan for BaseScan {
             };
             let extract_scan_quals =
                 |builder: &mut CustomPathBuilder<BaseScan>,
+                 has_vector_orderby: bool,
                  provisional_null_tests: &[*mut pg_sys::Node],
                  deferred_plan_quals: &mut Vec<String>| {
                     Self::extract_all_possible_quals(
@@ -1036,7 +1036,12 @@ impl CustomScan for BaseScan {
                         deferred_plan_quals,
                     )
                 };
-            let quals = extract_scan_quals(&mut builder, &ann_null_tests, &mut deferred_plan_quals);
+            let quals = extract_scan_quals(
+                &mut builder,
+                has_vector_orderby,
+                &ann_null_tests,
+                &mut deferred_plan_quals,
+            );
             // Computed after extraction, which may defer clauses of its own.
             let has_deferred_quals = !deferred_plan_quals.is_empty();
 
@@ -1049,39 +1054,31 @@ impl CustomScan for BaseScan {
                 pgrx::error!("Cannot execute window aggregate: {}", reason.message);
             }
 
+            if missing_partial_index_predicate(paradedb_index.rd_indpred, rti, &restrict_info) {
+                return None;
+            }
+
             // Resolve quals for the custom scan path:
             // - `Some(q)`: Use extracted pushdown or HeapExpr quals.
             // - `None` with `has_window_aggs`: No quals were extracted (e.g., no WHERE clause),
             //   but pdb.agg() window functions require ParadeDB custom scan execution, so default to Qual::All.
             // - `None` without `has_window_aggs`: Neither quals nor window aggs exist; decline custom path.
-            let mut quals = match quals {
-                Some(q) => q,
-                None if has_window_aggs => Qual::All,
+            let (mut quals, warn_only) = match quals {
+                Some(q) => (q, None),
+                None if has_window_aggs => (Qual::All, None),
                 None if whole_where_folded_away => {
                     warn_search_operator_simplified_away(builder.args().rte());
-                    Qual::All
+                    (Qual::All, None)
                 }
-                None => return None,
+                None => {
+                    let decline = vector_decline?;
+                    // A supported vector order enables plain SQL filters even without @@@.
+                    // Recheck those filters only to decide whether to warn.
+                    let candidate =
+                        extract_scan_quals(&mut builder, true, &[], &mut deferred_plan_quals)?;
+                    (candidate, Some(decline))
+                }
             };
-
-            if missing_partial_index_predicate(paradedb_index.rd_indpred, &restrict_info) {
-                return None;
-            }
-
-            //
-            // ===================
-            // If we make it this far, we're going to submit a path... it better be a good one!
-            // ====================
-            //
-
-            // TODO: `impl Default for PrivateData` requires that many fields are in invalid
-            // states. Should consider having a separate builder for PrivateData.
-            let mut custom_private = PrivateData::default();
-
-            #[cfg(feature = "pg15")]
-            let baserels = (*builder.args().root).all_baserels;
-            #[cfg(not(feature = "pg15"))]
-            let baserels = (*builder.args().root).all_query_rels;
 
             // Detect if we are in a join context (more than 1 base relation in the query)
             // If so, we want to be aggressive with parallelism to enable Parallel Hash Join
@@ -1124,15 +1121,37 @@ impl CustomScan for BaseScan {
                         rti,
                         &topk_pathkey_info,
                         &Some(quals.clone()),
-                        has_deferred_quals,
+                        !deferred_plan_quals.is_empty(),
                     )
             });
+
+            if let Some(decline) = warn_only {
+                if limit_offset.is_some() {
+                    warn_vector_sort(decline, source_context.heaprel.name());
+                }
+                return None;
+            }
+
+            //
+            // ===================
+            // If we make it this far, we're going to submit a path... it better be a good one!
+            // ====================
+            //
+
+            // TODO: `impl Default for PrivateData` requires that many fields are in invalid
+            // states. Should consider having a separate builder for PrivateData.
+            let mut custom_private = PrivateData::default();
 
             if !ann_null_tests.is_empty() {
                 if limit_offset.is_some() {
                     quals.elide_ann_null_tests(&ann_null_tests);
                 } else if !has_deferred_quals {
-                    quals = extract_scan_quals(&mut builder, &[], &mut deferred_plan_quals)?;
+                    quals = extract_scan_quals(
+                        &mut builder,
+                        has_vector_orderby,
+                        &[],
+                        &mut deferred_plan_quals,
+                    )?;
                 }
             }
             optimize_quals_with_heap_expr(&mut quals);
@@ -2614,37 +2633,12 @@ unsafe fn window_funcs_are_position_only(parse: *mut pg_sys::Query) -> bool {
     })
 }
 
-fn warn_vector_metric_mismatch(
-    limit_offset: &LimitOffset,
-    field_metric: VectorMetric,
-    op_metric: VectorMetric,
-    method_name: &str,
-    table_name: &str,
-) {
+/// Warns that the vector index does not serve the table's vector ORDER BY.
+fn warn_vector_sort(decline: &VectorSortDecline, table_name: &str) {
     if gucs::planner_warnings() == gucs::PlannerWarnings::Off {
         return;
     }
-
-    BaseScan::add_planner_warning(
-        format!(
-            "Query has LIMIT {} but is not using Top K scan (using {} instead). \
-             Reason: ORDER BY uses the {} ({:?}) operator but the index attribute was built with \
-             the {} opclass ({:?}). \
-             This may cause poor performance on large datasets. \
-             Remedies: Either change the ORDER BY operator to {} (matching the index opclass), \
-             or rebuild the index with the {} opclass on the vector column.. \
-             To disable this warning: SET paradedb.planner_warnings = 'off'",
-            limit_offset.limit,
-            method_name,
-            op_metric.operator(),
-            op_metric,
-            field_metric.opclass_name(),
-            field_metric,
-            field_metric.operator(),
-            op_metric.opclass_name(),
-        ),
-        table_name,
-    );
+    BaseScan::add_planner_warning(decline.warning(), table_name);
 }
 
 ///
@@ -2716,17 +2710,8 @@ fn validate_topk_expectation(
                  For string columns, use pdb.literal tokenizer"
                 .to_string(),
         ),
-        PathKeyInfo::Unusable(UnusableReason::VectorMetricMismatch {
-            field_metric,
-            op_metric,
-        }) => {
-            warn_vector_metric_mismatch(
-                privdata.limit_offset().as_ref().unwrap(),
-                *field_metric,
-                *op_metric,
-                method_name,
-                table_name,
-            );
+        PathKeyInfo::Unusable(UnusableReason::Vector(decline)) => {
+            warn_vector_sort(decline, table_name);
             return;
         }
         PathKeyInfo::Unusable(UnusableReason::UnsafeCollation) => (
@@ -3239,12 +3224,37 @@ unsafe fn pullup_topk_pathkeys(
     source_context: &SourceContext,
     root: *mut pg_sys::PlannerInfo,
 ) -> PathKeyInfo {
-    match extract_pathkey_styles_with_sortability_check(
+    let pathkey_info = extract_pathkey_styles_with_sortability_check(
         root,
         source_context,
         |search_field| search_field.is_raw_sortable(),
         |search_field| search_field.is_lower_sortable(),
-    ) {
+    );
+
+    // A vector distance first takes only sortable tiebreakers, at most MAX_TOPK_FEATURES keys in all.
+    let vector_reason = match &pathkey_info {
+        PathKeyInfo::UsableAll(styles) if styles.len() > MAX_TOPK_FEATURES => {
+            Some(VectorSortReason::TooManyKeys {
+                max: MAX_TOPK_FEATURES,
+            })
+        }
+        PathKeyInfo::UsablePrefix(_) => {
+            Some(VectorSortReason::TiebreakerNotSortable { tiebreaker: None })
+        }
+        _ => None,
+    };
+    if let Some(reason) = vector_reason
+        && let Some(OrderByStyle::VectorDistance { name, metric, .. }) =
+            pathkey_info.pathkeys().and_then(|styles| styles.first())
+    {
+        return PathKeyInfo::Unusable(UnusableReason::Vector(VectorSortDecline {
+            column: name.clone(),
+            operator: *metric,
+            reason,
+        }));
+    }
+
+    match pathkey_info {
         PathKeyInfo::UsableAll(styles) if styles.len() <= MAX_TOPK_FEATURES => {
             // Top K is the base scan's only executor which supports sorting, and supports up to
             // MAX_TOPK_FEATURES order-by clauses.

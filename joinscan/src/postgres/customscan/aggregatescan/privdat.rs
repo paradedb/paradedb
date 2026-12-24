@@ -27,6 +27,7 @@ use crate::postgres::customscan::joinscan::build::{
     JoinLevelSearchPredicate, RelNode, RelationAlias,
 };
 use crate::query::SearchQueryInput;
+use crate::schema::UUID_BYTE_WIDTH;
 use datafusion::common::Column;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeIterator, TreeNodeRecursion};
 use pgrx::PgList;
@@ -71,6 +72,7 @@ pub enum FilterExpr {
     },
     LitBool(bool),
     LitString(String),
+    LitUuid([u8; UUID_BYTE_WIDTH as usize]),
     BinOp {
         left: Box<FilterExpr>,
         op: CompareOp,
@@ -104,6 +106,7 @@ impl TreeNode for FilterExpr {
             | Self::LitDecimal { .. }
             | Self::LitBool(_)
             | Self::LitString(_)
+            | Self::LitUuid(_)
             | Self::SearchTag { .. } => Ok(TreeNodeRecursion::Continue),
         }
     }
@@ -144,6 +147,7 @@ impl TreeNode for FilterExpr {
             | Self::LitDecimal { .. }
             | Self::LitBool(_)
             | Self::LitString(_)
+            | Self::LitUuid(_)
             | Self::SearchTag { .. }) => Transformed::no(leaf),
         })
     }
@@ -202,7 +206,8 @@ impl FilterExpr {
             | FilterExpr::LitFloat(_)
             | FilterExpr::LitDecimal { .. }
             | FilterExpr::LitBool(_)
-            | FilterExpr::LitString(_) => {}
+            | FilterExpr::LitString(_)
+            | FilterExpr::LitUuid(_) => {}
         }
     }
 

@@ -1,5 +1,13 @@
 --- a/heapam_handler.c
 +++ b/heapam_handler.c
+@@ -1,5 +1,5 @@
+-static double
+-heapam_index_build_range_scan(Relation heapRelation,
++double
++paradedb_index_build_range_scan(Relation heapRelation,
+ 							  Relation indexRelation,
+ 							  IndexInfo *indexInfo,
+ 							  bool allow_sync,
 @@ -14,7 +14,6 @@ heapam_index_build_range_scan(Relation heapRelation,
  	HeapScanDesc hscan;
  	bool		is_system_catalog;
@@ -39,6 +47,17 @@
 
  		/*
  		 * In a partial index, discard tuples that don't satisfy the
+@@ -573,8 +573,8 @@ heapam_index_build_range_scan(Relation heapRelation,
+ 	return reltuples;
+ }
+
+-static void
+-heapam_index_validate_scan(Relation heapRelation,
++void
++paradedb_index_validate_scan(Relation heapRelation,
+ 						   Relation indexRelation,
+ 						   IndexInfo *indexInfo,
+ 						   Snapshot snapshot,
 @@ -582,7 +582,6 @@ heapam_index_validate_scan(Relation heapRelation,
  {
  	TableScanDesc scan;

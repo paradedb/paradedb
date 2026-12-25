@@ -61,11 +61,3 @@ extern void paradedb_validation_complete(Relation index, Snapshot snapshot);
 static BlockNumber heapam_scan_get_blocks_done(HeapScanDesc hscan);
 
 #include "paradedb_heap_scans.inc"
-
-/* [ParadeDB] Install both callbacks for the Rust table AM handler. */
-void
-paradedb_install_heap_scans(TableAmRoutine *am)
-{
-	am->index_build_range_scan = heapam_index_build_range_scan;
-	am->index_validate_scan = heapam_index_validate_scan;
-}

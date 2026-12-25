@@ -15,12 +15,14 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+use std::ffi::c_void;
 use std::ptr;
 use std::sync::OnceLock;
 
 use crate::postgres::catalog::OidExt;
 use pgrx::pg_sys::{
-    self, CommandId, FullTransactionId, ItemPointer, Relation, Snapshot, TableAmRoutine,
+    self, BlockNumber, CommandId, FullTransactionId, IndexBuildCallback, IndexInfo, ItemPointer,
+    Relation, Snapshot, TableAmRoutine, TableScanDesc, ValidateIndexState,
 };
 use pgrx::{PgBox, pg_extern, pg_guard};
 
@@ -84,8 +86,28 @@ unsafe extern "C-unwind" fn paradedb_validation_complete(index: Relation, snapsh
     }
 }
 
-unsafe extern "C" {
-    fn paradedb_install_heap_scans(am: *mut TableAmRoutine);
+unsafe extern "C-unwind" {
+    fn paradedb_index_build_range_scan(
+        table: Relation,
+        index: Relation,
+        index_info: *mut IndexInfo,
+        allow_sync: bool,
+        any_visible: bool,
+        progress: bool,
+        start_block: BlockNumber,
+        num_blocks: BlockNumber,
+        callback: IndexBuildCallback,
+        callback_state: *mut c_void,
+        scan: TableScanDesc,
+    ) -> f64;
+
+    fn paradedb_index_validate_scan(
+        table: Relation,
+        index: Relation,
+        index_info: *mut IndexInfo,
+        snapshot: Snapshot,
+        state: *mut ValidateIndexState,
+    );
 }
 
 fn heap() -> &'static TableAmRoutine {
@@ -106,7 +128,8 @@ fn paradedb_heap_handler(_fcinfo: pg_sys::FunctionCallInfo) -> PgBox<TableAmRout
     let routine = ROUTINE.get_or_init(|| unsafe {
         let mut am = *heap();
         am.relation_toast_am = Some(relation_toast_am);
-        paradedb_install_heap_scans(&mut am);
+        am.index_build_range_scan = Some(paradedb_index_build_range_scan);
+        am.index_validate_scan = Some(paradedb_index_validate_scan);
         if HOOKS.is_some() {
             mutations::install(&mut am);
         }

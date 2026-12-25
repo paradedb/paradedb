@@ -53,6 +53,7 @@ To publish a minor release from `main`:
 3. Click **Run workflow** to start the job.
 4. The workflow will automatically:
    - Run `scripts/release.sh all` to assemble `pg_search/sql/unreleased/*.sql` into `pg_search--<prev>--<version>.sql`, assemble `docs/project/changelog/unreleased/*.mdx` into `docs/project/changelog/<version>.mdx`, register the release in `docs/docs.json`, and remove the consumed fragments.
+   - Validate that every prior released version (`>= 0.15.0`) has a SQL upgrade path to `<version>`.
    - Bump `workspace.package.version` in `Cargo.toml` and synchronize `Cargo.lock`.
    - Open a manual approval issue for `@pg_search-maintainers` displaying the release details and rendered changelog.
    - Upon approval (by commenting `approved` on the issue), commit and push the release commit to `main`.
@@ -80,11 +81,13 @@ To publish a patch release from a stable branch:
 1. Go to [Actions → Publish GitHub Release](https://github.com/paradedb/paradedb/actions/workflows/publish-github-release.yml).
 2. Click **Run workflow**, select the stable branch (e.g. `0.25.x`) as the release branch, and provide the patch `version` (e.g. `0.25.5`).
 3. The workflow will automatically:
+   - Sync any missing prior released SQL migration scripts (`< version`, including bridges from older maintenance branches) from `main` onto the stable branch.
    - Assemble the unreleased fragments present on the stable branch into `pg_search--<prev>--<version>.sql` and `docs/project/changelog/<version>.mdx`.
+   - Validate that every prior released version (`>= 0.15.0`) has a SQL upgrade path to `<version>`, and for non-latest maintenance releases (`is_latest == false`), dry-run bridge synthesis against `main` so missing or conflicting fragments fail before approval.
    - Bump `Cargo.toml` and synchronize `Cargo.lock` on the stable branch.
    - Open a manual approval issue for `@pg_search-maintainers` displaying the release details and rendered changelog.
    - Upon approval (by commenting `approved` on the issue), commit, tag `v<version>`, and publish the GitHub release.
-   - **Sync to `main`:** Check out `main`, copy the assembled SQL script and changelog page, update `docs/docs.json`, delete the consumed fragments from `main`, bump `Cargo.toml` and `Cargo.lock` when this release is the latest version (never downgrading `main`), and push the sync commit to `main`.
+   - **Sync to `main`:** Check out `main`, copy the assembled SQL script and changelog page, update `docs/docs.json`, synthesize the bridge migration `pg_search--<version>--<T>.sql` when `is_latest == false`, delete the consumed fragments and bump `Cargo.toml`/`Cargo.lock` only when `is_latest == true`, and push the sync commit to `main`.
 
 ## Enterprise Release
 

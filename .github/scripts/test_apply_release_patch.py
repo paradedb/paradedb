@@ -82,11 +82,50 @@ class ReleasePatchTests(unittest.TestCase):
                 self.assertFalse(target.is_symlink())
 
     def test_wrong_target_migration_is_rejected(self):
-        """Migration scripts targeting a different version are rejected."""
-        self.write("pg_search/sql/pg_search--0.26.2--0.26.4.sql", "SELECT 1;\n")
+        """Migration scripts targeting a different newer version are rejected."""
+        for path, version in [
+            ("pg_search/sql/pg_search--0.26.2--0.26.4.sql", "0.26.3"),
+            ("pg_search/sql/pg_search--0.27.2--0.27.1.sql", "0.27.2"),
+            ("pg_search/sql/pg_search--0.27.2--0.27.1.sql", "0.28.2"),
+            ("pg_search/sql/pg_search--0.27.2-rc.0--0.28.0.sql", "0.27.2-rc.0"),
+        ]:
+            with self.subTest(path=path, version=version):
+                self.git("reset", "--hard", "-q", "HEAD")
+                self.write(path, "SELECT 1;\n")
+                self.export()
+                with self.assertRaisesRegex(ValueError, "Forbidden release change"):
+                    apply_patch(self.repo, self.patch, version)
+
+    def test_bridge_and_older_main_sql_additions_are_permitted_but_edits_rejected(self):
+        """Non-latest bridges and < target imports from main are allowed as additions only."""
+        # Non-latest main sync adding both 0.27.1->0.27.2 and bridge 0.27.2->0.28.0.
+        self.write("pg_search/sql/pg_search--0.27.1--0.27.2.sql", "SELECT 1;\n")
+        self.write("pg_search/sql/pg_search--0.27.2--0.28.0.sql", "SELECT 2;\n")
+        self.export()
+        apply_patch(self.repo, self.patch, "0.27.2")
+        self.assertTrue(
+            (self.repo / "pg_search/sql/pg_search--0.27.2--0.28.0.sql").is_file()
+        )
+        self.git("add", ".")
+        self.git("commit", "-qm", "Record 0.27.2 scripts")
+
+        # Stable branch (0.28.2) importing missing < 0.28.2 scripts from main.
+        self.write("pg_search/sql/pg_search--0.27.2--0.27.3.sql", "SELECT 3;\n")
+        self.write("pg_search/sql/pg_search--0.27.3--0.28.0.sql", "SELECT 4;\n")
+        self.write("pg_search/sql/pg_search--0.28.1--0.28.2.sql", "SELECT 5;\n")
+        self.export()
+        apply_patch(self.repo, self.patch, "0.28.2")
+        self.assertTrue(
+            (self.repo / "pg_search/sql/pg_search--0.27.3--0.28.0.sql").is_file()
+        )
+
+        # Modifying an existing historical migration script must still be rejected.
+        self.git("add", ".")
+        self.git("commit", "-qm", "Record 0.28.2 scripts")
+        self.write("pg_search/sql/pg_search--0.27.2--0.28.0.sql", "SELECT 999;\n")
         self.export()
         with self.assertRaisesRegex(ValueError, "Forbidden release change"):
-            apply_patch(self.repo, self.patch, "0.26.3")
+            apply_patch(self.repo, self.patch, "0.28.3")
 
     def test_empty_enterprise_patch_is_supported(self):
         """An empty patch leaves the checkout untouched."""
@@ -128,7 +167,8 @@ class ReleasePatchTests(unittest.TestCase):
         apply_patch(self.repo, self.patch, "0.27.0")
         self.assertEqual((self.repo / "Cargo.toml").read_text(), 'version = "0.27.0"\n')
         self.assertEqual(
-            (self.repo / "Cargo.lock").read_text(), 'name = "pg_search"\nversion = "0.27.0"\n'
+            (self.repo / "Cargo.lock").read_text(),
+            'name = "pg_search"\nversion = "0.27.0"\n',
         )
         self.assertTrue(
             (self.repo / "pg_search/sql/pg_search--0.26.8--0.27.0.sql").is_file()

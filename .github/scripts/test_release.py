@@ -510,6 +510,112 @@ class NativeMigrationTests(unittest.TestCase):
         )
         self.assertEqual(release.lint_sql_fragments(self.root, upstream_ref="main"), 1)
 
+    def test_sync_sql_from_main_imports_only_missing_older_released_scripts(self):
+        """Pull missing < target scripts from main without overwriting local ones."""
+        (self.sql / "pg_search--0.27.0--0.27.1.sql").write_text("SELECT 'base';\n")
+        (self.sql / "pg_search--0.27.1--0.28.0.sql").write_text("SELECT '28.0';\n")
+        (self.sql / "pg_search--0.28.0--0.28.1.sql").write_text("SELECT '28.1';\n")
+        for cmd in [
+            ["git", "init", "-b", "main"],
+            ["git", "config", "user.email", "test@example.com"],
+            ["git", "config", "user.name", "Test"],
+            ["git", "config", "commit.gpgsign", "false"],
+            ["git", "add", "."],
+            ["git", "commit", "-m", "branch_point"],
+            ["git", "branch", "0.28.x"],
+        ]:
+            subprocess.run(cmd, cwd=self.root, check=True, capture_output=True)
+
+        # Add 0.27.2 + bridge + a newer 0.29.0 script and an rc script on main.
+        (self.sql / "pg_search--0.27.1--0.27.2.sql").write_text("SELECT '27.2';\n")
+        (self.sql / "pg_search--0.27.2--0.28.0.sql").write_text("SELECT 'bridge';\n")
+        (self.sql / "pg_search--0.28.1--0.29.0.sql").write_text("SELECT '29.0';\n")
+        (self.sql / "pg_search--0.28.1--0.28.2-rc.0.sql").write_text("SELECT 'rc';\n")
+        subprocess.run(["git", "add", "."], cwd=self.root, check=True)
+        subprocess.run(
+            ["git", "commit", "-m", "main_updates"],
+            cwd=self.root,
+            check=True,
+            capture_output=True,
+        )
+
+        subprocess.run(
+            ["git", "checkout", "0.28.x"],
+            cwd=self.root,
+            check=True,
+            capture_output=True,
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            imported = release.sync_sql_from_main(self.root, "0.28.2", main_ref="main")
+
+        self.assertEqual(
+            imported,
+            ["pg_search--0.27.1--0.27.2.sql", "pg_search--0.27.2--0.28.0.sql"],
+        )
+        self.assertEqual(
+            (self.sql / "pg_search--0.27.2--0.28.0.sql").read_text(),
+            "SELECT 'bridge';\n",
+        )
+        self.assertFalse((self.sql / "pg_search--0.28.1--0.29.0.sql").exists())
+        self.assertFalse((self.sql / "pg_search--0.28.1--0.28.2-rc.0.sql").exists())
+
+    def test_validate_release_migrations_checks_graph_and_dry_runs_bridge(self):
+        """Release validation checks graph tags and dry-runs bridge for non-latest releases."""
+        (self.sql / "pg_search--0.27.0--0.27.1.sql").write_text("SELECT 1;\n")
+        (self.sql / "pg_search--0.27.1--0.28.0.sql").write_text("SELECT 2;\n")
+        for cmd in [
+            ["git", "init", "-b", "main"],
+            ["git", "config", "user.email", "test@example.com"],
+            ["git", "config", "user.name", "Test"],
+            ["git", "config", "commit.gpgsign", "false"],
+            ["git", "add", "."],
+            ["git", "commit", "-m", "main_with_28_0"],
+        ]:
+            subprocess.run(cmd, cwd=self.root, check=True, capture_output=True)
+
+        (self.sql / "pg_search--0.27.1--0.27.2.sql").write_text("SELECT 3;\n")
+        recorded_commands = []
+
+        real_run = subprocess.run
+
+        def fake_run(cmd, *, check=False, **kwargs):
+            if cmd[:2] == ["cargo", "pgrx"]:
+                recorded_commands.append(cmd)
+                if "bridge" in cmd:
+                    sql_dir = Path(cmd[cmd.index("--sql-dir") + 1])
+                    self.assertTrue(
+                        (sql_dir / "pg_search--0.27.1--0.28.0.sql").exists()
+                    )
+                    self.assertTrue(
+                        (sql_dir / "pg_search--0.27.1--0.27.2.sql").exists()
+                    )
+                return subprocess.CompletedProcess(cmd, 0)
+            return real_run(cmd, check=check, **kwargs)
+
+        with (
+            patch.object(
+                release, "get_git_tags", return_value=["0.27.0", "0.27.1", "0.28.0"]
+            ),
+            patch.object(subprocess, "run", side_effect=fake_run),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            release.validate_release_migrations(
+                self.root,
+                "0.27.2",
+                is_latest=False,
+                is_beta=False,
+                main_ref="main",
+            )
+
+        self.assertEqual(len(recorded_commands), 2)
+        self.assertIn("--check-graph", recorded_commands[0])
+        self.assertIn("--require-version", recorded_commands[0])
+        self.assertNotIn("0.28.0", recorded_commands[0])
+        self.assertEqual(
+            recorded_commands[1][:4], ["cargo", "pgrx", "migrate", "bridge"]
+        )
+        self.assertIn("--dry-run", recorded_commands[1])
+
 
 if __name__ == "__main__":
     unittest.main()

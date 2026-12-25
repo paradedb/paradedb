@@ -23,7 +23,9 @@
 #        in the header (remains on main only).
 #
 # 3. Stable Branch Backports:
-#    Fragments on stable branches (0.*.x) must be byte-for-byte identical to main.
+#    Fragments on stable branches (0.*.x) must match main (either in
+#    pg_search/sql/unreleased/ or already assembled into a shipped script in
+#    pg_search/sql/) so maintenance releases can be bridged onto newer minor lines.
 #    A fragment with `-- depends-on: <PR>` cannot be backported unless <PR> is already
 #    in that branch's Git history.
 #

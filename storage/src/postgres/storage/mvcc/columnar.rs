@@ -8,20 +8,17 @@ use std::sync::Arc;
 use tantivy::columnar::column_index::OptionalIndex;
 use tantivy::columnar::column_values::VecColumn;
 use tantivy::columnar::{
-    Cardinality, CodecType, Column, ColumnIndex, ColumnType, ColumnarReader, ColumnarWriter,
-    DynamicColumn,
+    Cardinality, CodecType, Column, ColumnIndex, ColumnarReader, DynamicColumn,
 };
+#[cfg(test)]
+use tantivy::columnar::{ColumnType, ColumnarWriter};
 use tantivy::directory::{FileSlice, OwnedBytes};
 
-const CTID: &str = "ctid";
-const XMAX: &str = "xmax";
-// Worker threads share readers. BlockwiseLinearV2 has a thread-locality requirement.
-const CODECS: &[CodecType] = &[CodecType::Bitpacked, CodecType::Linear];
-
-// Bound the input to each Tantivy fast-field writer, including during large merges.
+// Keep pending batches small. Bound the document remapping table for sorted merges separately.
 const BATCH_BYTES: usize = 256 * 1024;
 pub const SEGMENT_ROWS: usize = BATCH_BYTES / size_of::<Committed>();
-pub const MAX_SEGMENT_BYTES: usize = BATCH_BYTES * 2;
+const MERGE_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_SEGMENT_BYTES: usize = MERGE_BYTES * 2;
 
 // One uncompressed key per 32 CTIDs limits point lookups to five compressed probes.
 const SAMPLE_STRIDE: usize = 32;
@@ -38,6 +35,21 @@ pub struct DeleteSegment {
 }
 
 impl DeleteSegment {
+    pub const MAX_ROWS: usize = MERGE_BYTES / size_of::<Committed>();
+    pub const CTID: &str = "ctid";
+    pub const XMAX: &str = "xmax";
+    // Worker threads share readers. BlockwiseLinearV2 has a thread-locality requirement.
+    pub const CODECS: &[CodecType] = &[CodecType::Bitpacked, CodecType::Linear];
+
+    pub fn fast_fields(bytes: OwnedBytes) -> Result<OwnedBytes> {
+        Ok(blocks::split(bytes)?.0)
+    }
+
+    pub fn append_summary(ctids: impl Iterator<Item = u64>, bytes: &mut Vec<u8>) -> Result<()> {
+        blocks::append(ctids, bytes)
+    }
+
+    #[cfg(test)]
     pub fn write(
         rows: impl ExactSizeIterator<Item = Committed> + Clone,
         output: &mut Vec<u8>,
@@ -48,13 +60,13 @@ impl DeleteSegment {
             "invalid delete batch size"
         );
         let mut writer = ColumnarWriter::default();
-        writer.record_column_type(CTID, ColumnType::U64, false);
-        writer.record_column_type(XMAX, ColumnType::U64, false);
+        writer.record_column_type(Self::CTID, ColumnType::U64, false);
+        writer.record_column_type(Self::XMAX, ColumnType::U64, false);
         for (doc, row) in rows.clone().enumerate() {
-            writer.record_numerical(doc as u32, CTID, row.ctid);
-            writer.record_numerical(doc as u32, XMAX, row.snapshot_xid);
+            writer.record_numerical(doc as u32, Self::CTID, row.ctid);
+            writer.record_numerical(doc as u32, Self::XMAX, row.snapshot_xid);
         }
-        writer.serialize(count as u32, None, CODECS, &mut *output)?;
+        writer.serialize(count as u32, None, Self::CODECS, &mut *output)?;
         blocks::append(rows.map(|row| row.ctid), output)
     }
 
@@ -63,14 +75,14 @@ impl DeleteSegment {
         let (columns, blocks) = blocks::split(bytes)?;
         let reader = ColumnarReader::open(FileSlice::new(Arc::new(columns)))?;
         ensure!(
-            (1..=SEGMENT_ROWS as u32).contains(&reader.num_docs()),
+            (1..=Self::MAX_ROWS as u32).contains(&reader.num_docs()),
             "invalid delete segment size"
         );
         let column = |name: &str| -> Result<Column<u64>> {
             if let [handle] = reader.read_columns(name)?.as_slice()
                 && let [cardinality, codec, ..] = handle.file_slice().read_bytes()?.as_slice()
                 && *cardinality == Cardinality::Full as u8
-                && CODECS.iter().any(|c| c.to_code() == *codec)
+                && Self::CODECS.iter().any(|c| c.to_code() == *codec)
                 && let DynamicColumn::U64(col) = handle.open()?
                 && col.get_cardinality() == Cardinality::Full
                 && col.num_docs() == reader.num_docs()
@@ -79,7 +91,7 @@ impl DeleteSegment {
             }
             bail!("invalid delete segment column {name}")
         };
-        Ok(Self::new(column(CTID)?, column(XMAX)?, blocks))
+        Ok(Self::new(column(Self::CTID)?, column(Self::XMAX)?, blocks))
     }
 
     fn new(ctids: Column<u64>, xmax: Column<u64>, blocks: Option<OptionalIndex>) -> Self {

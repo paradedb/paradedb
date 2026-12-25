@@ -26,10 +26,9 @@ use crate::postgres::storage::fsm::FreeSpaceManager;
 use crate::postgres::storage::metadata::{CleanupAdmission, METAPAGE, MetaPage};
 use crate::postgres::storage::{LinkedBytesList, XLOG_FPI_BATCH_SIZE};
 use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
+pub(crate) use itertools::kmerge as merge_sorted;
 use pgrx::check_for_interrupts;
 use pgrx::pg_sys::{self, BlockNumber, CommandId, FullTransactionId};
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
 use std::iter;
 
 mod blocks;
@@ -37,7 +36,7 @@ mod cache;
 mod columnar;
 mod run;
 mod visibility;
-use run::{RunRef, merge_inputs};
+use run::RunRef;
 pub use visibility::{Outcome, Visibility, committed_xid, outcome};
 
 const RUN_SLOTS: usize = BlockNumber::BITS as usize;
@@ -220,9 +219,8 @@ impl<'a> Directory<'a> {
 
     fn runs(&self) -> impl Iterator<Item = impl Iterator<Item = Committed>> + '_ {
         self.state
-            .runs
+            .segments(self.index)
             .into_iter()
-            .filter(|run| block_number_is_valid(run.block))
             .map(|run| run.read(self.index))
     }
 }
@@ -300,25 +298,6 @@ fn merge<I: Iterator<Item = Committed>>(
 ) -> impl Iterator<Item = Committed> {
     let mut last = None;
     merge_sorted(inputs).filter(move |entry| last.replace(entry.ctid) != Some(entry.ctid))
-}
-
-pub(crate) fn merge_sorted<T: Ord, I: Iterator<Item = T>>(
-    inputs: impl Iterator<Item = I>,
-) -> impl Iterator<Item = T> {
-    let mut inputs: Vec<_> = inputs.collect();
-    let mut heads = BinaryHeap::new();
-    for (index, input) in inputs.iter_mut().enumerate() {
-        if let Some(entry) = input.next() {
-            heads.push(Reverse((entry, index)));
-        }
-    }
-    iter::from_fn(move || {
-        let Reverse((entry, index)) = heads.pop()?;
-        if let Some(next) = inputs[index].next() {
-            heads.push(Reverse((next, index)));
-        }
-        Some(entry)
-    })
 }
 
 struct Compaction<'a> {
@@ -430,38 +409,22 @@ impl<'a> Compaction<'a> {
         }
         let mut replaced = Vec::new();
         if !committed.is_empty() {
-            committed.sort_unstable();
-            let inputs = merge_inputs(&mut self.state.runs, committed.len() as u32);
-            let mut streams: Vec<Box<dyn Iterator<Item = Committed>>> =
-                vec![Box::new(committed.into_iter())];
-            for run in inputs {
-                replaced.push(run.block);
-                streams.push(run.read(self.index));
-            }
-            let output = self
+            replaced = self
                 .state
-                .runs
-                .iter_mut()
-                .find(|slot| !block_number_is_valid(slot.block))
-                .expect("no slot for merged deletes");
-            *output = RunRef::write(self.index, merge(streams.into_iter()));
+                .insert(self.index, &committed)
+                .expect("merging xmax segments");
         }
         self.publish(replaced);
         self.bman.fsm().extend(&mut self.bman, recycled.into_iter());
     }
 
     fn prune_runs(&mut self, dead: &mut dyn FnMut(u64) -> bool) {
-        for slot in 0..RUN_SLOTS {
-            let run = self.state.runs[slot];
-            if block_number_is_valid(run.block)
-                && run.read(self.index).any(|entry| dead(entry.ctid))
-            {
-                self.state.runs[slot] = RunRef::write(
-                    self.index,
-                    run.read(self.index).filter(|entry| !dead(entry.ctid)),
-                );
-                self.publish(vec![run.block]);
-            }
+        let replaced = self
+            .state
+            .prune(self.index, dead)
+            .expect("pruning xmax segments");
+        if !replaced.is_empty() {
+            self.publish(replaced);
         }
     }
 
@@ -487,9 +450,9 @@ impl<'a> Compaction<'a> {
 #[pgrx::pg_schema]
 mod tests {
     use super::{
-        Compaction, Directory, Outcome, PENDING_PER_PAGE, Visibility, XLOG_FPI_BATCH_SIZE,
-        dead_ctids, enable, enabled, flush, outcome, retire, retire_committed, vacuum,
-        visibility::full_xid,
+        Compaction, Directory, LinkedBytesList, Outcome, PENDING_PER_PAGE, Visibility,
+        XLOG_FPI_BATCH_SIZE, dead_ctids, enable, enabled, flush, outcome, retire, retire_committed,
+        vacuum, visibility::full_xid,
     };
     use crate::postgres::rel::PgSearchRelation;
     use pgrx::{Spi, pg_sys, pg_test, spi};
@@ -549,6 +512,54 @@ mod tests {
         );
         vacuum(&index, |_| true);
         assert!(!Visibility::load(&index, snapshot).unwrap().has_deletes());
+        Ok(())
+    }
+
+    #[pg_test]
+    unsafe fn directory_merges_interleaved_deletes() -> spi::Result<()> {
+        Spi::run(
+            "CREATE TABLE mvcc_merge (id bigint PRIMARY KEY, body text) USING heap;
+             CREATE INDEX mvcc_merge_idx ON mvcc_merge USING paradedb (id, body)",
+        )?;
+        let oid = Spi::get_one::<pg_sys::Oid>("SELECT 'mvcc_merge_idx'::regclass::oid")?.unwrap();
+        let index = PgSearchRelation::with_lock(oid, pg_sys::RowExclusiveLock as _);
+        enable(&index);
+        let snapshot = pg_sys::GetActiveSnapshot();
+        const BATCHES: u64 = 8;
+        const ROWS: u64 = 4096;
+        for batch in 1..=BATCHES {
+            let deletes: Vec<_> = (0..ROWS)
+                .rev()
+                .map(|row| (row * BATCHES + batch, 0))
+                .collect();
+            retire_committed(&index, &deletes);
+            flush(&index);
+        }
+        let dir = Directory::read(&index).unwrap();
+        let catalog = dir.state.segments(&index);
+        assert_eq!(catalog.len(), 1);
+        let mut copy = dir.state;
+        let spilled = vec![catalog[0]; copy.runs.len() + 1];
+        assert!(copy.replace(&index, &spilled, vec![]).unwrap().is_empty());
+        assert_eq!(copy.segments(&index), spilled);
+        let replaced = copy.replace(&index, &catalog, vec![]).unwrap();
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(copy.segments(&index), catalog);
+        LinkedBytesList::open(&index, replaced[0]).return_to_fsm();
+        assert!(
+            dir.runs()
+                .flatten()
+                .map(|row| row.ctid)
+                .eq(1..=ROWS * BATCHES)
+        );
+        drop(dir);
+        let before = Visibility::load(&index, snapshot).unwrap();
+        retire_committed(&index, &[(3, 0), (3, 0), (1, 0)]);
+        flush(&index);
+        vacuum(&index, |id| id % 2 == 0);
+        let after = Visibility::load(&index, snapshot).unwrap();
+        assert!(before.deleted_ctids().eq(1..=ROWS * BATCHES));
+        assert!(after.deleted_ctids().eq((1..=ROWS * BATCHES).step_by(2)));
         Ok(())
     }
 

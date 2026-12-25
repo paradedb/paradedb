@@ -49,14 +49,14 @@ use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::{PgLogLevel, PgSqlErrorCode, function_name};
 use std::io::Write;
 
-struct PendingSegment {
+pub(crate) struct PendingSegment {
     segment: Segment,
     writer: SegmentWriter,
     opstamp: Opstamp,
 }
 
 impl PendingSegment {
-    fn new(index: &Index, memory_budget: NonZeroUsize) -> Result<Self> {
+    pub(crate) fn new(index: &Index, memory_budget: NonZeroUsize) -> Result<Self> {
         Self::with_id(index, memory_budget, SegmentId::generate_random())
     }
 
@@ -89,7 +89,7 @@ impl PendingSegment {
         }
     }
 
-    fn add_document(&mut self, document: TantivyDocument) -> Result<()> {
+    pub(crate) fn add_document(&mut self, document: TantivyDocument) -> Result<()> {
         self.opstamp += 1;
         self.writer.add_document(AddOperation {
             opstamp: self.opstamp,
@@ -115,7 +115,7 @@ impl PendingSegment {
         self.writer.mem_usage()
     }
 
-    fn finalize(self) -> Result<Segment> {
+    pub(crate) fn finalize(self) -> Result<Segment> {
         let max_doc = self.writer.max_doc();
         self.writer.finalize()?;
         let segment = self.segment.with_max_doc(max_doc);

@@ -16,7 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 use super::columnar::Run;
-use super::{Directory, LinkedBytesList, LinkedList, block_number_is_valid};
+use super::{Directory, LinkedBytesList, LinkedList};
 use pgrx::pg_sys::{self, BlockNumber, Oid, XLogRecPtr};
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -49,12 +49,7 @@ impl Directory<'_> {
             self.index.rd_locator.spcOid,
             self.index.rd_locator.relNumber,
         );
-        for entry in self
-            .state
-            .runs
-            .into_iter()
-            .filter(|run| block_number_is_valid(run.block))
-        {
+        for entry in self.state.segments(self.index) {
             let block = entry.block;
             let list = LinkedBytesList::open(self.index, block);
             let (_, header) = list.get_start_blockno();

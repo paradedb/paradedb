@@ -7144,6 +7144,7 @@ dependencies = [
  "bitpacking",
  "bytemuck",
  "common",
+ "itertools 0.14.0",
  "parking_lot 0.13.0",
  "pgrx",
  "pgrx-tests",

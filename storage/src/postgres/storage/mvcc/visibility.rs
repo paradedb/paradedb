@@ -197,7 +197,7 @@ impl Visibility {
             .map(|run| run.blocks(span.clone()))
             .collect::<Option<Vec<_>>>()?;
         let mut ranges: Vec<Range<u32>> = Vec::new();
-        for block in merge_sorted(runs.into_iter()) {
+        for block in merge_sorted(runs) {
             if let Some(last) = ranges.last_mut()
                 && block <= last.end
             {

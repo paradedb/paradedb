@@ -4015,6 +4015,20 @@ GROUP BY in_stock
 ORDER BY in_stock
 FETCH FIRST 1 ROWS WITH TIES;
 ERROR:  Cannot execute pdb.combine_agg: `FETCH FIRST ... WITH TIES` is not supported with `pdb.combine_agg()`
+-- k is indexed as kk, while the field named k holds n. The subquery swaps their positions.
+CREATE TABLE alias_count (id int PRIMARY KEY, k bigint, n bigint, body text);
+INSERT INTO alias_count VALUES (1,NULL,10,'red'), (2,10,NULL,'red'), (3,20,NULL,'red'), (4,30,50,'blue');
+CREATE INDEX alias_count_idx ON alias_count USING paradedb (id, (k::pdb.alias('kk')), (n::pdb.alias('k')), body);
+ANALYZE alias_count;
+\pset format unaligned
+SELECT id, count(k) OVER (), count(n) OVER () FROM (SELECT id, n, k, body FROM alias_count) s
+WHERE body @@@ 'red' ORDER BY id LIMIT 2;
+id|count|count
+1|2|1
+2|2|1
+(2 rows)
+\pset format aligned
+DROP TABLE alias_count;
 -- Cleanup
 DROP TABLE product_reviews CASCADE;
 DROP TABLE product_categories CASCADE;

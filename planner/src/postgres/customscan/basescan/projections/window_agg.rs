@@ -288,6 +288,7 @@ unsafe fn convert_window_func_to_aggregate_type(
     parse: *mut pg_sys::Query,
     window_agg: *mut pg_sys::WindowFunc,
 ) -> Option<AggregateType> {
+    use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
     use pg_sys::*;
 
     let aggfnoid = (*window_agg).winfnoid.to_u32();
@@ -353,11 +354,22 @@ unsafe fn convert_window_func_to_aggregate_type(
 
     let context = VarContext::from_query(parse);
     let aggregate_field = ParsedAggregateField::from_query(first_arg, context).ok()?;
+    // A subquery can reorder columns, and an alias can reuse another column's name.
+    let field_name = if aggfnoid == F_COUNT_ANY
+        && let Some(var) = nodecast!(Var, first_arg)
+        && (*var).varlevelsup == 0
+        && let (relid, attno) = context.var_relation(var)
+        && let Some((heap, index)) = rel_get_paradedb_index(relid)
+        && !is_partitioned_index(index.oid())
+    {
+        let source = SourceContext::new((*var).varno as pg_sys::Index, heap, Some(index), None);
+        let resolved = source.resolve_fast_field(ResTarget::Attno(attno), Access::Scalar)?;
+        resolved.field.name().into()
+    } else {
+        aggregate_field.field_name().clone()
+    };
     // Tantivy aggregations do not read a `uuid` stored as bytes, so PostgreSQL runs the window.
-    if is_uuid_bytes_field(
-        aggregate_field.heaprelid(context),
-        aggregate_field.field_name(),
-    ) {
+    if is_uuid_bytes_field(aggregate_field.heaprelid(context), &field_name) {
         return None;
     }
     let missing = aggregate_field
@@ -373,7 +385,7 @@ unsafe fn convert_window_func_to_aggregate_type(
 
     let agg_type = AggregateType::from_oid(
         aggfnoid,
-        aggregate_field.field_name().clone(),
+        field_name,
         missing,
         filter,
         pg_sys::InvalidOid, // Will be filled in during planning

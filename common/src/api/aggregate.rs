@@ -20,6 +20,7 @@ use pgrx::{FromDatum, JsonB};
 use serde::{Deserialize, Serialize};
 
 use crate::nodecast;
+use crate::postgres::customscan::parameterized_value::ParameterizedValue;
 use crate::postgres::utils::lookup_pdb_function;
 
 /// Get the OID of the pdb.combine_agg(jsonb) aggregate function.
@@ -71,34 +72,60 @@ pub fn is_agg_funcoid(aggfnoid: u32) -> bool {
     agg_funcoids().contains(&aggfnoid)
 }
 
+/// The visibility argument of a `pdb.agg()` call: a value known when the query
+/// is planned, or a query parameter whose value each execution brings.
+pub type AggVisibility = ParameterizedValue<MvccVisibility>;
+
+impl AggVisibility {
+    /// The visibility of this execution, with a query parameter read from `estate`.
+    pub fn at_execution(&self, estate: *mut pgrx::pg_sys::EState) -> MvccVisibility {
+        self.resolve(estate)
+            .expect("pdb.agg() visibility must be resolvable from EState (param missing)")
+    }
+
+    /// The one setting that the `pdb.agg()` calls of a query share, from those
+    /// known when it is planned. A query parameter has no value yet and is left
+    /// out: [`Self::shared_at_execution`] compares it.
+    pub fn shared_when_planned<'a>(settings: impl Iterator<Item = &'a Self>) -> MvccVisibility {
+        MvccVisibility::resolve_shared(settings.filter_map(|s| s.static_value().copied()))
+    }
+
+    /// The one setting that the `pdb.agg()` calls of a query share for this
+    /// execution, with query parameters read from `estate`.
+    pub fn shared_at_execution<'a>(
+        settings: impl Iterator<Item = &'a Self>,
+        estate: *mut pgrx::pg_sys::EState,
+    ) -> MvccVisibility {
+        MvccVisibility::resolve_shared(settings.map(|s| s.at_execution(estate)))
+    }
+}
+
 /// Decode the visibility argument of a `pdb.agg()` call.
 ///
 /// `second_arg` is the second argument's expression, or `None` for the one-argument
-/// overload. A non-`Const` or NULL argument, and any overload without a visibility
-/// argument, yield the default: an undecodable mode must not silently downgrade
-/// accuracy.
+/// overload. A NULL argument, and any overload without a visibility argument, yield
+/// the default: an undecodable mode must not silently downgrade accuracy. An argument
+/// that does not fold to a constant and is not a query parameter is an error.
 ///
 /// # Safety
 /// The caller must ensure `second_arg`, when present, is a valid `Node` pointer.
 pub unsafe fn visibility_from_agg_arg(
     aggfnoid: u32,
     second_arg: Option<*mut pgrx::pg_sys::Node>,
-) -> MvccVisibility {
-    let Some(const_node) = second_arg.and_then(|node| nodecast!(Const, node)) else {
-        return MvccVisibility::default();
+) -> AggVisibility {
+    let default = AggVisibility::Static(MvccVisibility::default());
+    let Some(arg) = second_arg else {
+        return default;
     };
-
-    if aggfnoid == agg_with_solve_mvcc_funcoid().to_u32() {
-        if extract_solve_mvcc_from_const(const_node) {
-            MvccVisibility::Transaction
-        } else {
-            MvccVisibility::Raw
-        }
-    } else if aggfnoid == agg_with_visibility_funcoid().to_u32() {
-        extract_visibility_from_const(const_node)
-    } else {
-        MvccVisibility::default()
+    // What follows the spec of the one-argument overload is an ORDER BY expression.
+    if aggfnoid == agg_funcoid().to_u32() {
+        return default;
     }
+    // The window form is read from the parse tree, before Postgres folds constants.
+    let arg = pgrx::pg_sys::eval_const_expressions(std::ptr::null_mut(), arg);
+    AggVisibility::from_bare_node(arg).unwrap_or_else(|| {
+        pgrx::error!("pdb.agg() visibility must be a constant or a bare query parameter such as $1")
+    })
 }
 
 /// The spec and visibility of a `pdb.agg()` call, or `None` when the spec is not
@@ -112,33 +139,10 @@ pub unsafe fn pdb_agg_spec(
     aggfnoid: u32,
     spec_arg: *mut pgrx::pg_sys::Node,
     visibility_arg: Option<*mut pgrx::pg_sys::Node>,
-) -> Option<(serde_json::Value, MvccVisibility)> {
+) -> Option<(serde_json::Value, AggVisibility)> {
     let const_node = nodecast!(Const, spec_arg)?;
     let spec = JsonB::from_datum((*const_node).constvalue, (*const_node).constisnull)?.0;
     Some((spec, visibility_from_agg_arg(aggfnoid, visibility_arg)))
-}
-
-/// Extract solve_mvcc boolean from a Const node.
-/// Returns true (MVCC enabled) if the value can't be extracted or is null.
-fn extract_solve_mvcc_from_const(const_node: *mut pgrx::pg_sys::Const) -> bool {
-    if const_node.is_null() || unsafe { (*const_node).constisnull } {
-        return true;
-    }
-    let bool_datum = unsafe { (*const_node).constvalue };
-    unsafe { pgrx::FromDatum::from_datum(bool_datum, false) }.unwrap_or(true)
-}
-
-/// Extract a `visibility` mode from a `text` Const node. A NULL or undecodable
-/// value yields the default; an unrecognized string is an error.
-fn extract_visibility_from_const(const_node: *mut pgrx::pg_sys::Const) -> MvccVisibility {
-    if const_node.is_null() || unsafe { (*const_node).constisnull } {
-        return MvccVisibility::default();
-    }
-    let datum = unsafe { (*const_node).constvalue };
-    match unsafe { <String as pgrx::FromDatum>::from_datum(datum, false) } {
-        Some(value) => MvccVisibility::from_sql_value(&value),
-        None => MvccVisibility::default(),
-    }
 }
 
 /// Controls transaction visibility filtering for aggregate computations.
@@ -161,6 +165,35 @@ pub enum MvccVisibility {
     /// count is below `paradedb.visibility_threshold`. Resolved per execution,
     /// not per plan.
     Threshold,
+}
+
+/// The boolean of the deprecated `solve_mvcc` overload, or the name of a mode.
+/// NULL is the default.
+impl FromDatum for MvccVisibility {
+    unsafe fn from_polymorphic_datum(
+        datum: pgrx::pg_sys::Datum,
+        is_null: bool,
+        typoid: pgrx::pg_sys::Oid,
+    ) -> Option<Self> {
+        if is_null {
+            return Some(Self::default());
+        }
+        // A value read as a type it is not can crash the backend. `try_from_datum`
+        // also accepts a type that PostgreSQL only relabels: a domain, or `citext`.
+        if let Ok(mode) = String::try_from_datum(datum, false, typoid) {
+            return Some(Self::from_sql_value(&mode?));
+        }
+        match bool::try_from_datum(datum, false, typoid) {
+            Ok(solve_mvcc) => Some(match solve_mvcc? {
+                true => Self::Transaction,
+                false => Self::Raw,
+            }),
+            Err(_) => pgrx::error!(
+                "pdb.agg() visibility must be text or boolean, not {}",
+                std::ffi::CStr::from_ptr(pgrx::pg_sys::format_type_be(typoid)).to_string_lossy()
+            ),
+        }
+    }
 }
 
 impl MvccVisibility {

@@ -1255,7 +1255,7 @@ impl AggregateUDFImpl for PdbCombineAgg {
 #[pgrx::pg_schema]
 mod tests {
     use super::*;
-    use crate::api::MvccVisibility;
+    use crate::api::AggVisibility;
     use crate::schema::SearchFieldType;
     use arrow_array::{Float64Array, Int64Array, StringViewArray};
     use datafusion::datasource::MemTable;
@@ -1294,7 +1294,7 @@ mod tests {
     }
 
     fn request(spec: Value) -> PdbAggRequest {
-        PdbAggRequest::lower(spec, MvccVisibility::default(), &|name| {
+        PdbAggRequest::lower(spec, AggVisibility::Static(Default::default()), &|name| {
             let field_type = match name {
                 "category" | "brand" => SearchFieldType::Text(pg_sys::TEXTOID),
                 "price" => SearchFieldType::F64(pg_sys::FLOAT8OID),

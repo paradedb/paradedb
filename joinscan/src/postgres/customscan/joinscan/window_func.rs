@@ -169,14 +169,29 @@ impl WindowAggDef {
                 sources,
             )?
         };
-        if request.visibility != MvccVisibility::default() {
-            return Err(format!(
-                "pdb.agg() as a window function over a join only supports visibility '{}'",
-                MvccVisibility::default().as_sql_value()
-            )
-            .into());
+        let known = request.visibility.static_value();
+        if known.is_some_and(|visibility| *visibility != MvccVisibility::default()) {
+            return Err(Self::default_visibility_only_error().into());
         }
         Ok(Self::PdbAgg(Box::new(request)))
+    }
+
+    fn default_visibility_only_error() -> String {
+        format!(
+            "pdb.agg() as a window function over a join only supports visibility '{}'",
+            MvccVisibility::default().as_sql_value()
+        )
+    }
+
+    /// Refuses an execution whose query parameter gives a `pdb.agg()` window
+    /// aggregate a visibility other than the default, which planning could
+    /// not see.
+    pub fn refuse_non_default_visibility(&self, estate: *mut pg_sys::EState) {
+        if let Self::PdbAgg(request) = self
+            && request.visibility.at_execution(estate) != MvccVisibility::default()
+        {
+            pgrx::error!("{}", Self::default_visibility_only_error());
+        }
     }
 
     /// The SQL aggregate, if this is one.

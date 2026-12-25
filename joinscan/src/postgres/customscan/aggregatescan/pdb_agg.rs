@@ -26,7 +26,7 @@
 //! own, so a query reads the same on either backend.
 
 use crate::aggregate::{NULL_SENTINEL_MAX, scrub_missing_sentinel_value};
-use crate::api::{HashMap, HashSet, MvccVisibility};
+use crate::api::{AggVisibility, HashMap, HashSet};
 use crate::postgres::customscan::aggregatescan::json_rewrite::rewrite_aggregate_result_json_timestamps_with;
 use crate::postgres::customscan::datafusion::cardinality_agg::decode_sketch;
 use crate::postgres::pdb_owned_value::{PdbOwnedValue, PdbOwnedValueScalarExt};
@@ -204,7 +204,7 @@ fn metric_of(agg: &AggregationVariants) -> Option<(PdbMetricKind, &str, Option<K
 pub struct PdbAggRequest {
     pub agg: Aggregation,
     fields: HashMap<String, PdbAggFieldRef>,
-    pub visibility: MvccVisibility,
+    pub visibility: AggVisibility,
     /// The spec as written, beside its parsed form: EXPLAIN prints it, and the
     /// result rewrites look their fields up by path in it.
     pub agg_json: serde_json::Value,
@@ -221,7 +221,7 @@ impl PartialEq for PdbAggRequest {
 impl PdbAggRequest {
     pub fn lower(
         agg_json: serde_json::Value,
-        visibility: MvccVisibility,
+        visibility: AggVisibility,
         resolve: &PdbAggFieldResolver,
     ) -> Result<Self, String> {
         let agg: Aggregation = serde_json::from_value(agg_json.clone())
@@ -1266,7 +1266,7 @@ mod tests {
                 .iter()
                 .map(|name| (name.to_string(), field(name)))
                 .collect(),
-            visibility: MvccVisibility::default(),
+            visibility: AggVisibility::Static(Default::default()),
             agg_json: spec,
         }
     }

@@ -117,6 +117,8 @@ pub mod interrupt_collector {
     }
 }
 
+pub mod capped_counts_collector;
+
 pub mod mvcc_collector {
     use parking_lot::Mutex;
     use std::sync::Arc;

@@ -5,9 +5,11 @@ SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan = off;
 SET paradedb.enable_join_custom_scan = on;
 CREATE TABLE jod_products (id int PRIMARY KEY, name text, description text, supplier_id int,
-                           metadata jsonb, details jsonb, sizes int4range);
+                           metadata jsonb, details jsonb, sizes int4range, weights int4range);
+CREATE DOMAIN jod_email AS text;
 CREATE TABLE jod_suppliers (id int PRIMARY KEY, name text, country text, tags text[],
-                            rating numeric DEFAULT 1);
+                            rating numeric DEFAULT 1, contact jod_email DEFAULT 'a@b.c',
+                            code char(4));
 CREATE TABLE "Jod Plain" (id int PRIMARY KEY, name text);
 INSERT INTO jod_suppliers VALUES
     (151, 'TechCorp', 'USA', '{a}'),
@@ -125,6 +127,50 @@ HINT:  Recreate index "jod_suppliers_idx" and add rating to its columns.
                      ->  Seq Scan on jod_suppliers s
 (14 rows)
 
+-- A domain gets the HINT of its base type, in Top K too.
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY s.contact LIMIT 10;
+WARNING:  JoinScan not used: ORDER BY column s.contact is not in index "jod_suppliers_idx". Add the column to the index as shown in the HINT. (tables: p, s)
+HINT:  Recreate index "jod_suppliers_idx" and add (contact::pdb.literal) to its columns.
+                                                                                                       QUERY PLAN                                                                                                       
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: s.contact
+         ->  Nested Loop
+               Join Filter: (p.supplier_id = s.id)
+               ->  Custom Scan (ParadeDB Base Scan) on jod_products p
+                     Table: jod_products
+                     Index: jod_products_idx
+                     Exec Method: ColumnarExecState
+                     Columnar: id, supplier_id
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Materialize
+                     ->  Seq Scan on jod_suppliers s
+(14 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM jod_suppliers WHERE id @@@ pdb.all() ORDER BY contact LIMIT 10;
+WARNING:  Query has LIMIT 10 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "contact" is not in index "jod_suppliers_idx". This may cause poor performance on large datasets. Add the column to the index as shown in the HINT. (table: jod_suppliers)
+HINT:  Recreate index "jod_suppliers_idx" and add (contact::pdb.literal) to its columns.
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: contact
+         ->  Custom Scan (ParadeDB Base Scan) on jod_suppliers
+               Table: jod_suppliers
+               Index: jod_suppliers_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Full Index Scan: true
+               Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
+(10 rows)
+
 -- With planner_warnings set to 'error', the error has the same HINT.
 SET paradedb.planner_warnings = 'error';
 SELECT p.id FROM jod_products p
@@ -141,7 +187,7 @@ SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.id @@@ pdb.all()
 ORDER BY p.metadata LIMIT 5;
-WARNING:  JoinScan not used: cannot sort by ORDER BY column p.metadata of type jsonb (tables: p, s)
+WARNING:  JoinScan not used: cannot sort by column p.metadata of type jsonb (tables: p, s)
                                      QUERY PLAN                                     
 ------------------------------------------------------------------------------------
  Limit
@@ -165,7 +211,7 @@ SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY p.details LIMIT 5;
-WARNING:  JoinScan not used: cannot sort by ORDER BY column p.details of type jsonb (tables: p, s)
+WARNING:  JoinScan not used: cannot sort by column p.details of type jsonb (tables: p, s)
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -188,7 +234,7 @@ SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s.tags LIMIT 5;
-WARNING:  JoinScan not used: cannot sort by ORDER BY column s.tags of type text[] (tables: p, s)
+WARNING:  JoinScan not used: cannot sort by column s.tags of type text[] (tables: p, s)
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -212,7 +258,7 @@ SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY p.sizes LIMIT 5;
-WARNING:  JoinScan not used: cannot sort by ORDER BY column p.sizes of type int4range (tables: p, s)
+WARNING:  JoinScan not used: cannot sort by column p.sizes of type int4range (tables: p, s)
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -230,6 +276,130 @@ WARNING:  JoinScan not used: cannot sort by ORDER BY column p.sizes of type int4
                      ->  Seq Scan on jod_suppliers s
 (13 rows)
 
+-- An index can't have a char(n) column or a whole row.
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY s.code LIMIT 5;
+WARNING:  JoinScan not used: cannot sort by column s.code of type character (tables: p, s)
+                                                                                                       QUERY PLAN                                                                                                       
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: s.code
+         ->  Nested Loop
+               Join Filter: (p.supplier_id = s.id)
+               ->  Custom Scan (ParadeDB Base Scan) on jod_products p
+                     Table: jod_products
+                     Index: jod_products_idx
+                     Exec Method: ColumnarExecState
+                     Columnar: id, supplier_id
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Materialize
+                     ->  Seq Scan on jod_suppliers s
+(14 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY s LIMIT 5;
+WARNING:  JoinScan not used: cannot sort by column s.* of type jod_suppliers (tables: p, s)
+                                                                                                       QUERY PLAN                                                                                                       
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: s.*
+         ->  Nested Loop
+               Join Filter: (p.supplier_id = s.id)
+               ->  Custom Scan (ParadeDB Base Scan) on jod_products p
+                     Table: jod_products
+                     Index: jod_products_idx
+                     Exec Method: ColumnarExecState
+                     Columnar: id, supplier_id
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Materialize
+                     ->  Seq Scan on jod_suppliers s
+(14 rows)
+
+-- Top K shows the same cause. It can sort by a range, so that column is only not in the index.
+EXPLAIN (COSTS OFF)
+SELECT id FROM jod_products WHERE id @@@ pdb.all() ORDER BY details LIMIT 5;
+WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: cannot sort by column "details" of type jsonb. This may cause poor performance on large datasets. (table: jod_products)
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: details
+         ->  Custom Scan (ParadeDB Base Scan) on jod_products
+               Table: jod_products
+               Index: jod_products_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Full Index Scan: true
+               Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
+(10 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM jod_suppliers WHERE id @@@ pdb.all() ORDER BY code LIMIT 5;
+WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: cannot sort by column "code" of type character. This may cause poor performance on large datasets. (table: jod_suppliers)
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: code
+         ->  Custom Scan (ParadeDB Base Scan) on jod_suppliers
+               Table: jod_suppliers
+               Index: jod_suppliers_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Full Index Scan: true
+               Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
+(10 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM jod_products WHERE id @@@ pdb.all() ORDER BY weights LIMIT 5;
+WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "weights" is not in index "jod_products_idx". This may cause poor performance on large datasets. (table: jod_products)
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: weights
+         ->  Custom Scan (ParadeDB Base Scan) on jod_products
+               Table: jod_products
+               Index: jod_products_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Full Index Scan: true
+               Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
+(10 rows)
+
+-- After a vector distance, a column of another table and a null test can't break ties, in the
+-- index or not. The warnings have no HINT to add the column.
+CREATE TABLE jod_vectors (id int PRIMARY KEY, v vector(2), n int);
+CREATE INDEX jod_vectors_idx ON jod_vectors USING paradedb (id, v vector_l2_ops);
+SELECT s.id FROM jod_suppliers s
+JOIN jod_vectors v ON s.id = v.id
+WHERE s.name ||| 'techcorp'
+ORDER BY v.v <-> '[1,1]', s.rating LIMIT 5;
+WARNING:  JoinScan not used: tie-breaker columns for vector distance ORDER BY must belong to the same table as the vector column (tables: s, v)
+ id 
+----
+(0 rows)
+
+SELECT s.id FROM jod_suppliers s
+JOIN jod_vectors v ON s.id = v.id
+WHERE s.name ||| 'techcorp'
+ORDER BY v.v <-> '[1,1]', v.n IS NULL LIMIT 5;
+WARNING:  JoinScan not used: IS NULL / IS NOT NULL tie-breakers are not supported with vector distance ORDER BY (tables: s, v)
+ id 
+----
+(0 rows)
+
+DROP TABLE jod_vectors;
 -- A table without a ParadeDB index.
 EXPLAIN (COSTS OFF)
 SELECT p.id FROM jod_products p
@@ -274,7 +444,7 @@ SET paradedb.enable_join_custom_scan = on;
 DROP INDEX jod_suppliers_idx;
 CREATE INDEX jod_suppliers_idx ON jod_suppliers
 USING paradedb (id, (name::pdb.unicode_words('columnar=true')), tags, (country::pdb.literal),
-                rating);
+                rating, (contact::pdb.literal));
 EXPLAIN (COSTS OFF)
 SELECT p.id, s.name FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id >= s.id AND p.supplier_id <= s.id + 1
@@ -313,7 +483,7 @@ ORDER BY p.id, s.name LIMIT 10;
  207 | TechCorp
 (4 rows)
 
--- s.country and s.rating are now in the index as the HINTs show, so JoinScan can sort by them.
+-- These columns are now in the index as the HINTs show, so JoinScan can sort by them.
 EXPLAIN (COSTS OFF)
 SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
@@ -362,6 +532,30 @@ ORDER BY s.rating LIMIT 10;
      :             PgSearchScan: table=s, segments=1, fetch=[rating], dynamic_filters=2, query="all"
 (15 rows)
 
+EXPLAIN (COSTS OFF)
+SELECT p.id FROM jod_products p
+JOIN jod_suppliers s ON p.supplier_id = s.id
+WHERE p.description ||| 'wireless'
+ORDER BY s.contact LIMIT 10;
+                                                                                                                   QUERY PLAN                                                                                                                   
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: p INNER s
+   Join Cond: p.supplier_id = s.id
+   Limit: 10
+   Order By: s.contact asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[NULL as col_1, contact@2 as col_2, ctid_0@0 as ctid_0, ctid_1@1 as ctid_1]
+     :   TantivyDecodeExec: decode=[contact]
+     :     SegmentedTopKExec: expr=[contact@2 ASC NULLS LAST], k=10
+     :       VisibilityFilterExec: tables=[p, s]
+     :         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(supplier_id@1, id@1)], projection=[ctid_0@0, ctid_1@2, contact@4]
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"match":{"field":"description","value":"wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :           CooperativeExec
+     :             PgSearchScan: table=s, segments=1, fetch=[contact], dynamic_filters=2, query="all"
+(15 rows)
+
 -- A partition of a partitioned table. The warning and the HINT show the partitioned index.
 CREATE TABLE jod_part (id int, name text, supplier_id int) PARTITION BY RANGE (id);
 CREATE TABLE jod_part_1 PARTITION OF jod_part FOR VALUES FROM (0) TO (1000);
@@ -393,7 +587,7 @@ HINT:  Recreate index "jod_part_idx" and replace name with (name::pdb.unicode_wo
 
 DROP TABLE jod_part;
 -- The unaliased expression is the field "country", so the index can't take the column too. The
--- warning has no HINT.
+-- warnings have no HINT.
 DROP INDEX jod_suppliers_idx;
 CREATE INDEX jod_suppliers_idx ON jod_suppliers USING paradedb (id, (lower(country)::pdb.simple));
 EXPLAIN (COSTS OFF)
@@ -420,7 +614,25 @@ WARNING:  JoinScan not used: ORDER BY column s.country is not in index "jod_supp
                      ->  Seq Scan on jod_suppliers s
 (14 rows)
 
+EXPLAIN (COSTS OFF)
+SELECT id FROM jod_suppliers WHERE id @@@ pdb.all() ORDER BY country LIMIT 10;
+WARNING:  Query has LIMIT 10 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "country" is not in index "jod_suppliers_idx". This may cause poor performance on large datasets. (table: jod_suppliers)
+                                  QUERY PLAN                                  
+------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: country
+         ->  Custom Scan (ParadeDB Base Scan) on jod_suppliers
+               Table: jod_suppliers
+               Index: jod_suppliers_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Full Index Scan: true
+               Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
+(10 rows)
+
 DROP TABLE jod_products, jod_suppliers, "Jod Plain";
+DROP DOMAIN jod_email;
 RESET paradedb.enable_join_custom_scan;
 RESET enable_indexscan;
 RESET max_parallel_workers_per_gather;

@@ -2,4 +2,4 @@
 header: stability
 ---
 
-- When Join Scan cannot sort by an `ORDER BY` column, the warning now shows the column and the cause. If the column is not in the index or has no columnar storage, the `HINT` shows how to change the index definition.
+- When Join Scan cannot sort by an `ORDER BY` column, the warning now shows the column and the cause. If the column is not in the index or has no columnar storage, the `HINT` shows how to change the index definition. If no index can sort by the column's type, such as `jsonb` or `char(n)`, the Join Scan and Top K warnings say so.

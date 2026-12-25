@@ -44,7 +44,8 @@ use crate::api::{
 };
 use crate::index::fast_fields_helper::WhichFastField;
 use crate::nodecast;
-use crate::postgres::columnar_remedy::UnreadableField;
+use crate::postgres::catalog::format_type_name;
+use crate::postgres::columnar_remedy::{UnreadableField, is_sortable_type};
 use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::basescan::projections::score::is_score_func;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
@@ -2114,6 +2115,24 @@ impl VectorOrder {
             reason,
         })
     }
+
+    /// Why a column of `rti` cannot break ties of this distance, in the index or not.
+    fn unsupported_tiebreaker(
+        &self,
+        rti: pg_sys::Index,
+        is_null_test: bool,
+    ) -> Option<JoinDeclineReason> {
+        if is_null_test {
+            return Some(JoinDeclineReason::new(
+                "JoinScan not used: IS NULL / IS NOT NULL tie-breakers are not supported with vector distance ORDER BY",
+            ));
+        }
+        (rti != self.rti).then(|| {
+            JoinDeclineReason::new(
+                "JoinScan not used: tie-breaker columns for vector distance ORDER BY must belong to the same table as the vector column",
+            )
+        })
+    }
 }
 
 fn validate_vector_tiebreaker(
@@ -2123,15 +2142,8 @@ fn validate_vector_tiebreaker(
     is_null_test: bool,
     pathkey_idx: usize,
 ) -> Result<(), JoinDeclineReason> {
-    if is_null_test {
-        return Err(JoinDeclineReason::new(
-            "JoinScan not used: IS NULL / IS NOT NULL tie-breakers are not supported with vector distance ORDER BY",
-        ));
-    }
-    if source.heap_rti != vector_order.rti {
-        return Err(JoinDeclineReason::new(
-            "JoinScan not used: tie-breaker columns for vector distance ORDER BY must belong to the same table as the vector column",
-        ));
+    if let Some(decline) = vector_order.unsupported_tiebreaker(source.heap_rti, is_null_test) {
+        return Err(decline);
     }
     let is_sortable = source
         .schema()
@@ -2269,10 +2281,6 @@ pub(super) unsafe fn validate_order_by(
                 let mut is_fast = false;
                 for source in &sources {
                     if source.heap_rti == varno {
-                        let col_name = source
-                            .get_attname(varattno)
-                            .map(|f| f.to_string())
-                            .unwrap_or_else(|| format!("attno {varattno}"));
                         if let Some(resolved) =
                             source.resolve_fast_field(ResTarget::Attno(varattno), Access::Scalar)
                         {
@@ -2292,14 +2300,17 @@ pub(super) unsafe fn validate_order_by(
                             break;
                         }
                         candidate_decline = Some(match &vector_order {
-                            // After the distance, a column the index cannot sort by is a
-                            // tiebreaker it cannot use.
-                            Some(vector_order) if vector_order.rti == varno && !is_null_test => {
-                                vector_order.decline(VectorSortReason::TiebreakerNotSortable {
-                                    tiebreaker: Some(col_name),
-                                })
-                            }
-                            _ => order_by_column_decline(source, &*var, &col_name),
+                            // No index change fixes an unsupported tiebreaker, so that reason
+                            // comes first.
+                            Some(vector_order) => vector_order
+                                .unsupported_tiebreaker(varno, is_null_test)
+                                .unwrap_or_else(|| {
+                                    let name = source.get_attname(varattno);
+                                    vector_order.decline(VectorSortReason::TiebreakerNotSortable {
+                                        tiebreaker: name.map(|name| name.to_string()),
+                                    })
+                                }),
+                            None => order_by_column_decline(source, &*var),
                         });
                         break;
                     }
@@ -2552,17 +2563,6 @@ pub(crate) enum ResolvedExpr {
 // Diagnostic helpers for DISTINCT expression decline messages
 // ---------------------------------------------------------------------------
 
-/// Human-readable PG type name (e.g., "jsonb", "integer").
-unsafe fn format_type_name(type_oid: pg_sys::Oid) -> String {
-    let c_str = pg_sys::format_type_be(type_oid);
-    if c_str.is_null() {
-        return format!("OID {}", type_oid);
-    }
-    std::ffi::CStr::from_ptr(c_str)
-        .to_string_lossy()
-        .into_owned()
-}
-
 /// Get table name from a source's heap relation OID.
 unsafe fn source_table_name(source: &SourceContext) -> String {
     let relname = pg_sys::get_rel_name(source.heaprel.oid());
@@ -2575,44 +2575,37 @@ unsafe fn source_table_name(source: &SourceContext) -> String {
     }
 }
 
-/// Why JoinScan cannot sort by `var`, the column `name` of `source`.
-unsafe fn order_by_column_decline(
-    source: &SourceContext,
-    var: &pg_sys::Var,
-    name: &str,
-) -> JoinDeclineReason {
-    let table = source.heaprel.name();
-    let alias = quote_identifier(source.alias.as_deref().unwrap_or(table));
-    let column = format!("ORDER BY column {alias}.{}", quote_identifier(name));
-    let Some(index) = source.indexrel() else {
-        return JoinDeclineReason::new(format!(
-            "JoinScan not used: {column} is in table {}, which has no ParadeDB index",
-            quote_identifier(table)
-        ));
+/// Why JoinScan cannot sort by `var`, a column or the whole row of `source`.
+unsafe fn order_by_column_decline(source: &SourceContext, var: &pg_sys::Var) -> JoinDeclineReason {
+    let index = source
+        .indexrel()
+        .expect("a join source should always have an index");
+    let alias = quote_identifier(source.alias.as_deref().unwrap_or(source.heaprel.name()));
+    let name = source
+        .get_attname(var.varattno)
+        .map(FieldName::into_inner)
+        .unwrap_or_default();
+    let column = match var.varattno {
+        0 => format!("{alias}.*"),
+        _ => format!("{alias}.{}", quote_identifier(&name)),
     };
-    let base_type = pg_sys::getBaseType(var.vartype);
-    let sortable = var.varattno > 0
-        && !matches!(base_type, pg_sys::JSONOID | pg_sys::JSONBOID)
-        && !pg_sys::type_is_range(base_type)
-        && pg_sys::get_element_type(base_type) == pg_sys::InvalidOid;
+    let sortable =
+        is_sortable_type(var.vartype) && !pg_sys::type_is_range(pg_sys::getBaseType(var.vartype));
     let field = match source.resolve_heap_field(ResTarget::Attno(var.varattno)) {
         _ if !sortable => None,
-        Some(_) => source.lacks_columnar(column.clone(), ResTarget::Attno(var.varattno)),
+        Some(_) => source.lacks_columnar(
+            format!("ORDER BY column {column}"),
+            ResTarget::Attno(var.varattno),
+        ),
         None => Some(UnreadableField::not_indexed(
             column.clone(),
             index,
-            name,
+            &name,
             var.vartype,
         )),
-    };
-    JoinDeclineReason::new(match field {
-        Some(field) => field.text(|reason| format!("JoinScan not used: {reason}")),
-        None => format!(
-            "JoinScan not used: cannot sort by {column} of type {}",
-            format_type_name(var.vartype)
-        )
-        .into(),
-    })
+    }
+    .unwrap_or_else(|| UnreadableField::unsortable(column, index, &name, var.vartype));
+    JoinDeclineReason::new(field.text(|reason| format!("JoinScan not used: {reason}")))
 }
 
 /// Get a "table.column" name for a Var reference, for diagnostic messages.

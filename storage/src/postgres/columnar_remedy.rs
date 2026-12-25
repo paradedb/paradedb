@@ -17,20 +17,20 @@
 
 use crate::api::FieldName;
 use crate::api::tokenizers::typmod::load_typmod;
-use crate::postgres::catalog::{lookup_index_expressions, lookup_type_name};
+use crate::postgres::catalog::{format_type_name, lookup_index_expressions, lookup_type_name};
 use crate::postgres::deparse::deparse_expr;
 use crate::postgres::index::root_index_name;
 use crate::postgres::planner_warnings::{WarningText, shared_warning_text};
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::utils::{FieldSource, strip_tokenizer_cast};
+use crate::postgres::utils::{FieldSource, resolve_base_type, strip_tokenizer_cast};
 use crate::schema::SearchFieldType;
 use pgrx::pg_sys;
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::spi::quote_identifier;
 use pgrx::{PgLogLevel, PgSqlErrorCode};
 
-/// A field that a scan can't read from `index` until the index changes. The text of its message
-/// reads the catalog, so only a scan that reports the field builds the text.
+/// A field that a scan can't read from `index`. The text of its message reads the catalog, so only
+/// a scan that reports the field builds the text.
 #[derive(Debug, Clone)]
 pub struct UnreadableField {
     /// How the message shows the field.
@@ -45,8 +45,10 @@ pub struct UnreadableField {
 #[derive(Debug, Clone, Copy)]
 enum Lacks {
     ColumnarStorage,
-    /// The index doesn't have the column, which is of this type.
+    /// The index doesn't have the ORDER BY column, which is of this type.
     Column(pg_sys::Oid),
+    /// The scan can't sort by a column of this type, in the index or not.
+    SortableType(pg_sys::Oid),
 }
 
 impl UnreadableField {
@@ -54,13 +56,24 @@ impl UnreadableField {
         Self::new(what, index, field, Lacks::ColumnarStorage)
     }
 
+    /// An ORDER BY column that `index` doesn't have. The message shows it as `shown`.
     pub fn not_indexed(
-        what: String,
+        shown: String,
         index: &PgSearchRelation,
         column: &str,
         type_oid: pg_sys::Oid,
     ) -> Self {
-        Self::new(what, index, column, Lacks::Column(type_oid))
+        Self::new(shown, index, column, Lacks::Column(type_oid))
+    }
+
+    /// An ORDER BY column that the scan can't sort by because of its type.
+    pub fn unsortable(
+        shown: String,
+        index: &PgSearchRelation,
+        column: &str,
+        type_oid: pg_sys::Oid,
+    ) -> Self {
+        Self::new(shown, index, column, Lacks::SortableType(type_oid))
     }
 
     fn new(what: String, index: &PgSearchRelation, field: &str, lacks: Lacks) -> Self {
@@ -85,23 +98,25 @@ impl UnreadableField {
     }
 
     fn build_text(&self, wrap: impl Fn(&str) -> String) -> WarningText {
-        let (state, remedy, pointer) = match self.lacks {
+        let what = &self.what;
+        let index_name = root_index_name(&self.index);
+        let (reason, remedy, pointer) = match self.lacks {
             Lacks::ColumnarStorage => (
-                "columnar in",
+                format!("{what} is not columnar in index \"{index_name}\""),
                 columnar_remedy(&self.index, &self.field),
                 "Enable columnar storage as shown in the HINT.",
             ),
-            Lacks::Column(type_oid) => (
-                "in",
+            Lacks::Column(type_oid) if is_sortable_type(type_oid) => (
+                format!("ORDER BY column {what} is not in index \"{index_name}\""),
                 add_column_remedy(&self.index, &self.field, type_oid),
                 "Add the column to the index as shown in the HINT.",
             ),
+            Lacks::Column(type_oid) | Lacks::SortableType(type_oid) => {
+                let type_name = format_type_name(type_oid);
+                return wrap(&format!("cannot sort by column {what} of type {type_name}")).into();
+            }
         };
-        let index_name = root_index_name(&self.index);
-        let message = wrap(&format!(
-            "{} is not {state} index \"{index_name}\"",
-            self.what
-        ));
+        let message = wrap(&reason);
         let message = match remedy {
             Some(_) => format!("{}. {pointer}", message.trim_end_matches('.')),
             None => message,
@@ -128,6 +143,20 @@ impl UnreadableField {
     }
 }
 
+/// Whether an index takes a column of this type and a scan can then sort by it. True for a range,
+/// which only Top K can sort by.
+pub fn is_sortable_type(type_oid: pg_sys::Oid) -> bool {
+    let is_array = resolve_base_type(type_oid.into()).is_some_and(|(_, is_array)| is_array);
+    let field_type = SearchFieldType::try_from_type_info(type_oid.into(), -1, type_oid, None);
+    !is_array
+        && field_type.is_ok_and(|field_type| {
+            !matches!(
+                field_type,
+                SearchFieldType::Json(_) | SearchFieldType::Vector(..)
+            )
+        })
+}
+
 /// How to add `column`, of type `type_oid`, to `index` so that a scan can sort by it.
 /// `None` for a type that may not sort once indexed.
 fn add_column_remedy(
@@ -140,7 +169,7 @@ fn add_column_remedy(
         return None;
     }
     let column = quote_identifier(column);
-    let field = match type_oid {
+    let field = match unsafe { pg_sys::getBaseType(type_oid) } {
         pg_sys::INT2OID
         | pg_sys::INT4OID
         | pg_sys::INT8OID
@@ -237,11 +266,7 @@ fn columnar_remedy(index: &PgSearchRelation, field: &str) -> Option<String> {
         FieldSource::CompositeField {
             composite_type_oid, ..
         } => {
-            let type_name = unsafe {
-                std::ffi::CStr::from_ptr(pg_sys::format_type_be(composite_type_oid))
-                    .to_string_lossy()
-                    .into_owned()
-            };
+            let type_name = format_type_name(composite_type_oid);
             Some(format!(
                 "Drop index \"{index_name}\", change field \"{root}\" of type {type_name} to \
                  type {columnar}, and create the index again. This adds columnar storage and \

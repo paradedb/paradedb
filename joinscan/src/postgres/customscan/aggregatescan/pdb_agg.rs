@@ -236,6 +236,11 @@ impl PdbAggRequest {
         })
     }
 
+    /// True for a `{"count": {"up_to": N}}` at the top of the spec.
+    pub fn is_count(&self) -> bool {
+        matches!(self.agg.agg, AggregationVariants::RowCount(_))
+    }
+
     /// Place every field in the plan tree, once the tree exists.
     pub fn assign_plan_positions(
         &mut self,
@@ -396,6 +401,8 @@ fn check_node(
             }
             Ok(())
         }
+        // A `count` reads no field: it counts the joined rows of its bucket.
+        AggregationVariants::RowCount(_) => Ok(()),
         other => {
             let Some((kind, name, missing)) = metric_of(other) else {
                 return Err(format!(
@@ -435,6 +442,11 @@ pub struct PdbKeySpec {
 pub enum PdbMetricSpec {
     /// The bucket doc count.
     DocCount { entry_filter: Option<usize> },
+    /// A count of the query's rows that is exact up to `up_to`.
+    CappedCount {
+        up_to: u64,
+        entry_filter: Option<usize>,
+    },
     /// One stat of a metric.
     Stat {
         stat: PdbStat,
@@ -465,6 +477,8 @@ enum PdbAggNodeLayout {
         /// The metric's own stat: sum, min, max, or the cardinality sketch.
         value_col: Option<usize>,
     },
+    /// A `count`: the rows of the join, or of its bucket.
+    RowCount { doc_count_col: usize },
 }
 
 /// One lowered `pdb.agg()` entry: its layout plus the request and what the
@@ -586,6 +600,17 @@ impl PlanBuilder {
                     sub,
                 }
             }
+            AggregationVariants::RowCount(count) => PdbAggNodeLayout::RowCount {
+                // Under a bucket the count is of the bucket's rows, which all have to be read.
+                doc_count_col: self.metric(if parent_positions.is_empty() {
+                    PdbMetricSpec::CappedCount {
+                        up_to: count.up_to.get(),
+                        entry_filter,
+                    }
+                } else {
+                    PdbMetricSpec::DocCount { entry_filter }
+                }),
+            },
             other => {
                 let (kind, name, missing) = metric_of(other).expect("checked by lowering");
                 let field = request.field(name);
@@ -704,6 +729,9 @@ impl PdbAggPlan {
                 field,
                 count_col: count_col.map(|col| self.metric_col(col)),
                 value_col: value_col.map(|col| self.metric_col(col)),
+            },
+            PdbAggNodeLayout::RowCount { doc_count_col } => PdbAggNodeLayout::RowCount {
+                doc_count_col: self.metric_col(doc_count_col),
             },
         }
     }
@@ -830,6 +858,9 @@ impl PdbAggPlan {
                         .chain(value_col)
                         .map(|col| self.metric_at(*col)),
                 );
+            }
+            PdbAggNodeLayout::RowCount { doc_count_col } => {
+                by_level[parent_level].push(self.metric_at(*doc_count_col));
             }
         }
     }
@@ -1008,6 +1039,12 @@ impl Assembler<'_> {
                 };
                 Ok(IntermediateAggregationResult::Metric(metric))
             }
+            PdbAggNodeLayout::RowCount { doc_count_col } => Ok(
+                IntermediateAggregationResult::Bucket(IntermediateBucketResult::Filter {
+                    doc_count: row.map_or(0, |row| u64_at(self.batch.column(*doc_count_col), row)),
+                    sub_aggregations: IntermediateAggregationResults::default(),
+                }),
+            ),
             PdbAggNodeLayout::Terms {
                 node_id,
                 key_cols,

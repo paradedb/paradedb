@@ -571,6 +571,9 @@ static BASE_SESSION_STATE: std::sync::LazyLock<datafusion::execution::SessionSta
             .with_physical_optimizer_rule(Arc::new(
                 crate::scan::filter_passthrough_exec::UnwrapFilterPassthroughRule,
             ))
+            .with_physical_optimizer_rule(Arc::new(
+                crate::scan::capped_counts_rule::CappedCountsRule,
+            ))
             .build()
     });
 

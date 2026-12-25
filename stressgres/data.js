@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798168594148,
+  "lastUpdate": 1798168642212,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -189105,6 +189105,65 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17620272367-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "9a7121aaaab45acf8d633ed7778f59eb4f5cddc8",
+          "message": "fix: Read a `pdb.agg()` visibility given as a query parameter (#8007)\n\n# Ticket(s) Closed\n\n- Closes #8005\n\n## What\n\nReads the `visibility` argument of `pdb.agg()` when it is a query\nparameter. Under a generic plan it was read as the default on every scan\npath: `EXECUTE q('raw')` returned the `'transaction'` count (`6` instead\nof `10` in the new test), and the window form over a join, which only\nsupports the default, accepted `'raw'`.\n\n## Why\n\nA generic plan holds the parameter and no value, and\n`visibility_from_agg_arg` read anything that was not a `Const` as the\ndefault. A prepared statement changed its results, without an error,\nonce PostgreSQL switched it to a generic plan.\n\n## How\n\n- `common/src/api/aggregate.rs`: the argument is a\n`ParameterizedValue<MvccVisibility>` (`AggVisibility`).\n- `shared_when_planned` compares the settings known when the query is\nplanned. A parameter has no value yet and is left out.\n- `shared_at_execution` reads the parameters and compares every setting.\n- `FromDatum for MvccVisibility` reads the value with\n`String::try_from_datum` or `bool::try_from_datum`. A type that\nPostgreSQL passes as text without converting it, such as a domain or\n`citext`, is read; any other type is refused.\n- `parameterized_value.rs`:\n- `from_node` / `resolve` pass the value's type to\n`from_polymorphic_datum`.\n- `from_bare_node` accepts a `Const` or an extern `Param` under\n`RelabelType` wrappers only. `from_node` also looks through a function\ncall or a converting cast, whose result is not the parameter's value.\n- Each scan reads the parameter once when it starts:\n`aggregation_results_iter`, `TopKScanExecState::init`,\n`AggregateScan::resolve_visibility`, and\n`WindowAggDef::refuse_non_default_visibility` in the Join Scan.\n- Both `AggregateScan` backends set the visibility at execution.\nPlanning only checks that the known settings agree.\n- The Top K scan uses `resolve` where the module docs prefer\n`resolve_mut`: it keeps two copies of its window aggregates, and\nupdating in place left one unresolved.\n\nBehaviour changes:\n\n- A visibility that is not a literal or a bare parameter (`lower($1)`,\n`$1::boolean`) is an error under a generic plan. It was read as the\ndefault. A custom plan folds such an expression to a constant before\n`pg_search` sees it, so it works there; the docs say to pass a literal\nor a bare parameter in a prepared statement.\n- A parameter beside a literal (`pdb.agg(\u2026, $1)` and `pdb.agg(\u2026,\n'raw')`) is compared when the query runs, so both plans accept the same\ncalls.\n- The window form over a join refuses a non-default visibility in both\nplans, with different text. A custom plan declines the Join Scan when\nthe query is planned, as it does for a literal; a generic plan raises\nthe error when the query runs.\n- The plan serializes the field as `{\"Static\":\"Transaction\"}`, which is\nthe only change in the seven other updated `.out` files.\n\n## Tests\n\nNew `pdb_agg_visibility_param`:\n\n- Each scan path, under `force_custom_plan` and `force_generic_plan`.\n- Each parameter type: `text`, `varchar`, `boolean`, domains over them,\n`citext`, and a `varchar` parameter under `::text`.\n- A parameter beside a literal, on one table and over a join.\n- The refused forms, and `EXPLAIN (GENERIC_PLAN)`.\n- A join that runs on MPP workers, with a check that the plan is\ndistributed.",
+          "timestamp": "2026-12-25T00:27:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/9a7121aaaab45acf8d633ed7778f59eb4f5cddc8"
+        },
+        "date": 1798168639882,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - tps",
+            "value": 190.19477985526854,
+            "unit": "median tps",
+            "extra": "avg tps: 189.03420007585203, max tps: 196.63189321567566, count: 59076"
+          },
+          {
+            "name": "Delete value - Primary - tps",
+            "value": 547.6637000449189,
+            "unit": "median tps",
+            "extra": "avg tps: 555.3284868749662, max tps: 4440.35421471149, count: 59076"
+          },
+          {
+            "name": "Insert value - Primary - tps",
+            "value": 3011.591081167036,
+            "unit": "median tps",
+            "extra": "avg tps: 3003.376566112215, max tps: 3522.2563480238605, count: 59076"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - tps",
+            "value": 190.5759900335884,
+            "unit": "median tps",
+            "extra": "avg tps: 189.615486069857, max tps: 203.37417906802057, count: 59076"
+          },
+          {
+            "name": "Update random values - Primary - tps",
+            "value": 260.57233530554237,
+            "unit": "median tps",
+            "extra": "avg tps: 370.63109209933447, max tps: 2678.144530966792, count: 118152"
+          },
+          {
+            "name": "Vacuum - Primary - tps",
+            "value": 29.95093453299167,
+            "unit": "median tps",
+            "extra": "avg tps: 29.54373024461521, max tps: 30.873716054139692, count: 59076"
+          }
+        ],
+        "publication_id": "17818918845-tps"
       }
     ],
     "pg_search background-merge.toml Performance - Other Metrics": [
@@ -242322,6 +242381,125 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17620272367-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "9a7121aaaab45acf8d633ed7778f59eb4f5cddc8",
+          "message": "fix: Read a `pdb.agg()` visibility given as a query parameter (#8007)\n\n# Ticket(s) Closed\n\n- Closes #8005\n\n## What\n\nReads the `visibility` argument of `pdb.agg()` when it is a query\nparameter. Under a generic plan it was read as the default on every scan\npath: `EXECUTE q('raw')` returned the `'transaction'` count (`6` instead\nof `10` in the new test), and the window form over a join, which only\nsupports the default, accepted `'raw'`.\n\n## Why\n\nA generic plan holds the parameter and no value, and\n`visibility_from_agg_arg` read anything that was not a `Const` as the\ndefault. A prepared statement changed its results, without an error,\nonce PostgreSQL switched it to a generic plan.\n\n## How\n\n- `common/src/api/aggregate.rs`: the argument is a\n`ParameterizedValue<MvccVisibility>` (`AggVisibility`).\n- `shared_when_planned` compares the settings known when the query is\nplanned. A parameter has no value yet and is left out.\n- `shared_at_execution` reads the parameters and compares every setting.\n- `FromDatum for MvccVisibility` reads the value with\n`String::try_from_datum` or `bool::try_from_datum`. A type that\nPostgreSQL passes as text without converting it, such as a domain or\n`citext`, is read; any other type is refused.\n- `parameterized_value.rs`:\n- `from_node` / `resolve` pass the value's type to\n`from_polymorphic_datum`.\n- `from_bare_node` accepts a `Const` or an extern `Param` under\n`RelabelType` wrappers only. `from_node` also looks through a function\ncall or a converting cast, whose result is not the parameter's value.\n- Each scan reads the parameter once when it starts:\n`aggregation_results_iter`, `TopKScanExecState::init`,\n`AggregateScan::resolve_visibility`, and\n`WindowAggDef::refuse_non_default_visibility` in the Join Scan.\n- Both `AggregateScan` backends set the visibility at execution.\nPlanning only checks that the known settings agree.\n- The Top K scan uses `resolve` where the module docs prefer\n`resolve_mut`: it keeps two copies of its window aggregates, and\nupdating in place left one unresolved.\n\nBehaviour changes:\n\n- A visibility that is not a literal or a bare parameter (`lower($1)`,\n`$1::boolean`) is an error under a generic plan. It was read as the\ndefault. A custom plan folds such an expression to a constant before\n`pg_search` sees it, so it works there; the docs say to pass a literal\nor a bare parameter in a prepared statement.\n- A parameter beside a literal (`pdb.agg(\u2026, $1)` and `pdb.agg(\u2026,\n'raw')`) is compared when the query runs, so both plans accept the same\ncalls.\n- The window form over a join refuses a non-default visibility in both\nplans, with different text. A custom plan declines the Join Scan when\nthe query is planned, as it does for a literal; a generic plan raises\nthe error when the query runs.\n- The plan serializes the field as `{\"Static\":\"Transaction\"}`, which is\nthe only change in the seven other updated `.out` files.\n\n## Tests\n\nNew `pdb_agg_visibility_param`:\n\n- Each scan path, under `force_custom_plan` and `force_generic_plan`.\n- Each parameter type: `text`, `varchar`, `boolean`, domains over them,\n`citext`, and a `varchar` parameter under `::text`.\n- A parameter beside a literal, on one table and over a join.\n- The refused forms, and `EXPLAIN (GENERIC_PLAN)`.\n- A join that runs on MPP workers, with a check that the plan is\ndistributed.",
+          "timestamp": "2026-12-25T00:27:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/9a7121aaaab45acf8d633ed7778f59eb4f5cddc8"
+        },
+        "date": 1798168642110,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - cpu",
+            "value": 9.208633,
+            "unit": "median cpu",
+            "extra": "avg cpu: 10.79967426142684, max cpu: 33.185184, count: 59076"
+          },
+          {
+            "name": "Aggregate Scan - Primary - mem",
+            "value": 54.68359375,
+            "unit": "median mem",
+            "extra": "avg mem: 54.630098570062295, max mem: 54.68359375, count: 59076"
+          },
+          {
+            "name": "Delete value - Primary - cpu",
+            "value": 4.5933013,
+            "unit": "median cpu",
+            "extra": "avg cpu: 6.4054403428067905, max cpu: 23.471882, count: 59076"
+          },
+          {
+            "name": "Delete value - Primary - mem",
+            "value": 36.1796875,
+            "unit": "median mem",
+            "extra": "avg mem: 36.17225903920374, max mem: 36.1796875, count: 59076"
+          },
+          {
+            "name": "Insert value - Primary - cpu",
+            "value": 4.591105,
+            "unit": "median cpu",
+            "extra": "avg cpu: 4.866686188193067, max cpu: 13.81295, count: 59076"
+          },
+          {
+            "name": "Insert value - Primary - mem",
+            "value": 50.01171875,
+            "unit": "median mem",
+            "extra": "avg mem: 49.673946484189855, max mem: 54.01171875, count: 59076"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - block_count",
+            "value": 2532,
+            "unit": "median block_count",
+            "extra": "avg block_count: 2535.986982869524, max block_count: 2545.0, count: 59076"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - cpu",
+            "value": 4.6176047,
+            "unit": "median cpu",
+            "extra": "avg cpu: 3.580449226302132, max cpu: 4.6176047, count: 59076"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - mem",
+            "value": 33.98046875,
+            "unit": "median mem",
+            "extra": "avg mem: 33.94883279324514, max mem: 33.98046875, count: 59076"
+          },
+          {
+            "name": "Monitor Segment Count - Primary - segment_count",
+            "value": 27,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 26.587311260071772, max segment_count: 36.0, count: 59076"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - cpu",
+            "value": 9.199808,
+            "unit": "median cpu",
+            "extra": "avg cpu: 10.558051710843314, max cpu: 33.185184, count: 59076"
+          },
+          {
+            "name": "Unordered Top K Base Scan - Primary - mem",
+            "value": 64.8359375,
+            "unit": "median mem",
+            "extra": "avg mem: 64.75615223134183, max mem: 64.9609375, count: 59076"
+          },
+          {
+            "name": "Update random values - Primary - cpu",
+            "value": 4.6966734,
+            "unit": "median cpu",
+            "extra": "avg cpu: 7.486784004951069, max cpu: 36.346428, count: 118152"
+          },
+          {
+            "name": "Update random values - Primary - mem",
+            "value": 51.2578125,
+            "unit": "median mem",
+            "extra": "avg mem: 50.6556687836431, max mem: 55.1953125, count: 118152"
+          },
+          {
+            "name": "Vacuum - Primary - cpu",
+            "value": 9.134158,
+            "unit": "median cpu",
+            "extra": "avg cpu: 8.188940734176116, max cpu: 18.426102, count: 59076"
+          },
+          {
+            "name": "Vacuum - Primary - mem",
+            "value": 45.44140625,
+            "unit": "median mem",
+            "extra": "avg mem: 45.9351923925325, max mem: 49.44140625, count: 59076"
+          }
+        ],
+        "publication_id": "17818918845-other"
       }
     ],
     "pg_search logical-replication.toml Performance - TPS": [

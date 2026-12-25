@@ -177,8 +177,7 @@ use self::scan_state::{
     JoinScanState, build_joinscan_logical_plan, build_physical_plan, build_task_context,
     create_datafusion_session_context, create_serial_execution_context, numeric_window_field,
 };
-use crate::api::HashSet;
-use crate::api::OrderByFeature;
+use crate::api::{HashSet, OrderByFeature, QueryVector};
 use crate::index::mvcc::{MvccSatisfies, SegmentView};
 use crate::index::reader::index::SearchIndexManifest;
 use crate::postgres::customscan::basescan::projections::window_agg::uuid_bytes_window_field;
@@ -189,6 +188,7 @@ use crate::postgres::customscan::builders::custom_state::{
 };
 use crate::postgres::customscan::explain_score_funcoid;
 use crate::postgres::customscan::explainer::Explainer;
+use crate::postgres::customscan::expr_eval::PreparedPgExpr;
 use crate::postgres::customscan::joinscan::planning::{
     distinct_collations_are_deterministic, distinct_columns_are_fast_fields,
 };
@@ -1060,17 +1060,26 @@ impl JoinScan {
             custom_state
                 .join_clause
                 .solve_postgres_expressions(expr_context);
-            for ob in &mut custom_state.join_clause.order_by {
-                unsafe { ob.resolve_query_vector(estate, planstate) };
-            }
+            // A NULL InitPlan query vector makes every distance tie. Drop the vector key and
+            // keep sorting by any remaining tiebreakers.
+            custom_state
+                .join_clause
+                .order_by
+                .retain_mut(|ob| unsafe { ob.resolve_query_vector(estate, planstate) });
             let JoinScanState {
                 join_clause,
                 source_manifests,
                 ..
             } = custom_state;
             for source in join_clause.plan.sources_mut() {
-                if let Some(ref mut vec_ob) = source.scan_info.vector_order_by {
-                    unsafe { vec_ob.resolve_query_vector(estate, planstate) };
+                if let Some(ref mut vec_ob) = source.scan_info.vector_order_by
+                    && !unsafe { vec_ob.resolve_query_vector(estate, planstate) }
+                {
+                    source.scan_info.vector_order_by = None;
+                    source
+                        .scan_info
+                        .fields
+                        .retain(|f| !f.field.is_vector_score());
                 }
                 let manifest = source_manifests.get(source.plan_position);
                 source.reestimate_solved_rows(manifest);
@@ -1437,6 +1446,23 @@ impl CustomScan for JoinScan {
             };
             bake_logical_plan(&mut private_data, node.custom_exprs, initial_mode);
 
+            // Register InitPlan query vector expressions in custom_exprs after baking and
+            // snapshotting multi-table predicates so PostgreSQL's finalize_plan tracks their
+            // PARAM_EXEC dependencies for rescans and Gather.initParam without feeding them
+            // into translate_custom_exprs.
+            let mut custom_exprs_list = PgList::<pg_sys::Node>::from_pg(node.custom_exprs);
+            for ob in &private_data.join_clause.order_by {
+                if let OrderByFeature::VectorDistance {
+                    query_vector: QueryVector::InitPlan(expr),
+                    ..
+                } = &ob.feature
+                {
+                    let prepared = PreparedPgExpr::from_serialized(expr, &[]);
+                    custom_exprs_list.push(prepared.as_ptr().cast());
+                }
+            }
+            node.custom_exprs = custom_exprs_list.into_pg();
+
             // PG18's EXPLAIN cannot deparse a WindowFunc without a WindowAgg
             // plan node (commit 8b1b342544b6 removed the `OVER (?)` fallback),
             // and the scan absorbs the window so none exists. Swap every
@@ -1608,7 +1634,13 @@ impl CustomScan for JoinScan {
             explainer.add_text("Distinct", "true");
         }
 
-        if !join_clause.order_by.is_empty() {
+        let display_order_by = &state
+            .custom_state()
+            .base_join_clause
+            .as_ref()
+            .unwrap_or(join_clause)
+            .order_by;
+        if !display_order_by.is_empty() {
             let score_name = |rti: &pg_sys::Index| {
                 join_clause
                     .plan
@@ -1621,8 +1653,7 @@ impl CustomScan for JoinScan {
 
             explainer.add_text(
                 "Order By",
-                join_clause
-                    .order_by
+                display_order_by
                     .iter()
                     .map(|oi| match &oi.feature {
                         OrderByFeature::Field { name: f, .. } => {

@@ -196,7 +196,7 @@ SELECT c.id FROM vsh c JOIN vsh_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]', c.tag LIMIT 3;
 
--- QueryVectorSubquery: in a join, the query vector as a bind parameter.
+-- QueryVectorFromRow: in a join, the query vector as a bind parameter or uncorrelated scalar subquery.
 PREPARE vsh_join_nearest(vector) AS
 SELECT c.id FROM vsh c JOIN vsh_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
@@ -205,6 +205,14 @@ SET plan_cache_mode = force_generic_plan;
 EXPLAIN (COSTS OFF) EXECUTE vsh_join_nearest('[1,0,0]');
 EXECUTE vsh_join_nearest('[1,0,0]');
 RESET plan_cache_mode;
+
+EXPLAIN (COSTS OFF)
+SELECT c.id FROM vsh c JOIN vsh_parents p ON p.id = c.a1
+WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
+ORDER BY c.vec <=> (SELECT vec FROM vsh WHERE id = 4) LIMIT 3;
+SELECT c.id FROM vsh c JOIN vsh_parents p ON p.id = c.a1
+WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
+ORDER BY c.vec <=> (SELECT vec FROM vsh WHERE id = 4) LIMIT 3;
 
 DEALLOCATE ALL;
 RESET paradedb.planner_warnings;

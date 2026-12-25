@@ -494,7 +494,7 @@ ORDER BY c.vec <=> '[1,0,0]', c.tag LIMIT 3;
   3
 (3 rows)
 
--- QueryVectorSubquery: in a join, the query vector as a bind parameter.
+-- QueryVectorFromRow: in a join, the query vector as a bind parameter or uncorrelated scalar subquery.
 PREPARE vsh_join_nearest(vector) AS
 SELECT c.id FROM vsh c JOIN vsh_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
@@ -528,6 +528,41 @@ EXECUTE vsh_join_nearest('[1,0,0]');
 (3 rows)
 
 RESET plan_cache_mode;
+EXPLAIN (COSTS OFF)
+SELECT c.id FROM vsh c JOIN vsh_parents p ON p.id = c.a1
+WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
+ORDER BY c.vec <=> (SELECT vec FROM vsh WHERE id = 4) LIMIT 3;
+                                                               QUERY PLAN                                                               
+----------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: c INNER p
+   Join Cond: p.id = c.a1
+   Limit: 3
+   Order By: vec <=> vector asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[NULL as col_1, NULL as col_2, ctid_0@0 as ctid_0]
+     :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, a1@1)], projection=[ctid_0@2, pdb.vector_score(c)@4], fetch=3
+     :     VisibilityFilterExec: tables=[p]
+     :       CooperativeExec
+     :         PgSearchScan: table=p, segments=1, query={"with_index":{"query":{"all":{"field":"id"}}}}
+     :     VisibilityFilterExec: tables=[c]
+     :       CooperativeExec
+     :         PgSearchScan: table=c, segments=1, lazy_sort=6, dynamic_filters=1, query={"with_index":{"query":{"all":{"field":"id"}}}}
+   InitPlan expr_1
+     ->  Seq Scan on vsh
+           Filter: (id = 4)
+(17 rows)
+
+SELECT c.id FROM vsh c JOIN vsh_parents p ON p.id = c.a1
+WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
+ORDER BY c.vec <=> (SELECT vec FROM vsh WHERE id = 4) LIMIT 3;
+ id 
+----
+  4
+  3
+  2
+(3 rows)
+
 DEALLOCATE ALL;
 RESET paradedb.planner_warnings;
 DROP TABLE vsh_parents;

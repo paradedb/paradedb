@@ -31,7 +31,7 @@
 //! Note: ORDER BY score pushdown is implemented via pathkeys on CustomPath at planning
 //! time. See `pathkey_uses_scores_from_source()` in planning.rs.
 
-use crate::api::{OrderByFeature, OrderByInfo};
+use crate::api::{OrderByFeature, OrderByInfo, QueryVector};
 use crate::index::fast_fields_helper::{FieldCardinality, WhichFastField};
 use crate::nodecast;
 use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
@@ -1500,8 +1500,9 @@ impl RelNode {
                     q.collect_expression_nodes_into(out);
                 }
                 if let Some(ref vec_ob) = source.scan_info.vector_order_by
-                    && let crate::api::OrderByFeature::VectorDistance {
-                        query_vector: crate::api::QueryVector::Expr(ref expr_str),
+                    && let OrderByFeature::VectorDistance {
+                        query_vector:
+                            QueryVector::Expr(ref expr_str) | QueryVector::InitPlan(ref expr_str),
                         ..
                     } = vec_ob.feature
                 {
@@ -2275,8 +2276,8 @@ impl JoinCSClause {
             }
         }
         for ob in &self.order_by {
-            if let crate::api::OrderByFeature::VectorDistance {
-                query_vector: crate::api::QueryVector::Expr(ref expr_str),
+            if let OrderByFeature::VectorDistance {
+                query_vector: QueryVector::Expr(ref expr_str) | QueryVector::InitPlan(ref expr_str),
                 ..
             } = ob.feature
             {
@@ -2296,8 +2297,8 @@ impl JoinCSClause {
         let mut found = self.order_by.iter().any(|ob| {
             matches!(
                 ob.feature,
-                crate::api::OrderByFeature::VectorDistance {
-                    query_vector: crate::api::QueryVector::Expr(_),
+                OrderByFeature::VectorDistance {
+                    query_vector: QueryVector::Expr(_) | QueryVector::InitPlan(_),
                     ..
                 }
             )

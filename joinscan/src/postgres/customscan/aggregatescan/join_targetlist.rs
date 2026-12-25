@@ -849,7 +849,7 @@ unsafe fn extract_vector_distance_aggregate(
                 query_vector,
                 metric,
             },
-        )) = extract_vector_distance(expr, VarContext::from_planner(context.root), source, false)
+        )) = extract_vector_distance(expr, VarContext::from_planner(context.root), source)
         else {
             continue;
         };

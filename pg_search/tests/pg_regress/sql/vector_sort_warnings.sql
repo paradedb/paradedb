@@ -232,14 +232,14 @@ SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY 1 - (c.vec <=> '[1,0,0]') DESC LIMIT 3;
 
--- QueryVectorSubquery
+-- QueryVectorFromRow (correlated subquery in a join)
 EXPLAIN (COSTS OFF)
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
-ORDER BY c.vec <=> (SELECT vec FROM vsw WHERE id = 1) LIMIT 3;
+ORDER BY c.vec <=> (SELECT vec FROM vsw q WHERE q.id = p.id) LIMIT 3;
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
-ORDER BY c.vec <=> (SELECT vec FROM vsw WHERE id = 1) LIMIT 3;
+ORDER BY c.vec <=> (SELECT vec FROM vsw q WHERE q.id = p.id) LIMIT 3;
 
 -- MetricMismatch
 EXPLAIN (COSTS OFF)

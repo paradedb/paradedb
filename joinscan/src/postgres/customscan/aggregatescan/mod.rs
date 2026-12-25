@@ -67,7 +67,9 @@ use crate::postgres::customscan::mpp::worker::{
 };
 
 use crate::PARAMETERIZED_SELECTIVITY;
-use crate::api::{AggVisibility, MvccVisibility, SortDirection};
+use crate::api::{
+    AggVisibility, MvccVisibility, OrderByFeature, OrderByInfo, QueryVector, SortDirection,
+};
 use crate::gucs;
 use crate::postgres::customscan::joinscan::build::{JoinLevelExpr, RelNode};
 use crate::postgres::customscan::joinscan::vector_explain;
@@ -111,6 +113,7 @@ use crate::postgres::customscan::exec::{
     shutdown_custom_scan,
 };
 use crate::postgres::customscan::explainer::{ExplainSegmentPruning, Explainer};
+use crate::postgres::customscan::expr_eval::PreparedPgExpr;
 use crate::postgres::customscan::joinscan::scan_state::{
     build_physical_plan, build_task_context, clone_task_context_with_config,
     create_serial_execution_context,
@@ -939,18 +942,36 @@ impl CustomScan for AggregateScan {
                 let best_path = builder.args().best_path;
                 let root = builder.args().root;
 
+                let mut init_plan_vector_expr = None;
                 if let PrivateData::DataFusion {
                     plan,
                     vector_parallel_inputs,
                     ..
                 } = builder.custom_private_mut()
-                    && parallel_mode_ok
-                    && plan.is_standalone_vector_distinct()
-                    && let RelNode::Scan(source) = plan
-                    && let ScanMode::Standard { query } = &source.scan_info.mode
                 {
-                    *vector_parallel_inputs =
-                        VectorParallelInputs::for_scan(&source.scan_info, query).map(Box::new);
+                    if parallel_mode_ok
+                        && plan.is_standalone_vector_distinct()
+                        && let RelNode::Scan(source) = plan
+                        && let ScanMode::Standard { query } = &source.scan_info.mode
+                    {
+                        *vector_parallel_inputs =
+                            VectorParallelInputs::for_scan(&source.scan_info, query).map(Box::new);
+                    }
+                    init_plan_vector_expr = plan.sources().into_iter().find_map(|source| {
+                        match &source.scan_info.vector_order_by {
+                            Some(OrderByInfo {
+                                feature:
+                                    OrderByFeature::VectorDistance {
+                                        query_vector: QueryVector::InitPlan(expr),
+                                        ..
+                                    },
+                                ..
+                            }) => Some(unsafe {
+                                PreparedPgExpr::from_serialized(expr, &[]).as_ptr().cast()
+                            }),
+                            _ => None,
+                        }
+                    });
                 }
 
                 unsafe {
@@ -974,6 +995,12 @@ impl CustomScan for AggregateScan {
                     for node_ptr in path_private_full.iter_ptr().skip(2) {
                         add_vars_to_tlist(node_ptr, &mut scan_tlist);
                         custom_exprs_list.push(node_ptr);
+                    }
+                    // Register any InitPlan query vector expression after the predicate clauses so
+                    // PostgreSQL's finalize_plan tracks its PARAM_EXEC dependencies for rescans
+                    // and Gather.initParam.
+                    if let Some(expr_ptr) = init_plan_vector_expr {
+                        custom_exprs_list.push(expr_ptr);
                     }
                     cscan.custom_exprs = custom_exprs_list.into_pg();
                     cscan.custom_scan_tlist = scan_tlist.into_pg();
@@ -1031,22 +1058,28 @@ impl CustomScan for AggregateScan {
                 plan,
                 targetlist,
                 topk,
+                multi_table_clause_count,
                 having_filter,
                 parallel_mode_ok,
                 vector_parallel_inputs,
-                ..
+                vector_pre_elision_query,
             } => {
                 let (custom_exprs, custom_scan_tlist) = unsafe {
                     let cscan = builder.args().cscan;
-                    ((*cscan).custom_exprs, (*cscan).custom_scan_tlist)
+                    let custom_exprs = PgList::<pg_sys::Node>::from_pg((*cscan).custom_exprs)
+                        .iter_ptr()
+                        .take(multi_table_clause_count)
+                        .collect();
+                    (custom_exprs, (*cscan).custom_scan_tlist)
                 };
                 let mut df_state = scan_state::DataFusionAggState {
                     plan,
-                    targetlist,
+                    targetlist: *targetlist,
                     topk,
                     custom_exprs,
                     custom_scan_tlist,
                     having_filter,
+                    vector_pre_elision_query,
                     base: None,
                     runtime_context: None,
                     runtime: None,
@@ -1505,14 +1538,13 @@ impl AggregateScan {
         runtime_expr_context: Option<*mut pg_sys::ExprContext>,
         runtime_planstate: Option<*mut pg_sys::PlanState>,
     ) -> Arc<dyn ExecutionPlan> {
-        let custom_exprs = df_state.custom_exprs;
         let custom_scan_tlist = df_state.custom_scan_tlist;
         let built = runtime.block_on(async {
             let built = build_join_aggregate_plan(
                 &df_state.plan,
                 &df_state.targetlist,
                 df_state.topk.as_ref(),
-                custom_exprs,
+                &df_state.custom_exprs,
                 custom_scan_tlist,
                 df_state.having_filter.as_ref(),
                 ctx,
@@ -1574,7 +1606,6 @@ impl AggregateScan {
             // Other heap filters still need a context to initialize their expression states.
             let expr_context = ExprContextGuard::new();
 
-            let custom_exprs = df_state.custom_exprs;
             let custom_scan_tlist = df_state.custom_scan_tlist;
             let Ok(runtime) = PgTokioRuntime::new() else {
                 explainer.add_text("DataFusion Plan", "(tokio runtime unavailable)");
@@ -1586,7 +1617,7 @@ impl AggregateScan {
                         &df_state.plan,
                         &df_state.targetlist,
                         df_state.topk.as_ref(),
-                        custom_exprs,
+                        &df_state.custom_exprs,
                         custom_scan_tlist,
                         df_state.having_filter.as_ref(),
                         ctx,
@@ -2101,9 +2132,9 @@ impl AggregateScan {
             }
         };
 
-        if let Some(key) = distinct_key {
-            vector_distinct::attach_distinct_key(&mut plan, &extracted_target, key);
-        }
+        let vector_pre_elision_query = distinct_key.and_then(|key| {
+            vector_distinct::attach_distinct_key(&mut plan, &extracted_target, key)
+        });
 
         // MPP launches its own background workers from `exec_custom_scan` through the builder, so the
         // path stays serial to PG. Marking it parallel-aware would make PG plan a Gather over it and
@@ -2140,12 +2171,13 @@ impl AggregateScan {
         let (targetlist, raw_scan_tlist) = unsafe { extracted_target.into_parts() };
         let mut custom_path = builder.build(PrivateData::DataFusion {
             plan,
-            targetlist,
+            targetlist: Box::new(targetlist),
             topk,
             multi_table_clause_count,
             having_filter,
             parallel_mode_ok,
             vector_parallel_inputs: None,
+            vector_pre_elision_query,
         });
         // The scan returns its rows in ORDER BY order, so Postgres can put its
         // Limit straight on top instead of sorting the K rows again.
@@ -2294,15 +2326,38 @@ impl AggregateScan {
                 .as_mut()
                 .expect("DataFusion state must be initialized");
             let runtime_context = df_state.runtime_context;
-            df_state.prepare_query_for_execution(ps, runtime_context);
+            df_state.init_search_query_input();
             let mut vector_ordered = false;
             for source in df_state.plan.sources_mut() {
                 if let Some(order_by) = &mut source.scan_info.vector_order_by {
-                    vector_ordered = true;
                     // SAFETY: `estate` and `ps` are this scan's live executor state, and the
                     // query vector's `Param` or expression was planned against them.
-                    unsafe { order_by.resolve_query_vector(estate, ps) };
+                    if unsafe { order_by.resolve_query_vector(estate, ps) } {
+                        vector_ordered = true;
+                    } else {
+                        // A NULL InitPlan query vector makes every distance NULL (a tie). Drop
+                        // the vector ordering and restore any elided NULL filters.
+                        source.scan_info.vector_order_by = None;
+                        source
+                            .scan_info
+                            .fields
+                            .retain(|f| !f.field.is_vector_score());
+                        if let Some(query) = &df_state.vector_pre_elision_query {
+                            source.scan_info.mode = ScanMode::Standard {
+                                query: Arc::clone(query),
+                            };
+                        }
+                    }
                 }
+            }
+            if df_state.has_postgres_expressions() || df_state.has_parameters() {
+                let runtime_context = runtime_context
+                    .expect(
+                        "a query with runtime expressions needs the context from init_expr_context",
+                    )
+                    .as_ptr();
+                df_state.init_postgres_expressions(ps);
+                df_state.solve_postgres_expressions(runtime_context);
             }
 
             let runtime = PgTokioRuntime::new()

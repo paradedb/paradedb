@@ -2315,7 +2315,6 @@ pub(super) unsafe fn validate_order_by(
                             expr,
                             crate::postgres::var::VarContext::from_planner(root),
                             source,
-                            false,
                         )
                     {
                         let varno = (*var).varno as pg_sys::Index;
@@ -2441,15 +2440,14 @@ pub(super) unsafe fn validate_order_by(
                     continue 'pathkey;
                 }
 
-                // A distance the arms above did not take, such as a wrapped distance or a query
-                // vector that is a subquery. Past the first key, the position is the reason.
+                // A distance the arms above did not take, such as a wrapped distance or a
+                // correlated query vector. Past the first key, the position is the reason.
                 let vector_decline = if has_limit {
                     sources.iter().find_map(|source| {
                         VectorSortDecline::for_expression(
                             expr,
                             crate::postgres::var::VarContext::from_planner(root),
                             source,
-                            false,
                         )
                     })
                 } else {
@@ -3379,7 +3377,6 @@ impl JoinSortExprKind {
                 check_expr as *mut pg_sys::Node,
                 crate::postgres::var::VarContext::from_planner(root),
                 source,
-                false,
             ) {
                 let varno = (*var).varno as pg_sys::Index;
                 if source.heap_rti == varno

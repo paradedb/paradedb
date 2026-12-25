@@ -1021,6 +1021,55 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
                                  Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"category","query_string":"keep","lenient":null,"conjunction_mode":null}}}}
 (17 rows)
 
+-- A keyless inner join on a sibling branch (if pushed, DataFusion's EliminateCrossJoin would
+-- lift it above the vector scan).
+\set q 'SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id JOIN vdj_docs o ON p.id < o.id WHERE c.id @@@ pdb.all() AND p.category @@@ ''drop'' AND p.id <= 5 AND o.category @@@ ''drop'' AND o.id <= 5 GROUP BY c.doc_id ORDER BY d, c.doc_id LIMIT 3'
+EXPLAIN (COSTS OFF) :q;
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: join)
+                                                                                                                                         QUERY PLAN                                                                                                                                         
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: (min((c.vec <-> '[1,0,0]'::vector))), c.doc_id
+         ->  GroupAggregate
+               Group Key: c.doc_id
+               ->  Sort
+                     Sort Key: c.doc_id
+                     ->  Nested Loop
+                           Join Filter: (p.id < o.id)
+                           ->  Custom Scan (ParadeDB Base Scan) on vdj_docs o
+                                 Table: vdj_docs
+                                 Index: vdj_docs_idx
+                                 Exec Method: ColumnarExecState
+                                 Columnar: id
+                                 Scores: false
+                                 Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"category","query_string":"drop","lenient":null,"conjunction_mode":null}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":5}}}]}}
+                           ->  Hash Join
+                                 Hash Cond: (c.doc_id = p.id)
+                                 ->  Custom Scan (ParadeDB Base Scan) on vdj c
+                                       Table: vdj
+                                       Index: vdj_idx
+                                       Exec Method: NormalScanExecState
+                                       Scores: false
+                                       Full Index Scan: true
+                                       Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
+                                 ->  Hash
+                                       ->  Custom Scan (ParadeDB Base Scan) on vdj_docs p
+                                             Table: vdj_docs
+                                             Index: vdj_docs_idx
+                                             Exec Method: ColumnarExecState
+                                             Columnar: id
+                                             Scores: false
+                                             Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"category","query_string":"drop","lenient":null,"conjunction_mode":null}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":5}}}]}}
+(33 rows)
+
+SELECT * FROM vdp_compare(:'q');
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: join)
+             pushed              |            reference            | same 
+---------------------------------+---------------------------------+------
+ 1:0.01000, 2:0.02000, 3:0.03000 | 1:0.01000, 2:0.02000, 3:0.03000 | t
+(1 row)
+
 -- An array key.
 EXPLAIN (COSTS OFF)
 SELECT tags, MIN(vec <-> '[1,0,0]') AS d FROM vdp GROUP BY tags ORDER BY d, tags LIMIT 3;

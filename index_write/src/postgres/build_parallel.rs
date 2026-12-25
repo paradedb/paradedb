@@ -2203,6 +2203,12 @@ mod tests {
     /// index relation, not into temporary files: the build fits a `temp_file_limit` below the
     /// table's vector bytes, which a build that stages its rows exceeds, clusters every segment,
     /// and returns the rows the staged build returns.
+    ///
+    /// That stream exists only for a quantized vector field, so this `vector(64)` column keeps
+    /// the default schedule. Each `CREATE INDEX` still draws a fresh rotation seed, and quantized
+    /// pruning can drop a true top-10 neighbor from one build and not the other.
+    /// `paradedb.max_scan_levels = 0` exact-scores every probed row, so those seeds cannot change
+    /// the neighbors the two builds return.
     #[pg_test]
     fn test_vector_build_streams_rows_past_temp_file_limit() {
         // 30,000 rows of 64 f32 are 7.68MB of vector bytes, 3.84MB in each of the two
@@ -2216,6 +2222,7 @@ mod tests {
             SET paradedb.vector_clustering_threshold = 1;
             SET paradedb.vector_adaptive_probing = off;
             SET paradedb.vector_cluster_max_probe = 100000;
+            SET paradedb.max_scan_levels = 0;
             CREATE TABLE streamed_build (id BIGINT, emb vector(64));
             INSERT INTO streamed_build
             SELECT i, CASE WHEN i % 97 = 0 THEN NULL ELSE (

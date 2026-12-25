@@ -571,6 +571,15 @@ impl SearchField {
         self.field_entry.is_fast() && !self.has_dynamic_json_values()
     }
 
+    /// `pdb::Query::RangeSet` reads the field from a columnar integer or date column.
+    pub fn supports_range_set(&self) -> bool {
+        self.is_fast()
+            && matches!(
+                self.field_type,
+                SearchFieldType::I64(_) | SearchFieldType::Date(_)
+            )
+    }
+
     /// returns the search field type only if that type is numeric
     pub fn numeric_field_type(&self) -> Option<SearchFieldType> {
         self.field_type.is_numeric().then(|| self.field_type())

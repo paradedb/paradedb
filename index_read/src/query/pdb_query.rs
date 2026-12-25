@@ -40,6 +40,7 @@ use crate::query::pdb_query::pdb::{FuzzyData, ScoreAdjustStyle, SlopData};
 use crate::query::proximity::ProximityClause;
 use crate::query::proximity::query::ProximityQuery;
 use crate::query::range::{Comparison, RangeField};
+use crate::query::range_set::RangeSetQuery;
 use crate::query::{
     QueryError, SearchQueryInput, check_range_bounds, coerce_bound_to_field_type, value_to_term,
 };
@@ -202,6 +203,20 @@ pub mod pdb {
         Const(tantivy::Score),
     }
 
+    #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
+    pub struct ValueRange {
+        #[serde(
+            serialize_with = "serialize_bound",
+            deserialize_with = "deserialize_bound"
+        )]
+        pub lower_bound: Bound<PdbOwnedValue>,
+        #[serde(
+            serialize_with = "serialize_bound",
+            deserialize_with = "deserialize_bound"
+        )]
+        pub upper_bound: Bound<PdbOwnedValue>,
+    }
+
     /// Where a query reads its synonym rules.
     #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
     #[serde(untagged)]
@@ -361,6 +376,10 @@ pub mod pdb {
                 deserialize_with = "deserialize_bound"
             )]
             upper_bound: Bound<PdbOwnedValue>,
+        },
+        /// Matches a value in any of the ranges. An empty list matches nothing.
+        RangeSet {
+            ranges: Vec<ValueRange>,
         },
         /// Internal range form used for partition bounds. Unlike `Range`, its bounds are already
         /// in stored form, so `into_tantivy_query` skips value conversion.
@@ -777,6 +796,9 @@ impl pdb::Query {
                 lower_bound,
                 upper_bound,
             )?,
+            pdb::Query::RangeSet { ranges } => {
+                range_set(&field, schema, index_created_by_version, ranges)?
+            }
             pdb::Query::StoredRange {
                 lower_bound,
                 upper_bound,
@@ -889,6 +911,7 @@ impl pdb::Query {
             | pdb::Query::Range { .. }
             | pdb::Query::RangeContains { .. }
             | pdb::Query::RangeIntersects { .. }
+            | pdb::Query::RangeSet { .. }
             | pdb::Query::RangeTerm { .. }
             | pdb::Query::RangeWithin { .. }
             | pdb::Query::Regex { .. }
@@ -942,6 +965,7 @@ impl pdb::Query {
             | pdb::Query::StoredRange { .. }
             | pdb::Query::RangeContains { .. }
             | pdb::Query::RangeIntersects { .. }
+            | pdb::Query::RangeSet { .. }
             | pdb::Query::RangeTerm { .. }
             | pdb::Query::RangeWithin { .. }
             | pdb::Query::FastFieldRangeWeight { .. }
@@ -1909,6 +1933,38 @@ fn lift_datetime_bound_for_estimate(
     })
 }
 
+/// Returns `None` if no value of the field can equal one of the bounds.
+///
+/// The bounds must already be in the field's stored form.
+fn range_term_bounds(
+    search_field: &SearchField,
+    field: &FieldName,
+    index_created_by_version: Option<Version>,
+    lower_bound: Bound<PdbOwnedValue>,
+    upper_bound: Bound<PdbOwnedValue>,
+) -> anyhow::Result<Option<(Bound<Term>, Bound<Term>)>> {
+    let field_path = field.path();
+    let json_leaf = search_field.json_path_leaf(field_path.as_deref());
+    let to_term = |value| {
+        value_to_term(
+            search_field.field(),
+            &value,
+            search_field.field_entry().field_type(),
+            field_path.as_deref(),
+            json_leaf,
+            index_created_by_version,
+        )
+    };
+    let to_term_bound = |bound: Bound<PdbOwnedValue>| -> anyhow::Result<Option<Bound<Term>>> {
+        Ok(match bound.map(to_term) {
+            Bound::Included(term) => term?.map(Bound::Included),
+            Bound::Excluded(term) => term?.map(Bound::Excluded),
+            Bound::Unbounded => Some(Bound::Unbounded),
+        })
+    };
+    Ok(to_term_bound(lower_bound)?.zip(to_term_bound(upper_bound)?))
+}
+
 /// The bounds must already be in the field's stored form.
 fn range_query_from_bounds(
     search_field: &SearchField,
@@ -1928,26 +1984,13 @@ fn range_query_from_bounds(
     {
         anyhow::bail!("Range queries require a columnar JSON path: '{field}'");
     }
-    let json_leaf = search_field.json_path_leaf(field_path.as_deref());
-    let to_term = |value| {
-        value_to_term(
-            search_field.field(),
-            &value,
-            field_type,
-            field_path.as_deref(),
-            json_leaf,
-            index_created_by_version,
-        )
-    };
-    let to_term_bound = |bound: Bound<PdbOwnedValue>| -> anyhow::Result<Option<Bound<Term>>> {
-        Ok(match bound.map(to_term) {
-            Bound::Included(term) => term?.map(Bound::Included),
-            Bound::Excluded(term) => term?.map(Bound::Excluded),
-            Bound::Unbounded => Some(Bound::Unbounded),
-        })
-    };
-    let (Some(lower_bound), Some(upper_bound)) =
-        (to_term_bound(lower_bound)?, to_term_bound(upper_bound)?)
+    let Some((lower_bound, upper_bound)) = range_term_bounds(
+        search_field,
+        field,
+        index_created_by_version,
+        lower_bound,
+        upper_bound,
+    )?
     else {
         return Ok(Box::new(EmptyQuery));
     };
@@ -1962,6 +2005,40 @@ fn range_query_from_bounds(
         field_path,
         bounds,
     )))
+}
+
+fn range_set(
+    field: &FieldName,
+    schema: &SearchIndexSchema,
+    index_created_by_version: Option<Version>,
+    ranges: Vec<pdb::ValueRange>,
+) -> anyhow::Result<Box<dyn TantivyQuery>> {
+    let search_field = schema
+        .search_field(field.root())
+        .ok_or(QueryError::NonIndexedField(field.clone()))?;
+    if !search_field.supports_range_set() {
+        return Err(QueryError::WrongFieldType(field.clone()).into());
+    }
+    let ranges = ranges
+        .into_iter()
+        .map(|range| {
+            let (lower_bound, upper_bound) = canonicalize_range_bounds_for_field(
+                &search_field,
+                index_created_by_version,
+                range.lower_bound,
+                range.upper_bound,
+            )?;
+            range_term_bounds(
+                &search_field,
+                field,
+                index_created_by_version,
+                lower_bound,
+                upper_bound,
+            )
+        })
+        .filter_map(Result::transpose)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(Box::new(RangeSetQuery::new(search_field, ranges)))
 }
 
 /// Creates a range query for the given field and bounds.

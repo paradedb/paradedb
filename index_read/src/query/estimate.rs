@@ -54,6 +54,7 @@ use crate::index::stats::{
     EmpiricalStats, SegmentStats, comparable, ends_before, lower_bound_ge, upper_bound_le,
 };
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
+use crate::query::range_set::RangeSetQuery;
 #[cfg(not(test))]
 use crate::schema::HeapStatTarget;
 use crate::schema::{SearchField, SearchFieldType, SearchIndexSchema};
@@ -687,14 +688,19 @@ fn estimate_uniform_from_empirical(
     }
 }
 
+/// The ranges must not overlap.
 fn estimate_range_docs(
     field: &SearchField,
     field_path: Option<&str>,
-    bounds: RangeBoundsRef<'_>,
+    ranges: &[RangeBoundsRef<'_>],
     ctx: &EstimateContext<'_>,
 ) -> tantivy::Result<Option<Estimate>> {
     let reader = ctx.reader;
-    if ends_before(bounds.upper.as_ref(), bounds.lower.as_ref()) {
+    let mut ranges = ranges
+        .iter()
+        .filter(|range| !ends_before(range.upper.as_ref(), range.lower.as_ref()))
+        .peekable();
+    if ranges.peek().is_none() {
         return Ok(Some(Estimate {
             matches: 0.0,
             cost: 0,
@@ -704,25 +710,33 @@ fn estimate_range_docs(
         .map(|stats| stats.empirical_for(field))
         .transpose()?
         .flatten();
-    if empirical
-        .as_ref()
-        .is_some_and(|emp| !emp.intersects(bounds.lower, bounds.upper))
-    {
+    let mut ranges = ranges
+        .filter(|range| {
+            empirical
+                .as_ref()
+                .is_none_or(|emp| emp.intersects(range.lower, range.upper))
+        })
+        .peekable();
+    if ranges.peek().is_none() {
         return Ok(Some(Estimate {
             matches: 0.0,
             cost: 0,
         }));
     }
     let max_doc = f64::from(reader.max_doc());
-    let fraction = ctx
-        .stats
-        .column_stats(field, field_path)
-        .and_then(|cs| estimate_fraction_from_column_stats(&cs, empirical.as_ref(), bounds))
-        .or_else(|| {
-            empirical
+    let column_stats = ctx.stats.column_stats(field, field_path);
+    let fraction = ranges
+        .map(|range| {
+            column_stats
                 .as_ref()
-                .and_then(|emp| estimate_uniform_from_empirical(emp, bounds))
-        });
+                .and_then(|cs| estimate_fraction_from_column_stats(cs, empirical.as_ref(), *range))
+                .or_else(|| {
+                    empirical
+                        .as_ref()
+                        .and_then(|emp| estimate_uniform_from_empirical(emp, *range))
+                })
+        })
+        .sum::<Option<f64>>();
     Ok(fraction.map(|f| {
         let matches = (f * max_doc).clamp(0.0, max_doc);
         Estimate {
@@ -806,7 +820,7 @@ impl QueryEstimate for dyn Query {
         }
         estimate_as! {
             AllQuery, TermQuery, SynonymQuery, PhraseQuery, BooleanQuery, EmptyQuery,
-            ConstScoreQuery, BoostQuery, RangeQueryWithEstimate
+            ConstScoreQuery, BoostQuery, RangeQueryWithEstimate, RangeSetQuery
         }
         // SearchQueryInput::All wraps AllQuery directly, without boxing it.
         if let Some(query) = self.downcast_ref::<ConstScoreQuery<AllQuery>>() {
@@ -832,12 +846,23 @@ impl QueryEstimate for RangeQueryWithEstimate {
         estimate_range_docs(
             &self.field,
             self.field_path.as_deref(),
-            RangeBoundsRef {
+            &[RangeBoundsRef {
                 lower: &self.lower_bound,
                 upper: &self.upper_bound,
-            },
+            }],
             ctx,
         )
+    }
+}
+
+impl QueryEstimate for RangeSetQuery {
+    fn estimate_docs(&self, ctx: &EstimateContext<'_>) -> tantivy::Result<Option<Estimate>> {
+        let bounds = self.value_bounds();
+        let ranges: Vec<_> = bounds
+            .iter()
+            .map(|(lower, upper)| RangeBoundsRef { lower, upper })
+            .collect();
+        estimate_range_docs(&self.field, None, &ranges, ctx)
     }
 }
 
@@ -1032,10 +1057,10 @@ impl QueryEstimate for BooleanQuery {
             let Some(child) = estimate_range_docs(
                 entry.field,
                 entry.field_path,
-                RangeBoundsRef {
+                &[RangeBoundsRef {
                     lower: &entry.lower_bound,
                     upper: &entry.upper_bound,
-                },
+                }],
                 ctx,
             )?
             else {
@@ -1231,6 +1256,40 @@ mod tests {
             PdbOwnedValue::I64(x) => *x,
             _ => unreachable!(),
         })
+    }
+
+    #[test]
+    fn range_set_estimate_is_the_sum_of_its_ranges() {
+        let fixture = &*RANGE_FIXTURE;
+        let field = &fixture.id_search;
+        let segment = fixture.searcher.segment_reader(0);
+        let table_stats = MapColumnStats(BTreeMap::from([(
+            field.field(),
+            Arc::new(ColumnStats {
+                null_frac: 0.0,
+                mcvs: vec![],
+                histogram: (1..=100).step_by(11).map(PdbOwnedValue::I64).collect(),
+            }),
+        )]));
+        let providers: [&dyn ColumnStatsProvider; 2] = [&NoColumnStats, &table_stats];
+        for stats in providers {
+            let ctx = EstimateContext::new(segment, stats);
+            let matches = |query: &dyn Query| query.estimate_docs(&ctx).unwrap().unwrap().matches;
+            let range =
+                |lo, hi| make_range_query(field, None, Bound::Included(lo), Bound::Included(hi), 0);
+            let term = |value| Bound::Included(Term::from_field_i64(field.field(), value));
+            let range_set = RangeSetQuery::new(
+                field.clone(),
+                [
+                    (term(11), term(20)),
+                    (term(51), term(70)),
+                    (term(200), term(300)),
+                ],
+            );
+            let sum = matches(range(11, 20).as_ref()) + matches(range(51, 70).as_ref());
+            assert!((matches(&range_set) - sum).abs() < 1e-6);
+            assert!((sum - 30.0).abs() < 3.0, "{sum}");
+        }
     }
 
     #[test]

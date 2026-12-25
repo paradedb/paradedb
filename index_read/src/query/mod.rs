@@ -25,6 +25,7 @@ pub use common::query::numeric;
 pub mod pdb_query;
 pub mod proximity;
 pub mod range;
+mod range_set;
 pub mod score;
 pub mod segment_pruning;
 pub mod tid_bitmap_stream;
@@ -456,6 +457,7 @@ impl SearchQueryInput {
                     pdb::Query::All
                         | pdb::Query::Term { .. }
                         | pdb::Query::Range { .. }
+                        | pdb::Query::RangeSet { .. }
                         | pdb::Query::StoredRange { .. }
                         | pdb::Query::Match {
                             distance: None | Some(0),

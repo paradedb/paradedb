@@ -9,7 +9,7 @@ License: AGPL-3.0-or-later
  The full license text is in this package at LICENSE,
  and online at https://www.gnu.org/licenses/agpl-3.0.txt
 
-Files: src/postgres/heapam.c src/postgres/upstream/heapam_handler.c
+Files: src/postgres/heapam.c
 Copyright: Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
            Portions Copyright (c) 1994, The Regents of the University of California
 License: PostgreSQL

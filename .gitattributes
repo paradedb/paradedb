@@ -9,5 +9,4 @@
 .prettierignore export-ignore
 .prettierrc export-ignore
 META.json.in export-ignore
-pg_search/src/postgres/upstream/heapam_handler.c linguist-vendored
 pg_search/src/postgres/heapam.patch whitespace=-space-before-tab

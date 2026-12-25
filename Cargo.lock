@@ -5267,6 +5267,7 @@ dependencies = [
  "diffy",
  "env_logger",
  "half 2.7.1",
+ "hex",
  "index_read",
  "index_write",
  "joinscan",
@@ -5283,10 +5284,12 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "sha2 0.11.3",
  "strum 0.28.0",
  "tantivy",
  "tantivy-common",
  "tokenizers",
+ "ureq",
 ]
 
 [[package]]

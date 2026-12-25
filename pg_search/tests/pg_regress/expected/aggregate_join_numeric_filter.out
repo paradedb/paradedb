@@ -126,7 +126,7 @@ FROM agg_numeric_products p
 JOIN agg_numeric_orders o ON o.name = p.name
 WHERE p.id @@@ pdb.all()
 $$);
-WARNING:  Aggregate Scan (DataFusion) not used: aggregate FILTER cannot be translated for aggregate-on-join (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate FILTER cannot be translated for aggregate-on-join (tables: o, p)
                                                                                                                                                                                explain_redact_oid                                                                                                                                                                               
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -148,7 +148,7 @@ SELECT count(*) FILTER (WHERE o.price > 50) AS over_fifty,
 FROM agg_numeric_products p
 JOIN agg_numeric_orders o ON o.name = p.name
 WHERE p.id @@@ pdb.all();
-WARNING:  Aggregate Scan (DataFusion) not used: aggregate FILTER cannot be translated for aggregate-on-join (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate FILTER cannot be translated for aggregate-on-join (tables: o, p)
  over_fifty | over_cheapest | positive_amount | later_orders 
 ------------+---------------+-----------------+--------------
           1 |             1 |               1 |            2

@@ -243,8 +243,17 @@ FROM total_hits WHERE description ||| 'shoes';
 SET plan_cache_mode = force_generic_plan;
 EXECUTE capped_visibility('raw');
 EXECUTE capped_visibility('transaction');
+
+-- The window form checks it too.
+PREPARE capped_visibility_window(text) AS
+SELECT id, pdb.agg('{"count": {"up_to": 100}}'::jsonb, $1) OVER ()
+FROM total_hits WHERE description ||| 'shoes'
+ORDER BY id LIMIT 1;
+EXECUTE capped_visibility_window('raw');
+EXECUTE capped_visibility_window('transaction');
 RESET plan_cache_mode;
 DEALLOCATE capped_visibility;
+DEALLOCATE capped_visibility_window;
 
 -- =====================================================================
 -- SECTION 6: Rescans and joins

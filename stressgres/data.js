@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798168405762,
+  "lastUpdate": 1798168436591,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "pg_search single-server.toml Performance - TPS": [
@@ -395241,6 +395241,137 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17620147803-tps"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "9a7121aaaab45acf8d633ed7778f59eb4f5cddc8",
+          "message": "fix: Read a `pdb.agg()` visibility given as a query parameter (#8007)\n\n# Ticket(s) Closed\n\n- Closes #8005\n\n## What\n\nReads the `visibility` argument of `pdb.agg()` when it is a query\nparameter. Under a generic plan it was read as the default on every scan\npath: `EXECUTE q('raw')` returned the `'transaction'` count (`6` instead\nof `10` in the new test), and the window form over a join, which only\nsupports the default, accepted `'raw'`.\n\n## Why\n\nA generic plan holds the parameter and no value, and\n`visibility_from_agg_arg` read anything that was not a `Const` as the\ndefault. A prepared statement changed its results, without an error,\nonce PostgreSQL switched it to a generic plan.\n\n## How\n\n- `common/src/api/aggregate.rs`: the argument is a\n`ParameterizedValue<MvccVisibility>` (`AggVisibility`).\n- `shared_when_planned` compares the settings known when the query is\nplanned. A parameter has no value yet and is left out.\n- `shared_at_execution` reads the parameters and compares every setting.\n- `FromDatum for MvccVisibility` reads the value with\n`String::try_from_datum` or `bool::try_from_datum`. A type that\nPostgreSQL passes as text without converting it, such as a domain or\n`citext`, is read; any other type is refused.\n- `parameterized_value.rs`:\n- `from_node` / `resolve` pass the value's type to\n`from_polymorphic_datum`.\n- `from_bare_node` accepts a `Const` or an extern `Param` under\n`RelabelType` wrappers only. `from_node` also looks through a function\ncall or a converting cast, whose result is not the parameter's value.\n- Each scan reads the parameter once when it starts:\n`aggregation_results_iter`, `TopKScanExecState::init`,\n`AggregateScan::resolve_visibility`, and\n`WindowAggDef::refuse_non_default_visibility` in the Join Scan.\n- Both `AggregateScan` backends set the visibility at execution.\nPlanning only checks that the known settings agree.\n- The Top K scan uses `resolve` where the module docs prefer\n`resolve_mut`: it keeps two copies of its window aggregates, and\nupdating in place left one unresolved.\n\nBehaviour changes:\n\n- A visibility that is not a literal or a bare parameter (`lower($1)`,\n`$1::boolean`) is an error under a generic plan. It was read as the\ndefault. A custom plan folds such an expression to a constant before\n`pg_search` sees it, so it works there; the docs say to pass a literal\nor a bare parameter in a prepared statement.\n- A parameter beside a literal (`pdb.agg(\u2026, $1)` and `pdb.agg(\u2026,\n'raw')`) is compared when the query runs, so both plans accept the same\ncalls.\n- The window form over a join refuses a non-default visibility in both\nplans, with different text. A custom plan declines the Join Scan when\nthe query is planned, as it does for a literal; a generic plan raises\nthe error when the query runs.\n- The plan serializes the field as `{\"Static\":\"Transaction\"}`, which is\nthe only change in the seven other updated `.out` files.\n\n## Tests\n\nNew `pdb_agg_visibility_param`:\n\n- Each scan path, under `force_custom_plan` and `force_generic_plan`.\n- Each parameter type: `text`, `varchar`, `boolean`, domains over them,\n`citext`, and a `varchar` parameter under `::text`.\n- A parameter beside a literal, on one table and over a join.\n- The refused forms, and `EXPLAIN (GENERIC_PLAN)`.\n- A join that runs on MPP workers, with a check that the plan is\ndistributed.",
+          "timestamp": "2026-12-25T00:27:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/9a7121aaaab45acf8d633ed7778f59eb4f5cddc8"
+        },
+        "date": 1798168433296,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - tps",
+            "value": 14.220737121780063,
+            "unit": "median tps",
+            "extra": "avg tps: 12.819611250373777, max tps: 16.95572119402309, count: 58992"
+          },
+          {
+            "name": "Bulk Update - Primary - tps",
+            "value": 3.0926504160993566,
+            "unit": "median tps",
+            "extra": "avg tps: 3.5452769442186653, max tps: 13.361727161913612, count: 58992"
+          },
+          {
+            "name": "Upsert 1 - Primary - tps",
+            "value": 173.41445037951019,
+            "unit": "median tps",
+            "extra": "avg tps: 182.51992191185315, max tps: 381.9708647903173, count: 58992"
+          },
+          {
+            "name": "Upsert 10 - Primary - tps",
+            "value": 161.05188957518385,
+            "unit": "median tps",
+            "extra": "avg tps: 181.77834194407927, max tps: 443.76291942134986, count: 58992"
+          },
+          {
+            "name": "Upsert 11 - Primary - tps",
+            "value": 147.0374878699033,
+            "unit": "median tps",
+            "extra": "avg tps: 150.85309477637523, max tps: 361.2392990256357, count: 58992"
+          },
+          {
+            "name": "Upsert 12 - Primary - tps",
+            "value": 185.19129398123587,
+            "unit": "median tps",
+            "extra": "avg tps: 194.9386638380547, max tps: 278.66214209962646, count: 58992"
+          },
+          {
+            "name": "Upsert 13 - Primary - tps",
+            "value": 158.75604925571596,
+            "unit": "median tps",
+            "extra": "avg tps: 162.15037972588087, max tps: 275.10526614940864, count: 58992"
+          },
+          {
+            "name": "Upsert 14 - Primary - tps",
+            "value": 158.4398954395849,
+            "unit": "median tps",
+            "extra": "avg tps: 159.31965830913282, max tps: 305.5894185945807, count: 58992"
+          },
+          {
+            "name": "Upsert 15 - Primary - tps",
+            "value": 150.28778979063392,
+            "unit": "median tps",
+            "extra": "avg tps: 155.73861040917194, max tps: 351.8762939712034, count: 58992"
+          },
+          {
+            "name": "Upsert 16 - Primary - tps",
+            "value": 179.16831973796477,
+            "unit": "median tps",
+            "extra": "avg tps: 180.4486302423616, max tps: 280.9348972475896, count: 58992"
+          },
+          {
+            "name": "Upsert 2 - Primary - tps",
+            "value": 174.90132171836495,
+            "unit": "median tps",
+            "extra": "avg tps: 189.97564763848507, max tps: 492.97069968341276, count: 58992"
+          },
+          {
+            "name": "Upsert 3 - Primary - tps",
+            "value": 164.3414795571136,
+            "unit": "median tps",
+            "extra": "avg tps: 174.12540781136423, max tps: 487.9407427684056, count: 58992"
+          },
+          {
+            "name": "Upsert 4 - Primary - tps",
+            "value": 162.57437974636642,
+            "unit": "median tps",
+            "extra": "avg tps: 180.2794576141082, max tps: 316.2027324508445, count: 58992"
+          },
+          {
+            "name": "Upsert 5 - Primary - tps",
+            "value": 155.68080450723753,
+            "unit": "median tps",
+            "extra": "avg tps: 158.53178291718024, max tps: 381.9450392408354, count: 58992"
+          },
+          {
+            "name": "Upsert 6 - Primary - tps",
+            "value": 140.08620570577727,
+            "unit": "median tps",
+            "extra": "avg tps: 149.0882112549821, max tps: 321.7283090570173, count: 58992"
+          },
+          {
+            "name": "Upsert 7 - Primary - tps",
+            "value": 160.5281738867461,
+            "unit": "median tps",
+            "extra": "avg tps: 168.12784082989668, max tps: 384.08600545023495, count: 58992"
+          },
+          {
+            "name": "Upsert 8 - Primary - tps",
+            "value": 156.84863504857375,
+            "unit": "median tps",
+            "extra": "avg tps: 168.5764387489728, max tps: 329.13363002168376, count: 58992"
+          },
+          {
+            "name": "Upsert 9 - Primary - tps",
+            "value": 158.83623671634797,
+            "unit": "median tps",
+            "extra": "avg tps: 172.1170410522489, max tps: 419.49708189846154, count: 58992"
+          }
+        ],
+        "publication_id": "17820185098-tps"
       }
     ],
     "pg_search bulk-update-merge-pressure.toml Performance - Other Metrics": [
@@ -416494,6 +416625,275 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17620147803-other"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "9a7121aaaab45acf8d633ed7778f59eb4f5cddc8",
+          "message": "fix: Read a `pdb.agg()` visibility given as a query parameter (#8007)\n\n# Ticket(s) Closed\n\n- Closes #8005\n\n## What\n\nReads the `visibility` argument of `pdb.agg()` when it is a query\nparameter. Under a generic plan it was read as the default on every scan\npath: `EXECUTE q('raw')` returned the `'transaction'` count (`6` instead\nof `10` in the new test), and the window form over a join, which only\nsupports the default, accepted `'raw'`.\n\n## Why\n\nA generic plan holds the parameter and no value, and\n`visibility_from_agg_arg` read anything that was not a `Const` as the\ndefault. A prepared statement changed its results, without an error,\nonce PostgreSQL switched it to a generic plan.\n\n## How\n\n- `common/src/api/aggregate.rs`: the argument is a\n`ParameterizedValue<MvccVisibility>` (`AggVisibility`).\n- `shared_when_planned` compares the settings known when the query is\nplanned. A parameter has no value yet and is left out.\n- `shared_at_execution` reads the parameters and compares every setting.\n- `FromDatum for MvccVisibility` reads the value with\n`String::try_from_datum` or `bool::try_from_datum`. A type that\nPostgreSQL passes as text without converting it, such as a domain or\n`citext`, is read; any other type is refused.\n- `parameterized_value.rs`:\n- `from_node` / `resolve` pass the value's type to\n`from_polymorphic_datum`.\n- `from_bare_node` accepts a `Const` or an extern `Param` under\n`RelabelType` wrappers only. `from_node` also looks through a function\ncall or a converting cast, whose result is not the parameter's value.\n- Each scan reads the parameter once when it starts:\n`aggregation_results_iter`, `TopKScanExecState::init`,\n`AggregateScan::resolve_visibility`, and\n`WindowAggDef::refuse_non_default_visibility` in the Join Scan.\n- Both `AggregateScan` backends set the visibility at execution.\nPlanning only checks that the known settings agree.\n- The Top K scan uses `resolve` where the module docs prefer\n`resolve_mut`: it keeps two copies of its window aggregates, and\nupdating in place left one unresolved.\n\nBehaviour changes:\n\n- A visibility that is not a literal or a bare parameter (`lower($1)`,\n`$1::boolean`) is an error under a generic plan. It was read as the\ndefault. A custom plan folds such an expression to a constant before\n`pg_search` sees it, so it works there; the docs say to pass a literal\nor a bare parameter in a prepared statement.\n- A parameter beside a literal (`pdb.agg(\u2026, $1)` and `pdb.agg(\u2026,\n'raw')`) is compared when the query runs, so both plans accept the same\ncalls.\n- The window form over a join refuses a non-default visibility in both\nplans, with different text. A custom plan declines the Join Scan when\nthe query is planned, as it does for a literal; a generic plan raises\nthe error when the query runs.\n- The plan serializes the field as `{\"Static\":\"Transaction\"}`, which is\nthe only change in the seven other updated `.out` files.\n\n## Tests\n\nNew `pdb_agg_visibility_param`:\n\n- Each scan path, under `force_custom_plan` and `force_generic_plan`.\n- Each parameter type: `text`, `varchar`, `boolean`, domains over them,\n`citext`, and a `varchar` parameter under `::text`.\n- A parameter beside a literal, on one table and over a join.\n- The refused forms, and `EXPLAIN (GENERIC_PLAN)`.\n- A join that runs on MPP workers, with a check that the plan is\ndistributed.",
+          "timestamp": "2026-12-25T00:27:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/9a7121aaaab45acf8d633ed7778f59eb4f5cddc8"
+        },
+        "date": 1798168436486,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Aggregate Scan - Primary - cpu",
+            "value": 13.623463,
+            "unit": "median cpu",
+            "extra": "avg cpu: 14.482353880101808, max cpu: 33.49324, count: 58992"
+          },
+          {
+            "name": "Aggregate Scan - Primary - mem",
+            "value": 55.2578125,
+            "unit": "median mem",
+            "extra": "avg mem: 55.23629700319535, max mem: 55.2578125, count: 58992"
+          },
+          {
+            "name": "Background Merging - Primary - cpu",
+            "value": 0,
+            "unit": "median cpu",
+            "extra": "avg cpu: 0.0, max cpu: 0.0, count: 58992"
+          },
+          {
+            "name": "Background Merging - Primary - mem",
+            "value": 35.41796875,
+            "unit": "median mem",
+            "extra": "avg mem: 34.82478741820925, max mem: 35.41796875, count: 58992"
+          },
+          {
+            "name": "Background Merging - Primary - merged_away",
+            "value": 1220,
+            "unit": "median merged_away",
+            "extra": "avg merged_away: 1217.5780105777055, max merged_away: 1661.0, count: 58992"
+          },
+          {
+            "name": "Bulk Update - Primary - cpu",
+            "value": 22.835394,
+            "unit": "median cpu",
+            "extra": "avg cpu: 23.724040228052825, max cpu: 32.214767, count: 58992"
+          },
+          {
+            "name": "Bulk Update - Primary - mem",
+            "value": 78.921875,
+            "unit": "median mem",
+            "extra": "avg mem: 77.4266849080172, max mem: 94.59375, count: 58992"
+          },
+          {
+            "name": "Monitor Index Size - Primary - block_count",
+            "value": 15601,
+            "unit": "median block_count",
+            "extra": "avg block_count: 15098.68880526173, max block_count: 15603.0, count: 58992"
+          },
+          {
+            "name": "Monitor Index Size - Primary - segment_count",
+            "value": 13,
+            "unit": "median segment_count",
+            "extra": "avg segment_count: 13.078180092215893, max segment_count: 25.0, count: 58992"
+          },
+          {
+            "name": "Upsert 1 - Primary - cpu",
+            "value": 18.079096,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.491307833641123, max cpu: 32.168503, count: 58992"
+          },
+          {
+            "name": "Upsert 1 - Primary - mem",
+            "value": 110.171875,
+            "unit": "median mem",
+            "extra": "avg mem: 118.72474412579248, max mem: 257.5859375, count: 58992"
+          },
+          {
+            "name": "Upsert 10 - Primary - cpu",
+            "value": 18.045115,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.007629296957496, max cpu: 32.137733, count: 58992"
+          },
+          {
+            "name": "Upsert 10 - Primary - mem",
+            "value": 128.171875,
+            "unit": "median mem",
+            "extra": "avg mem: 111.37931401185755, max mem: 195.640625, count: 58992"
+          },
+          {
+            "name": "Upsert 11 - Primary - cpu",
+            "value": 18.036636,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.2753316480049, max cpu: 32.137733, count: 58992"
+          },
+          {
+            "name": "Upsert 11 - Primary - mem",
+            "value": 100.171875,
+            "unit": "median mem",
+            "extra": "avg mem: 119.094003543383, max mem: 263.58984375, count: 58992"
+          },
+          {
+            "name": "Upsert 12 - Primary - cpu",
+            "value": 17.952314,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.725527431309654, max cpu: 32.04578, count: 58992"
+          },
+          {
+            "name": "Upsert 12 - Primary - mem",
+            "value": 122.171875,
+            "unit": "median mem",
+            "extra": "avg mem: 116.53360095436669, max mem: 290.11328125, count: 58992"
+          },
+          {
+            "name": "Upsert 13 - Primary - cpu",
+            "value": 18.011257,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.05974046372237, max cpu: 32.15311, count: 58992"
+          },
+          {
+            "name": "Upsert 13 - Primary - mem",
+            "value": 120.1796875,
+            "unit": "median mem",
+            "extra": "avg mem: 118.68627737659344, max mem: 268.34765625, count: 58992"
+          },
+          {
+            "name": "Upsert 14 - Primary - cpu",
+            "value": 18.062088,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.45398632495497, max cpu: 32.168503, count: 58992"
+          },
+          {
+            "name": "Upsert 14 - Primary - mem",
+            "value": 108.1796875,
+            "unit": "median mem",
+            "extra": "avg mem: 118.37484174231251, max mem: 319.34765625, count: 58992"
+          },
+          {
+            "name": "Upsert 15 - Primary - cpu",
+            "value": 18.028168,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.15916763501297, max cpu: 32.18391, count: 58992"
+          },
+          {
+            "name": "Upsert 15 - Primary - mem",
+            "value": 88.1796875,
+            "unit": "median mem",
+            "extra": "avg mem: 101.65641487934805, max mem: 221.9609375, count: 58992"
+          },
+          {
+            "name": "Upsert 16 - Primary - cpu",
+            "value": 17.819027,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.573754563543446, max cpu: 32.19933, count: 58992"
+          },
+          {
+            "name": "Upsert 16 - Primary - mem",
+            "value": 116.171875,
+            "unit": "median mem",
+            "extra": "avg mem: 114.50594638361981, max mem: 211.75390625, count: 58992"
+          },
+          {
+            "name": "Upsert 2 - Primary - cpu",
+            "value": 17.902098,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.64151582178691, max cpu: 32.09169, count: 58992"
+          },
+          {
+            "name": "Upsert 2 - Primary - mem",
+            "value": 98.171875,
+            "unit": "median mem",
+            "extra": "avg mem: 107.76496455557533, max mem: 298.74609375, count: 58992"
+          },
+          {
+            "name": "Upsert 3 - Primary - cpu",
+            "value": 18.045115,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.23518611665512, max cpu: 32.276657, count: 58992"
+          },
+          {
+            "name": "Upsert 3 - Primary - mem",
+            "value": 124.171875,
+            "unit": "median mem",
+            "extra": "avg mem: 116.00098748823993, max mem: 226.0703125, count: 58992"
+          },
+          {
+            "name": "Upsert 4 - Primary - cpu",
+            "value": 17.985947,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.80298526147512, max cpu: 32.10702, count: 58992"
+          },
+          {
+            "name": "Upsert 4 - Primary - mem",
+            "value": 122.171875,
+            "unit": "median mem",
+            "extra": "avg mem: 110.62399099136323, max mem: 268.59375, count: 58992"
+          },
+          {
+            "name": "Upsert 5 - Primary - cpu",
+            "value": 18.096136,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.401841085342, max cpu: 32.09169, count: 58992"
+          },
+          {
+            "name": "Upsert 5 - Primary - mem",
+            "value": 122.171875,
+            "unit": "median mem",
+            "extra": "avg mem: 112.49612248800685, max mem: 188.56640625, count: 58992"
+          },
+          {
+            "name": "Upsert 6 - Primary - cpu",
+            "value": 18.113207,
+            "unit": "median cpu",
+            "extra": "avg cpu: 17.648150539515314, max cpu: 32.292168, count: 58992"
+          },
+          {
+            "name": "Upsert 6 - Primary - mem",
+            "value": 126.171875,
+            "unit": "median mem",
+            "extra": "avg mem: 117.2065839568289, max mem: 312.6328125, count: 58992"
+          },
+          {
+            "name": "Upsert 7 - Primary - cpu",
+            "value": 17.96071,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.764797836050043, max cpu: 32.09169, count: 58992"
+          },
+          {
+            "name": "Upsert 7 - Primary - mem",
+            "value": 138.171875,
+            "unit": "median mem",
+            "extra": "avg mem: 111.7551209936305, max mem: 181.37109375, count: 58992"
+          },
+          {
+            "name": "Upsert 8 - Primary - cpu",
+            "value": 17.96071,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.923757632510917, max cpu: 32.04578, count: 58992"
+          },
+          {
+            "name": "Upsert 8 - Primary - mem",
+            "value": 155.81640625,
+            "unit": "median mem",
+            "extra": "avg mem: 140.93301852634679, max mem: 253.8828125, count: 58992"
+          },
+          {
+            "name": "Upsert 9 - Primary - cpu",
+            "value": 18.011257,
+            "unit": "median cpu",
+            "extra": "avg cpu: 16.88194180754454, max cpu: 32.19933, count: 58992"
+          },
+          {
+            "name": "Upsert 9 - Primary - mem",
+            "value": 130.171875,
+            "unit": "median mem",
+            "extra": "avg mem: 111.52995235317924, max mem: 167.77734375, count: 58992"
+          }
+        ],
+        "publication_id": "17820185098-other"
       }
     ],
     "pg_search single-node-planner-paths.toml Performance - TPS": [

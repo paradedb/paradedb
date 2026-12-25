@@ -107,6 +107,9 @@ pub struct MetaPageData {
 
     /// The block that holds [`StandbyTaintData`]; zero on an index built before the field existed.
     standby_taint: pg_sys::BlockNumber,
+
+    /// Zero on legacy indexes and indexes using heap visibility only.
+    mvcc_root: pg_sys::BlockNumber,
 }
 
 /// Contents of the standby-taint block. The primary writes this page once, when it allocates
@@ -130,7 +133,7 @@ pub struct MetaPage {
     bman: BufferManager,
 }
 
-const METAPAGE: pg_sys::BlockNumber = 0;
+pub(super) const METAPAGE: pg_sys::BlockNumber = 0;
 
 pub struct CleanupAdmission {
     tag: pg_sys::LOCKTAG,
@@ -418,8 +421,31 @@ impl MetaPage {
     const LEGACY_SETTINGS_START: pg_sys::BlockNumber = 4;
     const LEGACY_SEGMENT_METAS_START: pg_sys::BlockNumber = 6;
 
+    pub(super) fn visibility_root(&self) -> Option<pg_sys::BlockNumber> {
+        block_number_is_valid(self.data.mvcc_root).then_some(self.data.mvcc_root)
+    }
+
+    pub(super) fn set_visibility_root(&mut self, root: pg_sys::BlockNumber) {
+        assert!(block_number_is_valid(root));
+        let mut buffer = self.bman.get_buffer_mut(METAPAGE);
+        let mut page = buffer.page_mut();
+        let metadata = page.contents_mut::<MetaPageData>();
+        assert!(!block_number_is_valid(metadata.mvcc_root));
+        metadata.mvcc_root = root;
+        self.data.mvcc_root = root;
+    }
+
     fn cleanup_admission(&self, mode: pg_sys::LOCKMODE) -> CleanupAdmission {
-        let blockno = self.cleanup_lock_blockno();
+        self.page_lock(self.cleanup_lock_blockno(), mode, false)
+            .unwrap()
+    }
+
+    pub(super) fn page_lock(
+        &self,
+        blockno: pg_sys::BlockNumber,
+        mode: pg_sys::LOCKMODE,
+        conditional: bool,
+    ) -> Option<CleanupAdmission> {
         let lock_id = unsafe {
             (*self.bman.buffer_access().rel().as_ptr())
                 .rd_lockInfo
@@ -434,8 +460,12 @@ impl MetaPage {
             locktag_lockmethodid: pg_sys::DEFAULT_LOCKMETHOD as u8,
         };
         let owner = crate::postgres::resowner::ResourceOwnerStamp::current();
-        unsafe { pg_sys::LockAcquire(&tag, mode, false, false) };
-        CleanupAdmission { tag, mode, owner }
+        let result = unsafe { pg_sys::LockAcquire(&tag, mode, false, conditional) };
+        (result != pg_sys::LockAcquireResult::LOCKACQUIRE_NOT_AVAIL).then(|| CleanupAdmission {
+            tag,
+            mode,
+            owner,
+        })
     }
 
     pub fn cleanup_lock_for_reader(&self) -> CleanupAdmission {

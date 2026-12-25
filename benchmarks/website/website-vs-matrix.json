@@ -1,0 +1,34 @@
+{
+  "clients": [1, 4, 8],
+  "workloads": [
+    "topk_title_l10_one",
+    "topk_title_l10_two",
+    "topk_title_l10_five",
+    "topk_title_l10_ten",
+    "topk_title_l100_one",
+    "topk_title_l100_two",
+    "topk_title_l100_five",
+    "topk_title_l100_ten",
+    "topk_text_l10_one",
+    "topk_text_l10_two",
+    "topk_text_l10_five",
+    "topk_text_l10_ten",
+    "topk_text_l100_one",
+    "topk_text_l100_two",
+    "topk_text_l100_five",
+    "topk_text_l100_ten",
+    "filtered_range_text_l10_one",
+    "filtered_literal_text_l10_one",
+    "count_title_one",
+    "count_text_one",
+    "facet_terms_text_one",
+    "facet_histogram_text_one",
+    "highlight_title_one",
+    "highlight_text_one"
+  ],
+  "homepageElasticsearch": {
+    "text": "topk_title_l10_two",
+    "filters": "filtered_literal_text_l10_one",
+    "aggregates": "facet_histogram_text_one"
+  }
+}

@@ -41,7 +41,7 @@ struct VisibilityHooks {
     inserted: unsafe fn(Relation, ItemPointer, FullTransactionId, CommandId, u32),
     retired: unsafe fn(Relation, ItemPointer, FullTransactionId, CommandId),
     completed: unsafe fn(Relation, ItemPointer, FullTransactionId, u32, bool),
-    vacuum: unsafe fn(Relation, Relation, bool),
+    before_vacuum: unsafe fn(Relation, Relation),
     validate: unsafe fn(Relation, ItemPointer, Snapshot, bool),
     validation_complete: unsafe fn(Relation, Snapshot),
 }

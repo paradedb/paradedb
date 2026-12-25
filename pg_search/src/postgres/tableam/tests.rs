@@ -26,7 +26,7 @@ pub(super) static HOOKS: VisibilityHooks = VisibilityHooks {
     inserted,
     retired,
     completed,
-    vacuum,
+    before_vacuum,
     validate,
     validation_complete,
 };
@@ -93,10 +93,9 @@ unsafe fn completed(
     );
 }
 
-unsafe fn vacuum(index: Relation, heap: Relation, before: bool) {
+unsafe fn before_vacuum(index: Relation, heap: Relation) {
     assert_eq!((*heap).rd_id, (*(*index).rd_index).indrelid);
-    let phase = if before { "before" } else { "after" };
-    EVENTS.with_borrow_mut(|events| events.push(format!("{phase} vacuum")));
+    EVENTS.with_borrow_mut(|events| events.push("before vacuum".into()));
 }
 
 unsafe fn validate(_index: Relation, root: ItemPointer, snapshot: Snapshot, missing: bool) {

@@ -377,16 +377,11 @@ unsafe extern "C-unwind" fn relation_vacuum(
     params: VacuumOptions,
     strategy: BufferAccessStrategy,
 ) {
-    let indexes = Participants::open(rel);
-    let vacuum = heap().relation_vacuum.unwrap();
-    let notify = |before| {
-        if let Some(active) = &indexes {
-            for index in &active.indexes {
-                (active.hooks.vacuum)(index.0, rel, before);
-            }
+    if let Some(active) = Participants::open(rel) {
+        for index in &active.indexes {
+            (active.hooks.before_vacuum)(index.0, rel);
         }
-    };
-    notify(true);
+    }
+    let vacuum = heap().relation_vacuum.unwrap();
     pg_guard_ffi_boundary(|| vacuum(rel, params, strategy));
-    notify(false);
 }

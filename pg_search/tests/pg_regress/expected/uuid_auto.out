@@ -15,6 +15,14 @@ SHOW paradedb.uuid_column_codec;
  auto
 (1 row)
 
+SHOW paradedb.uuid_auto_codec_min_rows_per_value;
+ paradedb.uuid_auto_codec_min_rows_per_value 
+---------------------------------------------
+ 12
+(1 row)
+
+-- The tables of this test are sized for a boundary of 4 rows per distinct value.
+SET paradedb.uuid_auto_codec_min_rows_per_value = 4;
 CREATE TABLE auto_uuid (id serial PRIMARY KEY, u uuid, fk uuid, g uuid, k int, body text)
     WITH (autovacuum_enabled = false);
 CREATE TABLE auto_dim (id uuid PRIMARY KEY, keep boolean NOT NULL, label text NOT NULL)

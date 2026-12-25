@@ -59,8 +59,8 @@ SELECT parent_id, n FROM fsb_child WHERE body @@@ 'body' AND n IN (1, 2, 17, 34)
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT parent_id, count(*) FROM fsb_child WHERE body @@@ 'body'
 GROUP BY parent_id ORDER BY count(*) DESC, parent_id LIMIT 5;
-                                                                                                       QUERY PLAN                                                                                                       
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                             QUERY PLAN                                                                                                              
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
@@ -69,13 +69,10 @@ GROUP BY parent_id ORDER BY count(*) DESC, parent_id LIMIT 5;
          Aggregates: COUNT(*)
          DataFusion Physical Plan: 
            : SortExec: TopK(fetch=5), expr=[agg_0@1 DESC, parent_id@0 ASC NULLS LAST], preserve_partitioning=[false]
-           :   AggregateExec: mode=Final, gby=[parent_id@0 as parent_id], aggr=[count(1) as agg_0]
-           :     TantivyDecodeExec: decode=[parent_id]
-           :       AggregateExec: mode=Partial, gby=[parent_id@0 as parent_id], aggr=[count(1) as agg_0]
-           :         TantivyFetchExec: fetch=[parent_id]
-           :           CooperativeExec
-           :             PgSearchScan: table=fsb_child, segments=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
-(14 rows)
+           :   AggregateExec: mode=Single, gby=[parent_id@0 as parent_id], aggr=[count(1) as agg_0]
+           :     CooperativeExec
+           :       PgSearchScan: table=fsb_child, segments=1, eager=[parent_id], visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(11 rows)
 
 SELECT parent_id, count(*) FROM fsb_child WHERE body @@@ 'body'
 GROUP BY parent_id ORDER BY count(*) DESC, parent_id LIMIT 5;

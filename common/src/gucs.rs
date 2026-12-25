@@ -198,7 +198,9 @@ static AUTO_SET_VACUUM_INDEX_CLEANUP: GucSetting<bool> = GucSetting::<bool>::new
 static GLOBAL_MUTABLE_SEGMENT_ROWS: GucSetting<i32> = GucSetting::<i32>::new(-1);
 static UUID_COLUMN_CODEC: GucSetting<UuidColumnCodec> =
     GucSetting::<UuidColumnCodec>::new(UuidColumnCodec::Auto);
-static UUID_AUTO_CODEC_MIN_ROWS_PER_VALUE: GucSetting<i32> = GucSetting::<i32>::new(4);
+/// The `uuid` join benchmarks get their full speedup at 12. A higher boundary adds index size for
+/// little more speed.
+static UUID_AUTO_CODEC_MIN_ROWS_PER_VALUE: GucSetting<i32> = GucSetting::<i32>::new(12);
 static EXPLAIN_RECURSIVE_ESTIMATES: GucSetting<bool> = GucSetting::<bool>::new(false);
 
 /// When true, queries with expensive scorer construction (fuzzy, regex, range)

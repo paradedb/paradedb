@@ -15,6 +15,9 @@ DROP TABLE IF EXISTS auto_merge CASCADE;
 DROP TABLE IF EXISTS auto_arr CASCADE;
 
 SHOW paradedb.uuid_column_codec;
+SHOW paradedb.uuid_auto_codec_min_rows_per_value;
+-- The tables of this test are sized for a boundary of 4 rows per distinct value.
+SET paradedb.uuid_auto_codec_min_rows_per_value = 4;
 
 CREATE TABLE auto_uuid (id serial PRIMARY KEY, u uuid, fk uuid, g uuid, k int, body text)
     WITH (autovacuum_enabled = false);

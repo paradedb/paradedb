@@ -165,7 +165,7 @@ SELECT DISTINCT t1.rating + 1 AS r, t2.qty
 FROM issue_6598_t1 t1 JOIN issue_6598_t2 t2 ON t1.id = t2.t1_id
 WHERE t1.val ||| 'val'
 ORDER BY r, t2.qty LIMIT 5;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: t1, t2)
  r | qty 
 ---+-----
  1 |   0
@@ -179,7 +179,7 @@ SELECT DISTINCT t1.id, t1.rating IS NULL
 FROM issue_6598_t1 t1 JOIN issue_6598_t2 t2 ON t1.id = t2.t1_id
 WHERE t1.val ||| 'val'
 ORDER BY t1.rating IS NULL, t1.id LIMIT 5;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 2 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 2 is an expression; only plain columns are pushed down (tables: t1, t2)
  id | ?column? 
 ----+----------
   1 | f
@@ -193,7 +193,7 @@ SELECT DISTINCT t1.id, pdb.score(t1.id) + pdb.score(t2.id)
 FROM issue_6598_t1 t1 JOIN issue_6598_t2 t2 ON t1.id = t2.t1_id
 WHERE t1.val ||| 'val 42 77' AND t2.val ||| 'val'
 ORDER BY 2 DESC, 1 LIMIT 5;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 2 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 2 is an expression; only plain columns are pushed down (tables: t1, t2)
  id |  ?column?   
 ----+-------------
  42 |   5.3041406
@@ -207,7 +207,7 @@ SELECT DISTINCT t1.id, t2.qty + 1 AS q1
 FROM issue_6598_t1 t1 LEFT JOIN issue_6598_t2 t2 ON t2.t1_id = t1.id AND t2.qty = 3
 WHERE t1.val ||| 'val'
 ORDER BY q1 NULLS FIRST, t1.id LIMIT 5;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 2 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 2 is an expression; only plain columns are pushed down (tables: t1, t2)
  id | q1 
 ----+----
   2 |   

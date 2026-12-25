@@ -120,7 +120,7 @@ SELECT explain_redact_oid($$
 SELECT count(*) FROM i6834_items i JOIN i6834_scale3 r ON i.amt = r.amt
 WHERE i.txt @@@ 'match'
 $$);
-WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (tables: i, r)
                                                                        explain_redact_oid                                                                       
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -139,7 +139,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use inc
 
 SELECT count(*) FROM i6834_items i JOIN i6834_scale3 r ON i.amt = r.amt
 WHERE i.txt @@@ 'match';
-WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (tables: i, r)
  count 
 -------
      2
@@ -179,7 +179,7 @@ SELECT explain_redact_oid($$
 SELECT count(*) FROM i6834_items i JOIN i6834_wide2 r ON i.amt = r.amt
 WHERE i.txt @@@ 'match'
 $$);
-WARNING:  Aggregate Scan (DataFusion) not used: join keys use incompatible representations (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join keys use incompatible representations (tables: i, r)
                                                                        explain_redact_oid                                                                       
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -198,7 +198,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: join keys use incompatible repre
 
 SELECT count(*) FROM i6834_items i JOIN i6834_wide2 r ON i.amt = r.amt
 WHERE i.txt @@@ 'match';
-WARNING:  Aggregate Scan (DataFusion) not used: join keys use incompatible representations (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join keys use incompatible representations (tables: i, r)
  count 
 -------
      3
@@ -238,7 +238,7 @@ SELECT explain_redact_oid($$
 SELECT count(*) FROM i6834_items i
 WHERE i.amt IN (SELECT amt FROM i6834_scale3) AND i.txt @@@ 'match'
 $$);
-WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (tables: i, i6834_scale3)
                                                                        explain_redact_oid                                                                       
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -257,7 +257,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use inc
 
 SELECT count(*) FROM i6834_items i
 WHERE i.amt IN (SELECT amt FROM i6834_scale3) AND i.txt @@@ 'match';
-WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (tables: i, i6834_scale3)
  count 
 -------
      2
@@ -300,7 +300,7 @@ SELECT explain_redact_oid($$
 SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
 WHERE i.amt NOT IN (SELECT amt FROM i6834_scale3) AND i.txt @@@ 'match'
 $$);
-WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (tables: i, t)
                                                                        explain_redact_oid                                                                       
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -321,7 +321,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use inc
 
 SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
 WHERE i.amt NOT IN (SELECT amt FROM i6834_scale3) AND i.txt @@@ 'match';
-WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join key NUMERIC columns use incompatible scales (tables: i, t)
  count 
 -------
      1
@@ -333,7 +333,7 @@ SELECT explain_redact_oid($$
 SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
 WHERE i.amt NOT IN (SELECT amt FROM i6834_wide2) AND i.txt @@@ 'match'
 $$);
-WARNING:  Aggregate Scan (DataFusion) not used: join keys use incompatible representations (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join keys use incompatible representations (tables: i, t)
                                                                        explain_redact_oid                                                                       
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -354,7 +354,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: join keys use incompatible repre
 
 SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
 WHERE i.amt NOT IN (SELECT amt FROM i6834_wide2) AND i.txt @@@ 'match';
-WARNING:  Aggregate Scan (DataFusion) not used: join keys use incompatible representations (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: join keys use incompatible representations (tables: i, t)
  count 
 -------
      0
@@ -400,7 +400,7 @@ WHERE i.amt NOT IN (
     SELECT s2.amt FROM i6834_scale2 s2 JOIN i6834_scale3 s3 ON s2.amt = s3.amt
 ) AND i.txt @@@ 'match'
 $$);
-WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (tables: i, t)
 WARNING:  join cannot be pushed down: join key NUMERIC columns use incompatible scales
                                                                        explain_redact_oid                                                                       
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -428,7 +428,7 @@ SELECT count(*) FROM i6834_items i JOIN i6834_tags t ON i.id = t.item_id
 WHERE i.amt NOT IN (
     SELECT s2.amt FROM i6834_scale2 s2 JOIN i6834_scale3 s3 ON s2.amt = s3.amt
 ) AND i.txt @@@ 'match';
-WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (tables: i, t)
 WARNING:  join cannot be pushed down: join key NUMERIC columns use incompatible scales
  count 
 -------

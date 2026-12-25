@@ -445,7 +445,7 @@ impl AggregateCSClause {
         // clauses below report a narrower reason for the same decline.
         let (restrict_info, _) = restrict_info(args.input_rel());
         if missing_partial_index_predicate(index.rd_indpred, context.heap_rti, &restrict_info) {
-            return Err("query does not imply the partial index predicate".into());
+            return Err(CustomScanBuildError::PartialIndex(index.clone()));
         }
 
         let extracted_target = ExtractedTantivyTarget::from_pg(args, context)?;

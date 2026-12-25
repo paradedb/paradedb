@@ -35,7 +35,11 @@ use crate::postgres::columnar_remedy::UnreadableField;
 use crate::postgres::customscan::CustomScan;
 use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;
 use crate::postgres::customscan::pullup::SourceContext;
+use crate::postgres::deparse::deparse_expr;
+use crate::postgres::index::root_index_name;
 use crate::postgres::planner_warnings::WarningText;
+use crate::postgres::rel::PgSearchRelation;
+use pgrx::pg_sys;
 
 /// Why AggregateScan cannot preserve PostgreSQL's grouping semantics.
 ///
@@ -79,6 +83,8 @@ pub enum CustomScanBuildError {
     NotInteresting,
     Incompatible(String),
     NotColumnar(UnreadableField),
+    /// The query does not imply the WHERE clause of this partial index.
+    PartialIndex(PgSearchRelation),
 }
 
 impl CustomScanBuildError {
@@ -88,6 +94,24 @@ impl CustomScanBuildError {
             Self::NotInteresting => wrap("the query has no ParadeDB operator").into(),
             Self::Incompatible(reason) => wrap(reason).into(),
             Self::NotColumnar(field) => field.text(wrap),
+            Self::PartialIndex(index) => {
+                let name = root_index_name(index);
+                let predicate = deparse_expr(None, index, unsafe {
+                    pg_sys::make_ands_explicit(pg_sys::RelationGetIndexPredicate(index.as_ptr()))
+                        .cast()
+                });
+                WarningText {
+                    message: wrap(&format!(
+                        "index \"{name}\" is a partial index with WHERE {predicate}. The WHERE \
+                         clause of this query does not imply {predicate}, so the index may be \
+                         missing rows that the query needs. Recreate the index without its WHERE \
+                         clause as shown in the HINT."
+                    )),
+                    hint: Some(format!(
+                        "Recreate index \"{name}\" without WHERE {predicate}."
+                    )),
+                }
+            }
         }
     }
 }

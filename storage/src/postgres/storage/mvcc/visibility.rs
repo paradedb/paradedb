@@ -17,13 +17,14 @@
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
 use super::columnar::{DeleteRun, Run};
-use super::{Committed, Directory, Pending, merge};
+use super::{Committed, Directory, Pending, merge, merge_sorted};
 use crate::api::{HashMap, HashSet};
 use crate::postgres::heap::HeapFetchState;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::u64_to_item_pointer;
 use pgrx::pg_sys::{self, Datum, Snapshot, TransactionId};
 use pgrx::{direct_function_call_as_datum, varlena_to_byte_slice};
+use std::ops::Range;
 use std::{ptr, slice};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -188,6 +189,26 @@ impl Visibility {
         !self.runs.is_empty()
     }
 
+    /// Includes every possible deletion, even those invisible to this snapshot.
+    pub fn delete_blocks(&self, span: Range<u32>) -> Option<Vec<Range<u32>>> {
+        let runs = self
+            .runs
+            .iter()
+            .map(|run| run.blocks(span.clone()))
+            .collect::<Option<Vec<_>>>()?;
+        let mut ranges: Vec<Range<u32>> = Vec::new();
+        for block in merge_sorted(runs.into_iter()) {
+            if let Some(last) = ranges.last_mut()
+                && block <= last.end
+            {
+                last.end = block + 1;
+            } else {
+                ranges.push(block..block + 1);
+            }
+        }
+        Some(ranges)
+    }
+
     pub fn may_have_deletes(&self, first: u64, last: u64) -> bool {
         self.runs
             .iter()
@@ -235,6 +256,30 @@ mod tests {
         assert_eq!(full_xid(u32::MAX.into(), next), epoch - 1);
         assert_eq!(full_xid(3.into(), next), epoch + 3);
         assert_eq!(full_xid(12.into(), next), next);
+    }
+
+    #[test]
+    fn delete_blocks_coalesces_runs_and_keeps_snapshot_checks() {
+        let delete = |block: u64, snapshot_xid| Committed {
+            ctid: (block << u16::BITS) + 1,
+            snapshot_xid,
+        };
+        let view = Visibility {
+            snapshot: QuerySnapshot {
+                xmin: 13,
+                xmax: 18,
+                active: [13].into_iter().collect(),
+            },
+            runs: vec![
+                DeleteRun::from(&[delete(1, 12), delete(3, 13), delete(7, 9)][..]).into(),
+                DeleteRun::from(&[delete(2, 0), delete(3, 13), delete(6, 18)][..]).into(),
+            ],
+        };
+        assert_eq!(view.delete_blocks(0..8).unwrap(), [1..4, 6..8]);
+        assert_eq!(view.delete_blocks(2..7).unwrap(), [2..4, 6..7]);
+        assert!(view.delete_blocks(4..6).unwrap().is_empty());
+        assert!(!view.is_deleted(delete(3, 13).ctid));
+        assert!(view.is_deleted(delete(7, 9).ctid));
     }
 
     #[test]

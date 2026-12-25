@@ -1,9 +1,11 @@
 // Copyright (c) 2023-2026 ParadeDB, Inc.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-use super::Committed;
+use super::{Committed, blocks};
 use anyhow::{Result, bail, ensure};
+use std::ops::Range;
 use std::sync::Arc;
+use tantivy::columnar::column_index::OptionalIndex;
 use tantivy::columnar::column_values::VecColumn;
 use tantivy::columnar::{
     Cardinality, CodecType, Column, ColumnIndex, ColumnType, ColumnarReader, ColumnarWriter,
@@ -28,6 +30,7 @@ const READER_BYTES: usize = 1024;
 pub type Run = Arc<DeleteRun>;
 #[derive(Debug)]
 pub struct DeleteSegment {
+    blocks: Option<OptionalIndex>,
     samples: Box<[u64]>,
     last: u64,
     ctids: Column<u64>,
@@ -36,7 +39,7 @@ pub struct DeleteSegment {
 
 impl DeleteSegment {
     pub fn write(
-        rows: impl ExactSizeIterator<Item = Committed>,
+        rows: impl ExactSizeIterator<Item = Committed> + Clone,
         output: &mut Vec<u8>,
     ) -> Result<()> {
         let count = rows.len();
@@ -47,17 +50,18 @@ impl DeleteSegment {
         let mut writer = ColumnarWriter::default();
         writer.record_column_type(CTID, ColumnType::U64, false);
         writer.record_column_type(XMAX, ColumnType::U64, false);
-        for (doc, row) in rows.enumerate() {
+        for (doc, row) in rows.clone().enumerate() {
             writer.record_numerical(doc as u32, CTID, row.ctid);
             writer.record_numerical(doc as u32, XMAX, row.snapshot_xid);
         }
-        writer.serialize(count as u32, None, CODECS, output)?;
-        Ok(())
+        writer.serialize(count as u32, None, CODECS, &mut *output)?;
+        blocks::append(rows.map(|row| row.ctid), output)
     }
 
     pub fn open(bytes: OwnedBytes) -> Result<Self> {
         ensure!(bytes.len() <= MAX_SEGMENT_BYTES, "oversized delete segment");
-        let reader = ColumnarReader::open(FileSlice::new(Arc::new(bytes)))?;
+        let (columns, blocks) = blocks::split(bytes)?;
+        let reader = ColumnarReader::open(FileSlice::new(Arc::new(columns)))?;
         ensure!(
             (1..=SEGMENT_ROWS as u32).contains(&reader.num_docs()),
             "invalid delete segment size"
@@ -75,11 +79,12 @@ impl DeleteSegment {
             }
             bail!("invalid delete segment column {name}")
         };
-        Ok(Self::new(column(CTID)?, column(XMAX)?))
+        Ok(Self::new(column(CTID)?, column(XMAX)?, blocks))
     }
 
-    fn new(ctids: Column<u64>, xmax: Column<u64>) -> Self {
+    fn new(ctids: Column<u64>, xmax: Column<u64>, blocks: Option<OptionalIndex>) -> Self {
         Self {
+            blocks,
             samples: (0..ctids.num_docs())
                 .step_by(SAMPLE_STRIDE)
                 .map(|doc| ctids.values.get_val(doc))
@@ -132,7 +137,12 @@ impl From<&[Committed]> for DeleteRun {
             .chunks(SEGMENT_ROWS)
             .map(|batch| {
                 let (ctids, xmax) = batch.iter().map(|r| (r.ctid, r.snapshot_xid)).unzip();
-                DeleteSegment::new(column(ctids), column(xmax))
+                let mut bytes = Vec::new();
+                blocks::encode(batch.iter().map(|r| r.ctid), &mut bytes)
+                    .expect("encoding pending block summary");
+                let blocks =
+                    blocks::open(OwnedBytes::new(bytes)).expect("opening pending block summary");
+                DeleteSegment::new(column(ctids), column(xmax), blocks)
             })
             .collect();
         Self::from(segments)
@@ -143,12 +153,35 @@ impl DeleteRun {
     pub fn cache_bytes(rows: usize, encoded: usize) -> usize {
         encoded
             + rows.div_ceil(SAMPLE_STRIDE) * size_of::<u64>()
-            + rows.div_ceil(SEGMENT_ROWS) * (size_of::<DeleteSegment>() + READER_BYTES)
+            + rows.div_ceil(SEGMENT_ROWS)
+                * (size_of::<DeleteSegment>() + READER_BYTES + blocks::METADATA_BYTES)
     }
 
     fn segments_from(&self, ctid: u64) -> &[DeleteSegment] {
         let start = self.segments.partition_point(|s| s.last < ctid);
         &self.segments[start..]
+    }
+
+    pub(super) fn blocks(&self, span: Range<u32>) -> Option<impl Iterator<Item = u32> + '_> {
+        let segments = self.segments_from(u64::from(span.start) << u16::BITS);
+        let end = segments.partition_point(|s| s.samples[0] >> u16::BITS < u64::from(span.end));
+        let segments = &segments[..end];
+        if segments.iter().any(|s| s.blocks.is_none()) {
+            return None;
+        }
+        Some(
+            segments
+                .iter()
+                .flat_map(|s| {
+                    let first = (s.samples[0] >> u16::BITS) as u32;
+                    s.blocks
+                        .iter()
+                        .flat_map(|index| index.iter_non_null_docs())
+                        .map(move |offset| first + offset)
+                })
+                .skip_while(move |&block| block < span.start)
+                .take_while(move |&block| block < span.end),
+        )
     }
 
     pub(super) fn lookup(&self, ctid: u64) -> Option<u64> {
@@ -186,6 +219,48 @@ impl From<Vec<DeleteSegment>> for DeleteRun {
 mod tests {
     use super::*;
     use std::mem::size_of_val;
+
+    #[test]
+    fn block_summary_round_trips_sparse_and_dense_blocks() -> Result<()> {
+        let first = u32::MAX - 2 * (1 << u16::BITS);
+        let last = first + (1 << u16::BITS);
+        let rows: Vec<_> = (first..first + 8192)
+            .chain([last, last])
+            .enumerate()
+            .map(|(i, block)| Committed {
+                ctid: (u64::from(block) << u16::BITS) | (1 + (i % 2) as u64),
+                snapshot_xid: 7,
+            })
+            .collect();
+        let mut bytes = Vec::new();
+        DeleteSegment::write(rows.iter().copied(), &mut bytes)?;
+        let bytes = OwnedBytes::new(bytes);
+        let (legacy, _) = blocks::split(bytes.clone())?;
+        let stored = DeleteRun::from(vec![DeleteSegment::open(bytes)?]);
+        for run in [stored, DeleteRun::from(rows.as_slice())] {
+            assert!(run.blocks(first..last).unwrap().eq(first..first + 8192));
+            assert!(run.blocks(last..u32::MAX).unwrap().eq([last]));
+        }
+        let run = DeleteRun::from(vec![DeleteSegment::open(legacy)?]);
+        assert!(run.blocks(first..last).is_none());
+        assert!(run.blocks(0..first).unwrap().next().is_none());
+        assert_eq!(run.lookup(rows[0].ctid), Some(7));
+        Ok(())
+    }
+
+    #[test]
+    fn widely_scattered_deletes_fall_back_to_exact_lookups() -> Result<()> {
+        let rows = [1, u64::from(u32::MAX - 1) << u16::BITS].map(|ctid| Committed {
+            ctid,
+            snapshot_xid: 7,
+        });
+        let mut bytes = Vec::new();
+        DeleteSegment::write(rows.iter().copied(), &mut bytes)?;
+        let run = DeleteRun::from(vec![DeleteSegment::open(OwnedBytes::new(bytes))?]);
+        assert!(run.blocks(0..u32::MAX).is_none());
+        assert_eq!(run.lookup(rows[1].ctid), Some(7));
+        Ok(())
+    }
 
     #[test]
     fn compressed_segments_round_trip_and_seek_across_boundaries() -> Result<()> {

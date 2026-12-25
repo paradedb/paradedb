@@ -32,6 +32,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::iter;
 
+mod blocks;
 mod cache;
 mod columnar;
 mod run;

@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798183927008,
+  "lastUpdate": 1798184001809,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -27398,6 +27398,224 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17638767849-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "9a7121aaaab45acf8d633ed7778f59eb4f5cddc8",
+          "message": "fix: Read a `pdb.agg()` visibility given as a query parameter (#8007)\n\n# Ticket(s) Closed\n\n- Closes #8005\n\n## What\n\nReads the `visibility` argument of `pdb.agg()` when it is a query\nparameter. Under a generic plan it was read as the default on every scan\npath: `EXECUTE q('raw')` returned the `'transaction'` count (`6` instead\nof `10` in the new test), and the window form over a join, which only\nsupports the default, accepted `'raw'`.\n\n## Why\n\nA generic plan holds the parameter and no value, and\n`visibility_from_agg_arg` read anything that was not a `Const` as the\ndefault. A prepared statement changed its results, without an error,\nonce PostgreSQL switched it to a generic plan.\n\n## How\n\n- `common/src/api/aggregate.rs`: the argument is a\n`ParameterizedValue<MvccVisibility>` (`AggVisibility`).\n- `shared_when_planned` compares the settings known when the query is\nplanned. A parameter has no value yet and is left out.\n- `shared_at_execution` reads the parameters and compares every setting.\n- `FromDatum for MvccVisibility` reads the value with\n`String::try_from_datum` or `bool::try_from_datum`. A type that\nPostgreSQL passes as text without converting it, such as a domain or\n`citext`, is read; any other type is refused.\n- `parameterized_value.rs`:\n- `from_node` / `resolve` pass the value's type to\n`from_polymorphic_datum`.\n- `from_bare_node` accepts a `Const` or an extern `Param` under\n`RelabelType` wrappers only. `from_node` also looks through a function\ncall or a converting cast, whose result is not the parameter's value.\n- Each scan reads the parameter once when it starts:\n`aggregation_results_iter`, `TopKScanExecState::init`,\n`AggregateScan::resolve_visibility`, and\n`WindowAggDef::refuse_non_default_visibility` in the Join Scan.\n- Both `AggregateScan` backends set the visibility at execution.\nPlanning only checks that the known settings agree.\n- The Top K scan uses `resolve` where the module docs prefer\n`resolve_mut`: it keeps two copies of its window aggregates, and\nupdating in place left one unresolved.\n\nBehaviour changes:\n\n- A visibility that is not a literal or a bare parameter (`lower($1)`,\n`$1::boolean`) is an error under a generic plan. It was read as the\ndefault. A custom plan folds such an expression to a constant before\n`pg_search` sees it, so it works there; the docs say to pass a literal\nor a bare parameter in a prepared statement.\n- A parameter beside a literal (`pdb.agg(\u2026, $1)` and `pdb.agg(\u2026,\n'raw')`) is compared when the query runs, so both plans accept the same\ncalls.\n- The window form over a join refuses a non-default visibility in both\nplans, with different text. A custom plan declines the Join Scan when\nthe query is planned, as it does for a literal; a generic plan raises\nthe error when the query runs.\n- The plan serializes the field as `{\"Static\":\"Transaction\"}`, which is\nthe only change in the seven other updated `.out` files.\n\n## Tests\n\nNew `pdb_agg_visibility_param`:\n\n- Each scan path, under `force_custom_plan` and `force_generic_plan`.\n- Each parameter type: `text`, `varchar`, `boolean`, domains over them,\n`citext`, and a `varchar` parameter under `::text`.\n- A parameter beside a literal, on one table and over a join.\n- The refused forms, and `EXPLAIN (GENERIC_PLAN)`.\n- A join that runs on MPP workers, with a check that the plan is\ndistributed.",
+          "timestamp": "2026-12-25T00:27:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/9a7121aaaab45acf8d633ed7778f59eb4f5cddc8"
+        },
+        "date": 1798183999631,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p50 latency",
+            "value": 27.676,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p95 latency",
+            "value": 94.535,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p99 latency",
+            "value": 262.532,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction-concurrent-updates) p50 latency",
+            "value": 59.789,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction-concurrent-updates) p95 latency",
+            "value": 163.601,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction-concurrent-updates) p99 latency",
+            "value": 209.811,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-conjunction-concurrent-updates) p50 latency",
+            "value": 0.301,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-conjunction-concurrent-updates) p95 latency",
+            "value": 0.394,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-conjunction-concurrent-updates) p99 latency",
+            "value": 0.446,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p50 latency",
+            "value": 52.284,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p95 latency",
+            "value": 159.024,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p99 latency",
+            "value": 223.507,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction-concurrent-updates) p50 latency",
+            "value": 98.885,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction-concurrent-updates) p95 latency",
+            "value": 213.772,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction-concurrent-updates) p99 latency",
+            "value": 258.718,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-disjunction-concurrent-updates) p50 latency",
+            "value": 0.296,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-disjunction-concurrent-updates) p95 latency",
+            "value": 0.39,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-disjunction-concurrent-updates) p99 latency",
+            "value": 0.428,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p50 latency",
+            "value": 61.418,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p95 latency",
+            "value": 176.582,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p99 latency",
+            "value": 238.668,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed-concurrent-updates) p50 latency",
+            "value": 53.056,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed-concurrent-updates) p95 latency",
+            "value": 191.466,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed-concurrent-updates) p99 latency",
+            "value": 274.596,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-mixed-concurrent-updates) p50 latency",
+            "value": 0.302,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-mixed-concurrent-updates) p95 latency",
+            "value": 0.398,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-mixed-concurrent-updates) p99 latency",
+            "value": 0.438,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p50 latency",
+            "value": 32.77,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p95 latency",
+            "value": 143.16,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p99 latency",
+            "value": 219.631,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase-concurrent-updates) p50 latency",
+            "value": 60.213,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase-concurrent-updates) p95 latency",
+            "value": 126.91,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase-concurrent-updates) p99 latency",
+            "value": 220.7,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-phrase-concurrent-updates) p50 latency",
+            "value": 0.302,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-phrase-concurrent-updates) p95 latency",
+            "value": 0.398,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-phrase-concurrent-updates) p99 latency",
+            "value": 0.444,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p50 latency",
+            "value": 18.278,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p95 latency",
+            "value": 99.196,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p99 latency",
+            "value": 215.156,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "17833394543-latency"
       }
     ],
     "benchmarker wikipedia (latency)": [
@@ -60291,6 +60509,94 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17638767849-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "9a7121aaaab45acf8d633ed7778f59eb4f5cddc8",
+          "message": "fix: Read a `pdb.agg()` visibility given as a query parameter (#8007)\n\n# Ticket(s) Closed\n\n- Closes #8005\n\n## What\n\nReads the `visibility` argument of `pdb.agg()` when it is a query\nparameter. Under a generic plan it was read as the default on every scan\npath: `EXECUTE q('raw')` returned the `'transaction'` count (`6` instead\nof `10` in the new test), and the window form over a join, which only\nsupports the default, accepted `'raw'`.\n\n## Why\n\nA generic plan holds the parameter and no value, and\n`visibility_from_agg_arg` read anything that was not a `Const` as the\ndefault. A prepared statement changed its results, without an error,\nonce PostgreSQL switched it to a generic plan.\n\n## How\n\n- `common/src/api/aggregate.rs`: the argument is a\n`ParameterizedValue<MvccVisibility>` (`AggVisibility`).\n- `shared_when_planned` compares the settings known when the query is\nplanned. A parameter has no value yet and is left out.\n- `shared_at_execution` reads the parameters and compares every setting.\n- `FromDatum for MvccVisibility` reads the value with\n`String::try_from_datum` or `bool::try_from_datum`. A type that\nPostgreSQL passes as text without converting it, such as a domain or\n`citext`, is read; any other type is refused.\n- `parameterized_value.rs`:\n- `from_node` / `resolve` pass the value's type to\n`from_polymorphic_datum`.\n- `from_bare_node` accepts a `Const` or an extern `Param` under\n`RelabelType` wrappers only. `from_node` also looks through a function\ncall or a converting cast, whose result is not the parameter's value.\n- Each scan reads the parameter once when it starts:\n`aggregation_results_iter`, `TopKScanExecState::init`,\n`AggregateScan::resolve_visibility`, and\n`WindowAggDef::refuse_non_default_visibility` in the Join Scan.\n- Both `AggregateScan` backends set the visibility at execution.\nPlanning only checks that the known settings agree.\n- The Top K scan uses `resolve` where the module docs prefer\n`resolve_mut`: it keeps two copies of its window aggregates, and\nupdating in place left one unresolved.\n\nBehaviour changes:\n\n- A visibility that is not a literal or a bare parameter (`lower($1)`,\n`$1::boolean`) is an error under a generic plan. It was read as the\ndefault. A custom plan folds such an expression to a constant before\n`pg_search` sees it, so it works there; the docs say to pass a literal\nor a bare parameter in a prepared statement.\n- A parameter beside a literal (`pdb.agg(\u2026, $1)` and `pdb.agg(\u2026,\n'raw')`) is compared when the query runs, so both plans accept the same\ncalls.\n- The window form over a join refuses a non-default visibility in both\nplans, with different text. A custom plan declines the Join Scan when\nthe query is planned, as it does for a literal; a generic plan raises\nthe error when the query runs.\n- The plan serializes the field as `{\"Static\":\"Transaction\"}`, which is\nthe only change in the seven other updated `.out` files.\n\n## Tests\n\nNew `pdb_agg_visibility_param`:\n\n- Each scan path, under `force_custom_plan` and `force_generic_plan`.\n- Each parameter type: `text`, `varchar`, `boolean`, domains over them,\n`citext`, and a `varchar` parameter under `::text`.\n- A parameter beside a literal, on one table and over a join.\n- The refused forms, and `EXPLAIN (GENERIC_PLAN)`.\n- A join that runs on MPP workers, with a check that the plan is\ndistributed.",
+          "timestamp": "2026-12-25T00:27:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/9a7121aaaab45acf8d633ed7778f59eb4f5cddc8"
+        },
+        "date": 1798184001782,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (count_mixed) (count-mixed) QPS",
+            "value": 20.24,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction-concurrent-updates) QPS",
+            "value": 14.24,
+            "unit": "queries/s"
+          },
+          {
+            "name": "updates (random_updates) (topk-conjunction-concurrent-updates) updates/sec",
+            "value": 997.96,
+            "unit": "updates/s"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) QPS",
+            "value": 15.64,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction-concurrent-updates) QPS",
+            "value": 8.88,
+            "unit": "queries/s"
+          },
+          {
+            "name": "updates (random_updates) (topk-disjunction-concurrent-updates) updates/sec",
+            "value": 997.44,
+            "unit": "updates/s"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) QPS",
+            "value": 12.96,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed-concurrent-updates) QPS",
+            "value": 13.84,
+            "unit": "queries/s"
+          },
+          {
+            "name": "updates (random_updates) (topk-mixed-concurrent-updates) updates/sec",
+            "value": 997.48,
+            "unit": "updates/s"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) QPS",
+            "value": 19.92,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase-concurrent-updates) QPS",
+            "value": 14.8,
+            "unit": "queries/s"
+          },
+          {
+            "name": "updates (random_updates) (topk-phrase-concurrent-updates) updates/sec",
+            "value": 997.64,
+            "unit": "updates/s"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) QPS",
+            "value": 30.28,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "17833394543-throughput"
       }
     ],
     "benchmarker cohere-1m (latency)": [

@@ -504,7 +504,7 @@ USING paradedb (id, t, (s::pdb.simple('stemmer=english')), k);
 CREATE INDEX columnar_diag_b_idx ON columnar_diag_b USING paradedb (id, a_id, t);
 SELECT a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
 WHERE b.t ||| 'x' GROUP BY a.t ORDER BY a.t;
-WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column a.t is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column a.t is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (tables: a, b)
 HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
  t | count 
 ---+-------
@@ -514,7 +514,7 @@ HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_w
 
 SELECT a.id, a.t, COUNT(*) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
 WHERE b.t ||| 'x' GROUP BY a.id ORDER BY a.id;
-WARNING:  Aggregate Scan (DataFusion) not used: functionally dependent output column a.t is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: functionally dependent output column a.t is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (tables: a, b)
 HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
  id | t | count 
 ----+---+-------
@@ -524,7 +524,7 @@ HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_w
 
 SELECT COUNT(a.s) FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id
 WHERE b.t ||| 'x';
-WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument a.s is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument a.s is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (tables: a, b)
 HINT:  Recreate index "columnar_diag_a_idx" and replace (s::pdb.simple('stemmer=english')) with (s::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
  count 
 -------

@@ -974,7 +974,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
 EXPLAIN (COSTS OFF)
 SELECT p.id, MIN(c.vec <-> '[1,0,0]') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id
 WHERE p.category @@@ 'keep' GROUP BY p.id ORDER BY d LIMIT 3;
-WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (tables: c, p)
                                                                                    QUERY PLAN                                                                                   
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -999,7 +999,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
 EXPLAIN (COSTS OFF)
 SELECT c.doc_id, MIN(c.vec <-> '[1,0,0]') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id AND c.id > p.id
 WHERE p.category @@@ 'keep' GROUP BY c.doc_id ORDER BY d LIMIT 3;
-WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (tables: c, p)
                                                                                    QUERY PLAN                                                                                   
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit

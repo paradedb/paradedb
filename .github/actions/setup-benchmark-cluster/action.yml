@@ -1,9 +1,6 @@
 name: Set Up Benchmark Cluster
 description: >-
-  Install and configure the pg_search + pgvector Postgres cluster used by both benchmark snapshot
-  generation and snapshot restore. Keeping this in one place ensures the cluster that gets
-  snapshotted matches the cluster that restores it (a pgBackRest snapshot is a whole-cluster image,
-  including installed extensions and GUCs).
+  Install and configure PostgreSQL with pg_search and pgvector for generating benchmark heap snapshots.
 
 inputs:
   source_directory:
@@ -56,7 +53,7 @@ runs:
         INPUTS_PG_VERSION: ${{ inputs.pg_version }}
       run: |
         psql "postgresql://localhost:288${INPUTS_PG_VERSION}/postgres" -c "ALTER SYSTEM RESET ALL;"
-        psql "postgresql://localhost:288${INPUTS_PG_VERSION}/postgres" -c "ALTER SYSTEM SET shared_preload_libraries = pg_search,pg_stat_statements;"
+        psql "postgresql://localhost:288${INPUTS_PG_VERSION}/postgres" -c "ALTER SYSTEM SET shared_preload_libraries = pg_search;"
         psql "postgresql://localhost:288${INPUTS_PG_VERSION}/postgres" -c "ALTER SYSTEM SET maintenance_work_mem = '12GB';"
         psql "postgresql://localhost:288${INPUTS_PG_VERSION}/postgres" -c "ALTER SYSTEM SET shared_buffers = '12GB';"
         psql "postgresql://localhost:288${INPUTS_PG_VERSION}/postgres" -c "ALTER SYSTEM SET max_parallel_workers = 8;"
@@ -80,16 +77,6 @@ runs:
       run: |
         cargo pgrx stop "pg${INPUTS_PG_VERSION}"
         cargo pgrx start "pg${INPUTS_PG_VERSION}"
-
-    - name: Install pg_stat_statements
-      shell: bash
-      working-directory: /home/runner/.pgrx/data-${{ inputs.pg_version }}/
-      env:
-        INPUTS_PG_VERSION: ${{ inputs.pg_version }}
-      run: |
-        psql "postgresql://localhost:288${INPUTS_PG_VERSION}/postgres" -c "CREATE EXTENSION pg_stat_statements;"
-        psql "postgresql://localhost:288${INPUTS_PG_VERSION}/postgres" -c "ALTER SYSTEM SET pg_stat_statements.track_planning = on;"
-        psql "postgresql://localhost:288${INPUTS_PG_VERSION}/postgres" -c "ALTER SYSTEM SET pg_stat_statements.track = top ;"
 
     - name: Install pg_search
       shell: bash

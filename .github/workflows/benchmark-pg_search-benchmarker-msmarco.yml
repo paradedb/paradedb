@@ -406,7 +406,7 @@ jobs:
           python3 benchmarks/cohere/verify_plans.py benchmark-artifacts
 
       - name: Measure Selected Operating Points with k6
-        uses: ./.github/actions/benchmark-vector-k6
+        uses: ./.github/actions/benchmark-k6
         with:
           dataset: ${{ env.RESULTS_DATASET }}
         env:

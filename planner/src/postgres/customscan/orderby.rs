@@ -96,13 +96,13 @@ pub enum UnusableReason {
     /// ORDER BY has too many columns (more than MAX_TOPK_FEATURES)
     TooManyColumns { count: usize, max: usize },
     /// Only a prefix of the ORDER BY columns can be pushed down. `fixable` is the next one, when
-    /// the index lacks it or its columnar storage.
+    /// it is not indexed or not columnar.
     PrefixOnly {
         matched: usize,
         fixable: Option<UnreadableField>,
     },
-    /// The first ORDER BY column is not columnar or not sortable. It's `fixable` when the index
-    /// lacks it or its columnar storage.
+    /// The first ORDER BY column is not columnar or not sortable. It's `fixable` when it is not
+    /// indexed or not columnar.
     NotSortable { fixable: Option<UnreadableField> },
     /// A vector distance ORDER BY that the vector index does not serve.
     Vector(VectorSortDecline),
@@ -119,7 +119,7 @@ pub enum PathKeyInfo {
     /// There were PathKeys, but we cannot execute them.
     Unusable(UnusableReason),
     /// There were PathKeys, but we can only execute a non-empty prefix of them. The field is the
-    /// next one, when the index lacks it or its columnar storage.
+    /// next one, when it is not indexed or not columnar.
     UsablePrefix(Vec<OrderByStyle>, Option<UnreadableField>),
     /// There are some PathKeys, and we can execute all of them.
     UsableAll(Vec<OrderByStyle>),
@@ -142,7 +142,7 @@ impl PathKeyInfo {
         }
     }
 
-    /// The ORDER BY field that stops Top K, when the index lacks it or its columnar storage.
+    /// The ORDER BY field that Top K cannot sort by, when it is not indexed or not columnar.
     pub fn fixable(&self) -> Option<&UnreadableField> {
         match self {
             PathKeyInfo::UsablePrefix(_, fixable)
@@ -672,7 +672,7 @@ where
     PathKeyInfo::UsableAll(pathkey_styles)
 }
 
-/// The field `name`, which `expr` sorts by, when the index lacks it or its columnar storage.
+/// The ORDER BY field `name`, when it is not indexed or not columnar. `expr` is its expression.
 unsafe fn fixable_sort_field(
     root: *mut pg_sys::PlannerInfo,
     context: &SourceContext,

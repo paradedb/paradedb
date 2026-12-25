@@ -2116,7 +2116,7 @@ impl VectorOrder {
         })
     }
 
-    /// Why a column of `rti` cannot break ties of this distance, in the index or not.
+    /// Get the reason why a column of `rti` is not a valid tie-breaker, even if it is indexed.
     fn unsupported_tiebreaker(
         &self,
         rti: pg_sys::Index,
@@ -2300,8 +2300,8 @@ pub(super) unsafe fn validate_order_by(
                             break;
                         }
                         candidate_decline = Some(match &vector_order {
-                            // No index change fixes an unsupported tiebreaker, so that reason
-                            // comes first.
+                            // Indexing the column can't fix an unsupported tie-breaker, so
+                            // check that first.
                             Some(vector_order) => vector_order
                                 .unsupported_tiebreaker(varno, is_null_test)
                                 .unwrap_or_else(|| {
@@ -2575,7 +2575,7 @@ unsafe fn source_table_name(source: &SourceContext) -> String {
     }
 }
 
-/// Why JoinScan cannot sort by `var`, a column or the whole row of `source`.
+/// Get the reason why JoinScan cannot sort by `var`, which is a column or a whole row of `source`.
 unsafe fn order_by_column_decline(source: &SourceContext, var: &pg_sys::Var) -> JoinDeclineReason {
     let index = source
         .indexrel()

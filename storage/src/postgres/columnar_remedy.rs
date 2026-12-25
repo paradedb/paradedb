@@ -29,8 +29,8 @@ use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::spi::quote_identifier;
 use pgrx::{PgLogLevel, PgSqlErrorCode};
 
-/// A field that a scan can't read from `index`. The text of its message reads the catalog, so only
-/// a scan that reports the field builds the text.
+/// A field that a scan can't read from `index`. Building its message reads the catalog, so only a
+/// scan that reports the field does it.
 #[derive(Debug, Clone)]
 pub struct UnreadableField {
     /// How the message shows the field.
@@ -47,7 +47,7 @@ enum Lacks {
     ColumnarStorage,
     /// The index doesn't have the ORDER BY column, which is of this type.
     Column(pg_sys::Oid),
-    /// The scan can't sort by a column of this type, in the index or not.
+    /// The scan can't sort by a column of this type, even if it is indexed.
     SortableType(pg_sys::Oid),
 }
 
@@ -56,7 +56,7 @@ impl UnreadableField {
         Self::new(what, index, field, Lacks::ColumnarStorage)
     }
 
-    /// An ORDER BY column that `index` doesn't have. The message shows it as `shown`.
+    /// An ORDER BY column that is not in `index`. The message shows it as `shown`.
     pub fn not_indexed(
         shown: String,
         index: &PgSearchRelation,
@@ -143,8 +143,8 @@ impl UnreadableField {
     }
 }
 
-/// Whether an index takes a column of this type and a scan can then sort by it. True for a range,
-/// which only Top K can sort by.
+/// Whether a column of this type can be indexed and sorted by a scan. This includes ranges, which
+/// only Top K can sort.
 pub fn is_sortable_type(type_oid: pg_sys::Oid) -> bool {
     let is_array = resolve_base_type(type_oid.into()).is_some_and(|(_, is_array)| is_array);
     let field_type = SearchFieldType::try_from_type_info(type_oid.into(), -1, type_oid, None);
@@ -164,7 +164,8 @@ fn add_column_remedy(
     column: &str,
     type_oid: pg_sys::Oid,
 ) -> Option<String> {
-    // An unaliased expression can hold the column's name, and a second field can't take it.
+    // An unaliased expression uses its column's name. An index can't have two fields with the
+    // same name.
     if index.schema().ok()?.search_field(column).is_some() {
         return None;
     }

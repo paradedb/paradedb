@@ -96,13 +96,13 @@ pub enum UnusableReason {
     /// ORDER BY has too many columns (more than MAX_TOPK_FEATURES)
     TooManyColumns { count: usize, max: usize },
     /// Only a prefix of the ORDER BY columns can be pushed down. `fixable` is the next one, when
-    /// a change to the index makes it sortable.
+    /// it is not indexed or not columnar.
     PrefixOnly {
         matched: usize,
         fixable: Option<UnreadableField>,
     },
-    /// The first ORDER BY column is not columnar or not sortable. It's `fixable` when a change to
-    /// the index makes it sortable.
+    /// The first ORDER BY column is not columnar or not sortable. It's `fixable` when it is not
+    /// indexed or not columnar.
     NotSortable { fixable: Option<UnreadableField> },
     /// A vector distance ORDER BY that the vector index does not serve.
     Vector(VectorSortDecline),
@@ -119,7 +119,7 @@ pub enum PathKeyInfo {
     /// There were PathKeys, but we cannot execute them.
     Unusable(UnusableReason),
     /// There were PathKeys, but we can only execute a non-empty prefix of them. The field is the
-    /// next one, when a change to the index makes it sortable.
+    /// next one, when it is not indexed or not columnar.
     UsablePrefix(Vec<OrderByStyle>, Option<UnreadableField>),
     /// There are some PathKeys, and we can execute all of them.
     UsableAll(Vec<OrderByStyle>),
@@ -142,7 +142,7 @@ impl PathKeyInfo {
         }
     }
 
-    /// The ORDER BY field that stops Top K, when a change to the index makes it sortable.
+    /// The ORDER BY field that Top K cannot sort by, when it is not indexed or not columnar.
     pub fn fixable(&self) -> Option<&UnreadableField> {
         match self {
             PathKeyInfo::UsablePrefix(_, fixable)
@@ -672,7 +672,7 @@ where
     PathKeyInfo::UsableAll(pathkey_styles)
 }
 
-/// The field `name`, which `expr` sorts by, when a change to the index makes it sortable.
+/// The ORDER BY field `name`, when it is not indexed or not columnar. `expr` is its expression.
 unsafe fn fixable_sort_field(
     root: *mut pg_sys::PlannerInfo,
     context: &SourceContext,
@@ -680,19 +680,18 @@ unsafe fn fixable_sort_field(
     expr: *mut pg_sys::Node,
 ) -> Option<UnreadableField> {
     let index = context.indexrel()?;
-    let what = format!("ORDER BY column \"{name}\"");
+    let shown = format!("\"{name}\"");
     let field = match context.resolve_column_field(name) {
-        Some(hf) if hf.field.is_text() && !hf.field.is_fast() => context.not_columnar(what, name),
+        Some(hf) if hf.field.is_text() && !hf.field.is_fast() => {
+            context.not_columnar(format!("ORDER BY column {shown}"), name)
+        }
         Some(_) => return None,
         None => {
             let column = nodecast!(Var, strip_identity_wrappers(expr))?;
-            // An unaliased expression can hold the column's name, and a second field can't take it.
-            if (*column).varattno <= 0
-                || context.resolve_heap_field(ResTarget::Field(name)).is_some()
-            {
+            if (*column).varattno <= 0 {
                 return None;
             }
-            UnreadableField::not_indexed(what, index, name, (*column).vartype)
+            UnreadableField::not_indexed(shown, index, name, (*column).vartype)
         }
     };
     // The planner gives the table of a partition, so finding it reads no catalog.

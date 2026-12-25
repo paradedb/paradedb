@@ -122,7 +122,7 @@ use crate::postgres::customscan::{
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::pgstat::count_index_scan;
-use crate::postgres::planner_warnings::{WarningText, report_warning_text};
+use crate::postgres::planner_warnings::{WarningContext, WarningText, report_warning_text};
 use crate::postgres::serializable::predicate_lock_read_oid;
 use crate::postgres::types::{TantivyValue, is_datetime_type};
 use crate::postgres::utils::{ExprContextGuard, add_vars_to_tlist};
@@ -494,9 +494,9 @@ impl AggregateDeclineReason {
         wrap(&detail).into()
     }
 
-    fn emit(&self, alias: String) {
+    fn emit(&self, context: WarningContext) {
         let text = self.text(|detail| format!("Aggregate Scan (DataFusion) not used: {detail}"));
-        AggregateScan::add_planner_warning(text, alias);
+        AggregateScan::add_planner_warning(text, context);
     }
 
     fn emit_error(&self, func: RequiredPdbFunc) {
@@ -505,11 +505,12 @@ impl AggregateDeclineReason {
     }
 }
 
-/// The aliases that a planner warning of a declined `DataFusion` aggregate path shows. The aliases
-/// of a join are one warning context, so a plan for its tables does not clear the warning.
-unsafe fn resolve_decline_alias(args: &CreateUpperPathsHookArgs) -> String {
-    let Some(input_rel) = args.scan_join_rel() else {
-        return "join".to_string();
+/// Get the aliases of the tables that a declined `DataFusion` aggregate path reads. They are one
+/// context, so a Join Scan plan for the same aliases in a CTE does not clear the warning.
+unsafe fn decline_context(args: &CreateUpperPathsHookArgs) -> WarningContext {
+    let relids = match args.scan_join_rel() {
+        Some(input_rel) => datafusion_build::input_relids(args.root, input_rel),
+        None => args.root().all_baserels,
     };
     let rte = |rti| {
         range_table::get_rte(
@@ -518,27 +519,29 @@ unsafe fn resolve_decline_alias(args: &CreateUpperPathsHookArgs) -> String {
             rti,
         )
     };
-    range_table::bms_iter(input_rel.relids)
+    range_table::bms_iter(relids)
         .filter_map(rte)
         .filter(|&rte| (*rte).rtekind != pg_sys::RTEKind::RTE_JOIN)
         .map(|rte| rte_alias_or_unknown(rte))
-        .collect::<Vec<_>>()
-        .join(", ")
+        .collect()
 }
 
-/// Why the `DataFusion` aggregate path cannot read `rte`.
+/// Get the reason why the `DataFusion` aggregate path cannot read `rte`.
 unsafe fn unsupported_source(rte: *mut pg_sys::RangeTblEntry) -> String {
+    // The subquery of a view has the OID of the view.
+    let relkind = pg_sys::get_rel_relkind((*rte).relid) as u8;
     let mut source = quote_identifier(rte_alias_or_unknown(rte));
-    if (*rte).rtekind == pg_sys::RTEKind::RTE_RELATION {
+    if (*rte).rtekind == pg_sys::RTEKind::RTE_RELATION || relkind == pg_sys::RELKIND_VIEW {
         let table = quote_identifier(PgSearchRelation::open((*rte).relid).name());
         if table != source {
             source = format!("{table} AS {source}");
         }
     }
-    let kind = match ((*rte).rtekind, pg_sys::get_rel_relkind((*rte).relid) as u8) {
+    let kind = match ((*rte).rtekind, relkind) {
         (pg_sys::RTEKind::RTE_RELATION, pg_sys::RELKIND_PARTITIONED_TABLE) => "a partitioned table",
         (pg_sys::RTEKind::RTE_RELATION, pg_sys::RELKIND_FOREIGN_TABLE) => "a foreign table",
         (pg_sys::RTEKind::RTE_RELATION, _) if (*rte).inh => "a table with inheritance children",
+        (pg_sys::RTEKind::RTE_SUBQUERY, pg_sys::RELKIND_VIEW) => "a view",
         (pg_sys::RTEKind::RTE_SUBQUERY, _) => "a subquery",
         (pg_sys::RTEKind::RTE_FUNCTION, _) => "a function call",
         (pg_sys::RTEKind::RTE_VALUES, _) => "a VALUES list",
@@ -743,7 +746,7 @@ impl CustomScan for AggregateScan {
                          To disable this warning: SET paradedb.planner_warnings = 'off'",
                         reason.detail()
                     ),
-                    unsafe { resolve_decline_alias(builder.args()) },
+                    unsafe { decline_context(builder.args()) },
                 );
             }
             return Vec::new();
@@ -1754,8 +1757,8 @@ impl AggregateScan {
                     && gucs::planner_warnings() != gucs::PlannerWarnings::Off
                 {
                     let text = error.text(|reason| match error {
-                        // Turning the warning off fixes nothing, so these reasons get their
-                        // remedy in the HINT, or no remedy.
+                        // The remedy for these reasons is in the HINT, so the message does not
+                        // suggest turning off the warning.
                         CustomScanBuildError::NotColumnar(_)
                         | CustomScanBuildError::PartialIndex(_) => {
                             format!("Aggregate Scan not used: {reason}")
@@ -1823,7 +1826,7 @@ impl AggregateScan {
         shape: GroupingShape,
         pdb_route: Option<PdbAggRoute>,
     ) -> Vec<pg_sys::CustomPath> {
-        let alias = unsafe { resolve_decline_alias(builder.args()) };
+        let context = unsafe { decline_context(builder.args()) };
         let is_join_distinct = shape.is_distinct()
             && unsafe {
                 builder
@@ -1850,7 +1853,7 @@ impl AggregateScan {
                     // Emitting an AggregateScan warning here produces false-alarm warnings
                     // on queries that JoinScan subsequently accepts and plans.
                     if !is_join_distinct {
-                        reason.emit(alias);
+                        reason.emit(context);
                     }
                 }
                 Vec::new()

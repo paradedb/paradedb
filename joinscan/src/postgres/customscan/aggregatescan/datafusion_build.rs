@@ -261,7 +261,20 @@ fn check_json_sub_field_is_text(index: &PgSearchRelation, field: &str) -> Result
     Ok(())
 }
 
-/// Extract all tables participating in the join from `input_rel.relids` and look up
+/// Get the base relations of `input_rel`. A grouped relation has no `relids`, so this returns all
+/// base relations of the query for it.
+pub unsafe fn input_relids(
+    root: *mut pg_sys::PlannerInfo,
+    input_rel: &pg_sys::RelOptInfo,
+) -> *mut pg_sys::Bitmapset {
+    if pg_sys::bms_num_members(input_rel.relids) > 0 {
+        input_rel.relids
+    } else {
+        (*root).all_baserels
+    }
+}
+
+/// Extract all tables participating in the join from [`input_relids`] and look up
 /// their RTE / ParadeDB index information.
 ///
 /// Delegates per-relation metadata lookup to the shared [`lookup_base_rel_info`]
@@ -271,14 +284,7 @@ pub unsafe fn collect_join_agg_sources(
     input_rel: &pg_sys::RelOptInfo,
 ) -> Vec<SourceContext> {
     let mut sources = Vec::new();
-    let relids = if !input_rel.relids.is_null() && pg_sys::bms_num_members(input_rel.relids) > 0 {
-        input_rel.relids
-    } else if !root.is_null() && !(*root).all_baserels.is_null() {
-        (*root).all_baserels
-    } else {
-        std::ptr::null_mut()
-    };
-    let rtis: Vec<pg_sys::Index> = bms_iter(relids).collect();
+    let rtis: Vec<pg_sys::Index> = bms_iter(input_relids(root, input_rel)).collect();
 
     for rti in rtis {
         let Some((relid, alias, paradedb_index)) = lookup_base_rel_info(root, rti) else {

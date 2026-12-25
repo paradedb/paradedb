@@ -1,6 +1,4 @@
--- Warnings about a partial index show the index and its WHERE clause. Their HINT recreates the
--- index without the clause. Warnings about a source that the aggregate scan cannot read show the
--- source as the query wrote it.
+-- The warnings for a partial index and for a table that the aggregate scan over a join cannot read.
 SET max_parallel_workers_per_gather = 0;
 SET paradedb.enable_aggregate_custom_scan = on;
 SET paradedb.enable_join_custom_scan = on;
@@ -56,7 +54,22 @@ SELECT count(*) FILTER (WHERE l.id::text LIKE '%1'), (SELECT count(*) FROM c)
 FROM ssd_left l JOIN ssd_right r ON r.left_id = l.id WHERE l.category ||| 'a'
 $$, 'COSTS OFF');
 
+-- A DISTINCT above a GROUP BY reads a grouped relation. The warning shows its table.
+SELECT DISTINCT count(*) FROM ssd_left WHERE category ||| 'a'
+GROUP BY GROUPING SETS ((active), ()) ORDER BY 1;
+
+-- The warning shows this alias as one table.
+SELECT count(*) FILTER (WHERE "a, b".id::text LIKE '%1')
+FROM ssd_left AS "a, b" JOIN ssd_right r ON r.left_id = "a, b".id
+WHERE "a, b".category ||| 'a';
+
 -- Sources that the aggregate scan over a join cannot read.
+CREATE VIEW ssd_totals AS SELECT left_id, count(*) AS n FROM ssd_right GROUP BY left_id;
+SELECT count(*) FROM ssd_left l JOIN ssd_totals t ON t.left_id = l.id WHERE l.category ||| 'a';
+SELECT count(*) FROM ssd_left l
+JOIN (SELECT left_id, count(*) FROM ssd_right GROUP BY left_id) s ON s.left_id = l.id
+WHERE l.category ||| 'a';
+DROP VIEW ssd_totals;
 CREATE TABLE ssd_inh (id int PRIMARY KEY, body text);
 CREATE TABLE ssd_inh_child () INHERITS (ssd_inh);
 INSERT INTO ssd_inh VALUES (1, 'hello');

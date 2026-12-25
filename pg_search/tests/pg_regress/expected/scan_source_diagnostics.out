@@ -1,6 +1,4 @@
--- Warnings about a partial index show the index and its WHERE clause. Their HINT recreates the
--- index without the clause. Warnings about a source that the aggregate scan cannot read show the
--- source as the query wrote it.
+-- The warnings for a partial index and for a table that the aggregate scan over a join cannot read.
 SET max_parallel_workers_per_gather = 0;
 SET paradedb.enable_aggregate_custom_scan = on;
 SET paradedb.enable_join_custom_scan = on;
@@ -157,7 +155,45 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate FILTER cannot be trans
                      Index Cond: (id @@@ '{"with_index":{"oid":N,"query":{"match":{"field":"category","value":"a","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}'::paradedb.searchqueryinput)
 (25 rows)
 
+-- A DISTINCT above a GROUP BY reads a grouped relation. The warning shows its table.
+SELECT DISTINCT count(*) FROM ssd_left WHERE category ||| 'a'
+GROUP BY GROUPING SETS ((active), ()) ORDER BY 1;
+WARNING:  Aggregate Scan not used: GROUPING SETS are not supported. To disable this warning: SET paradedb.planner_warnings = 'off' (table: ssd_left)
+ count 
+-------
+   150
+   300
+(2 rows)
+
+-- The warning shows this alias as one table.
+SELECT count(*) FILTER (WHERE "a, b".id::text LIKE '%1')
+FROM ssd_left AS "a, b" JOIN ssd_right r ON r.left_id = "a, b".id
+WHERE "a, b".category ||| 'a';
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate FILTER cannot be translated for aggregate-on-join (tables: "a, b", r)
+ count 
+-------
+    30
+(1 row)
+
 -- Sources that the aggregate scan over a join cannot read.
+CREATE VIEW ssd_totals AS SELECT left_id, count(*) AS n FROM ssd_right GROUP BY left_id;
+SELECT count(*) FROM ssd_left l JOIN ssd_totals t ON t.left_id = l.id WHERE l.category ||| 'a';
+WARNING:  Aggregate Scan (DataFusion) not used: ssd_totals AS t is a view, which is not supported (tables: l, t)
+ count 
+-------
+   300
+(1 row)
+
+SELECT count(*) FROM ssd_left l
+JOIN (SELECT left_id, count(*) FROM ssd_right GROUP BY left_id) s ON s.left_id = l.id
+WHERE l.category ||| 'a';
+WARNING:  Aggregate Scan (DataFusion) not used: s is a subquery, which is not supported (tables: l, s)
+ count 
+-------
+   300
+(1 row)
+
+DROP VIEW ssd_totals;
 CREATE TABLE ssd_inh (id int PRIMARY KEY, body text);
 CREATE TABLE ssd_inh_child () INHERITS (ssd_inh);
 INSERT INTO ssd_inh VALUES (1, 'hello');
@@ -218,7 +254,7 @@ SELECT explain_redact_oid($$
 SELECT count(*) FROM ssd_right r JOIN (VALUES (1), (2)) v(x) ON r.left_id = v.x
 WHERE r.id @@@ pdb.all()
 $$, 'COSTS OFF');
-WARNING:  Aggregate Scan (DataFusion) not used: "*VALUES*" is a VALUES list, which is not supported (tables: *VALUES*, r)
+WARNING:  Aggregate Scan (DataFusion) not used: "*VALUES*" is a VALUES list, which is not supported (tables: "*VALUES*", r)
                               explain_redact_oid                              
 ------------------------------------------------------------------------------
  Aggregate
@@ -312,7 +348,7 @@ SELECT explain_redact_oid($$
 SELECT count(*) FROM "SSD Orders" AS "O" JOIN ssd_right r ON "O".order_id = r.left_id
 WHERE "O".name ||| 'john'
 $$, 'COSTS OFF');
-WARNING:  Aggregate Scan (DataFusion) not used: "SSD Orders" AS "O" is a partitioned table, which is not supported (tables: O, r)
+WARNING:  Aggregate Scan (DataFusion) not used: "SSD Orders" AS "O" is a partitioned table, which is not supported (tables: "O", r)
                                                                                              explain_redact_oid                                                                                              
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate

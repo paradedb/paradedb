@@ -55,7 +55,7 @@ SELECT p.id FROM jod_products p
 JOIN jod_suppliers AS "S X" ON p.supplier_id = "S X".id
 WHERE p.description ||| 'wireless'
 ORDER BY "S X".name LIMIT 10;
-WARNING:  JoinScan not used: ORDER BY column "S X".name is not columnar in index "jod_suppliers_idx". Enable columnar storage as shown in the HINT. (tables: S X, p)
+WARNING:  JoinScan not used: ORDER BY column "S X".name is not columnar in index "jod_suppliers_idx". Enable columnar storage as shown in the HINT. (tables: "S X", p)
 HINT:  Recreate index "jod_suppliers_idx" and replace name with (name::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

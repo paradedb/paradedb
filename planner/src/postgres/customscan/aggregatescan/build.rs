@@ -312,22 +312,21 @@ impl AggregateCSClause {
         self.index_created_by_version
     }
 
-    fn visibility_settings(&self) -> impl Iterator<Item = &AggVisibility> {
-        self.aggregates()
-            .filter_map(AggregateType::visibility_setting)
+    fn pdb_agg_calls(&self) -> impl Iterator<Item = (&serde_json::Value, &AggVisibility)> {
+        self.aggregates().filter_map(AggregateType::pdb_agg_call)
     }
 
     /// Errors if the visibility settings known when the query is planned contradict
     /// each other. One given as a query parameter is compared when the query runs.
     fn validate_visibility(&self) {
-        AggVisibility::shared_when_planned(self.visibility_settings());
+        AggVisibility::shared_when_planned(self.pdb_agg_calls().map(|(_, setting)| setting));
     }
 
     /// The query-level visibility setting of one execution, with a setting given
     /// as a query parameter read from `estate`.
-    /// Also validates that there are no contradicting settings, and that a `count` has the default.
+    /// Also validates that there are no contradicting settings.
     pub fn visibility_at_execution(&self, estate: *mut pg_sys::EState) -> MvccVisibility {
-        AggregateType::shared_visibility_at_execution(self.aggregates(), estate)
+        AggVisibility::shared_at_execution(self.pdb_agg_calls(), estate)
     }
 
     /// True when this clause is a single doc-count aggregate with no GROUP BY,

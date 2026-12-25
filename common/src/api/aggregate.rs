@@ -93,12 +93,17 @@ impl AggVisibility {
     }
 
     /// The one setting that the `pdb.agg()` calls of a query share for this
-    /// execution, with query parameters read from `estate`.
+    /// execution, with query parameters read from `estate`. Takes the spec of each
+    /// call beside its setting, and errors if the spec does not support the setting.
     pub fn shared_at_execution<'a>(
-        settings: impl Iterator<Item = &'a Self>,
+        calls: impl Iterator<Item = (&'a serde_json::Value, &'a Self)>,
         estate: *mut pgrx::pg_sys::EState,
     ) -> MvccVisibility {
-        MvccVisibility::resolve_shared(settings.map(|s| s.at_execution(estate)))
+        MvccVisibility::resolve_shared(calls.map(|(spec, setting)| {
+            let visibility = setting.at_execution(estate);
+            CountLimit::check_visibility(spec, visibility);
+            visibility
+        }))
     }
 }
 
@@ -145,7 +150,7 @@ pub unsafe fn pdb_agg_spec(
     let const_node = nodecast!(Const, spec_arg)?;
     let spec = JsonB::from_datum((*const_node).constvalue, (*const_node).constisnull)?.0;
     let visibility = visibility_from_agg_arg(aggfnoid, visibility_arg);
-    // A parameter has no value yet: the scan checks the one an execution brings.
+    // A parameter has no value yet: `AggVisibility::shared_at_execution` checks it.
     if let Some(known) = visibility.static_value() {
         CountLimit::check_visibility(&spec, *known);
     }
@@ -182,7 +187,7 @@ impl CountLimit {
 
     /// Refuses a count in `spec` under a visibility other than the default:
     /// `"eq"` and `"gte"` are claims about the rows the transaction can see.
-    pub fn check_visibility(spec: &serde_json::Value, visibility: MvccVisibility) {
+    fn check_visibility(spec: &serde_json::Value, visibility: MvccVisibility) {
         if visibility != MvccVisibility::Transaction && Self::is_in(spec) {
             pgrx::error!(
                 "pdb.agg() `count` only supports visibility '{}'",

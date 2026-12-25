@@ -24,7 +24,7 @@ use datafusion::physical_plan::ExecutionPlan;
 use crate::aggregate::exec::AggregationExec;
 use crate::api::HashMap;
 use crate::api::version::VersionInfo;
-use crate::api::{MvccVisibility, MvccVisibilityExt};
+use crate::api::{AggVisibility, MvccVisibility, MvccVisibilityExt};
 use crate::gucs;
 use crate::gucs::WorkMem;
 use crate::index::fast_fields_helper::{FFHelper, WhichFastField, build_arrow_schema};
@@ -415,8 +415,10 @@ impl ExecMethod for TopKScanExecState {
         // Only Custom aggregates (pdb.agg) carry a setting; standard SQL aggregates
         // always use the default.
         let window_infos = self.window_aggregates.iter();
-        self.agg_visibility = Some(AggregateType::shared_visibility_at_execution(
-            window_infos.flat_map(|info| info.targetlist.aggregates()),
+        self.agg_visibility = Some(AggVisibility::shared_at_execution(
+            window_infos
+                .flat_map(|info| info.targetlist.aggregates())
+                .filter_map(AggregateType::pdb_agg_call),
             estate,
         ));
     }

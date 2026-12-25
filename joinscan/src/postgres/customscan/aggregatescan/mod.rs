@@ -2567,8 +2567,10 @@ impl AggregateScan {
         estate: *mut pg_sys::EState,
     ) {
         let requests = df_state.targetlist.pdb_agg_requests();
-        let visibility =
-            AggVisibility::shared_at_execution(requests.map(|r| &r.visibility), estate);
+        let visibility = AggVisibility::shared_at_execution(
+            requests.map(|r| (&r.agg_json, &r.visibility)),
+            estate,
+        );
         for source in df_state.plan.sources_mut() {
             source.scan_info.mvcc_visibility = visibility;
         }

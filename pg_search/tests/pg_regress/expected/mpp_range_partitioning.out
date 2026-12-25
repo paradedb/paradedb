@@ -707,7 +707,7 @@ LIMIT 5;
      :   │     HashJoinExec: mode=Partitioned, join_type=RightSemi, on=[(user_id@0, user_id@1)], projection=[ctid_0@0, post_id@2]
      :   │       DistributedLeafExec:
      :   │         t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}]}}
-     :   │         t1: PgSearchScan: table=u, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}]}}
+     :   │         t1: PgSearchScan: table=u, segments={partial=0, included=0, pruned=3}, partition=user_id[34..∞), visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}]}}
      :   │       DistributedLeafExec:
      :   │         t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
      :   │         t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
@@ -760,7 +760,7 @@ LIMIT 5;
      :   │     HashJoinExec: mode=Partitioned, join_type=RightAnti, on=[(user_id@0, user_id@1)], projection=[ctid_0@0, post_id@2]
      :   │       DistributedLeafExec:
      :   │         t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}]}}
-     :   │         t1: PgSearchScan: table=u, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}]}}
+     :   │         t1: PgSearchScan: table=u, segments={partial=0, included=0, pruned=3}, partition=user_id[34..∞), visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}]}}
      :   │       DistributedLeafExec:
      :   │         t0: PgSearchScan: table=p, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
      :   │         t1: PgSearchScan: table=p, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}}
@@ -828,7 +828,7 @@ LIMIT 5;
      :     │ RepartitionExec: partitioning=Hash([user_id@1], 8), input_partitions=1
      :     │   DistributedLeafExec:
      :     │     t0: PgSearchScan: table=u, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), dynamic_filters=1, visibility=eager, query={"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}
-     :     │     t1: PgSearchScan: table=u, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), dynamic_filters=1, visibility=eager, query={"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}
+     :     │     t1: PgSearchScan: table=u, segments={partial=0, included=0, pruned=3}, partition=user_id[34..∞), dynamic_filters=1, visibility=eager, query={"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}}
      :     └──────────────────────────────────────────────────
 (35 rows)
 
@@ -874,7 +874,7 @@ LIMIT 12;
      :   │   HashJoinExec: mode=Partitioned, join_type=Full, on=[(user_id@1, user_id@1)], projection=[ctid_0@2, post_id@4, ctid_1@0, user_id@1]
      :   │     DistributedLeafExec:
      :   │       t0: PgSearchScan: table=mpp_rp_users, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":10}}}]}}
-     :   │       t1: PgSearchScan: table=mpp_rp_users, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":10}}}]}}
+     :   │       t1: PgSearchScan: table=mpp_rp_users, segments={partial=0, included=0, pruned=3}, partition=user_id[34..∞), visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":10}}}]}}
      :   │     DistributedLeafExec:
      :   │       t0: PgSearchScan: table=mpp_rp_posts, segments={partial=0, included=1, pruned=2}, partition=user_id[-∞..34), visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}},{"range":{"field":"post_id","lower_bound":null,"upper_bound":{"included":20}}}]}}
      :   │       t1: PgSearchScan: table=mpp_rp_posts, segments={partial=0, included=2, pruned=1}, partition=user_id[34..∞), visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"post","lenient":null,"conjunction_mode":null}}}},{"range":{"field":"post_id","lower_bound":null,"upper_bound":{"included":20}}}]}}
@@ -977,8 +977,8 @@ SELECT count(*) FROM (
     ORDER BY p.post_id
     LIMIT 1000
 ) sub;
-                                                                                                                                                           QUERY PLAN                                                                                                                                                            
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                           QUERY PLAN                                                                                                                                                           
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
    Output: count(*)
    ->  Custom Scan (ParadeDB Join Scan)
@@ -1000,7 +1000,7 @@ SELECT count(*) FROM (
            : │             CoalescePartitionsExec
            : │               [Stage 2] => NetworkBroadcastExec: partitions_per_consumer=1, stage_partitions=1, input_tasks=2
            : │             DistributedLeafExec:
-           : │               t0: PgSearchScan: table=p, segments={partial=0, included=3, pruned=0}, partition=user_id[-∞..∞), dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+           : │               t0: PgSearchScan: table=p, segments=3, partition=user_id[-∞..∞), dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            : └──────────────────────────────────────────────────
            :   ┌───── Stage 1 ── tasks=4, partitions=4
            :   │ BroadcastExec: input_partitions=1, consumer_tasks=1, output_partitions=1
@@ -1014,7 +1014,7 @@ SELECT count(*) FROM (
            :   │ BroadcastExec: input_partitions=1, consumer_tasks=1, output_partitions=1
            :   │   DistributedLeafExec:
            :   │     t0: PgSearchScan: table=u, segments={partial=1, included=1, pruned=2}, partition=user_id[-∞..34), visibility=eager, query={"boolean":{"should":[{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}},{"boolean":{"must":["all"],"must_not":[{"exists":{"field":"user_id"}}]}}]}}
-           :   │     t1: PgSearchScan: table=u, segments={partial=1, included=2, pruned=1}, partition=user_id[34..∞), visibility=eager, query={"boolean":{"should":[{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}},{"boolean":{"must":["all"],"must_not":[{"exists":{"field":"user_id"}}]}}]}}
+           :   │     t1: PgSearchScan: table=u, segments={partial=1, included=0, pruned=3}, partition=user_id[34..∞), visibility=eager, query={"boolean":{"should":[{"range":{"field":"user_id","lower_bound":null,"upper_bound":{"excluded":20}}},{"boolean":{"must":["all"],"must_not":[{"exists":{"field":"user_id"}}]}}]}}
            :   └──────────────────────────────────────────────────
 (37 rows)
 

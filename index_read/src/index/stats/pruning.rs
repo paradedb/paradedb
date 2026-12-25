@@ -21,6 +21,7 @@
 use std::cmp::Ordering;
 use std::ops::Bound;
 
+use tantivy::SegmentOrdinal;
 use tantivy::index::SegmentId;
 
 use super::SegmentStats;
@@ -141,33 +142,49 @@ impl From<PartitionSegments> for Vec<SegmentId> {
 
 /// The segments of `reader` that can hold a row of `partition`, classified by whether they
 /// require a partition `RangeQuery` or are fully contained within the partition range.
+///
+/// A segment the reader would not search at all (it is empty, or the reader's query rules it
+/// out from its statistics) is pruned before its partition-column statistics are decoded. The
+/// three lists still name every segment of the view, so the classification can be shipped to
+/// workers, and `EXPLAIN` counts the same segments that execution skips.
 pub fn segments_for_partition(
     reader: &SearchIndexReader,
     boundaries: &RangePartitioning,
     partition: usize,
 ) -> PartitionSegments {
-    let all = || PartitionSegments {
+    let range = boundaries.partition_range(partition);
+    let field = range
+        .as_ref()
+        .and_then(|_| {
+            reader
+                .schema()
+                .search_field(boundaries.partition_by.as_ref())
+        })
+        .filter(|field| field.stats_order_matches_values());
+    let snapshot = reader.segment_stats_snapshot();
+    let mut segments = PartitionSegments {
         included: Vec::new(),
-        partially_included: reader.segment_ids(),
+        partially_included: Vec::new(),
         pruned: Vec::new(),
     };
-    let Some(range) = boundaries.partition_range(partition) else {
-        return PartitionSegments {
-            included: reader.segment_ids(),
-            partially_included: Vec::new(),
-            pruned: Vec::new(),
+    for (ord, id) in reader.segment_ids().into_iter().enumerate() {
+        let inclusion = if !reader.is_candidate(ord as SegmentOrdinal) {
+            SegmentInclusion::Excluded
+        } else {
+            match (&range, &field) {
+                // A single partition: every segment is inside it.
+                (None, _) => SegmentInclusion::FullyIncluded,
+                (Some(range), Some(field)) => {
+                    snapshot.classify_partition_segment(ord, field, range)
+                }
+                (Some(_), None) => SegmentInclusion::PartiallyIncluded,
+            }
         };
-    };
-    let Some(field) = reader
-        .schema()
-        .search_field(boundaries.partition_by.as_ref())
-    else {
-        return all();
-    };
-    if !field.stats_order_matches_values() {
-        return all();
+        match inclusion {
+            SegmentInclusion::FullyIncluded => segments.included.push(id),
+            SegmentInclusion::PartiallyIncluded => segments.partially_included.push(id),
+            SegmentInclusion::Excluded => segments.pruned.push(id),
+        }
     }
-    reader
-        .segment_stats_snapshot()
-        .classify_partition_segments(&field, &range)
+    segments
 }

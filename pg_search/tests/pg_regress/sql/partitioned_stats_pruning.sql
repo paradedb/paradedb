@@ -99,6 +99,19 @@ SELECT count(*)
 FROM sp_users u JOIN sp_posts p ON u.id = p.owner_user_id
 WHERE u.id @@@ pdb.all() AND u.id BETWEEN 100 AND 200 AND p.title @@@ 'error';
 
+-- Query-level pruning inside a partition (#7952). Above, `t0` keeps its fully included
+-- segment and counts the partially included one as pruned, and `t1` to `t3` search nothing.
+-- Here the range reaches only the user segment that straddles the last split point: both
+-- partitions it straddles keep it, and the last one counts its fully included segment as pruned.
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT count(*)
+FROM sp_users u JOIN sp_posts p ON u.id = p.owner_user_id
+WHERE u.id @@@ pdb.all() AND u.id BETWEEN 14000 AND 14100 AND p.title @@@ 'error';
+
+SELECT count(*)
+FROM sp_users u JOIN sp_posts p ON u.id = p.owner_user_id
+WHERE u.id @@@ pdb.all() AND u.id BETWEEN 14000 AND 14100 AND p.title @@@ 'error';
+
 -- =====================================================================
 -- One side's split points are enough. `sp_votes` is indexed empty and
 -- filled afterwards, so its segments carry no box: the join cuts on the

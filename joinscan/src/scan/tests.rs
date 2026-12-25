@@ -1494,11 +1494,18 @@ mod tests {
         // The state is consumed exactly once.
         assert!(plan.execute(0, Arc::new(TaskContext::default())).is_err());
 
-        // A predicate on the partition column still prunes after dispatch. Decode reuses the
-        // leader's partition classification without opening statistics; execution then opens
+        // A predicate on the partition column still prunes after dispatch. The leader's
+        // classification already counts the segment the predicate rules out (1..=25, which
+        // `[25, 51)` only partially includes) as pruned, so it is not shipped as searchable.
+        // Decode reuses that classification without opening statistics; execution then opens
         // statistics and decides each searched segment against the predicate.
         let (filtered, _) = make_plan(range_query("id", 30, 40));
         let filtered = filtered.with_assigned_partition(1);
+        let filtered_segments = filtered.partition_segments.as_ref().unwrap();
+        assert_eq!(filtered_segments.included.len(), 1);
+        assert!(filtered_segments.partially_included.is_empty());
+        assert_eq!(filtered_segments.pruned.len(), 3);
+        assert_eq!(filtered_segments.included, classified.included);
         let filtered_encoded = filtered
             .encode_for_dispatch(&codec, &proto_converter)
             .unwrap();

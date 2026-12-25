@@ -52,15 +52,10 @@ const UPDATE_ALL: UpdateIndexes = true;
 #[cfg(not(feature = "pg15"))]
 use pg_sys::TU_UpdateIndexes::{TU_All as UPDATE_ALL, Type as UpdateIndexes};
 
-unsafe extern "C" {
-    #[link_name = "paradedb_mutation_dispatch"]
-    static DISPATCH: TableAmRoutine;
-}
-
 static RELCACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 // Changing indisready can invalidate just the index, leaving the table's cache intact.
-unsafe extern "C-unwind" fn invalidate(_arg: Datum, _relid: Oid) {
+pub(super) unsafe extern "C-unwind" fn invalidate(_arg: Datum, _relid: Oid) {
     RELCACHE_EPOCH.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -87,17 +82,6 @@ unsafe extern "C-unwind" fn paradedb_dispatch(rel: Relation) -> *const TableAmRo
     } else {
         heap()
     }
-}
-
-pub(super) unsafe fn install(am: &mut TableAmRoutine) {
-    am.tuple_insert = DISPATCH.tuple_insert;
-    am.multi_insert = DISPATCH.multi_insert;
-    am.tuple_insert_speculative = DISPATCH.tuple_insert_speculative;
-    am.tuple_complete_speculative = DISPATCH.tuple_complete_speculative;
-    am.tuple_delete = DISPATCH.tuple_delete;
-    am.tuple_update = DISPATCH.tuple_update;
-    am.relation_vacuum = DISPATCH.relation_vacuum;
-    pg_sys::CacheRegisterRelcacheCallback(Some(invalidate), Datum::null());
 }
 
 struct Index(Relation);

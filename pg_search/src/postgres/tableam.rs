@@ -21,8 +21,8 @@ use std::sync::OnceLock;
 
 use crate::postgres::catalog::OidExt;
 use pgrx::pg_sys::{
-    self, BlockNumber, CommandId, FullTransactionId, IndexBuildCallback, IndexInfo, ItemPointer,
-    Relation, Snapshot, TableAmRoutine, TableScanDesc, ValidateIndexState,
+    self, BlockNumber, CommandId, Datum, FullTransactionId, IndexBuildCallback, IndexInfo,
+    ItemPointer, Relation, Snapshot, TableAmRoutine, TableScanDesc, ValidateIndexState,
 };
 use pgrx::{PgBox, pg_extern, pg_guard};
 
@@ -87,6 +87,9 @@ unsafe extern "C-unwind" fn paradedb_validation_complete(index: Relation, snapsh
 }
 
 unsafe extern "C-unwind" {
+    #[link_name = "paradedb_mutation_dispatch"]
+    static DISPATCH: TableAmRoutine;
+
     fn paradedb_index_build_range_scan(
         table: Relation,
         index: Relation,
@@ -131,7 +134,14 @@ fn paradedb_heap_handler(_fcinfo: pg_sys::FunctionCallInfo) -> PgBox<TableAmRout
         am.index_build_range_scan = Some(paradedb_index_build_range_scan);
         am.index_validate_scan = Some(paradedb_index_validate_scan);
         if HOOKS.is_some() {
-            mutations::install(&mut am);
+            am.tuple_insert = DISPATCH.tuple_insert;
+            am.multi_insert = DISPATCH.multi_insert;
+            am.tuple_insert_speculative = DISPATCH.tuple_insert_speculative;
+            am.tuple_complete_speculative = DISPATCH.tuple_complete_speculative;
+            am.tuple_delete = DISPATCH.tuple_delete;
+            am.tuple_update = DISPATCH.tuple_update;
+            am.relation_vacuum = DISPATCH.relation_vacuum;
+            pg_sys::CacheRegisterRelcacheCallback(Some(mutations::invalidate), Datum::null());
         }
         am
     });

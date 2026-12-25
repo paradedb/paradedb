@@ -23,14 +23,14 @@ id|intact
 3|
 (3 rows)
 CREATE INDEX heap_search ON heap_docs USING paradedb (id, body);
-SELECT id FROM heap_docs WHERE body @@@ 'apple' ORDER BY id;
+SELECT id FROM heap_docs WHERE body ||| 'apple' ORDER BY id;
 id
 1
 (1 row)
 UPDATE heap_docs SET body = 'apple pie' WHERE id = 2;
 DELETE FROM heap_docs WHERE id = 3;
 REINDEX INDEX CONCURRENTLY heap_search;
-SELECT id FROM heap_docs WHERE body @@@ 'apple' ORDER BY id;
+SELECT id FROM heap_docs WHERE body ||| 'apple' ORDER BY id;
 id
 1
 2

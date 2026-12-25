@@ -23,12 +23,12 @@ INSERT INTO heap_docs VALUES (4, 'APPLE') ON CONFLICT DO NOTHING;
 SELECT id, payload = repeat('x', 96000) AS intact FROM heap_docs ORDER BY id;
 
 CREATE INDEX heap_search ON heap_docs USING paradedb (id, body);
-SELECT id FROM heap_docs WHERE body @@@ 'apple' ORDER BY id;
+SELECT id FROM heap_docs WHERE body ||| 'apple' ORDER BY id;
 
 UPDATE heap_docs SET body = 'apple pie' WHERE id = 2;
 DELETE FROM heap_docs WHERE id = 3;
 REINDEX INDEX CONCURRENTLY heap_search;
-SELECT id FROM heap_docs WHERE body @@@ 'apple' ORDER BY id;
+SELECT id FROM heap_docs WHERE body ||| 'apple' ORDER BY id;
 DROP INDEX CONCURRENTLY heap_search;
 
 INSERT INTO heap_docs VALUES (4, 'cherry');

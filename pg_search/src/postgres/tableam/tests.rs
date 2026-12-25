@@ -142,7 +142,7 @@ mod tests {
     fn heap_index_readiness() {
         Spi::run(
             "CREATE TABLE readiness (id int PRIMARY KEY, body text) USING paradedb_heap;
-             CREATE INDEX ready_idx ON readiness USING bm25 (id, body);
+             CREATE INDEX ready_idx ON readiness USING paradedb (id, body);
              INSERT INTO readiness VALUES (1, 'opted out');
              SELECT pdb.test_heap_events('readiness'::regclass);
              UPDATE pg_index SET indisvalid = false, indisready = false

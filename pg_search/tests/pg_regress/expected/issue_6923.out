@@ -1,0 +1,217 @@
+-- Regression coverage for issue #6923.
+--
+-- System-column and whole-row Vars (`varattno <= 0`) must not be wrapped into
+-- PgExprUdf with missing input_vars (which causes DataFusion's ConstEvaluator
+-- or execution to invoke ExecEvalExpr against a null tuple slot and crash),
+-- nor skipped by all_vars_are_fast_fields checks.
+\i common/common_setup.sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+-- Disable parallel workers to avoid differences in plans
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan to OFF;
+SET paradedb.enable_columnar_exec = true;
+SET paradedb.enable_join_custom_scan = on;
+CREATE TABLE issue_6923_s (id int PRIMARY KEY, title text, path text);
+INSERT INTO issue_6923_s
+SELECT g, CASE WHEN g % 3 = 0 THEN 'dragon ' || g ELSE 'other ' || g END, 'p/' || g
+FROM generate_series(1, 50) g;
+CREATE INDEX issue_6923_s_idx ON issue_6923_s USING paradedb (id, title);
+CREATE TABLE issue_6923_e (id int PRIMARY KEY, s_id int, val text);
+INSERT INTO issue_6923_e
+SELECT g, g * 2, CASE WHEN g % 2 = 0 THEN 'val ' || g ELSE 'other ' || g END
+FROM generate_series(1, 20) g;
+CREATE INDEX issue_6923_e_idx ON issue_6923_e USING paradedb (id, s_id, val);
+ANALYZE issue_6923_s;
+ANALYZE issue_6923_e;
+-- Control: bare ctid column in target list still uses Join Scan cleanly.
+EXPLAIN (COSTS OFF)
+SELECT s.id, s.ctid
+FROM issue_6923_s s JOIN issue_6923_e e ON e.s_id = s.id
+WHERE s.title ||| 'dragon'
+ORDER BY s.id LIMIT 5;
+                                                                                                                       QUERY PLAN                                                                                                                        
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: s INNER e
+   Join Cond: e.s_id = s.id
+   Limit: 5
+   Order By: e.s_id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@1 as col_1, ctid_0@0 as col_2, ctid_0@0 as ctid_0]
+     :   SortExec: TopK(fetch=5), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
+     :     VisibilityFilterExec: tables=[s, e], pruned=[e]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, s_id@0)]
+     :         CooperativeExec
+     :           PgSearchScan: table=s, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :         CooperativeExec
+     :           PgSearchScan: table=e, segments=1, dynamic_filters=2, query="all"
+(14 rows)
+
+-- 1) ctid::text in target list (Join Scan falls back to Postgres instead of crashing).
+EXPLAIN (COSTS OFF)
+SELECT s.id, s.ctid::text AS x
+FROM issue_6923_s s JOIN issue_6923_e e ON e.s_id = s.id
+WHERE s.title ||| 'dragon'
+ORDER BY s.id LIMIT 5;
+WARNING:  JoinScan not used: target list expression cannot be evaluated in DataFusion, and Postgres can't compute it after the scan because it depends on a system column or whole-row reference (tables: e, s)
+                                                                                                      QUERY PLAN                                                                                                      
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: s.id
+         ->  Hash Join
+               Hash Cond: (e.s_id = s.id)
+               ->  Seq Scan on issue_6923_e e
+               ->  Hash
+                     ->  Custom Scan (ParadeDB Base Scan) on issue_6923_s s
+                           Table: issue_6923_s
+                           Index: issue_6923_s_idx
+                           Exec Method: NormalScanExecState
+                           Scores: false
+                           Tantivy Query: {"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(13 rows)
+
+SELECT s.id, s.ctid::text AS x
+FROM issue_6923_s s JOIN issue_6923_e e ON e.s_id = s.id
+WHERE s.title ||| 'dragon'
+ORDER BY s.id LIMIT 5;
+WARNING:  JoinScan not used: target list expression cannot be evaluated in DataFusion, and Postgres can't compute it after the scan because it depends on a system column or whole-row reference (tables: e, s)
+ id |   x    
+----+--------
+  6 | (0,6)
+ 12 | (0,12)
+ 18 | (0,18)
+ 24 | (0,24)
+ 30 | (0,30)
+(5 rows)
+
+-- 1b) Mixed system column + columnar user column in a target-list expression.
+SELECT s.id, s.ctid::text || ' ' || s.id::text AS mixed
+FROM issue_6923_s s JOIN issue_6923_e e ON e.s_id = s.id
+WHERE s.title ||| 'dragon'
+ORDER BY s.id LIMIT 5;
+WARNING:  JoinScan not used: target list expression cannot be evaluated in DataFusion, and Postgres can't compute it after the scan because it depends on a system column or whole-row reference (tables: e, s)
+ id |   mixed   
+----+-----------
+  6 | (0,6) 6
+ 12 | (0,12) 12
+ 18 | (0,18) 18
+ 24 | (0,24) 24
+ 30 | (0,30) 30
+(5 rows)
+
+-- 2) tableoid::regclass::text in target list.
+EXPLAIN (COSTS OFF)
+SELECT s.id, s.tableoid::regclass::text AS relname
+FROM issue_6923_s s JOIN issue_6923_e e ON e.s_id = s.id
+WHERE s.title ||| 'dragon'
+ORDER BY s.id LIMIT 5;
+WARNING:  JoinScan not used: target list expression cannot be evaluated in DataFusion, and Postgres can't compute it after the scan because it depends on a system column or whole-row reference (tables: e, s)
+                                                                                                      QUERY PLAN                                                                                                      
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: s.id
+         ->  Hash Join
+               Hash Cond: (e.s_id = s.id)
+               ->  Seq Scan on issue_6923_e e
+               ->  Hash
+                     ->  Custom Scan (ParadeDB Base Scan) on issue_6923_s s
+                           Table: issue_6923_s
+                           Index: issue_6923_s_idx
+                           Exec Method: NormalScanExecState
+                           Scores: false
+                           Tantivy Query: {"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(13 rows)
+
+SELECT s.id, s.tableoid::regclass::text AS relname
+FROM issue_6923_s s JOIN issue_6923_e e ON e.s_id = s.id
+WHERE s.title ||| 'dragon'
+ORDER BY s.id LIMIT 5;
+WARNING:  JoinScan not used: target list expression cannot be evaluated in DataFusion, and Postgres can't compute it after the scan because it depends on a system column or whole-row reference (tables: e, s)
+ id |   relname    
+----+--------------
+  6 | issue_6923_s
+ 12 | issue_6923_s
+ 18 | issue_6923_s
+ 24 | issue_6923_s
+ 30 | issue_6923_s
+(5 rows)
+
+-- 3) Join-level filter over non-columnar system columns (xmin).
+EXPLAIN (COSTS OFF)
+SELECT s.id, e.id AS eid
+FROM issue_6923_s s JOIN issue_6923_e e ON e.s_id = s.id
+WHERE s.title ||| 'dragon' AND (s.xmin::text <> e.xmin::text)
+ORDER BY s.id LIMIT 5;
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (tables: e, s)
+                                                                                                      QUERY PLAN                                                                                                      
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: s.id
+         ->  Hash Join
+               Hash Cond: (e.s_id = s.id)
+               Join Filter: ((s.xmin)::text <> (e.xmin)::text)
+               ->  Seq Scan on issue_6923_e e
+               ->  Hash
+                     ->  Custom Scan (ParadeDB Base Scan) on issue_6923_s s
+                           Table: issue_6923_s
+                           Index: issue_6923_s_idx
+                           Exec Method: NormalScanExecState
+                           Scores: false
+                           Tantivy Query: {"with_index":{"query":{"match":{"field":"title","value":"dragon","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(14 rows)
+
+SELECT s.id, e.id AS eid
+FROM issue_6923_s s JOIN issue_6923_e e ON e.s_id = s.id
+WHERE s.title ||| 'dragon' AND (s.xmin::text <> e.xmin::text)
+ORDER BY s.id LIMIT 5;
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (tables: e, s)
+ id | eid 
+----+-----
+  6 |   3
+ 12 |   6
+ 18 |   9
+ 24 |  12
+ 30 |  15
+(5 rows)
+
+-- Parity with Join Scan disabled.
+SET paradedb.enable_join_custom_scan = off;
+SELECT s.id, s.ctid::text AS x
+FROM issue_6923_s s JOIN issue_6923_e e ON e.s_id = s.id
+WHERE s.title ||| 'dragon'
+ORDER BY s.id LIMIT 5;
+ id |   x    
+----+--------
+  6 | (0,6)
+ 12 | (0,12)
+ 18 | (0,18)
+ 24 | (0,24)
+ 30 | (0,30)
+(5 rows)
+
+SET paradedb.enable_join_custom_scan = on;
+-- 3b) Direct equality over non-columnar system columns (no ::text cast).
+SELECT s.id, e.id AS eid
+FROM issue_6923_s s JOIN issue_6923_e e ON e.s_id = s.id
+WHERE s.title ||| 'dragon' AND (s.xmin = e.xmin)
+ORDER BY s.id LIMIT 5;
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (tables: e, s)
+ id | eid 
+----+-----
+(0 rows)
+
+-- 4) Aggregate Scan with join-level system column filter.
+SELECT COUNT(*)
+FROM issue_6923_s s JOIN issue_6923_e e ON e.s_id = s.id
+WHERE s.title ||| 'dragon' AND (s.xmin::text = e.xmin::text);
+WARNING:  Aggregate Scan (DataFusion) not used: join predicates must reference columnar indexed fields (table: join)
+ count 
+-------
+     0
+(1 row)
+
+RESET paradedb.enable_join_custom_scan;
+DROP TABLE issue_6923_s, issue_6923_e CASCADE;

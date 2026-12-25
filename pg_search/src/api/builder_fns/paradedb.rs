@@ -17,9 +17,14 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use common::postgres::pdb_owned_value::PdbOwnedValue;
+use common::postgres::range::multirange_ranges;
+use pgrx::datum::RangeSubType;
 use pgrx::*;
 
 use crate::api::FieldName;
+use crate::api::builder_fns::{
+    range_date, range_i32, range_i64, range_timestamp, range_timestamptz,
+};
 use crate::postgres::catalog::is_citext_oid;
 use crate::postgres::types::{TantivyValue, TantivyValueError};
 use crate::query::SearchQueryInput;
@@ -108,6 +113,57 @@ pub fn parse(
     }
 }
 
+unsafe fn contained_by_range<T: RangeSubType>(
+    value: AnyElement,
+    to_query: fn(Range<T>) -> pdb::Query,
+) -> pdb::Query {
+    match to_query(Range::from_datum(value.datum(), false).expect("range should not be NULL")) {
+        // A `Range` query needs at least one bound.
+        pdb::Query::Range {
+            lower_bound: Bound::Unbounded,
+            upper_bound: Bound::Unbounded,
+        } => pdb::Query::Exists,
+        query => query,
+    }
+}
+
+unsafe fn contained_by_multirange<T: RangeSubType>(
+    value: AnyElement,
+    to_query: fn(Range<T>) -> pdb::Query,
+) -> pdb::Query {
+    let ranges = multirange_ranges(value.datum(), value.oid())
+        .into_iter()
+        .filter_map(|range| match to_query(range) {
+            pdb::Query::Range {
+                lower_bound,
+                upper_bound,
+            } => Some(pdb::ValueRange {
+                lower_bound,
+                upper_bound,
+            }),
+            _ => None,
+        })
+        .collect();
+    pdb::Query::RangeSet { ranges }
+}
+
+/// Builds the query for `column <@ value`, where `value` is a range or a multirange.
+unsafe fn contained_by(value: AnyElement) -> pdb::Query {
+    match value.oid() {
+        pg_sys::INT4RANGEOID => contained_by_range(value, range_i32),
+        pg_sys::INT8RANGEOID => contained_by_range(value, range_i64),
+        pg_sys::DATERANGEOID => contained_by_range(value, range_date),
+        pg_sys::TSRANGEOID => contained_by_range(value, range_timestamp),
+        pg_sys::TSTZRANGEOID => contained_by_range(value, range_timestamptz),
+        pg_sys::INT4MULTIRANGEOID => contained_by_multirange(value, range_i32),
+        pg_sys::INT8MULTIRANGEOID => contained_by_multirange(value, range_i64),
+        pg_sys::DATEMULTIRANGEOID => contained_by_multirange(value, range_date),
+        pg_sys::TSMULTIRANGEOID => contained_by_multirange(value, range_timestamp),
+        pg_sys::TSTZMULTIRANGEOID => contained_by_multirange(value, range_timestamptz),
+        other => panic!("unsupported type for `<@`: {other:?}"),
+    }
+}
+
 #[rustfmt::skip]
 #[pg_extern(immutable, parallel_safe)]
 pub unsafe fn term_with_operator(
@@ -135,6 +191,10 @@ pub unsafe fn term_with_operator(
                 other => panic!("unsupported operator: {other}"),
             }
         };
+    }
+
+    if operator == "<@" {
+        return Ok(SearchQueryInput::FieldedQuery { field, query: contained_by(value) });
     }
 
     use crate::api::builder_fns::*;

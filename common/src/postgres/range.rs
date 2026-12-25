@@ -21,12 +21,51 @@ use crate::postgres::types::{TantivyValue, TantivyValueError};
 use crate::query::numeric::{bytes_to_hex, decimal_to_index_bytes};
 use crate::schema::range::{TantivyRange, TantivyRangeBuilder};
 use decimal_bytes::{Decimal, DecimalError};
-use pgrx::datum::{Date, RangeBound, Timestamp, TimestampWithTimeZone};
-use pgrx::pg_sys::Datum;
-use pgrx::{AnyNumeric, FromDatum};
+use pgrx::datum::{Date, RangeBound, RangeSubType, Timestamp, TimestampWithTimeZone};
+use pgrx::pg_sys::{self, Datum};
+use pgrx::{AnyNumeric, FromDatum, PgMemoryContexts, Range};
 use std::str::FromStr;
 
 use super::pdb_owned_value::PdbOwnedValue;
+
+unsafe extern "C-unwind" {
+    // `pgrx` has no binding for this function.
+    fn multirange_deserialize(
+        range_type: *mut pg_sys::TypeCacheEntry,
+        multirange: *const pg_sys::varlena,
+        range_count: *mut i32,
+        ranges: *mut *mut *mut pg_sys::RangeType,
+    );
+}
+
+/// Returns the ranges of `multirange`, a non-NULL value of the multirange type `typoid`.
+pub unsafe fn multirange_ranges<T: RangeSubType>(
+    multirange: Datum,
+    typoid: pg_sys::Oid,
+) -> Vec<Range<T>> {
+    // `multirange_deserialize` allocates each range on its own. This context frees them together.
+    let mut scratch = PgMemoryContexts::new("pg_search multirange");
+    unsafe {
+        scratch.switch_to(|_| {
+            let typcache =
+                pg_sys::lookup_type_cache(typoid, pg_sys::TYPECACHE_MULTIRANGE_INFO as i32);
+            let multirange = pg_sys::pg_detoast_datum(multirange.cast_mut_ptr());
+            let mut range_count = 0;
+            let mut ranges = std::ptr::null_mut();
+            pg_sys::submodules::ffi::pg_guard_ffi_boundary(|| {
+                multirange_deserialize(
+                    (*typcache).rngtype,
+                    multirange,
+                    &mut range_count,
+                    &mut ranges,
+                )
+            });
+            (0..range_count as usize)
+                .filter_map(|i| Range::from_datum(Datum::from(*ranges.add(i)), false))
+                .collect()
+        })
+    }
+}
 
 /// A NUMERIC range bound as lexicographically sortable bytes, which serialize to hex so that
 /// string comparison in Tantivy's JSON fields gives correct numeric ordering.

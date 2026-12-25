@@ -155,6 +155,100 @@ unsafe fn try_pushdown_ltree_descendant(
     })
 }
 
+/// Rewrites `range @> column` to `column <@ range`. Our pushdown expects the column on the left.
+pub unsafe fn commute_range_contains(opexpr: OpExpr) -> OpExpr {
+    let OpExpr::Single(expr) = opexpr else {
+        return opexpr;
+    };
+    let is_contains = matches!(
+        (*expr).opno.to_u32(),
+        pg_sys::OID_RANGE_CONTAINS_ELEM_OP | pg_sys::OID_MULTIRANGE_CONTAINS_ELEM_OP
+    );
+    if !is_contains || opexpr.args().get_ptr(0).is_none_or(NodeExt::contains_var) {
+        return opexpr;
+    }
+
+    let commuted = pg_sys::copyObjectImpl(expr.cast()).cast::<pg_sys::OpExpr>();
+    pg_sys::CommuteOpExpr(commuted);
+    // A heap filter needs the function, and `CommuteOpExpr` clears it.
+    pg_sys::set_opfuncid(commuted);
+    OpExpr::Single(commuted)
+}
+
+fn is_range_contained_operator(opexpr: &OpExpr) -> bool {
+    matches!(opexpr, OpExpr::Single(_))
+        && matches!(
+            unsafe { opexpr.opno() }.to_u32(),
+            pg_sys::OID_RANGE_ELEM_CONTAINED_OP | pg_sys::OID_MULTIRANGE_ELEM_CONTAINED_OP
+        )
+}
+
+/// The element type of the range and multirange types that `paradedb.term_with_operator` accepts.
+fn range_element_type(range_type: pg_sys::Oid) -> Option<pg_sys::Oid> {
+    match range_type {
+        pg_sys::INT4RANGEOID | pg_sys::INT4MULTIRANGEOID => Some(pg_sys::INT4OID),
+        pg_sys::INT8RANGEOID | pg_sys::INT8MULTIRANGEOID => Some(pg_sys::INT8OID),
+        pg_sys::DATERANGEOID | pg_sys::DATEMULTIRANGEOID => Some(pg_sys::DATEOID),
+        pg_sys::TSRANGEOID | pg_sys::TSMULTIRANGEOID => Some(pg_sys::TIMESTAMPOID),
+        pg_sys::TSTZRANGEOID | pg_sys::TSTZMULTIRANGEOID => Some(pg_sys::TIMESTAMPTZOID),
+        _ => None,
+    }
+}
+
+/// Pushes down `column <@ range` and `column <@ multirange`.
+unsafe fn try_pushdown_range_containment(
+    context: &PlannerContext,
+    rti: pg_sys::Index,
+    opexpr: OpExpr,
+    indexrel: &PgSearchRelation,
+) -> Option<Qual> {
+    let args = opexpr.args();
+    let lhs = args.get_ptr(0)?;
+    let mut value = args.get_ptr(1)?;
+    if !value.is_complex() {
+        // A window aggregate gives us the parse tree, where a constant can still be an expression.
+        value = pg_sys::eval_const_expressions(std::ptr::null_mut(), value);
+    }
+    if nodecast!(Const, value).is_some_and(|c| (*c).constisnull) {
+        return None;
+    }
+
+    let element_type = range_element_type(pg_sys::exprType(value))?;
+    let field = PushdownField::try_new_with_context(context.var_context(), lhs, indexrel)?;
+    let search_field = field.search_field();
+    // The field can have another type than the element, such as `text` for `(col::date) <@ ...`.
+    if !search_field.supports_range_set()
+        || search_field.field_type().typeoid().value() != element_type
+    {
+        return None;
+    }
+    if field.varno() != rti {
+        return Some(Qual::ExternalVar);
+    }
+
+    let funcexpr = make_opexpr(&field.attname(), opexpr, "<@", value, false)?;
+    Some(Qual::PushdownRangeContainment {
+        field,
+        predicate: Box::new(pushed_down_qual(context, indexrel, funcexpr)),
+    })
+}
+
+/// Uses the value of `funcexpr` now if it is constant, or else at the start of the scan.
+unsafe fn pushed_down_qual(
+    context: &PlannerContext,
+    indexrel: &PgSearchRelation,
+    funcexpr: *mut pg_sys::FuncExpr,
+) -> Qual {
+    if !funcexpr.is_complex() {
+        Qual::PushdownExpr { funcexpr }
+    } else {
+        Qual::Expr {
+            node: funcexpr.cast(),
+            expr_desc: deparse_expr(Some(context), indexrel, funcexpr.cast()),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PushdownField {
     field_name: FieldName,
@@ -296,6 +390,10 @@ pub unsafe fn try_build_pushdown_qual(
         return try_pushdown_ltree_descendant(context, rti, lhs, rhs, indexrel);
     }
 
+    if is_range_contained_operator(&opexpr) {
+        return try_pushdown_range_containment(context, rti, opexpr, indexrel);
+    }
+
     // If <field> is an array, 'literal' = ANY(<field>) puts the value on the lhs.
     // In all other pushdown scenarios, the value is on the rhs.
     let (maybe_field, maybe_value, field_is_array) = if is_a(lhs, T_Const)
@@ -365,18 +463,7 @@ pub unsafe fn try_build_pushdown_qual(
                     field_is_array,
                 )?;
                 // It's in this RTI, so we can use it directly.
-                if !pushed_down_funcexpr.is_complex() {
-                    Some(Qual::PushdownExpr { funcexpr: pushed_down_funcexpr })
-                } else {
-                    Some(Qual::Expr {
-                        node: pushed_down_funcexpr.cast(),
-                        expr_desc: deparse_expr(
-                            Some(context),
-                            indexrel,
-                            pushed_down_funcexpr.cast(),
-                        ),
-                    })
-                }
+                Some(pushed_down_qual(context, indexrel, pushed_down_funcexpr))
             } else {
                 // It's not in this RTI, which means it's in some other table due to a join, so
                 // we need to indicate an arbitrary external var.

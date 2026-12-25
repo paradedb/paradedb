@@ -1,0 +1,684 @@
+-- `column <@ range` and `column <@ multirange`, and their commutators, run inside the scan.
+\i common/common_setup.sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+-- Disable parallel workers to avoid differences in plans
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan to OFF;
+SET paradedb.enable_columnar_exec = true;
+CREATE TABLE range_containment (
+    id INT PRIMARY KEY,
+    body TEXT,
+    big INT8,
+    small INT4,
+    day DATE,
+    at TIMESTAMP,
+    at_tz TIMESTAMPTZ
+);
+INSERT INTO range_containment
+SELECT g,
+       CASE WHEN g % 2 = 0 THEN 'apple' ELSE 'pear' END,
+       CASE WHEN g % 5 = 0 THEN NULL ELSE g END,
+       g,
+       CASE WHEN g = 30 THEN 'infinity' ELSE DATE '2024-01-01' + g END,
+       TIMESTAMP '2024-01-01' + g * INTERVAL '1 hour',
+       TIMESTAMPTZ '2024-01-01 00:00+00' + g * INTERVAL '1 hour'
+FROM generate_series(1, 30) g;
+CREATE INDEX range_containment_idx ON range_containment
+USING paradedb (id, body, big, small, day, at, at_tz);
+CREATE TABLE range_containment_windows (win INT8RANGE);
+INSERT INTO range_containment_windows VALUES ('[1,7)'), ('[5,9)'), ('[20,25)');
+ANALYZE range_containment, range_containment_windows;
+-- A constant multirange
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND big <@ '{[1,7),[20,25)}'::int8multirange ORDER BY id;
+                                                                                                                                                                  QUERY PLAN                                                                                                                                                                   
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: range_containment.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"range_set":{"field":"big","ranges":[{"lower_bound":{"included":1},"upper_bound":{"excluded":7}},{"lower_bound":{"included":20},"upper_bound":{"excluded":25}}]}}]}}
+(12 rows)
+
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND big <@ '{[1,7),[20,25)}'::int8multirange ORDER BY id;
+ id 
+----
+  2
+  4
+  6
+ 22
+ 24
+(5 rows)
+
+-- The commutator
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND '{[1,7),[20,25)}'::int8multirange @> big ORDER BY id;
+                                                                                                                                                                  QUERY PLAN                                                                                                                                                                   
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: range_containment.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"range_set":{"field":"big","ranges":[{"lower_bound":{"included":1},"upper_bound":{"excluded":7}},{"lower_bound":{"included":20},"upper_bound":{"excluded":25}}]}}]}}
+(12 rows)
+
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND '{[1,7),[20,25)}'::int8multirange @> big ORDER BY id;
+ id 
+----
+  2
+  4
+  6
+ 22
+ 24
+(5 rows)
+
+-- NOT leaves out the rows where the column is NULL
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND NOT (big <@ '{[1,7),[20,25)}'::int8multirange) ORDER BY id;
+                                                                                                                                                                                                                     QUERY PLAN                                                                                                                                                                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: range_containment.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"boolean":{"must":[{"const_score":{"query":{"exists":{"field":"big"}},"score":0.0}}],"must_not":[{"range_set":{"field":"big","ranges":[{"lower_bound":{"included":1},"upper_bound":{"excluded":7}},{"lower_bound":{"included":20},"upper_bound":{"excluded":25}}]}}]}}]}}
+(12 rows)
+
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND NOT (big <@ '{[1,7),[20,25)}'::int8multirange) ORDER BY id;
+ id 
+----
+  8
+ 12
+ 14
+ 16
+ 18
+ 26
+ 28
+(7 rows)
+
+-- An empty multirange contains nothing, and its NOT matches each non-NULL value
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND big <@ '{}'::int8multirange ORDER BY id;
+                                                                                                      QUERY PLAN                                                                                                      
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: range_containment.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"range_set":{"field":"big","ranges":[]}}]}}
+(12 rows)
+
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND big <@ '{}'::int8multirange ORDER BY id;
+ id 
+----
+(0 rows)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND NOT (big <@ '{}'::int8multirange) ORDER BY id;
+                                                                                                                                                        QUERY PLAN                                                                                                                                                         
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: range_containment.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"boolean":{"must":[{"const_score":{"query":{"exists":{"field":"big"}},"score":0.0}}],"must_not":[{"range_set":{"field":"big","ranges":[]}}]}}]}}
+(12 rows)
+
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND NOT (big <@ '{}'::int8multirange) ORDER BY id;
+ id 
+----
+  2
+  4
+  6
+  8
+ 12
+ 14
+ 16
+ 18
+ 22
+ 24
+ 26
+ 28
+(12 rows)
+
+-- A multirange from an uncorrelated subquery
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND big <@ (SELECT range_agg(win) FROM range_containment_windows) ORDER BY id;
+                                                                                                                                             QUERY PLAN                                                                                                                                             
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: range_containment.id
+   Sort Key: range_containment.id
+   InitPlan expr_1
+     ->  Aggregate
+           Output: range_agg(range_containment_windows.win)
+           ->  Seq Scan on public.range_containment_windows
+                 Output: range_containment_windows.win
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: range_containment.id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Row-capped
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"postgres_expression":{"expr":{"expr_desc":"paradedb.term_with_operator('big'::paradedb.fieldname, '<@'::text, $1)"}}}]}}
+(17 rows)
+
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND big <@ (SELECT range_agg(win) FROM range_containment_windows) ORDER BY id;
+ id 
+----
+  2
+  4
+  6
+  8
+ 22
+ 24
+(6 rows)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND NOT (big <@ (SELECT range_agg(win) FROM range_containment_windows)) ORDER BY id;
+                                                                                                                                                                                               QUERY PLAN                                                                                                                                                                                                
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: range_containment.id
+   Sort Key: range_containment.id
+   InitPlan expr_1
+     ->  Aggregate
+           Output: range_agg(range_containment_windows.win)
+           ->  Seq Scan on public.range_containment_windows
+                 Output: range_containment_windows.win
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: range_containment.id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Row-capped
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"boolean":{"must":[{"const_score":{"query":{"exists":{"field":"big"}},"score":0.0}}],"must_not":[{"postgres_expression":{"expr":{"expr_desc":"paradedb.term_with_operator('big'::paradedb.fieldname, '<@'::text, $1)"}}}]}}]}}
+(17 rows)
+
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND NOT (big <@ (SELECT range_agg(win) FROM range_containment_windows)) ORDER BY id;
+ id 
+----
+ 12
+ 14
+ 16
+ 18
+ 26
+ 28
+(6 rows)
+
+-- A NULL multirange matches nothing, also under NOT
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND NOT (big <@ (SELECT range_agg(win) FROM range_containment_windows WHERE isempty(win))) ORDER BY id;
+                                                                                                                                                                                               QUERY PLAN                                                                                                                                                                                                
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: range_containment.id
+   Sort Key: range_containment.id
+   InitPlan expr_1
+     ->  Aggregate
+           Output: range_agg(range_containment_windows.win)
+           ->  Seq Scan on public.range_containment_windows
+                 Output: range_containment_windows.win
+                 Filter: isempty(range_containment_windows.win)
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: range_containment.id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Row-capped
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"boolean":{"must":[{"const_score":{"query":{"exists":{"field":"big"}},"score":0.0}}],"must_not":[{"postgres_expression":{"expr":{"expr_desc":"paradedb.term_with_operator('big'::paradedb.fieldname, '<@'::text, $1)"}}}]}}]}}
+(18 rows)
+
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND NOT (big <@ (SELECT range_agg(win) FROM range_containment_windows WHERE isempty(win))) ORDER BY id;
+ id 
+----
+(0 rows)
+
+-- A generic plan reads the multirange from its parameter
+SET plan_cache_mode = force_generic_plan;
+PREPARE in_ranges(int8multirange) AS
+SELECT id FROM range_containment WHERE body @@@ 'apple' AND big <@ $1 ORDER BY id;
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF) EXECUTE in_ranges('{[1,7),[20,25)}');
+                                                                                                                                             QUERY PLAN                                                                                                                                             
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: range_containment.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Row-capped
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"postgres_expression":{"expr":{"expr_desc":"paradedb.term_with_operator('big'::paradedb.fieldname, '<@'::text, $1)"}}}]}}
+(12 rows)
+
+EXECUTE in_ranges('{[1,7),[20,25)}');
+ id 
+----
+  2
+  4
+  6
+ 22
+ 24
+(5 rows)
+
+EXECUTE in_ranges(NULL);
+ id 
+----
+(0 rows)
+
+DEALLOCATE in_ranges;
+RESET plan_cache_mode;
+-- Single ranges
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND big <@ (SELECT win FROM range_containment_windows ORDER BY win DESC LIMIT 1) ORDER BY id;
+                                                                                                                                             QUERY PLAN                                                                                                                                             
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: range_containment.id
+   Sort Key: range_containment.id
+   InitPlan expr_1
+     ->  Limit
+           Output: range_containment_windows.win
+           ->  Sort
+                 Output: range_containment_windows.win
+                 Sort Key: range_containment_windows.win DESC
+                 ->  Seq Scan on public.range_containment_windows
+                       Output: range_containment_windows.win
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: range_containment.id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Row-capped
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"postgres_expression":{"expr":{"expr_desc":"paradedb.term_with_operator('big'::paradedb.fieldname, '<@'::text, $1)"}}}]}}
+(20 rows)
+
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND big <@ (SELECT win FROM range_containment_windows ORDER BY win DESC LIMIT 1) ORDER BY id;
+ id 
+----
+ 22
+ 24
+(2 rows)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND (SELECT int8range(NULL, NULL)) @> big ORDER BY id;
+                                                                                                                                             QUERY PLAN                                                                                                                                             
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: range_containment.id
+   Sort Key: range_containment.id
+   InitPlan expr_1
+     ->  Result
+           Output: '(,)'::int8range
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: range_containment.id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Row-capped
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"postgres_expression":{"expr":{"expr_desc":"paradedb.term_with_operator('big'::paradedb.fieldname, '<@'::text, $1)"}}}]}}
+(15 rows)
+
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND (SELECT int8range(NULL, NULL)) @> big ORDER BY id;
+ id 
+----
+  2
+  4
+  6
+  8
+ 12
+ 14
+ 16
+ 18
+ 22
+ 24
+ 26
+ 28
+(12 rows)
+
+-- The other element types
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND small <@ '{(,4],(25,)}'::int4multirange ORDER BY id;
+                                                                                                                                                         QUERY PLAN                                                                                                                                                         
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: range_containment.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"range_set":{"field":"small","ranges":[{"lower_bound":null,"upper_bound":{"excluded":5}},{"lower_bound":{"included":26},"upper_bound":null}]}}]}}
+(12 rows)
+
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND small <@ '{(,4],(25,)}'::int4multirange ORDER BY id;
+ id 
+----
+  2
+  4
+ 26
+ 28
+ 30
+(5 rows)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND day <@ '{[2024-01-03,2024-01-07],[2024-01-27,infinity)}'::datemultirange ORDER BY id;
+                                                                                                                                                                                                                                         QUERY PLAN                                                                                                                                                                                                                                          
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: range_containment.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"range_set":{"field":"day","ranges":[{"lower_bound":{"included":{"$__pdb_date__":"2024-01-03T00:00:00Z"}},"upper_bound":{"excluded":{"$__pdb_date__":"2024-01-08T00:00:00Z"}}},{"lower_bound":{"included":{"$__pdb_date__":"2024-01-27T00:00:00Z"}},"upper_bound":{"excluded":{"$__pdb_date__":"infinity"}}}]}}]}}
+(12 rows)
+
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND day <@ '{[2024-01-03,2024-01-07],[2024-01-27,infinity)}'::datemultirange ORDER BY id;
+ id 
+----
+  2
+  4
+  6
+ 26
+ 28
+(5 rows)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND at <@ '{(2024-01-01 02:00,2024-01-01 06:00],[2024-01-02,2024-01-02 02:00)}'::tsmultirange ORDER BY id;
+                                                                                                                                                                                                                                               QUERY PLAN                                                                                                                                                                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: range_containment.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"range_set":{"field":"at","ranges":[{"lower_bound":{"excluded":{"$__pdb_date__":"2024-01-01T02:00:00Z"}},"upper_bound":{"included":{"$__pdb_date__":"2024-01-01T06:00:00Z"}}},{"lower_bound":{"included":{"$__pdb_date__":"2024-01-02T00:00:00Z"}},"upper_bound":{"excluded":{"$__pdb_date__":"2024-01-02T02:00:00Z"}}}]}}]}}
+(12 rows)
+
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND at <@ '{(2024-01-01 02:00,2024-01-01 06:00],[2024-01-02,2024-01-02 02:00)}'::tsmultirange ORDER BY id;
+ id 
+----
+  4
+  6
+ 24
+(3 rows)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND at_tz <@ '{(2024-01-01 02:00+00,2024-01-01 06:00+00],[2024-01-02 00:00+00,2024-01-02 02:00+00)}'::tstzmultirange ORDER BY id;
+                                                                                                                                                                                                                                                QUERY PLAN                                                                                                                                                                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: range_containment.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Cost model
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"range_set":{"field":"at_tz","ranges":[{"lower_bound":{"excluded":{"$__pdb_date__":"2024-01-01T02:00:00Z"}},"upper_bound":{"included":{"$__pdb_date__":"2024-01-01T06:00:00Z"}}},{"lower_bound":{"included":{"$__pdb_date__":"2024-01-02T00:00:00Z"}},"upper_bound":{"excluded":{"$__pdb_date__":"2024-01-02T02:00:00Z"}}}]}}]}}
+(12 rows)
+
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND at_tz <@ '{(2024-01-01 02:00+00,2024-01-01 06:00+00],[2024-01-02 00:00+00,2024-01-02 02:00+00)}'::tstzmultirange ORDER BY id;
+ id 
+----
+  4
+  6
+ 24
+(3 rows)
+
+-- PostgreSQL evaluates the filter if a cast gives the column another type
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND small::int8 <@ '{[1,7),[20,25)}'::int8multirange ORDER BY id;
+WARNING:  Query on table "range_containment" has predicate not covered by the index: ((small)::bigint <@ '{[1,7),[20,25)}'::int8multirange). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                           QUERY PLAN                                                                                                                                                            
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: id
+   Sort Key: range_containment.id
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: id
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Row-capped
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: false
+         Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}}]}},"always_filters":[{"heap_filter":"((small)::bigint <@ '{[1,7),[20,25)}'::int8multirange)"}]}}]}}
+(12 rows)
+
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND small::int8 <@ '{[1,7),[20,25)}'::int8multirange ORDER BY id;
+WARNING:  Query on table "range_containment" has predicate not covered by the index: ((small)::bigint <@ '{[1,7),[20,25)}'::int8multirange). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ id 
+----
+  2
+  4
+  6
+ 20
+ 22
+ 24
+(6 rows)
+
+-- Aggregates and window aggregates
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT count(*) FROM range_containment
+WHERE body @@@ 'apple' AND NOT (big <@ '{[1,7),[20,25)}'::int8multirange);
+                                                                                                                                                                                                                  QUERY PLAN                                                                                                                                                                                                                  
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on public.range_containment
+   Output: (count(*))
+   Index: range_containment_idx
+   Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"boolean":{"must":[{"const_score":{"query":{"exists":{"field":"big"}},"score":0.0}}],"must_not":[{"range_set":{"field":"big","ranges":[{"lower_bound":{"included":1},"upper_bound":{"excluded":7}},{"lower_bound":{"included":20},"upper_bound":{"excluded":25}}]}}]}}]}}
+     Applies to Aggregates: COUNT(*)
+     Aggregate Definition: {"0":{"filter":"*"}}
+(6 rows)
+
+SELECT count(*) FROM range_containment
+WHERE body @@@ 'apple' AND NOT (big <@ '{[1,7),[20,25)}'::int8multirange);
+ count 
+-------
+     7
+(1 row)
+
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id, pdb.agg('{"value_count": {"field": "id"}}') OVER () FROM range_containment
+WHERE body @@@ 'apple' AND NOT (big <@ int8multirange(int8range(1, 7), int8range(20, 25))) ORDER BY id LIMIT 2;
+                                                                                                                                                                                                                     QUERY PLAN                                                                                                                                                                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   Output: id, (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"value_count":{"field":"id"}},"filter":null,"indexrelid":0,"mvcc_visibility":{"Static":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: id, pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"value_count":{"field":"id"}},"filter":null,"indexrelid":0,"mvcc_visibility":{"Static":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Cost model
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: id asc
+            TopK Limit: 2
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"boolean":{"must":[{"const_score":{"query":{"exists":{"field":"big"}},"score":0.0}}],"must_not":[{"range_set":{"field":"big","ranges":[{"lower_bound":{"included":1},"upper_bound":{"excluded":7}},{"lower_bound":{"included":20},"upper_bound":{"excluded":25}}]}}]}}]}}
+(12 rows)
+
+SELECT id, pdb.agg('{"value_count": {"field": "id"}}') OVER () FROM range_containment
+WHERE body @@@ 'apple' AND NOT (big <@ int8multirange(int8range(1, 7), int8range(20, 25))) ORDER BY id LIMIT 2;
+ id |      agg       
+----+----------------
+  8 | {"value": 7.0}
+ 12 | {"value": 7.0}
+(2 rows)
+
+-- A join
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT a.id, b.id FROM range_containment a JOIN range_containment b ON a.small = b.small
+WHERE a.body @@@ 'apple' AND a.big <@ '{[1,7),[20,25)}'::int8multirange AND NOT (b.big <@ '{[1,5)}'::int8multirange)
+ORDER BY a.id LIMIT 10;
+                                                                                                                                                                                             QUERY PLAN                                                                                                                                                                                             
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Output: a.id, b.id
+   Relation Tree: a INNER b
+   Join Cond: a.small = b.small
+   Limit: 10
+   Order By: a.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1]
+     :   SortExec: TopK(fetch=10), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
+     :     VisibilityFilterExec: tables=[a, b]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(small@1, small@1)], projection=[ctid_0@0, id@2, ctid_1@3]
+     :         CooperativeExec
+     :           PgSearchScan: table=a, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"range_set":{"field":"big","ranges":[{"lower_bound":{"included":1},"upper_bound":{"excluded":7}},{"lower_bound":{"included":20},"upper_bound":{"excluded":25}}]}}]}}
+     :         CooperativeExec
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"const_score":{"query":{"exists":{"field":"big"}},"score":0.0}}],"must_not":[{"range_set":{"field":"big","ranges":[{"lower_bound":{"included":1},"upper_bound":{"excluded":5}}]}}]}}
+(15 rows)
+
+SELECT a.id, b.id FROM range_containment a JOIN range_containment b ON a.small = b.small
+WHERE a.body @@@ 'apple' AND a.big <@ '{[1,7),[20,25)}'::int8multirange AND NOT (b.big <@ '{[1,5)}'::int8multirange)
+ORDER BY a.id LIMIT 10;
+ id | id 
+----+----
+  6 |  6
+ 22 | 22
+ 24 | 24
+(3 rows)
+
+-- A row-level security policy
+CREATE ROLE range_containment_reader;
+GRANT SELECT ON range_containment, range_containment_windows TO range_containment_reader;
+ALTER TABLE range_containment ENABLE ROW LEVEL SECURITY;
+CREATE POLICY range_containment_policy ON range_containment FOR SELECT
+USING (big <@ (SELECT range_agg(win) FROM range_containment_windows));
+SET ROLE range_containment_reader;
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id, pdb.score(id) FROM range_containment WHERE body @@@ 'apple' ORDER BY id;
+                                                                                                                                                                QUERY PLAN                                                                                                                                                                
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: range_containment.id, (pdb.score(range_containment.id))
+   Sort Key: range_containment.id
+   InitPlan expr_1
+     ->  Aggregate
+           Output: range_agg(range_containment_windows.win)
+           ->  Seq Scan on public.range_containment_windows
+                 Output: range_containment_windows.win
+   ->  Custom Scan (ParadeDB Base Scan) on public.range_containment
+         Output: range_containment.id, pdb.score(range_containment.id)
+         Table: range_containment
+         Index: range_containment_idx
+         Worker Selection: Row-capped
+         Exec Method: ColumnarExecState
+         Columnar: id
+         Scores: true
+         Tantivy Query: {"boolean":{"must":[{"const_score":{"query":{"postgres_expression":{"expr":{"expr_desc":"paradedb.term_with_operator('big'::paradedb.fieldname, '<@'::text, $1)"}}},"score":0.0}},{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}}]}}
+(17 rows)
+
+SELECT id, pdb.score(id) FROM range_containment WHERE body @@@ 'apple' ORDER BY id;
+ id |   score   
+----+-----------
+  2 | 0.6931472
+  4 | 0.6931472
+  6 | 0.6931472
+  8 | 0.6931472
+ 22 | 0.6931472
+ 24 | 0.6931472
+(6 rows)
+
+RESET ROLE;
+DROP TABLE range_containment, range_containment_windows;
+DROP ROLE range_containment_reader;

@@ -196,6 +196,13 @@ pub fn lookup_type_name(typoid: pg_sys::Oid) -> Option<String> {
     }
 }
 
+/// Get the SQL name of a type, such as `integer` or `text[]`.
+pub fn format_type_name(typoid: pg_sys::Oid) -> String {
+    unsafe { CStr::from_ptr(pg_sys::format_type_be(typoid)) }
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// Helper function to lookup a type's [`pg_sys::Oid`] by name and namespace
 pub fn lookup_typoid(namespace: &CStr, typename: &CStr) -> Option<pg_sys::Oid> {
     unsafe {

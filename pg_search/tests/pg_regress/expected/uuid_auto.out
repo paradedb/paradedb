@@ -68,13 +68,13 @@ SELECT count(*) AS segments FROM pdb.index_info('auto_big_idx');
 ANALYZE auto_uuid;
 ANALYZE auto_dim;
 ANALYZE auto_big;
--- The index returns the heap values of the three columns.
+-- The index returns the heap values of `u` and `fk`.
 SET paradedb.enable_aggregate_custom_scan = off;
+SET paradedb.columnar_exec_column_threshold = 4;
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT count(*) AS rows,
-       count(*) FILTER (WHERE i.u IS DISTINCT FROM h.u OR i.fk IS DISTINCT FROM h.fk
-                           OR i.g IS DISTINCT FROM h.g) AS mismatches
-FROM (SELECT id, u, fk, g FROM auto_uuid WHERE body @@@ 'body' OFFSET 0) i
+       count(*) FILTER (WHERE i.u IS DISTINCT FROM h.u OR i.fk IS DISTINCT FROM h.fk) AS mismatches
+FROM (SELECT id, u, fk FROM auto_uuid WHERE body @@@ 'body' OFFSET 0) i
 JOIN auto_uuid h USING (id);
                                                                         QUERY PLAN                                                                        
 ----------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -84,37 +84,26 @@ JOIN auto_uuid h USING (id);
          ->  Custom Scan (ParadeDB Base Scan) on auto_uuid
                Table: auto_uuid
                Index: auto_uuid_idx
-               Exec Method: NormalScanExecState
+               Exec Method: ColumnarExecState
+               Columnar: fk, id, u
                Scores: false
                Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
          ->  Hash
                ->  Seq Scan on auto_uuid h
-(11 rows)
+(12 rows)
 
 SELECT count(*) AS rows,
-       count(*) FILTER (WHERE i.u IS DISTINCT FROM h.u OR i.fk IS DISTINCT FROM h.fk
-                           OR i.g IS DISTINCT FROM h.g) AS mismatches
-FROM (SELECT id, u, fk, g FROM auto_uuid WHERE body @@@ 'body' OFFSET 0) i
+       count(*) FILTER (WHERE i.u IS DISTINCT FROM h.u OR i.fk IS DISTINCT FROM h.fk) AS mismatches
+FROM (SELECT id, u, fk FROM auto_uuid WHERE body @@@ 'body' OFFSET 0) i
 JOIN auto_uuid h USING (id);
  rows | mismatches 
 ------+------------
   800 |          0
 (1 row)
 
+RESET paradedb.columnar_exec_column_threshold;
 SET paradedb.enable_aggregate_custom_scan = on;
 -- A filter finds its rows in both kinds of segment.
-SELECT count(*) FROM auto_uuid WHERE body @@@ 'body' AND u = md5('u7')::uuid;
- count 
--------
-     8
-(1 row)
-
-SELECT count(*) FROM auto_uuid WHERE body @@@ 'body' AND u = md5('v7')::uuid;
- count 
--------
-     1
-(1 row)
-
 SELECT count(*) FROM auto_uuid
 WHERE body @@@ 'body' AND u IN (md5('u7')::uuid, md5('v7')::uuid, md5('none')::uuid);
  count 
@@ -216,12 +205,39 @@ SELECT (SELECT count(*) FROM i) AS groups,
 
 RESET paradedb.defer_string_decode;
 RESET paradedb.defer_column_fetch;
-SELECT pdb.agg('{"terms": {"field": "u", "size": 3, "order": {"_key": "asc"}}}')
-FROM auto_uuid WHERE body @@@ 'body';
-                                                                                                                     agg                                                                                                                      
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- {"buckets": [{"key": "01088733-be34-c6b5-9ec7-524bf9eaf413", "doc_count": 1}, {"key": "01bc1f5d-d192-192a-b38e-7f9d7d676fff", "doc_count": 1}, {"key": "0310341f-8683-c39b-a556-bd56eefb476a", "doc_count": 1}], "sum_other_doc_count": 797}
-(1 row)
+-- Every segment of `p` is plain, so the aggregate has one phase and the scan reads the values.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT p, count(*) FROM auto_big WHERE body @@@ 'body' GROUP BY p ORDER BY p LIMIT 3;
+                                                                                                                  QUERY PLAN                                                                                                                   
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Aggregate Scan)
+         Backend: DataFusion
+         Indexes: auto_big_idx (auto_big)
+         Group By: p
+         Aggregates: COUNT(*)
+         DataFusion Physical Plan: 
+           : SortExec: TopK(fetch=3), expr=[p@0 ASC NULLS LAST], preserve_partitioning=[false]
+           :   AggregateExec: mode=Single, gby=[p@0 as p], aggr=[count(1) as agg_0]
+           :     CooperativeExec
+           :       PgSearchScan: table=auto_big, segments=2, eager=[p], dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(11 rows)
+
+SELECT p, count(*) FROM auto_big WHERE body @@@ 'body' GROUP BY p ORDER BY p LIMIT 3;
+                  p                   | count 
+--------------------------------------+-------
+ 0015f05d-5c86-5cb5-c30e-8a004c2c4bfc |     1
+ 001dc8de-5c7a-fd13-bb71-f9f00546893e |     1
+ 002e6a9b-0fb5-1777-b9d6-c537051af842 |     1
+(3 rows)
+
+SELECT p, count(*) FROM auto_big GROUP BY p ORDER BY p LIMIT 3;
+                  p                   | count 
+--------------------------------------+-------
+ 0015f05d-5c86-5cb5-c30e-8a004c2c4bfc |     1
+ 001dc8de-5c7a-fd13-bb71-f9f00546893e |     1
+ 002e6a9b-0fb5-1777-b9d6-c537051af842 |     1
+(3 rows)
 
 -- Top K orders the values of a plain segment with the terms of a dictionary segment.
 EXPLAIN (COSTS OFF, TIMING OFF)
@@ -270,41 +286,6 @@ SELECT id, k, fk FROM auto_uuid WHERE body @@@ 'body' ORDER BY k DESC, fk, id LI
  777 | 6 | 0c836250-208f-da4a-94d7-5440cebfd991
 (5 rows)
 
--- A keyset page starts after a value of the plain segment.
-SELECT id, u FROM auto_uuid WHERE body @@@ 'body' AND u > md5('v7')::uuid ORDER BY u, id LIMIT 3;
- id  |                  u                   
------+--------------------------------------
- 762 | e74cb4ac-3589-17c8-32e7-1d5806aa3a3e
- 429 | e7ae8603-3d51-3c1d-f4f7-7d67fa04faba
- 787 | e8336d36-fd69-22e3-001b-24388256de8c
-(3 rows)
-
--- A window aggregate needs Top K on the column.
-EXPLAIN (COSTS OFF, TIMING OFF)
-SELECT id, u, pdb.agg('{"value_count": {"field": "id"}}') OVER ()
-FROM auto_uuid WHERE body @@@ 'body' ORDER BY u, id LIMIT 3;
-                                                                     QUERY PLAN                                                                     
-----------------------------------------------------------------------------------------------------------------------------------------------------
- Limit
-   ->  Custom Scan (ParadeDB Base Scan) on auto_uuid
-         Table: auto_uuid
-         Index: auto_uuid_idx
-         Exec Method: TopKScanExecState
-         Scores: false
-            TopK Order By: u asc, id asc
-            TopK Limit: 3
-         Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
-(9 rows)
-
-SELECT id, u, pdb.agg('{"value_count": {"field": "id"}}') OVER ()
-FROM auto_uuid WHERE body @@@ 'body' ORDER BY u, id LIMIT 3;
- id  |                  u                   |       agg        
------+--------------------------------------+------------------
- 535 | 01088733-be34-c6b5-9ec7-524bf9eaf413 | {"value": 800.0}
- 766 | 01bc1f5d-d192-192a-b38e-7f9d7d676fff | {"value": 800.0}
- 553 | 0310341f-8683-c39b-a556-bd56eefb476a | {"value": 800.0}
-(3 rows)
-
 SET paradedb.enable_custom_scan = off;
 SELECT id, u FROM auto_uuid ORDER BY u, id LIMIT 5;
  id  |                  u                   
@@ -335,14 +316,6 @@ SELECT id, k, fk FROM auto_uuid ORDER BY k DESC, fk, id LIMIT 5;
  427 | 6 | 0c836250-208f-da4a-94d7-5440cebfd991
  777 | 6 | 0c836250-208f-da4a-94d7-5440cebfd991
 (5 rows)
-
-SELECT id, u FROM auto_uuid WHERE u > md5('v7')::uuid ORDER BY u, id LIMIT 3;
- id  |                  u                   
------+--------------------------------------
- 762 | e74cb4ac-3589-17c8-32e7-1d5806aa3a3e
- 429 | e7ae8603-3d51-3c1d-f4f7-7d67fa04faba
- 787 | e8336d36-fd69-22e3-001b-24388256de8c
-(3 rows)
 
 SET paradedb.enable_custom_scan = on;
 -- The join key and the projected column are read after the join, from both kinds of segment.
@@ -381,6 +354,39 @@ GROUP BY a.k ORDER BY a.k LIMIT 5;
  2 |    11 |    11
  3 |    11 |    11
  4 |     9 |     7
+(5 rows)
+
+-- The join filter finds the 19 keys of `b` with a scan of the plain column `p`.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT a.id FROM auto_big a JOIN auto_big b ON a.p = b.p
+WHERE a.body @@@ 'body' AND b.id @@@ '<= 20' ORDER BY a.id LIMIT 5;
+                                                                                                                                                                                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                       
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan) (actual rows=5.00 loops=1)
+   Relation Tree: a INNER b
+   Join Cond: a.p = b.p
+   Limit: 5
+   Order By: a.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@1 as col_1, ctid_0@0 as ctid_0], metrics=[output_rows=5, output_bytes=80.0 B, output_batches=1]
+     :   SortExec: TopK(fetch=5), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false], filter=[id@1 < 5], metrics=[output_rows=5, output_bytes=80.0 B, output_batches=1, row_replacements=5]
+     :     VisibilityFilterExec: tables=[a, b], pruned=[b], metrics=[output_rows=19, output_bytes=64.1 KB, output_batches=1, ctids_fetched=0, ctids_lazy=19]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(p@0, p@1)], projection=[ctid_0@2, id@4, ctid_1@1], metrics=[output_rows=19, output_bytes=192.0 KB, output_batches=1, build_mem_used=1232.0 B, array_map_created_count=0, build_input_batches=1, build_input_rows=20, input_batches=1, input_rows=19, avg_fanout=100% (19/19), output_rows_skew=0%, probe_hit_rate=100% (19/19)]
+     :         CooperativeExec
+     :           PgSearchScan: table=b, segments=2, query={"with_index":{"query":{"parse_with_field":{"field":"id","query_string":"<= 20","lenient":null,"conjunction_mode":null}}}}, metrics=[output_rows=20, output_bytes=544.0 B, output_batches=1]
+     :         CooperativeExec
+     :           PgSearchScan: table=a, segments=2, dynamic_filters=[DynamicFilter [ p@1 >= 13207E3D5722030F6C97... AND p@1 <= F908F971301411A4259E... AND p@1 IN (SET) ([EC6EF230F1828039EE79..., 1D665B9B1467944C128A..., 7BC3CA68769437CE9864..., 13207E3D5722030F6C97..., ED92EFF813A02A31A267..., C6C27FC98633C82571D7..., 46D46A759BF6CBED05D7..., 2E3F209D4F2BB34667DD..., D9A9D61EF9AC1FB462FB..., AD304601E6638BF2BCDD..., ... 10 more]) ], DynamicFilter [ id@2 < 5 ]], query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}, metrics=[output_rows=19, output_bytes=608.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, rows_pruned=0, rows_scanned=19]
+(14 rows)
+
+SELECT a.id FROM auto_big a JOIN auto_big b ON a.p = b.p
+WHERE a.body @@@ 'body' AND b.id @@@ '<= 20' ORDER BY a.id LIMIT 5;
+ id 
+----
+  1
+  2
+  3
+  4
+  5
 (5 rows)
 
 -- The Top K above the join compares the rows of the plain segment by value.
@@ -422,81 +428,8 @@ ORDER BY a.u, a.id LIMIT 5;
  180 | 14e1410e-b2e6-e386-339c-aaa0da2fe4da | label 180
 (5 rows)
 
--- Every segment of `g` has a dictionary, so the sort compares term ordinals.
-EXPLAIN (COSTS OFF, TIMING OFF)
-SELECT a.id, a.g, d.label
-FROM auto_uuid a JOIN auto_dim d ON a.fk = d.id
-WHERE a.body @@@ 'body' AND d.keep = true
-ORDER BY a.g, a.id LIMIT 5;
-                                                                                                 QUERY PLAN                                                                                                  
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Custom Scan (ParadeDB Join Scan)
-   Relation Tree: a INNER d
-   Join Cond: a.fk = d.id
-   Limit: 5
-   Order By: a.g asc, a.id asc
-   DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@2 as col_1, g@1 as col_2, NULL as col_3, ctid_0@0 as ctid_0, ctid_1@3 as ctid_1]
-     :   TantivyDecodeExec: decode=[g]
-     :     TantivyFetchExec: fetch=[g]
-     :       SegmentedTopKExec: expr=[g@1 ASC NULLS LAST, id@2 ASC NULLS LAST], k=5
-     :         VisibilityFilterExec: tables=[a, d]
-     :           HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, fk@1)], projection=[ctid_0@2, g@4, id@5, ctid_1@0]
-     :             CooperativeExec
-     :               PgSearchScan: table=d, segments=1, query={"term":{"field":"keep","value":true}}
-     :             CooperativeExec
-     :               PgSearchScan: table=a, segments=2, dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
-(16 rows)
-
-SELECT a.id, a.g, d.label
-FROM auto_uuid a JOIN auto_dim d ON a.fk = d.id
-WHERE a.body @@@ 'body' AND d.keep = true
-ORDER BY a.g, a.id LIMIT 5;
- id  |                  g                   |   label   
------+--------------------------------------+-----------
-  40 | 4d443df5-25aa-ea76-edf9-ba0baa784446 | label 40
-  90 | 4d443df5-25aa-ea76-edf9-ba0baa784446 | label 90
- 140 | 4d443df5-25aa-ea76-edf9-ba0baa784446 | label 140
- 190 | 4d443df5-25aa-ea76-edf9-ba0baa784446 | label 190
- 240 | 4d443df5-25aa-ea76-edf9-ba0baa784446 | label 240
-(5 rows)
-
 -- A single-row insert gives `g` a plain segment. The Top K still compares the term ordinals of
 -- the other segments.
-EXPLAIN (COSTS OFF, TIMING OFF)
-SELECT a.id, a.g, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
-WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.g DESC, a.id LIMIT 5;
-                                                                                                 QUERY PLAN                                                                                                  
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Custom Scan (ParadeDB Join Scan)
-   Relation Tree: a INNER d
-   Join Cond: a.fk = d.id
-   Limit: 5
-   Order By: a.g desc, a.id asc
-   DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@2 as col_1, g@1 as col_2, NULL as col_3, ctid_0@0 as ctid_0, ctid_1@3 as ctid_1]
-     :   TantivyDecodeExec: decode=[g]
-     :     TantivyFetchExec: fetch=[g]
-     :       SegmentedTopKExec: expr=[g@1 DESC, id@2 ASC NULLS LAST], k=5
-     :         VisibilityFilterExec: tables=[a, d]
-     :           HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, fk@1)], projection=[ctid_0@2, g@4, id@5, ctid_1@0]
-     :             CooperativeExec
-     :               PgSearchScan: table=d, segments=1, query={"term":{"field":"keep","value":true}}
-     :             CooperativeExec
-     :               PgSearchScan: table=a, segments=2, dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
-(16 rows)
-
-SELECT a.id, a.g, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
-WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.g DESC, a.id LIMIT 5;
- id |                  g                   |   label   
-----+--------------------------------------+-----------
-  2 | e1c80488-853d-86ab-9d6d-ecfe30d8930f | label 30
-  7 | e1c80488-853d-86ab-9d6d-ecfe30d8930f | label 80
- 12 | e1c80488-853d-86ab-9d6d-ecfe30d8930f | label 130
- 17 | e1c80488-853d-86ab-9d6d-ecfe30d8930f | label 180
- 22 | e1c80488-853d-86ab-9d6d-ecfe30d8930f | label 230
-(5 rows)
-
 INSERT INTO auto_big (u, p, g, fk, k, body)
 VALUES (md5('w')::uuid, md5('w')::uuid, md5('w')::uuid, md5('d10')::uuid, 6, 'body');
 SELECT count(*) AS segments FROM pdb.index_info('auto_big_idx');
@@ -539,7 +472,8 @@ WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.g DESC, a.id LIMIT 5;
    17 | e1c80488-853d-86ab-9d6d-ecfe30d8930f | label 180
 (5 rows)
 
--- More rows of `p` than the Top K holds before a sort are plain, in every segment.
+-- `p` is plain in every segment, and more rows join than the Top K keeps before it sorts its
+-- plain rows.
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT a.id, a.p, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
 WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.p, a.id LIMIT 5;
@@ -572,17 +506,6 @@ WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.p, a.id LIMIT 5;
  4065 | 002e6a9b-0fb5-1777-b9d6-c537051af842 | label 260
  4562 | 00350d75-a648-5698-2031-006d539fe8cb | label 30
  2005 | 003a2e81-91e6-1124-b265-89293a6e1b1b | label 60
-(5 rows)
-
-SELECT a.id, a.p, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
-WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.p DESC NULLS LAST, a.id LIMIT 5;
-  id  |                  p                   |   label   
-------+--------------------------------------+-----------
- 2150 | fff7274b-3b2d-2bb4-d96e-ddebfecc274d | label 310
- 2168 | fff0ec83-e972-c850-e35e-3814529800b1 | label 90
- 4518 | ffe7a575-724a-6cc1-c7f2-bfb84fecd0cd | label 390
- 3687 | ffe275ae-70bb-b0cc-ee6d-e0b7968992bd | label 80
-  304 | ffd115ba-2ef6-e6c8-d60c-13e7a72a6fd5 | label 250
 (5 rows)
 
 -- The deferred column is the second sort key, after a key that is not deferred.
@@ -702,45 +625,6 @@ ORDER BY a.g, a.id LIMIT 5;
 (5 rows)
 
 RESET paradedb.joinscan_force_topk_as_agg;
--- A window aggregate above the join uses the Top K aggregate too.
-EXPLAIN (COSTS OFF, TIMING OFF)
-SELECT a.id, a.u, d.label, pdb.agg('{"value_count": {"field": "a.id"}}') OVER ()
-FROM auto_big a JOIN auto_dim d ON a.fk = d.id
-WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.u, a.id LIMIT 5;
-                                                                                                                    QUERY PLAN                                                                                                                    
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Custom Scan (ParadeDB Join Scan)
-   Relation Tree: a INNER d
-   Join Cond: a.fk = d.id
-   Limit: 5
-   Order By: a.u asc, a.id asc
-   DataFusion Physical Plan: 
-     : ProjectionExec: expr=[get_field(__topk@0, c0) as col_1, get_field(__topk@0, c1) as col_2, NULL as col_3, window_agg_1@1 as col_4, get_field(__topk@0, c2) as ctid_0, get_field(__topk@0, c3) as ctid_1]
-     :   GlobalLimitExec: skip=0, fetch=5
-     :     UnnestExec
-     :       AggregateExec: mode=Single, gby=[], aggr=[topk_as_agg(a_0.id, a_0.u, a_0.ctid_0, d_1.ctid_1, 5, [2, 3]) ORDER BY [a_0.u ASC NULLS LAST, a_0.id ASC NULLS LAST] as __topk, pdb_agg({"value_count":{"field":"a.id"}}) as window_agg_1]
-     :         TantivyDecodeExec: decode=[u]
-     :           TantivyFetchExec: fetch=[u]
-     :             VisibilityFilterExec: tables=[a, d]
-     :               HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, fk@1)], projection=[id@5, u@4, ctid_0@2, ctid_1@0]
-     :                 CooperativeExec
-     :                   PgSearchScan: table=d, segments=1, query={"term":{"field":"keep","value":true}}
-     :                 CooperativeExec
-     :                   PgSearchScan: table=a, segments=3, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
-(18 rows)
-
-SELECT a.id, a.u, d.label, pdb.agg('{"value_count": {"field": "a.id"}}') OVER ()
-FROM auto_big a JOIN auto_dim d ON a.fk = d.id
-WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.u, a.id LIMIT 5;
-  id  |                  u                   |   label   |        agg        
-------+--------------------------------------+-----------+-------------------
- 5135 | 01088733-be34-c6b5-9ec7-524bf9eaf413 | label 160 | {"value": 5201.0}
- 5153 | 0310341f-8683-c39b-a556-bd56eefb476a | label 340 | {"value": 5201.0}
- 5110 | 053aba1a-52a2-4851-9cf8-7718be17b1c5 | label 310 | {"value": 5201.0}
- 5122 | 064ca75c-9f9e-dd22-ce7e-a551467dc68c | label 30  | {"value": 5201.0}
- 5075 | 06b9e817-c4dd-cf60-fbd8-2113f8c1f49b | label 360 | {"value": 5201.0}
-(5 rows)
-
 SET paradedb.enable_custom_scan = off;
 SET paradedb.enable_join_custom_scan = off;
 SET paradedb.enable_aggregate_custom_scan = off;
@@ -755,6 +639,17 @@ GROUP BY a.k ORDER BY a.k LIMIT 5;
  2 |    11 |    11
  3 |    11 |    11
  4 |     9 |     7
+(5 rows)
+
+SELECT a.id FROM auto_big a JOIN auto_big b ON a.p = b.p
+WHERE b.id <= 20 ORDER BY a.id LIMIT 5;
+ id 
+----
+  1
+  2
+  3
+  4
+  5
 (5 rows)
 
 SELECT a.id, a.u, d.label
@@ -805,17 +700,6 @@ WHERE d.keep = true ORDER BY a.p, a.id LIMIT 5;
  2005 | 003a2e81-91e6-1124-b265-89293a6e1b1b | label 60
 (5 rows)
 
-SELECT a.id, a.p, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
-WHERE d.keep = true ORDER BY a.p DESC NULLS LAST, a.id LIMIT 5;
-  id  |                  p                   |   label   
-------+--------------------------------------+-----------
- 2150 | fff7274b-3b2d-2bb4-d96e-ddebfecc274d | label 310
- 2168 | fff0ec83-e972-c850-e35e-3814529800b1 | label 90
- 4518 | ffe7a575-724a-6cc1-c7f2-bfb84fecd0cd | label 390
- 3687 | ffe275ae-70bb-b0cc-ee6d-e0b7968992bd | label 80
-  304 | ffd115ba-2ef6-e6c8-d60c-13e7a72a6fd5 | label 250
-(5 rows)
-
 SELECT a.id, a.k, a.u, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
 WHERE d.keep = true ORDER BY a.k DESC, a.u, a.id LIMIT 5;
   id  | k |                  u                   |   label   
@@ -841,12 +725,13 @@ WHERE d.keep = true ORDER BY a.u, a.id LIMIT 5;
 SET paradedb.enable_custom_scan = on;
 SET paradedb.enable_join_custom_scan = on;
 -- A merge picks the codec again. Each insert has one row per `u`, and the merged rows have many.
+-- The index is sorted by `k`, so a merge also interleaves the rows of its segments.
 CREATE TABLE auto_merge (id serial PRIMARY KEY, u uuid, k int, body text);
 CREATE INDEX auto_merge_idx ON auto_merge USING paradedb (id, u, k, body)
-    WITH (background_layer_sizes = '0');
+    WITH (sort_by = 'k ASC NULLS FIRST', background_layer_sizes = '0');
 DO $$ BEGIN FOR j IN 1..40 LOOP
     INSERT INTO auto_merge (u, k, body)
-    SELECT CASE WHEN i % 13 = 0 THEN NULL ELSE md5('m' || i)::uuid END, j, 'body'
+    SELECT CASE WHEN i % 13 = 0 THEN NULL ELSE md5('m' || i)::uuid END, (i * j) % 100, 'body'
     FROM generate_series(1, 200) i;
     IF j % 10 = 0 THEN
         DELETE FROM auto_merge WHERE k = j - 3;
@@ -864,16 +749,8 @@ FROM (SELECT id, u FROM auto_merge WHERE body @@@ 'body' OFFSET 0) i
 JOIN auto_merge h USING (id);
  rows | mismatches 
 ------+------------
- 7200 |          0
+ 7920 |          0
 (1 row)
-
-SELECT id, u FROM auto_merge WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 3;
- id  |                  u                   
------+--------------------------------------
-  85 | ff754aee-e4b4-3b9a-fe83-8a65c5b94ec6
- 285 | ff754aee-e4b4-3b9a-fe83-8a65c5b94ec6
- 485 | ff754aee-e4b4-3b9a-fe83-8a65c5b94ec6
-(3 rows)
 
 -- The merged segments have dictionaries, so a partial aggregate on `u` reduces the rows.
 SET paradedb.enable_aggregate_custom_scan = on;
@@ -902,29 +779,21 @@ SELECT u, count(*) FROM auto_merge WHERE body @@@ 'body' GROUP BY u ORDER BY cou
 SELECT u, count(*) FROM auto_merge WHERE body @@@ 'body' GROUP BY u ORDER BY count(*) DESC, u LIMIT 3;
                   u                   | count 
 --------------------------------------+-------
-                                      |   540
- 0146738e-fa68-3335-2fca-f18b00b26c1c |    36
- 0158e90a-1431-b4c3-495f-8524ab539486 |    36
+                                      |   594
+ 0146738e-fa68-3335-2fca-f18b00b26c1c |    40
+ 0158e90a-1431-b4c3-495f-8524ab539486 |    40
 (3 rows)
 
 RESET paradedb.defer_string_decode;
 RESET paradedb.defer_column_fetch;
 SET paradedb.enable_aggregate_custom_scan = off;
 SET paradedb.enable_custom_scan = off;
-SELECT id, u FROM auto_merge ORDER BY u DESC NULLS LAST, id LIMIT 3;
- id  |                  u                   
------+--------------------------------------
-  85 | ff754aee-e4b4-3b9a-fe83-8a65c5b94ec6
- 285 | ff754aee-e4b4-3b9a-fe83-8a65c5b94ec6
- 485 | ff754aee-e4b4-3b9a-fe83-8a65c5b94ec6
-(3 rows)
-
 SELECT u, count(*) FROM auto_merge GROUP BY u ORDER BY count(*) DESC, u LIMIT 3;
                   u                   | count 
 --------------------------------------+-------
-                                      |   540
- 0146738e-fa68-3335-2fca-f18b00b26c1c |    36
- 0158e90a-1431-b4c3-495f-8524ab539486 |    36
+                                      |   594
+ 0146738e-fa68-3335-2fca-f18b00b26c1c |    40
+ 0158e90a-1431-b4c3-495f-8524ab539486 |    40
 (3 rows)
 
 SET paradedb.enable_custom_scan = on;

@@ -45,7 +45,7 @@ use arrow_select::concat::concat_batches;
 use arrow_select::filter::filter_record_batch;
 use arrow_select::interleave::interleave_record_batch;
 use arrow_select::take::{take, take_record_batch};
-use datafusion::arrow::compute::{SortColumn, not};
+use datafusion::arrow::compute::SortColumn;
 use datafusion::common::float_semantics::normalize_floats;
 use datafusion::common::utils::memory::RecordBatchMemoryCounter;
 use datafusion::common::{Result, internal_err};
@@ -377,14 +377,12 @@ fn compact_batch(schema: &SchemaRef, batch: RecordBatch) -> Result<RecordBatch> 
 /// a cross-segment `prefix_cutoff` prunes dominated incoming rows before bucketing and
 /// prunes dominated buckets on drain.
 ///
-/// A row of a plain segment has no term ordinal. After `split_plain_rows`, such a row is kept
-/// out of the buckets in `plain_rows`, and the owner compares those rows by value.
+/// A row of a plain segment has no term ordinal to bucket by. It is kept in `plain_rows`, and
+/// the owner compares those rows by value.
 pub(crate) struct SegmentedTopK {
     deferred_sort_cols: Vec<usize>,
     prefix_len: usize,
     buckets: HashMap<Option<SegmentOrdinal>, TopKBucket>,
-    /// Whether `absorb` moves the rows of plain segments to `plain_rows`.
-    splits_plain_rows: bool,
     plain_rows: Vec<RecordBatch>,
     prefix_cutoff: Option<Vec<ArrayRef>>,
 }
@@ -395,30 +393,21 @@ impl SegmentedTopK {
             deferred_sort_cols,
             prefix_len,
             buckets: HashMap::default(),
-            splits_plain_rows: false,
             plain_rows: Vec::new(),
             prefix_cutoff: None,
         }
-    }
-
-    /// The owner calls this when a deferred sort column has a plain segment, because the split
-    /// is a pass over every batch.
-    pub fn split_plain_rows(&mut self) {
-        self.splits_plain_rows = true;
     }
 
     pub fn num_plain_rows(&self) -> usize {
         self.plain_rows.iter().map(RecordBatch::num_rows).sum()
     }
 
-    /// Removes the plain rows and returns them as one batch of `cfg.schema`.
     pub fn take_plain_rows(&mut self, cfg: &TopKConfig) -> Result<RecordBatch> {
         let batches = std::mem::take(&mut self.plain_rows);
         Ok(concat_batches(&cfg.schema, &batches)?)
     }
 
-    /// Adds `batch`, rows of `cfg.schema` with a doc address in a deferred sort column, to the
-    /// plain rows. The copy keeps the input batch's view buffers from staying in memory.
+    /// The copy keeps the view buffers of the input batch from staying in memory.
     pub fn put_plain_rows(&mut self, cfg: &TopKConfig, batch: RecordBatch) -> Result<()> {
         if batch.num_rows() > 0 {
             self.plain_rows.push(compact_batch(&cfg.schema, batch)?);
@@ -470,35 +459,6 @@ impl SegmentedTopK {
             batch = filtered;
         }
 
-        if self.splits_plain_rows {
-            let is_plain = {
-                let deferred_cols: Vec<DeferredColumn<'_>> = self
-                    .deferred_sort_cols
-                    .iter()
-                    .map(|&col_idx| DeferredColumn::try_new(batch.column(col_idx).as_ref()))
-                    .collect::<std::result::Result<_, _>>()?;
-                let is_plain: Vec<bool> = (0..batch.num_rows())
-                    .map(|row| {
-                        deferred_cols
-                            .iter()
-                            .any(|col| matches!(col.value(row), DeferredValue::DocAddress(_)))
-                    })
-                    .collect();
-                BooleanArray::from(is_plain)
-            };
-            match is_plain.true_count() {
-                0 => {}
-                n if n == batch.num_rows() => {
-                    self.put_plain_rows(cfg, batch)?;
-                    return Ok(Vec::new());
-                }
-                _ => {
-                    self.put_plain_rows(cfg, filter_record_batch(&batch, &is_plain)?)?;
-                    batch = filter_record_batch(&batch, &not(&is_plain)?)?;
-                }
-            }
-        }
-
         let deferred_cols: Vec<DeferredColumn<'_>> = self
             .deferred_sort_cols
             .iter()
@@ -506,13 +466,13 @@ impl SegmentedTopK {
             .collect::<std::result::Result<_, _>>()?;
 
         let first_seg = extract_row_segment(&deferred_cols, 0)?;
-        let mut groups: Option<HashMap<Option<SegmentOrdinal>, Vec<u32>>> = None;
+        let mut groups: Option<HashMap<RowSegment, Vec<u32>>> = None;
         for row in 1..batch.num_rows() {
             let seg = extract_row_segment(&deferred_cols, row)?;
             if let Some(ref mut map) = groups {
                 map.entry(seg).or_default().push(row as u32);
             } else if seg != first_seg {
-                let mut map: HashMap<Option<SegmentOrdinal>, Vec<u32>> = HashMap::default();
+                let mut map: HashMap<RowSegment, Vec<u32>> = HashMap::default();
                 map.insert(first_seg, (0..row as u32).collect());
                 map.entry(seg).or_default().push(row as u32);
                 groups = Some(map);
@@ -520,23 +480,26 @@ impl SegmentedTopK {
         }
 
         let mut updated_segs = Vec::new();
-        let mut absorb_seg = |seg: Option<SegmentOrdinal>, sub: &RecordBatch| -> Result<()> {
+        let mut absorb_seg = |row_seg: RowSegment, rows: RecordBatch| -> Result<()> {
+            let RowSegment::Bucket(seg) = row_seg else {
+                return self.put_plain_rows(cfg, rows);
+            };
             let bucket = self
                 .buckets
                 .entry(seg)
                 .or_insert_with(|| TopKBucket::empty(cfg));
-            if bucket.absorb(cfg, sub)? {
+            if bucket.absorb(cfg, &rows)? {
                 bucket.compact(cfg)?;
                 updated_segs.push(seg);
             }
             Ok(())
         };
         match groups {
-            None => absorb_seg(first_seg, &batch)?,
+            None => absorb_seg(first_seg, batch)?,
             Some(map) => {
                 for (seg, indices) in map {
                     let sub_batch = take_record_batch(&batch, &UInt32Array::from(indices))?;
-                    absorb_seg(seg, &sub_batch)?;
+                    absorb_seg(seg, sub_batch)?;
                 }
             }
         }
@@ -736,10 +699,15 @@ fn sorts_before(col: &ArrayRef, refcol: &ArrayRef, opts: &SortOptions) -> Result
     }
 }
 
-fn extract_row_segment(
-    deferred_cols: &[DeferredColumn<'_>],
-    row: usize,
-) -> Result<Option<SegmentOrdinal>> {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum RowSegment {
+    /// `None` when every deferred sort column of the row is NULL.
+    Bucket(Option<SegmentOrdinal>),
+    /// A deferred sort column of the row is a doc address of a plain segment.
+    Plain,
+}
+
+fn extract_row_segment(deferred_cols: &[DeferredColumn<'_>], row: usize) -> Result<RowSegment> {
     let mut row_seg: Option<SegmentOrdinal> = None;
     for col in deferred_cols {
         match col.value(row) {
@@ -754,12 +722,8 @@ fn extract_row_segment(
                 row_seg = Some(segment_ord);
             }
             DeferredValue::Null => {}
-            DeferredValue::DocAddress(_) => {
-                return internal_err!(
-                    "SegmentedTopK: deferred sort column row {row} still carries a doc address; a TantivyFetchExec must resolve it first"
-                );
-            }
+            DeferredValue::DocAddress(_) => return Ok(RowSegment::Plain),
         }
     }
-    Ok(row_seg)
+    Ok(RowSegment::Bucket(row_seg))
 }

@@ -42,9 +42,8 @@
 //! unresolved is a planning error and the rule fails rather than leaving the decode where
 //! it is.
 //!
-//! A segment that stores the column with the plain codec has no term ordinals, so its rows
-//! stay doc addresses after the fetch and each one is a partial group. The final aggregate
-//! merges those groups by value.
+//! Each row of a plain segment is a partial group of its own. The final aggregate merges those
+//! groups by value.
 //!
 //! Three aggregate roles can consume a deferred column without decoding below:
 //!

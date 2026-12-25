@@ -250,7 +250,6 @@ impl FFHelper {
             .map_or(0, |inner| inner.segment_caches.len())
     }
 
-    /// Whether a segment stores `field` with the plain codec, which has no term ordinals.
     pub fn has_plain_segment(&self, field: FFIndex) -> bool {
         (0..self.num_segments())
             .any(|segment_ord| self.column(segment_ord as SegmentOrdinal, field).is_plain())
@@ -359,7 +358,6 @@ pub enum FFType {
 }
 
 impl FFType {
-    /// Whether the column stores the values themselves, with no term ordinals.
     pub fn is_plain(&self) -> bool {
         matches!(self, FFType::PlainUuid(_))
     }
@@ -759,7 +757,6 @@ impl TermKind {
 /// One value read on its own costs about as much as this many values read with their block.
 const PLAIN_BLOCK_READ_BREAK_EVEN_VALUES: usize = 512;
 
-/// A `uuid` column with the plain codec, which has no term ordinals.
 pub struct PlainUuidColumn {
     column: PlainBytesColumn,
     // Boxed so that this variant does not set the size of every `FFType`.
@@ -774,39 +771,20 @@ struct PlainReaders {
     num_values: usize,
     /// The average over the blocks, which is under the block size when the last block is short.
     values_per_block: usize,
-    /// The doc of the last read of one value.
-    last_doc: DocId,
-    /// The number of consecutive reads of one value that were each near the read before it.
-    near_reads: usize,
 }
 
 impl PlainReaders {
-    /// The reader that costs less for `num_docs` docs in doc order from `first` to `last`.
-    fn for_docs(&mut self, first: DocId, last: DocId, num_docs: usize) -> &mut PlainValueReader {
+    /// The block reader keeps one block, so `ids` have to be in doc order.
+    fn for_docs(&mut self, ids: &[DocId]) -> &mut PlainValueReader {
+        debug_assert!(ids.is_sorted());
+        let (Some(first), Some(last)) = (ids.first(), ids.last()) else {
+            return &mut self.value_reader;
+        };
         // The block reader loads every block between the two docs.
         let block_reader_values = ((last - first) as usize + 1)
             .next_multiple_of(self.values_per_block)
             .min(self.num_values);
-        if num_docs.saturating_mul(PLAIN_BLOCK_READ_BREAK_EVEN_VALUES) < block_reader_values {
-            &mut self.value_reader
-        } else {
-            &mut self.block_reader
-        }
-    }
-
-    /// The block reader is used once the reads near `doc` have cost as much as its block.
-    fn for_doc(&mut self, doc: DocId) -> &mut PlainValueReader {
-        let is_near = (doc.abs_diff(self.last_doc) as usize) < PLAIN_BLOCK_READ_BREAK_EVEN_VALUES;
-        self.near_reads = if is_near {
-            self.near_reads.saturating_add(1)
-        } else {
-            0
-        };
-        self.last_doc = doc;
-        let near_reads_cost = self
-            .near_reads
-            .saturating_mul(PLAIN_BLOCK_READ_BREAK_EVEN_VALUES);
-        if near_reads_cost < self.values_per_block {
+        if ids.len().saturating_mul(PLAIN_BLOCK_READ_BREAK_EVEN_VALUES) < block_reader_values {
             &mut self.value_reader
         } else {
             &mut self.block_reader
@@ -830,8 +808,6 @@ impl PlainUuidColumn {
                 value_reader: column.sparse_reader(),
                 num_values,
                 values_per_block: num_values.div_ceil(num_blocks).max(1),
-                last_doc: DocId::MAX,
-                near_reads: 0,
             })),
             column,
         }
@@ -839,9 +815,8 @@ impl PlainUuidColumn {
 
     fn first_value(&self, doc: DocId) -> io::Result<Option<Vec<u8>>> {
         let mut readers = self.readers.lock();
-        let mut value = Vec::with_capacity(UUID_BYTE_WIDTH as usize);
-        let has_value = readers.for_doc(doc).append_first_value(doc, &mut value)?;
-        Ok(has_value.then_some(value))
+        let value = readers.value_reader.read_first_value(doc)?;
+        Ok(value.map(<[u8]>::to_vec))
     }
 
     pub fn num_values(&self) -> usize {
@@ -861,36 +836,19 @@ impl PlainUuidColumn {
     /// A doc without a value reads as NULL.
     pub fn first_values(&self, ids: &[DocId]) -> Result<ArrayRef, ArrowError> {
         let width = UUID_BYTE_WIDTH as usize;
-        // Rows of a join or a sort are not in doc order. Reading them in doc order loads each
-        // block once.
-        let doc_order: Option<Vec<usize>> = (!ids.is_sorted()).then(|| {
-            let mut rows: Vec<usize> = (0..ids.len()).collect();
-            rows.sort_unstable_by_key(|row| ids[*row]);
-            rows
-        });
-        let row_at = |i: usize| doc_order.as_ref().map_or(i, |rows| rows[i]);
-
         let mut readers = self.readers.lock();
-        let reader = match ids.len() {
-            0 => &mut readers.value_reader,
-            len => readers.for_docs(ids[row_at(0)], ids[row_at(len - 1)], len),
-        };
+        let reader = readers.for_docs(ids);
         let mut values = vec![0u8; ids.len() * width];
         let mut validity = BooleanBufferBuilder::new(ids.len());
         validity.append_n(ids.len(), false);
-        let mut value = Vec::with_capacity(width);
-        for row in (0..ids.len()).map(row_at) {
-            value.clear();
-            if !reader
-                .append_first_value(ids[row], &mut value)
-                .map_err(plain_read_error)?
-            {
+        for (row, doc) in ids.iter().enumerate() {
+            let Some(value) = reader.read_first_value(*doc).map_err(plain_read_error)? else {
                 continue;
-            }
+            };
             if value.len() != width {
                 return Err(uuid_width_error(value.len()));
             }
-            values[row * width..][..width].copy_from_slice(&value);
+            values[row * width..][..width].copy_from_slice(value);
             validity.set_bit(row, true);
         }
         let nulls = Some(NullBuffer::new(validity.finish())).filter(|nulls| nulls.null_count() > 0);
@@ -901,13 +859,7 @@ impl PlainUuidColumn {
     fn value_lists(&self, ids: &[DocId]) -> Result<ArrayRef, ArrowError> {
         let width = UUID_BYTE_WIDTH as usize;
         let mut readers = self.readers.lock();
-        // The block reader keeps one block, so docs out of order can load a block many times.
-        let reader = match (ids.first(), ids.last()) {
-            (Some(first), Some(last)) if ids.is_sorted() => {
-                readers.for_docs(*first, *last, ids.len())
-            }
-            _ => &mut readers.value_reader,
-        };
+        let reader = readers.for_docs(ids);
         let mut values = Vec::new();
         let mut lengths = Vec::with_capacity(ids.len());
         let mut validity = BooleanBufferBuilder::new(ids.len());

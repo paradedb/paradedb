@@ -23,8 +23,8 @@
 //! row passes through untouched, so a scan that resolved ordinals already costs nothing
 //! here.
 //!
-//! A segment that stores the column with the plain codec has no term ordinals. Its rows stay
-//! in State 0, and the fetch only writes a NULL for a doc that has no value.
+//! The rows of a plain segment stay in State 0, and the fetch only writes a NULL for a doc that
+//! has no value.
 //!
 //! Fast-field reads are cheapest in doc order, which a join above the scan no longer keeps,
 //! so this node is the part of the lookup that is sensitive to where it sits in the plan.
@@ -32,9 +32,7 @@
 use std::sync::Arc;
 
 use crate::api::HashMap;
-use crate::index::fast_fields_helper::{
-    FFHelper, FFType, FieldCardinality, TermKind, for_each_segment,
-};
+use crate::index::fast_fields_helper::{FFHelper, FFType, FieldCardinality, for_each_segment};
 use crate::scan::deferred_encode::{DeferredColumn, DeferredValue};
 use crate::scan::deferred_lookup::{
     LookupRebuildContext, PhysicalDeferredField, ffhelper_for, preserved_ordering,
@@ -309,7 +307,7 @@ fn fetch_batch(
 }
 
 /// Resolves a deferred column's doc addresses to term ordinals. A column with no State 0
-/// rows is returned as is. A row of a plain segment stays a doc address.
+/// rows is returned as is.
 pub(crate) fn fetch_term_ordinals(
     ffhelper: &FFHelper,
     field: &PhysicalDeferredField,
@@ -344,9 +342,8 @@ pub(crate) fn fetch_term_ordinals(
             let mut ords: Vec<Option<TermOrdinal>> = vec![None; ids.len()];
             let column = ffhelper.column(segment_ord, field.canonical.ff_index);
             match column {
-                // A plain column has no term ordinals, so its rows stay doc addresses. The
-                // fetch still writes their NULLs, which a `COUNT` above reads undecoded.
-                FFType::PlainUuid(col) if field.terms == TermKind::Uuid => {
+                // A `COUNT` above reads the NULLs of these rows with no decode.
+                FFType::PlainUuid(col) => {
                     if let Some(nulls) = col.nulls(&ids) {
                         resolved.extend(
                             rows.iter()

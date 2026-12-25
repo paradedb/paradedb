@@ -27,8 +27,8 @@
 //! state: it reaches this node as doc addresses, and each segment's lists are read and decoded
 //! here in one step, the way the scan reads an eager list.
 //!
-//! A segment that stores the column with the plain codec is the other exception. It has no
-//! dictionary, so its rows reach this node as doc addresses and the values are read here.
+//! The rows of a plain segment also reach this node as doc addresses, and their values are read
+//! here.
 //!
 //! Dictionary lookups are random access whatever the row order, and an ordinal is far
 //! narrower than the string it names, so this node is the half of the lookup that can be
@@ -54,7 +54,7 @@ use arrow_array::cast::AsArray;
 use arrow_array::{
     Array, ArrayRef, ListArray, RecordBatch, StructArray, UInt64Array, new_null_array,
 };
-use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
+use arrow_schema::{ArrowError, DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 use arrow_select::interleave::interleave;
 use datafusion::common::{DataFusionError, Result, exec_err, internal_err, plan_err};
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
@@ -118,8 +118,7 @@ impl TantivyDecodeExec {
         self.ffhelpers.get(&indexrelid)
     }
 
-    /// Whether `field` can reach this node as doc addresses of a plain segment. It is `true` for
-    /// an index this node cannot read, since a plain segment cannot be ruled out.
+    /// `true` for an index this node cannot read, since a plain segment cannot be ruled out.
     pub fn may_read_plain_segment(&self, field: &PhysicalDeferredField) -> bool {
         field.terms == TermKind::Uuid
             && self
@@ -432,8 +431,7 @@ fn decode_batch(
     Ok(RecordBatch::try_new(schema.clone(), columns)?)
 }
 
-/// Decodes a State 1 deferred column into the array its term kind reads as. A row of a plain
-/// segment has no State 1, so its value is read by doc address.
+/// Decodes a State 1 deferred column into the array its term kind reads as.
 ///
 /// Rows are grouped by segment for one bulk dictionary lookup per segment, and
 /// [`interleave_rows`] puts them back in their original order.
@@ -448,12 +446,6 @@ pub(crate) fn decode_term_ordinals(
     let mut by_segment: Vec<Vec<(usize, TermOrdinal)>> = vec![Vec::new(); num_segments];
     let mut plain_rows: Vec<(usize, DocAddress)> = Vec::new();
     let mut null_rows: Vec<usize> = Vec::new();
-    let is_plain_segment = |segment_ord: SegmentOrdinal| {
-        (segment_ord as usize) < num_segments
-            && ffhelper
-                .column(segment_ord, field.canonical.ff_index)
-                .is_plain()
-    };
     for (row, value) in deferred.values().enumerate() {
         match value {
             DeferredValue::TermOrdinal {
@@ -469,15 +461,7 @@ pub(crate) fn decode_term_ordinals(
                 entry.push((row, term_ord));
             }
             DeferredValue::Null => null_rows.push(row),
-            DeferredValue::DocAddress(doc_address) if is_plain_segment(doc_address.segment_ord) => {
-                plain_rows.push((row, doc_address));
-            }
-            DeferredValue::DocAddress(_) => {
-                return Err(DataFusionError::Internal(format!(
-                    "TantivyDecodeExec: column '{}' row {row} still carries a doc address; a TantivyFetchExec must resolve it first",
-                    field.display_name
-                )));
-            }
+            DeferredValue::DocAddress(doc_address) => plain_rows.push((row, doc_address)),
         }
     }
 
@@ -485,7 +469,10 @@ pub(crate) fn decode_term_ordinals(
     for_each_segment(num_segments, plain_rows.into_iter(), |segment_ord, rows| {
         let FFType::PlainUuid(column) = ffhelper.column(segment_ord, field.canonical.ff_index)
         else {
-            unreachable!("only a plain segment's rows are collected");
+            return Err(ArrowError::InvalidArgumentError(format!(
+                "TantivyDecodeExec: column '{}' row {} still carries a doc address; a TantivyFetchExec must resolve it first",
+                field.display_name, rows[0].0
+            )));
         };
         let ids: Vec<DocId> = rows.iter().map(|(_, doc_id)| *doc_id).collect();
         segments.push((

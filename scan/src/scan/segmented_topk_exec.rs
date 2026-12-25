@@ -38,8 +38,8 @@
 //!    `lexsort_to_indices(..., Some(K))`, and projected back to the input schema so
 //!    the lookup above only fetches/decodes `K` payload rows.
 //!
-//! A row of a plain segment has no term ordinal, so the core keeps it out of the buckets and
-//! this node sorts those rows by their decoded values and keeps the best `K`.
+//! This node sorts the rows of a plain segment by their decoded values and keeps the best `K`,
+//! because they have no term ordinal for the core to compare.
 
 use std::sync::Arc;
 
@@ -66,7 +66,7 @@ use datafusion::physical_plan::{
 use tantivy::SegmentOrdinal;
 
 use crate::api::{HashMap, HashSet};
-use crate::index::fast_fields_helper::{FFHelper, TermKind};
+use crate::index::fast_fields_helper::FFHelper;
 use crate::scan::deferred_lookup::{
     LookupRebuildContext, PhysicalDeferredField, rebuild_missing_ffhelpers,
 };
@@ -413,7 +413,6 @@ impl ExecutionPlan for SegmentedTopKExec {
             segmented_topk,
             dynamic_filter: Arc::clone(&self.dynamic_filter),
             cached_cutoffs: HashMap::default(),
-            looked_for_plain_segments: false,
             plain_cutoff: None,
             last_published_global: None,
             rows_input,
@@ -512,9 +511,6 @@ struct SegmentedTopKState {
     /// Pushed down through DataFusion's standard filter pushdown to the scanner.
     dynamic_filter: Arc<dyn PhysicalExpr>,
     cached_cutoffs: HashMap<Option<SegmentOrdinal>, CachedCutoff>,
-    /// Set by the first batch. `execute` can run off the main thread, where a column cannot
-    /// be opened.
-    looked_for_plain_segments: bool,
     /// The worst of the `k` plain rows kept by `sort_plain_rows`, already decoded.
     plain_cutoff: Option<CachedCutoff>,
     last_published_global: Option<Vec<ScalarValue>>,
@@ -533,19 +529,6 @@ impl SegmentedTopKState {
         self.rows_input.add(num_rows);
         if self.cfg.k == 0 || num_rows == 0 {
             return Ok(());
-        }
-
-        if !self.looked_for_plain_segments {
-            self.looked_for_plain_segments = true;
-            let has_plain_segment = self
-                .deferred_at_sort_pos
-                .iter()
-                .flatten()
-                .filter(|field| field.terms == TermKind::Uuid)
-                .any(|field| self.ffhelper.has_plain_segment(field.canonical.ff_index));
-            if has_plain_segment {
-                self.segmented_topk.split_plain_rows();
-            }
         }
 
         let mut columns = batch.columns().to_vec();
@@ -575,8 +558,7 @@ impl SegmentedTopKState {
         Ok(())
     }
 
-    /// Sorts the plain rows down to the best `k` once they outnumber the threshold and `2 * k`.
-    /// Returns whether the worst row kept changed, since it is a cutoff for every row.
+    /// Returns whether the cutoff of the plain rows changed.
     fn sort_plain_rows(&mut self) -> Result<bool> {
         if self.segmented_topk.num_plain_rows() <= PLAIN_ROWS_SORT_THRESHOLD.max(2 * self.cfg.k) {
             return Ok(false);

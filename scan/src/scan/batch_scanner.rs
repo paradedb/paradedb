@@ -839,7 +839,6 @@ impl Scanner {
                     &memoized_columns[ff_index],
                 ) {
                     (FFType::Junk, Some(_)) => None,
-                    // A plain column has no term ordinals, so its rows stay doc addresses.
                     // A row that this scan resolves is NULL when its doc has no value.
                     (FFType::PlainUuid(column), memoized) => {
                         let nulls = match memoized {

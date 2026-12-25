@@ -288,9 +288,8 @@ pub fn generated_queries_setup(
     }
 }
 
-/// The values of `paradedb.uuid_column_codec`. Dictionary, plain and mixed segments are read
-/// by different code.
-const UUID_COLUMN_CODECS: [&str; 3] = ["auto", "plain", "dictionary"];
+/// Dictionary segments and plain segments are read by different code.
+const UUID_COLUMN_CODECS: [&str; 2] = ["auto", "dictionary"];
 
 fn generated_queries_setup_inner(
     conn: &mut PgConnection,

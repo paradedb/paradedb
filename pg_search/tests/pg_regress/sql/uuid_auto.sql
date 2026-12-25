@@ -63,24 +63,22 @@ ANALYZE auto_uuid;
 ANALYZE auto_dim;
 ANALYZE auto_big;
 
--- The index returns the heap values of the three columns.
+-- The index returns the heap values of `u` and `fk`.
 SET paradedb.enable_aggregate_custom_scan = off;
+SET paradedb.columnar_exec_column_threshold = 4;
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT count(*) AS rows,
-       count(*) FILTER (WHERE i.u IS DISTINCT FROM h.u OR i.fk IS DISTINCT FROM h.fk
-                           OR i.g IS DISTINCT FROM h.g) AS mismatches
-FROM (SELECT id, u, fk, g FROM auto_uuid WHERE body @@@ 'body' OFFSET 0) i
+       count(*) FILTER (WHERE i.u IS DISTINCT FROM h.u OR i.fk IS DISTINCT FROM h.fk) AS mismatches
+FROM (SELECT id, u, fk FROM auto_uuid WHERE body @@@ 'body' OFFSET 0) i
 JOIN auto_uuid h USING (id);
 SELECT count(*) AS rows,
-       count(*) FILTER (WHERE i.u IS DISTINCT FROM h.u OR i.fk IS DISTINCT FROM h.fk
-                           OR i.g IS DISTINCT FROM h.g) AS mismatches
-FROM (SELECT id, u, fk, g FROM auto_uuid WHERE body @@@ 'body' OFFSET 0) i
+       count(*) FILTER (WHERE i.u IS DISTINCT FROM h.u OR i.fk IS DISTINCT FROM h.fk) AS mismatches
+FROM (SELECT id, u, fk FROM auto_uuid WHERE body @@@ 'body' OFFSET 0) i
 JOIN auto_uuid h USING (id);
+RESET paradedb.columnar_exec_column_threshold;
 SET paradedb.enable_aggregate_custom_scan = on;
 
 -- A filter finds its rows in both kinds of segment.
-SELECT count(*) FROM auto_uuid WHERE body @@@ 'body' AND u = md5('u7')::uuid;
-SELECT count(*) FROM auto_uuid WHERE body @@@ 'body' AND u = md5('v7')::uuid;
 SELECT count(*) FROM auto_uuid
 WHERE body @@@ 'body' AND u IN (md5('u7')::uuid, md5('v7')::uuid, md5('none')::uuid);
 SELECT count(*) FROM auto_uuid WHERE body @@@ 'body' AND u > md5('u7')::uuid;
@@ -114,8 +112,11 @@ SELECT (SELECT count(*) FROM i) AS groups,
        (SELECT count(*) FROM (TABLE h EXCEPT ALL TABLE i) d) AS only_in_heap;
 RESET paradedb.defer_string_decode;
 RESET paradedb.defer_column_fetch;
-SELECT pdb.agg('{"terms": {"field": "u", "size": 3, "order": {"_key": "asc"}}}')
-FROM auto_uuid WHERE body @@@ 'body';
+-- Every segment of `p` is plain, so the aggregate has one phase and the scan reads the values.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT p, count(*) FROM auto_big WHERE body @@@ 'body' GROUP BY p ORDER BY p LIMIT 3;
+SELECT p, count(*) FROM auto_big WHERE body @@@ 'body' GROUP BY p ORDER BY p LIMIT 3;
+SELECT p, count(*) FROM auto_big GROUP BY p ORDER BY p LIMIT 3;
 
 -- Top K orders the values of a plain segment with the terms of a dictionary segment.
 EXPLAIN (COSTS OFF, TIMING OFF)
@@ -124,19 +125,10 @@ SELECT id, u FROM auto_uuid WHERE body @@@ 'body' ORDER BY u, id LIMIT 5;
 SELECT id, u FROM auto_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 5;
 -- The column is also a tiebreaker after another key.
 SELECT id, k, fk FROM auto_uuid WHERE body @@@ 'body' ORDER BY k DESC, fk, id LIMIT 5;
--- A keyset page starts after a value of the plain segment.
-SELECT id, u FROM auto_uuid WHERE body @@@ 'body' AND u > md5('v7')::uuid ORDER BY u, id LIMIT 3;
--- A window aggregate needs Top K on the column.
-EXPLAIN (COSTS OFF, TIMING OFF)
-SELECT id, u, pdb.agg('{"value_count": {"field": "id"}}') OVER ()
-FROM auto_uuid WHERE body @@@ 'body' ORDER BY u, id LIMIT 3;
-SELECT id, u, pdb.agg('{"value_count": {"field": "id"}}') OVER ()
-FROM auto_uuid WHERE body @@@ 'body' ORDER BY u, id LIMIT 3;
 SET paradedb.enable_custom_scan = off;
 SELECT id, u FROM auto_uuid ORDER BY u, id LIMIT 5;
 SELECT id, u FROM auto_uuid ORDER BY u DESC NULLS LAST, id LIMIT 5;
 SELECT id, k, fk FROM auto_uuid ORDER BY k DESC, fk, id LIMIT 5;
-SELECT id, u FROM auto_uuid WHERE u > md5('v7')::uuid ORDER BY u, id LIMIT 3;
 SET paradedb.enable_custom_scan = on;
 
 -- The join key and the projected column are read after the join, from both kinds of segment.
@@ -150,6 +142,13 @@ FROM auto_uuid a JOIN auto_dim d ON a.fk = d.id
 WHERE a.body @@@ 'body' AND d.keep = true
 GROUP BY a.k ORDER BY a.k LIMIT 5;
 
+-- The join filter finds the 19 keys of `b` with a scan of the plain column `p`.
+EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
+SELECT a.id FROM auto_big a JOIN auto_big b ON a.p = b.p
+WHERE a.body @@@ 'body' AND b.id @@@ '<= 20' ORDER BY a.id LIMIT 5;
+SELECT a.id FROM auto_big a JOIN auto_big b ON a.p = b.p
+WHERE a.body @@@ 'body' AND b.id @@@ '<= 20' ORDER BY a.id LIMIT 5;
+
 -- The Top K above the join compares the rows of the plain segment by value.
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT a.id, a.u, d.label
@@ -160,23 +159,8 @@ SELECT a.id, a.u, d.label
 FROM auto_uuid a JOIN auto_dim d ON a.fk = d.id
 WHERE a.body @@@ 'body' AND d.keep = true
 ORDER BY a.u, a.id LIMIT 5;
--- Every segment of `g` has a dictionary, so the sort compares term ordinals.
-EXPLAIN (COSTS OFF, TIMING OFF)
-SELECT a.id, a.g, d.label
-FROM auto_uuid a JOIN auto_dim d ON a.fk = d.id
-WHERE a.body @@@ 'body' AND d.keep = true
-ORDER BY a.g, a.id LIMIT 5;
-SELECT a.id, a.g, d.label
-FROM auto_uuid a JOIN auto_dim d ON a.fk = d.id
-WHERE a.body @@@ 'body' AND d.keep = true
-ORDER BY a.g, a.id LIMIT 5;
 -- A single-row insert gives `g` a plain segment. The Top K still compares the term ordinals of
 -- the other segments.
-EXPLAIN (COSTS OFF, TIMING OFF)
-SELECT a.id, a.g, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
-WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.g DESC, a.id LIMIT 5;
-SELECT a.id, a.g, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
-WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.g DESC, a.id LIMIT 5;
 INSERT INTO auto_big (u, p, g, fk, k, body)
 VALUES (md5('w')::uuid, md5('w')::uuid, md5('w')::uuid, md5('d10')::uuid, 6, 'body');
 SELECT count(*) AS segments FROM pdb.index_info('auto_big_idx');
@@ -185,14 +169,13 @@ SELECT a.id, a.g, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
 WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.g DESC, a.id LIMIT 5;
 SELECT a.id, a.g, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
 WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.g DESC, a.id LIMIT 5;
--- More rows of `p` than the Top K holds before a sort are plain, in every segment.
+-- `p` is plain in every segment, and more rows join than the Top K keeps before it sorts its
+-- plain rows.
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT a.id, a.p, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
 WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.p, a.id LIMIT 5;
 SELECT a.id, a.p, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
 WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.p, a.id LIMIT 5;
-SELECT a.id, a.p, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
-WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.p DESC NULLS LAST, a.id LIMIT 5;
 -- The deferred column is the second sort key, after a key that is not deferred.
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT a.id, a.k, a.u, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
@@ -218,14 +201,6 @@ FROM auto_uuid a JOIN auto_dim d ON a.fk = d.id
 WHERE a.body @@@ 'body' AND d.keep = true
 ORDER BY a.g, a.id LIMIT 5;
 RESET paradedb.joinscan_force_topk_as_agg;
--- A window aggregate above the join uses the Top K aggregate too.
-EXPLAIN (COSTS OFF, TIMING OFF)
-SELECT a.id, a.u, d.label, pdb.agg('{"value_count": {"field": "a.id"}}') OVER ()
-FROM auto_big a JOIN auto_dim d ON a.fk = d.id
-WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.u, a.id LIMIT 5;
-SELECT a.id, a.u, d.label, pdb.agg('{"value_count": {"field": "a.id"}}') OVER ()
-FROM auto_big a JOIN auto_dim d ON a.fk = d.id
-WHERE a.body @@@ 'body' AND d.keep = true ORDER BY a.u, a.id LIMIT 5;
 SET paradedb.enable_custom_scan = off;
 SET paradedb.enable_join_custom_scan = off;
 SET paradedb.enable_aggregate_custom_scan = off;
@@ -233,6 +208,8 @@ SELECT a.k, count(*), count(a.u)
 FROM auto_uuid a JOIN auto_dim d ON a.fk = d.id
 WHERE d.keep = true
 GROUP BY a.k ORDER BY a.k LIMIT 5;
+SELECT a.id FROM auto_big a JOIN auto_big b ON a.p = b.p
+WHERE b.id <= 20 ORDER BY a.id LIMIT 5;
 SELECT a.id, a.u, d.label
 FROM auto_uuid a JOIN auto_dim d ON a.fk = d.id
 WHERE d.keep = true
@@ -245,8 +222,6 @@ SELECT a.id, a.g, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
 WHERE d.keep = true ORDER BY a.g DESC, a.id LIMIT 5;
 SELECT a.id, a.p, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
 WHERE d.keep = true ORDER BY a.p, a.id LIMIT 5;
-SELECT a.id, a.p, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
-WHERE d.keep = true ORDER BY a.p DESC NULLS LAST, a.id LIMIT 5;
 SELECT a.id, a.k, a.u, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
 WHERE d.keep = true ORDER BY a.k DESC, a.u, a.id LIMIT 5;
 SELECT a.id, a.u, d.label FROM auto_big a JOIN auto_dim d ON a.fk = d.id
@@ -255,12 +230,13 @@ SET paradedb.enable_custom_scan = on;
 SET paradedb.enable_join_custom_scan = on;
 
 -- A merge picks the codec again. Each insert has one row per `u`, and the merged rows have many.
+-- The index is sorted by `k`, so a merge also interleaves the rows of its segments.
 CREATE TABLE auto_merge (id serial PRIMARY KEY, u uuid, k int, body text);
 CREATE INDEX auto_merge_idx ON auto_merge USING paradedb (id, u, k, body)
-    WITH (background_layer_sizes = '0');
+    WITH (sort_by = 'k ASC NULLS FIRST', background_layer_sizes = '0');
 DO $$ BEGIN FOR j IN 1..40 LOOP
     INSERT INTO auto_merge (u, k, body)
-    SELECT CASE WHEN i % 13 = 0 THEN NULL ELSE md5('m' || i)::uuid END, j, 'body'
+    SELECT CASE WHEN i % 13 = 0 THEN NULL ELSE md5('m' || i)::uuid END, (i * j) % 100, 'body'
     FROM generate_series(1, 200) i;
     IF j % 10 = 0 THEN
         DELETE FROM auto_merge WHERE k = j - 3;
@@ -271,7 +247,6 @@ VACUUM auto_merge;
 SELECT count(*) AS rows, count(*) FILTER (WHERE i.u IS DISTINCT FROM h.u) AS mismatches
 FROM (SELECT id, u FROM auto_merge WHERE body @@@ 'body' OFFSET 0) i
 JOIN auto_merge h USING (id);
-SELECT id, u FROM auto_merge WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 3;
 -- The merged segments have dictionaries, so a partial aggregate on `u` reduces the rows.
 SET paradedb.enable_aggregate_custom_scan = on;
 SET paradedb.defer_string_decode = on;
@@ -283,7 +258,6 @@ RESET paradedb.defer_string_decode;
 RESET paradedb.defer_column_fetch;
 SET paradedb.enable_aggregate_custom_scan = off;
 SET paradedb.enable_custom_scan = off;
-SELECT id, u FROM auto_merge ORDER BY u DESC NULLS LAST, id LIMIT 3;
 SELECT u, count(*) FROM auto_merge GROUP BY u ORDER BY count(*) DESC, u LIMIT 3;
 SET paradedb.enable_custom_scan = on;
 

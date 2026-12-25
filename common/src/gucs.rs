@@ -236,8 +236,7 @@ pub enum DeferredPlacement {
     Off,
 }
 
-/// How a segment stores a `uuid` column: with a term dictionary, as the values themselves, or
-/// as whichever of the two fits the rows per distinct value of that segment.
+/// `Auto` picks the codec of each segment from its rows per distinct value.
 #[derive(pgrx::PostgresGucEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum UuidColumnCodec {
     #[default]
@@ -245,8 +244,6 @@ pub enum UuidColumnCodec {
     Auto,
     #[name = c"dictionary"]
     Dictionary,
-    #[name = c"plain"]
-    Plain,
 }
 
 static DEFER_COLUMN_FETCH: GucSetting<DeferredPlacement> =
@@ -1021,7 +1018,7 @@ pub fn init() {
         c"The codec of the uuid columns of a new index",
         c"Checked when an index is built. When 'auto' (default), each segment stores the values \
           themselves if it has few rows per distinct value, and a term dictionary otherwise. \
-          'dictionary' and 'plain' use one codec for every segment. A sort_by or partition_by \
+          When 'dictionary', every segment stores a term dictionary. A sort_by or partition_by \
           field keeps its dictionary.",
         &UUID_COLUMN_CODEC,
         GucContext::Userset,
@@ -1498,7 +1495,6 @@ pub fn auto_set_vacuum_index_cleanup() -> bool {
     AUTO_SET_VACUUM_INDEX_CLEANUP.get()
 }
 
-/// The codec an index build asks for on its `uuid` columns.
 pub fn uuid_column_codec() -> UuidColumnCodec {
     UUID_COLUMN_CODEC.get()
 }

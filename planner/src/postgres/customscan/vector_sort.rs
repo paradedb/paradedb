@@ -72,7 +72,6 @@ pub enum VectorSortReason {
     // The query vector
     QueryVectorFromRow,
     QueryVectorVolatile,
-    QueryVectorSubquery,
     // The index
     /// The operator's metric differs from the metric `index` stores the column with.
     MetricMismatch {
@@ -113,11 +112,10 @@ impl VectorSortDecline {
         node: *mut pg_sys::Node,
         context: VarContext,
         source: &SourceContext,
-        allow_init_plan: bool,
     ) -> Option<Self> {
         let node = strip_identity_wrappers(node);
 
-        if let Some((var, sort)) = extract_vector_distance(node, context, source, allow_init_plan) {
+        if let Some((var, sort)) = extract_vector_distance(node, context, source) {
             let SortExpressionType::VectorMetricMismatch {
                 field_metric,
                 op_metric,
@@ -169,10 +167,6 @@ impl VectorSortDecline {
             || matches!(context, VarContext::Planner(root) if !root.is_null() && query_vector.contains_correlated_param(root))
         {
             VectorSortReason::QueryVectorFromRow
-        } else if query_vector.contains_exec_param()
-            || query_vector.contains_type(pg_sys::NodeTag::T_SubLink)
-        {
-            VectorSortReason::QueryVectorSubquery
         } else {
             return None;
         };
@@ -287,21 +281,14 @@ impl VectorSortDecline {
             VectorSortReason::QueryVectorFromRow => (
                 "the query vector depends on the current row".into(),
                 format!(
-                    "Pass the query vector as a literal or a bind parameter. In a single-table \
-                     query, a scalar subquery that does not reference the outer query also works. \
-                     A search per outer row, as in a LATERAL join, is not supported yet. {request}"
+                    "Pass the query vector as a literal or a bind parameter. A scalar subquery \
+                     that does not reference the outer query also works. A search per outer row, \
+                     as in a LATERAL join, is not supported yet. {request}"
                 ),
             ),
             VectorSortReason::QueryVectorVolatile => (
                 "the query vector calls a volatile function".into(),
                 "Compute the query vector before the query and pass it as a bind parameter.".into(),
-            ),
-            VectorSortReason::QueryVectorSubquery => (
-                "the query vector of a join is a subquery".into(),
-                format!(
-                    "In a join, pass the query vector as a literal or a bind parameter. A subquery \
-                     query vector in a join is not supported yet. {request}"
-                ),
             ),
             VectorSortReason::MetricMismatch { index } => (
                 format!(
@@ -460,7 +447,6 @@ mod tests {
             VectorSortReason::ColumnExpression,
             VectorSortReason::QueryVectorFromRow,
             VectorSortReason::QueryVectorVolatile,
-            VectorSortReason::QueryVectorSubquery,
             VectorSortReason::MetricMismatch {
                 index: VectorMetric::L2,
             },
@@ -478,7 +464,6 @@ mod tests {
                 | VectorSortReason::ColumnExpression
                 | VectorSortReason::QueryVectorFromRow
                 | VectorSortReason::QueryVectorVolatile
-                | VectorSortReason::QueryVectorSubquery
                 | VectorSortReason::MetricMismatch { .. } => {}
             }
         }
@@ -492,7 +477,6 @@ mod tests {
             VectorSortReason::Descending
                 | VectorSortReason::ScoreSelected
                 | VectorSortReason::QueryVectorFromRow
-                | VectorSortReason::QueryVectorSubquery
         )
     }
 

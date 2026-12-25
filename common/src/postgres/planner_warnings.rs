@@ -70,6 +70,8 @@ struct PlannerWarningState {
     /// Contexts (e.g., table aliases) that have successfully been planned in the current query planning phase.
     /// If a context is in this set, we suppress any future warnings for it across all categories.
     successful_contexts: BTreeSet<String>,
+    /// Texts built by [`shared_warning_text`].
+    texts: HashMap<(pg_sys::Oid, String), WarningText>,
 }
 
 thread_local! {
@@ -187,6 +189,20 @@ pub fn add_detailed_planner_warning<
     });
 }
 
+/// The text that `build` gives for `key`, built once in a planning phase. Each partition of a
+/// table repeats the same warning, and building its text can read the catalog.
+pub fn shared_warning_text(
+    key: (pg_sys::Oid, String),
+    build: impl FnOnce() -> WarningText,
+) -> WarningText {
+    if let Some(text) = PLANNER_STATE.with(|state| state.borrow().texts.get(&key).cloned()) {
+        return text;
+    }
+    let text = build();
+    PLANNER_STATE.with(|state| state.borrow_mut().texts.insert(key, text.clone()));
+    text
+}
+
 /// Mark contexts as successful and clear any previous warnings for them across all categories.
 /// This is used when a successful plan is found for a set of tables, invalidating previous
 /// warnings about why a plan couldn't be generated.
@@ -237,6 +253,7 @@ pub fn clear_planner_warnings() {
         let mut state = state.borrow_mut();
         state.warnings.clear();
         state.successful_contexts.clear();
+        state.texts.clear();
     });
 }
 
@@ -498,7 +515,7 @@ pub fn emit_planner_warnings() {
 
 /// Reports `text` at `level` with the SQLSTATE `pgrx::warning!` or `pgrx::error!` uses, adding
 /// its HINT when present.
-fn report_warning_text(text: &WarningText, level: pgrx::PgLogLevel) {
+pub fn report_warning_text(text: &WarningText, level: pgrx::PgLogLevel) {
     if !level.is_interesting() {
         return;
     }

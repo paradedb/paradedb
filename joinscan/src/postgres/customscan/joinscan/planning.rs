@@ -1939,7 +1939,7 @@ unsafe fn ensure_field(side: &mut JoinSource, attno: pg_sys::AttrNumber) {
     }
     if try_ensure_field(side, attno).is_none() {
         pgrx::warning!(
-            "JoinScan: could not resolve fast field for attno {} on relation {}",
+            "JoinScan: could not resolve a columnar field for attno {} on relation {}",
             attno,
             side.scan_info.heaprelid
         );
@@ -2471,7 +2471,7 @@ pub(super) unsafe fn validate_order_by(
                     ));
                 } else if candidate_decline.is_none() {
                     candidate_decline = Some(JoinDeclineReason::new(
-                        "JoinScan not used: unsupported ORDER BY expression shape; expressions must be fast-field columns, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>)",
+                        "JoinScan not used: unsupported ORDER BY expression shape; expressions must be columnar fields, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>)",
                     ));
                 }
             }
@@ -2802,11 +2802,12 @@ pub(crate) unsafe fn resolve_target_entry_expr(
             match extract_window_agg(*wf, root, plan, WindowAggId::nested(0, ordinal)) {
                 Ok(wa) => window_deps.push(wa),
                 Err(e) => {
-                    return Err(JoinDeclineReason::new(format!(
-                        "JoinScan declined: window function in target list \
-                         expression cannot be absorbed: {} (tables: {})",
-                        e, tables_str
-                    )));
+                    return Err(JoinDeclineReason::new(e.text(|reason| {
+                        format!(
+                            "JoinScan declined: window function in target list \
+                             expression cannot be absorbed: {reason} (tables: {tables_str})"
+                        )
+                    })));
                 }
             }
         }

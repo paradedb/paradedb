@@ -214,6 +214,7 @@ use crate::postgres::customscan::parameterized_value::ParameterizedValue;
 use crate::postgres::customscan::{CreateUpperPathsHookArgs, CustomScan};
 use crate::postgres::heap::VisibilityChecker;
 use crate::postgres::pgstat::count_index_scan;
+use crate::postgres::planner_warnings::WarningText;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::search_operator_relations;
 use crate::postgres::serializable::predicate_lock_read;
@@ -262,7 +263,7 @@ enum JoinPathDecline {
 pub enum JoinDeclineReason {
     ContainsAggregate,
     Message {
-        message: String,
+        message: WarningText,
         details: Option<Vec<String>>,
     },
     /// The vector index does not serve the join's vector distance ORDER BY.
@@ -270,7 +271,7 @@ pub enum JoinDeclineReason {
 }
 
 impl JoinDeclineReason {
-    pub fn new(message: impl Into<String>) -> Self {
+    pub fn new(message: impl Into<WarningText>) -> Self {
         Self::Message {
             message: message.into(),
             details: None,
@@ -315,12 +316,12 @@ impl JoinDeclineReason {
             Self::Message { message, details } => {
                 if let Some(details) = details {
                     JoinScan::add_detailed_planner_warning(
-                        message.as_str(),
+                        message.clone(),
                         aliases,
                         details.clone(),
                     );
                 } else {
-                    JoinScan::add_planner_warning(message.as_str(), aliases);
+                    JoinScan::add_planner_warning(message.clone(), aliases);
                 }
             }
             Self::VectorSort(decline) => {
@@ -723,7 +724,9 @@ impl JoinScan {
                 ) {
                     Ok(wa) => wa,
                     Err(e) => {
-                        return Err(JoinDeclineReason::new(format!("JoinScan not used: {e}")));
+                        return Err(JoinDeclineReason::new(
+                            e.text(|reason| format!("JoinScan not used: {reason}")),
+                        ));
                     }
                 };
                 window_aggs.push(window_agg);

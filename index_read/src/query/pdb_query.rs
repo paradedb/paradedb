@@ -23,6 +23,7 @@ use crate::index::synonym_index::{
     expand_each_with_index, expand_each_with_rules, open_synonym_index, rule_tokenizer,
 };
 use crate::postgres::catalog::OidExt;
+use crate::postgres::columnar_remedy::UnreadableField;
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::index::{is_partitioned_index, leaf_partition_indexes};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
@@ -616,7 +617,7 @@ impl pdb::Query {
                     "pdb::Query::UnclassifiedArray cannot be converted into a TantivyQuery"
                 )
             }
-            pdb::Query::Exists => Box::new(exists(field, searcher)?),
+            pdb::Query::Exists => Box::new(exists(field, searcher, index_oid)?),
             pdb::Query::ScoreAdjusted { query, score } => {
                 let query = query.into_tantivy_query(
                     field,
@@ -3230,19 +3231,24 @@ fn fast_field_range_weight(
     FastFieldRangeQuery::new(new_lower_bound, new_upper_bound)
 }
 
-fn exists(field: FieldName, searcher: &Searcher) -> anyhow::Result<ExistsQuery> {
+fn exists(
+    field: FieldName,
+    searcher: &Searcher,
+    index_oid: pgrx::pg_sys::Oid,
+) -> anyhow::Result<ExistsQuery> {
     let schema_field = searcher.schema().get_field(&field.root()).unwrap();
     let field_type = searcher.schema().get_field_entry(schema_field).field_type();
+    if !field_type.is_fast() {
+        let index = PgSearchRelation::open(index_oid);
+        UnreadableField::not_columnar(format!("field \"{field}\""), &index, &field)
+            .report(|reason| format!("{reason}, which pdb.exists() requires"));
+    }
     if field_type.is_json() {
         return Ok(ExistsQuery::for_field(
             field.into_inner(),
             searcher.schema(),
         )?);
     }
-    anyhow::ensure!(
-        field_type.is_fast(),
-        "exists field '{field}' must be columnar. Add it to the index with 'columnar=true'"
-    );
     Ok(ExistsQuery::new(field.into_inner(), false))
 }
 

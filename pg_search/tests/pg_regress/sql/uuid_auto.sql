@@ -290,4 +290,17 @@ SELECT (SELECT count(*) FROM i) AS rows,
        (SELECT count(*) FROM (TABLE i EXCEPT ALL TABLE h) d) AS only_in_index,
        (SELECT count(*) FROM (TABLE h EXCEPT ALL TABLE i) d) AS only_in_heap;
 
-DROP TABLE auto_uuid, auto_dim, auto_big, auto_merge, auto_arr CASCADE;
+-- With a boundary of 1 row per distinct value, `p` keeps a dictionary, which is larger than
+-- its plain values.
+CREATE TABLE auto_plain (id serial PRIMARY KEY, p uuid);
+INSERT INTO auto_plain (p) SELECT md5('p' || i)::uuid FROM generate_series(1, 400) i;
+CREATE TABLE auto_dictionary (LIKE auto_plain INCLUDING ALL);
+INSERT INTO auto_dictionary SELECT * FROM auto_plain;
+CREATE INDEX auto_plain_idx ON auto_plain USING paradedb (id, p);
+SET paradedb.uuid_auto_codec_min_rows_per_value = 1;
+CREATE INDEX auto_dictionary_idx ON auto_dictionary USING paradedb (id, p);
+RESET paradedb.uuid_auto_codec_min_rows_per_value;
+SELECT d.columnar_bytes > p.columnar_bytes AS dictionary_is_larger
+FROM pdb.index_info('auto_dictionary_idx') d, pdb.index_info('auto_plain_idx') p;
+
+DROP TABLE auto_uuid, auto_dim, auto_big, auto_merge, auto_arr, auto_plain, auto_dictionary CASCADE;

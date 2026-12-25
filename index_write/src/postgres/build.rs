@@ -468,7 +468,9 @@ fn planned_schema(index_relation: &PgSearchRelation) -> Schema {
                     // `set_fast_codec` also makes the field columnar, so only a columnar
                     // field gets it.
                     if auto_uuid_codec && *fast && !dictionary_fields.contains(&name) {
-                        bytes_options = bytes_options.set_fast_codec(StrColumnCodec::Auto);
+                        bytes_options = bytes_options.set_fast_codec(StrColumnCodec::Auto {
+                            min_values_per_term: gucs::uuid_auto_codec_min_rows_per_value(),
+                        });
                     }
                     builder.add_bytes_field(name.as_ref(), bytes_options)
                 }

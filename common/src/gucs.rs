@@ -198,6 +198,7 @@ static AUTO_SET_VACUUM_INDEX_CLEANUP: GucSetting<bool> = GucSetting::<bool>::new
 static GLOBAL_MUTABLE_SEGMENT_ROWS: GucSetting<i32> = GucSetting::<i32>::new(-1);
 static UUID_COLUMN_CODEC: GucSetting<UuidColumnCodec> =
     GucSetting::<UuidColumnCodec>::new(UuidColumnCodec::Auto);
+static UUID_AUTO_CODEC_MIN_ROWS_PER_VALUE: GucSetting<i32> = GucSetting::<i32>::new(4);
 static EXPLAIN_RECURSIVE_ESTIMATES: GucSetting<bool> = GucSetting::<bool>::new(false);
 
 /// When true, queries with expensive scorer construction (fuzzy, regex, range)
@@ -1025,6 +1026,18 @@ pub fn init() {
         GucFlags::default(),
     );
 
+    GucRegistry::define_int_guc(
+        c"paradedb.uuid_auto_codec_min_rows_per_value",
+        c"The rows per distinct value from which an 'auto' uuid segment keeps its term dictionary",
+        c"Checked when an index is built with paradedb.uuid_column_codec = 'auto'. A segment with \
+          fewer rows per distinct value stores the values themselves.",
+        &UUID_AUTO_CODEC_MIN_ROWS_PER_VALUE,
+        1,
+        i32::MAX,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
     GucRegistry::define_bool_guc(
         c"paradedb.add_doc_count_to_aggs",
         c"for testing, ensures the same handling of null aggregates as Postgres",
@@ -1497,6 +1510,10 @@ pub fn auto_set_vacuum_index_cleanup() -> bool {
 
 pub fn uuid_column_codec() -> UuidColumnCodec {
     UUID_COLUMN_CODEC.get()
+}
+
+pub fn uuid_auto_codec_min_rows_per_value() -> u32 {
+    UUID_AUTO_CODEC_MIN_ROWS_PER_VALUE.get() as u32
 }
 
 // NB:  MEMORY_BUDGET_NUM_BYTES_MIN comes from [`tantivy::index_writer::MEMORY_BUDGET_NUM_BYTES_MIN`], which is not publicly exposed

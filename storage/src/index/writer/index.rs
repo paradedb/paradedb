@@ -340,6 +340,17 @@ impl StreamedPartition {
     }
 }
 
+fn index_supports_streamed_partition(index: &Index, estimated_rows: usize) -> bool {
+    let settings = index.settings();
+    let ctid_ascending = IndexSortByField {
+        field: CTID_FIELD_NAME.to_string(),
+        order: Order::Asc,
+    };
+    VectorRowsWriter::field_for(index).is_some()
+        && settings.sort_by_field.as_ref() == Some(&ctid_ascending)
+        && estimated_rows >= settings.vector_clustering_threshold()
+}
+
 impl SerialIndexWriter {
     pub fn for_build(
         index_relation: &PgSearchRelation,
@@ -366,6 +377,27 @@ impl SerialIndexWriter {
         Ok(writer)
     }
 
+    /// Whether partitions of `estimated_rows` rows on `index_relation` can stream their
+    /// full-precision vector rows straight into their final segments.
+    pub fn would_stream_partition(
+        index_relation: &PgSearchRelation,
+        estimated_rows: usize,
+    ) -> Result<bool> {
+        let index = crate::index::open_index(MvccSatisfies::Snapshot.directory(index_relation))?;
+        Ok(index_supports_streamed_partition(&index, estimated_rows))
+    }
+
+    /// Whether a partition of `estimated_rows` rows on this build writer can stream its full-
+    /// precision vector rows straight into its final segment.
+    pub fn supports_streamed_partition(&self, estimated_rows: usize) -> bool {
+        index_supports_streamed_partition(&self.index, estimated_rows)
+    }
+
+    /// Updates the IVF clusterer's memory limit on this build writer before finalizing segments.
+    pub fn set_clusterer_memory_budget(&mut self, memory_budget: usize) {
+        crate::index::set_ivf_clusterer(&mut self.index, self.indexrel.options(), memory_budget);
+    }
+
     /// Starts a partition of `ctids` rows on a build writer that drains partitions, before its
     /// first document.
     ///
@@ -378,15 +410,10 @@ impl SerialIndexWriter {
             self.pending_segment.is_none(),
             "a partition starts before its first document"
         );
-        let settings = self.index.settings();
-        let ctid_ascending = IndexSortByField {
-            field: CTID_FIELD_NAME.to_string(),
-            order: Order::Asc,
-        };
-        let field = VectorRowsWriter::field_for(&self.index).filter(|_| {
-            settings.sort_by_field.as_ref() == Some(&ctid_ascending)
-                && ctids >= settings.vector_clustering_threshold()
-        });
+        let field = self
+            .supports_streamed_partition(ctids)
+            .then(|| VectorRowsWriter::field_for(&self.index))
+            .flatten();
         let build = self.build.as_mut().expect("writer must be an index build");
         build.streamed = field.map(|field| StreamedPartition {
             field,

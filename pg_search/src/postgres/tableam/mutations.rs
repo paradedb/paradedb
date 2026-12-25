@@ -17,6 +17,7 @@
 
 use std::ffi::c_int;
 use std::slice;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(any(test, feature = "pg_test"))]
@@ -52,7 +53,8 @@ const UPDATE_ALL: UpdateIndexes = true;
 use pg_sys::TU_UpdateIndexes::{TU_All as UPDATE_ALL, Type as UpdateIndexes};
 
 unsafe extern "C" {
-    fn paradedb_install_mutation_dispatch(am: *mut TableAmRoutine);
+    #[link_name = "paradedb_mutation_dispatch"]
+    static DISPATCH: TableAmRoutine;
 }
 
 static RELCACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -64,24 +66,38 @@ unsafe extern "C-unwind" fn invalidate(_arg: Datum, _relid: Oid) {
 
 #[pg_guard]
 #[unsafe(no_mangle)]
-unsafe extern "C-unwind" fn paradedb_may_track(rel: Relation) -> bool {
+unsafe extern "C-unwind" fn paradedb_dispatch(rel: Relation) -> *const TableAmRoutine {
+    static TRACKED: OnceLock<TableAmRoutine> = OnceLock::new();
     let class = (*rel).rd_rel;
     let cached = (*rel).rd_amcache.cast::<u64>();
-    (*class).relhasindex
+    if (*class).relhasindex
         && (*class).relpersistence as u8 == pg_sys::RELPERSISTENCE_PERMANENT
         && (cached.is_null() || *cached != RELCACHE_EPOCH.load(Ordering::Relaxed))
+    {
+        TRACKED.get_or_init(|| TableAmRoutine {
+            tuple_insert: Some(tuple_insert),
+            multi_insert: Some(multi_insert),
+            tuple_insert_speculative: Some(tuple_insert_speculative),
+            tuple_complete_speculative: Some(tuple_complete_speculative),
+            tuple_delete: Some(tuple_delete),
+            tuple_update: Some(tuple_update),
+            relation_vacuum: Some(relation_vacuum),
+            ..*heap()
+        })
+    } else {
+        heap()
+    }
 }
 
 pub(super) unsafe fn install(am: &mut TableAmRoutine) {
-    am.tuple_insert = Some(tuple_insert);
-    am.multi_insert = Some(multi_insert);
-    am.tuple_insert_speculative = Some(tuple_insert_speculative);
-    am.tuple_complete_speculative = Some(tuple_complete_speculative);
-    am.tuple_delete = Some(tuple_delete);
-    am.tuple_update = Some(tuple_update);
-    am.relation_vacuum = Some(relation_vacuum);
+    am.tuple_insert = DISPATCH.tuple_insert;
+    am.multi_insert = DISPATCH.multi_insert;
+    am.tuple_insert_speculative = DISPATCH.tuple_insert_speculative;
+    am.tuple_complete_speculative = DISPATCH.tuple_complete_speculative;
+    am.tuple_delete = DISPATCH.tuple_delete;
+    am.tuple_update = DISPATCH.tuple_update;
+    am.relation_vacuum = DISPATCH.relation_vacuum;
     pg_sys::CacheRegisterRelcacheCallback(Some(invalidate), Datum::null());
-    pg_guard_ffi_boundary(|| paradedb_install_mutation_dispatch(am));
 }
 
 struct Index(Relation);

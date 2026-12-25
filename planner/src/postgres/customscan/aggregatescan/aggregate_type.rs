@@ -19,7 +19,7 @@
 use std::sync::Arc;
 
 use crate::api::{
-    AggVisibility, CTID_FIELD_NAME, FieldName, HashSet, is_agg_funcoid, pdb_agg_spec,
+    AggVisibility, CTID_FIELD_NAME, CountLimit, FieldName, HashSet, is_agg_funcoid, pdb_agg_spec,
 };
 use crate::customscan::builders::custom_path::RestrictInfoType;
 use crate::customscan::solve_expr::SolvePostgresExpressions;
@@ -445,13 +445,15 @@ impl AggregateType {
         }
     }
 
-    /// The visibility setting of a `pdb.agg()` call. Standard SQL aggregates carry
-    /// no setting of their own.
-    pub fn visibility_setting(&self) -> Option<&AggVisibility> {
+    /// The spec and the visibility setting of a `pdb.agg()` call. Standard SQL aggregates
+    /// have neither.
+    pub fn pdb_agg_call(&self) -> Option<(&serde_json::Value, &AggVisibility)> {
         match self {
             AggregateType::Custom {
-                mvcc_visibility, ..
-            } => Some(mvcc_visibility),
+                agg_json,
+                mvcc_visibility,
+                ..
+            } => Some((agg_json, mvcc_visibility)),
             AggregateType::CountAny { .. }
             | AggregateType::Count { .. }
             | AggregateType::Sum { .. }
@@ -459,6 +461,12 @@ impl AggregateType {
             | AggregateType::Min { .. }
             | AggregateType::Max { .. } => None,
         }
+    }
+
+    /// The cap on this aggregate's count. Only a `pdb.agg()` count can have one.
+    pub fn count_limit(&self) -> Option<CountLimit> {
+        let (spec, _) = self.pdb_agg_call()?;
+        CountLimit::of(spec)
     }
 
     pub fn result_type_oid(&self) -> pg_sys::Oid {

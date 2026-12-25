@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798191464087,
+  "lastUpdate": 1798191503119,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -115321,6 +115321,164 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17645312307-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "9a7121aaaab45acf8d633ed7778f59eb4f5cddc8",
+          "message": "fix: Read a `pdb.agg()` visibility given as a query parameter (#8007)\n\n# Ticket(s) Closed\n\n- Closes #8005\n\n## What\n\nReads the `visibility` argument of `pdb.agg()` when it is a query\nparameter. Under a generic plan it was read as the default on every scan\npath: `EXECUTE q('raw')` returned the `'transaction'` count (`6` instead\nof `10` in the new test), and the window form over a join, which only\nsupports the default, accepted `'raw'`.\n\n## Why\n\nA generic plan holds the parameter and no value, and\n`visibility_from_agg_arg` read anything that was not a `Const` as the\ndefault. A prepared statement changed its results, without an error,\nonce PostgreSQL switched it to a generic plan.\n\n## How\n\n- `common/src/api/aggregate.rs`: the argument is a\n`ParameterizedValue<MvccVisibility>` (`AggVisibility`).\n- `shared_when_planned` compares the settings known when the query is\nplanned. A parameter has no value yet and is left out.\n- `shared_at_execution` reads the parameters and compares every setting.\n- `FromDatum for MvccVisibility` reads the value with\n`String::try_from_datum` or `bool::try_from_datum`. A type that\nPostgreSQL passes as text without converting it, such as a domain or\n`citext`, is read; any other type is refused.\n- `parameterized_value.rs`:\n- `from_node` / `resolve` pass the value's type to\n`from_polymorphic_datum`.\n- `from_bare_node` accepts a `Const` or an extern `Param` under\n`RelabelType` wrappers only. `from_node` also looks through a function\ncall or a converting cast, whose result is not the parameter's value.\n- Each scan reads the parameter once when it starts:\n`aggregation_results_iter`, `TopKScanExecState::init`,\n`AggregateScan::resolve_visibility`, and\n`WindowAggDef::refuse_non_default_visibility` in the Join Scan.\n- Both `AggregateScan` backends set the visibility at execution.\nPlanning only checks that the known settings agree.\n- The Top K scan uses `resolve` where the module docs prefer\n`resolve_mut`: it keeps two copies of its window aggregates, and\nupdating in place left one unresolved.\n\nBehaviour changes:\n\n- A visibility that is not a literal or a bare parameter (`lower($1)`,\n`$1::boolean`) is an error under a generic plan. It was read as the\ndefault. A custom plan folds such an expression to a constant before\n`pg_search` sees it, so it works there; the docs say to pass a literal\nor a bare parameter in a prepared statement.\n- A parameter beside a literal (`pdb.agg(\u2026, $1)` and `pdb.agg(\u2026,\n'raw')`) is compared when the query runs, so both plans accept the same\ncalls.\n- The window form over a join refuses a non-default visibility in both\nplans, with different text. A custom plan declines the Join Scan when\nthe query is planned, as it does for a literal; a generic plan raises\nthe error when the query runs.\n- The plan serializes the field as `{\"Static\":\"Transaction\"}`, which is\nthe only change in the seven other updated `.out` files.\n\n## Tests\n\nNew `pdb_agg_visibility_param`:\n\n- Each scan path, under `force_custom_plan` and `force_generic_plan`.\n- Each parameter type: `text`, `varchar`, `boolean`, domains over them,\n`citext`, and a `varchar` parameter under `::text`.\n- A parameter beside a literal, on one table and over a join.\n- The refused forms, and `EXPLAIN (GENERIC_PLAN)`.\n- A join that runs on MPP workers, with a check that the plan is\ndistributed.",
+          "timestamp": "2026-12-25T00:27:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/9a7121aaaab45acf8d633ed7778f59eb4f5cddc8"
+        },
+        "date": 1798191496191,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (knn_top10_10pct@r90) p50 latency",
+            "value": 3.255,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r90) p95 latency",
+            "value": 3.639,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r90) p99 latency",
+            "value": 3.801,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) p50 latency",
+            "value": 4.065,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) p95 latency",
+            "value": 4.566,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) p99 latency",
+            "value": 4.873,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) p50 latency",
+            "value": 6.005,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) p95 latency",
+            "value": 6.711,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) p99 latency",
+            "value": 7.201,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) p50 latency",
+            "value": 3.93,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) p95 latency",
+            "value": 4.573,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) p99 latency",
+            "value": 4.665,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) p50 latency",
+            "value": 5.331,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) p95 latency",
+            "value": 6.172,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) p99 latency",
+            "value": 6.438,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) p50 latency",
+            "value": 9.577,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) p95 latency",
+            "value": 10.475,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) p99 latency",
+            "value": 10.78,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) p50 latency",
+            "value": 2.215,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) p95 latency",
+            "value": 2.562,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) p99 latency",
+            "value": 2.663,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) p50 latency",
+            "value": 3.023,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) p95 latency",
+            "value": 3.529,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) p99 latency",
+            "value": 3.695,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) p50 latency",
+            "value": 6.341,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) p95 latency",
+            "value": 7.18,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) p99 latency",
+            "value": 7.643,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "17837613851-latency"
       }
     ],
     "benchmarker cohere-1m-8cpu-32gb (throughput)": [
@@ -116819,6 +116977,74 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17645312307-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "9a7121aaaab45acf8d633ed7778f59eb4f5cddc8",
+          "message": "fix: Read a `pdb.agg()` visibility given as a query parameter (#8007)\n\n# Ticket(s) Closed\n\n- Closes #8005\n\n## What\n\nReads the `visibility` argument of `pdb.agg()` when it is a query\nparameter. Under a generic plan it was read as the default on every scan\npath: `EXECUTE q('raw')` returned the `'transaction'` count (`6` instead\nof `10` in the new test), and the window form over a join, which only\nsupports the default, accepted `'raw'`.\n\n## Why\n\nA generic plan holds the parameter and no value, and\n`visibility_from_agg_arg` read anything that was not a `Const` as the\ndefault. A prepared statement changed its results, without an error,\nonce PostgreSQL switched it to a generic plan.\n\n## How\n\n- `common/src/api/aggregate.rs`: the argument is a\n`ParameterizedValue<MvccVisibility>` (`AggVisibility`).\n- `shared_when_planned` compares the settings known when the query is\nplanned. A parameter has no value yet and is left out.\n- `shared_at_execution` reads the parameters and compares every setting.\n- `FromDatum for MvccVisibility` reads the value with\n`String::try_from_datum` or `bool::try_from_datum`. A type that\nPostgreSQL passes as text without converting it, such as a domain or\n`citext`, is read; any other type is refused.\n- `parameterized_value.rs`:\n- `from_node` / `resolve` pass the value's type to\n`from_polymorphic_datum`.\n- `from_bare_node` accepts a `Const` or an extern `Param` under\n`RelabelType` wrappers only. `from_node` also looks through a function\ncall or a converting cast, whose result is not the parameter's value.\n- Each scan reads the parameter once when it starts:\n`aggregation_results_iter`, `TopKScanExecState::init`,\n`AggregateScan::resolve_visibility`, and\n`WindowAggDef::refuse_non_default_visibility` in the Join Scan.\n- Both `AggregateScan` backends set the visibility at execution.\nPlanning only checks that the known settings agree.\n- The Top K scan uses `resolve` where the module docs prefer\n`resolve_mut`: it keeps two copies of its window aggregates, and\nupdating in place left one unresolved.\n\nBehaviour changes:\n\n- A visibility that is not a literal or a bare parameter (`lower($1)`,\n`$1::boolean`) is an error under a generic plan. It was read as the\ndefault. A custom plan folds such an expression to a constant before\n`pg_search` sees it, so it works there; the docs say to pass a literal\nor a bare parameter in a prepared statement.\n- A parameter beside a literal (`pdb.agg(\u2026, $1)` and `pdb.agg(\u2026,\n'raw')`) is compared when the query runs, so both plans accept the same\ncalls.\n- The window form over a join refuses a non-default visibility in both\nplans, with different text. A custom plan declines the Join Scan when\nthe query is planned, as it does for a literal; a generic plan raises\nthe error when the query runs.\n- The plan serializes the field as `{\"Static\":\"Transaction\"}`, which is\nthe only change in the seven other updated `.out` files.\n\n## Tests\n\nNew `pdb_agg_visibility_param`:\n\n- Each scan path, under `force_custom_plan` and `force_generic_plan`.\n- Each parameter type: `text`, `varchar`, `boolean`, domains over them,\n`citext`, and a `varchar` parameter under `::text`.\n- A parameter beside a literal, on one table and over a join.\n- The refused forms, and `EXPLAIN (GENERIC_PLAN)`.\n- A join that runs on MPP workers, with a check that the plan is\ndistributed.",
+          "timestamp": "2026-12-25T00:27:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/9a7121aaaab45acf8d633ed7778f59eb4f5cddc8"
+        },
+        "date": 1798191497777,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (knn_top10_10pct@r90) QPS",
+            "value": 302.8750063342733,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r95) QPS",
+            "value": 243.54108101753184,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_10pct@r99) QPS",
+            "value": 165.56642779401693,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r90) QPS",
+            "value": 247.9137199311396,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r95) QPS",
+            "value": 186.00375268061458,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_1pct@r99) QPS",
+            "value": 104.66867140883893,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r90) QPS",
+            "value": 445.8196370345499,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r95) QPS",
+            "value": 328.0155586339192,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (knn_top10_unfiltered@r99) QPS",
+            "value": 171.00417010679763,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "17837613851-throughput"
       }
     ],
     "benchmarker cohere-1m-8cpu-32gb (buffers)": [
@@ -118317,6 +118543,74 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17645312307-buffers"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "9a7121aaaab45acf8d633ed7778f59eb4f5cddc8",
+          "message": "fix: Read a `pdb.agg()` visibility given as a query parameter (#8007)\n\n# Ticket(s) Closed\n\n- Closes #8005\n\n## What\n\nReads the `visibility` argument of `pdb.agg()` when it is a query\nparameter. Under a generic plan it was read as the default on every scan\npath: `EXECUTE q('raw')` returned the `'transaction'` count (`6` instead\nof `10` in the new test), and the window form over a join, which only\nsupports the default, accepted `'raw'`.\n\n## Why\n\nA generic plan holds the parameter and no value, and\n`visibility_from_agg_arg` read anything that was not a `Const` as the\ndefault. A prepared statement changed its results, without an error,\nonce PostgreSQL switched it to a generic plan.\n\n## How\n\n- `common/src/api/aggregate.rs`: the argument is a\n`ParameterizedValue<MvccVisibility>` (`AggVisibility`).\n- `shared_when_planned` compares the settings known when the query is\nplanned. A parameter has no value yet and is left out.\n- `shared_at_execution` reads the parameters and compares every setting.\n- `FromDatum for MvccVisibility` reads the value with\n`String::try_from_datum` or `bool::try_from_datum`. A type that\nPostgreSQL passes as text without converting it, such as a domain or\n`citext`, is read; any other type is refused.\n- `parameterized_value.rs`:\n- `from_node` / `resolve` pass the value's type to\n`from_polymorphic_datum`.\n- `from_bare_node` accepts a `Const` or an extern `Param` under\n`RelabelType` wrappers only. `from_node` also looks through a function\ncall or a converting cast, whose result is not the parameter's value.\n- Each scan reads the parameter once when it starts:\n`aggregation_results_iter`, `TopKScanExecState::init`,\n`AggregateScan::resolve_visibility`, and\n`WindowAggDef::refuse_non_default_visibility` in the Join Scan.\n- Both `AggregateScan` backends set the visibility at execution.\nPlanning only checks that the known settings agree.\n- The Top K scan uses `resolve` where the module docs prefer\n`resolve_mut`: it keeps two copies of its window aggregates, and\nupdating in place left one unresolved.\n\nBehaviour changes:\n\n- A visibility that is not a literal or a bare parameter (`lower($1)`,\n`$1::boolean`) is an error under a generic plan. It was read as the\ndefault. A custom plan folds such an expression to a constant before\n`pg_search` sees it, so it works there; the docs say to pass a literal\nor a bare parameter in a prepared statement.\n- A parameter beside a literal (`pdb.agg(\u2026, $1)` and `pdb.agg(\u2026,\n'raw')`) is compared when the query runs, so both plans accept the same\ncalls.\n- The window form over a join refuses a non-default visibility in both\nplans, with different text. A custom plan declines the Join Scan when\nthe query is planned, as it does for a literal; a generic plan raises\nthe error when the query runs.\n- The plan serializes the field as `{\"Static\":\"Transaction\"}`, which is\nthe only change in the seven other updated `.out` files.\n\n## Tests\n\nNew `pdb_agg_visibility_param`:\n\n- Each scan path, under `force_custom_plan` and `force_generic_plan`.\n- Each parameter type: `text`, `varchar`, `boolean`, domains over them,\n`citext`, and a `varchar` parameter under `::text`.\n- A parameter beside a literal, on one table and over a join.\n- The refused forms, and `EXPLAIN (GENERIC_PLAN)`.\n- A join that runs on MPP workers, with a check that the plan is\ndistributed.",
+          "timestamp": "2026-12-25T00:27:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/9a7121aaaab45acf8d633ed7778f59eb4f5cddc8"
+        },
+        "date": 1798191498835,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top10_10pct@r90 shared hits/query",
+            "value": 1249.16,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_10pct@r95 shared hits/query",
+            "value": 1903.88,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_10pct@r99 shared hits/query",
+            "value": 3459.77,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_1pct@r90 shared hits/query",
+            "value": 1931.19,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_1pct@r95 shared hits/query",
+            "value": 3033.67,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_1pct@r99 shared hits/query",
+            "value": 6519.06,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 shared hits/query",
+            "value": 745.13,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 shared hits/query",
+            "value": 1153.08,
+            "unit": "hits/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 shared hits/query",
+            "value": 2427.85,
+            "unit": "hits/query"
+          }
+        ],
+        "publication_id": "17837613851-buffers"
       }
     ],
     "benchmarker cohere-1m-8cpu-32gb (router)": [
@@ -119432,6 +119726,59 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17645312307-router"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "9a7121aaaab45acf8d633ed7778f59eb4f5cddc8",
+          "message": "fix: Read a `pdb.agg()` visibility given as a query parameter (#8007)\n\n# Ticket(s) Closed\n\n- Closes #8005\n\n## What\n\nReads the `visibility` argument of `pdb.agg()` when it is a query\nparameter. Under a generic plan it was read as the default on every scan\npath: `EXECUTE q('raw')` returned the `'transaction'` count (`6` instead\nof `10` in the new test), and the window form over a join, which only\nsupports the default, accepted `'raw'`.\n\n## Why\n\nA generic plan holds the parameter and no value, and\n`visibility_from_agg_arg` read anything that was not a `Const` as the\ndefault. A prepared statement changed its results, without an error,\nonce PostgreSQL switched it to a generic plan.\n\n## How\n\n- `common/src/api/aggregate.rs`: the argument is a\n`ParameterizedValue<MvccVisibility>` (`AggVisibility`).\n- `shared_when_planned` compares the settings known when the query is\nplanned. A parameter has no value yet and is left out.\n- `shared_at_execution` reads the parameters and compares every setting.\n- `FromDatum for MvccVisibility` reads the value with\n`String::try_from_datum` or `bool::try_from_datum`. A type that\nPostgreSQL passes as text without converting it, such as a domain or\n`citext`, is read; any other type is refused.\n- `parameterized_value.rs`:\n- `from_node` / `resolve` pass the value's type to\n`from_polymorphic_datum`.\n- `from_bare_node` accepts a `Const` or an extern `Param` under\n`RelabelType` wrappers only. `from_node` also looks through a function\ncall or a converting cast, whose result is not the parameter's value.\n- Each scan reads the parameter once when it starts:\n`aggregation_results_iter`, `TopKScanExecState::init`,\n`AggregateScan::resolve_visibility`, and\n`WindowAggDef::refuse_non_default_visibility` in the Join Scan.\n- Both `AggregateScan` backends set the visibility at execution.\nPlanning only checks that the known settings agree.\n- The Top K scan uses `resolve` where the module docs prefer\n`resolve_mut`: it keeps two copies of its window aggregates, and\nupdating in place left one unresolved.\n\nBehaviour changes:\n\n- A visibility that is not a literal or a bare parameter (`lower($1)`,\n`$1::boolean`) is an error under a generic plan. It was read as the\ndefault. A custom plan folds such an expression to a constant before\n`pg_search` sees it, so it works there; the docs say to pass a literal\nor a bare parameter in a prepared statement.\n- A parameter beside a literal (`pdb.agg(\u2026, $1)` and `pdb.agg(\u2026,\n'raw')`) is compared when the query runs, so both plans accept the same\ncalls.\n- The window form over a join refuses a non-default visibility in both\nplans, with different text. A custom plan declines the Join Scan when\nthe query is planned, as it does for a literal; a generic plan raises\nthe error when the query runs.\n- The plan serializes the field as `{\"Static\":\"Transaction\"}`, which is\nthe only change in the seven other updated `.out` files.\n\n## Tests\n\nNew `pdb_agg_visibility_param`:\n\n- Each scan path, under `force_custom_plan` and `force_generic_plan`.\n- Each parameter type: `text`, `varchar`, `boolean`, domains over them,\n`citext`, and a `varchar` parameter under `::text`.\n- A parameter beside a literal, on one table and over a join.\n- The refused forms, and `EXPLAIN (GENERIC_PLAN)`.\n- A join that runs on MPP workers, with a check that the plan is\ndistributed.",
+          "timestamp": "2026-12-25T00:27:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/9a7121aaaab45acf8d633ed7778f59eb4f5cddc8"
+        },
+        "date": 1798191500653,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top10_unfiltered@r90 router vs flat, clusters",
+            "value": 1.0253769768297167,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 adaptive on vs off, vectors probed",
+            "value": 1,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 router vs flat, clusters",
+            "value": 1.063821960640059,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 adaptive on vs off, vectors probed",
+            "value": 1,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 router vs flat, clusters",
+            "value": 0.9586010744759296,
+            "unit": "ratio"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 adaptive on vs off, vectors probed",
+            "value": 0.8677398647046072,
+            "unit": "ratio"
+          }
+        ],
+        "publication_id": "17837613851-router"
       }
     ],
     "benchmarker cohere-1m-8cpu-32gb (router detail)": [
@@ -120862,6 +121209,74 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17645312307-router-detail"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "9a7121aaaab45acf8d633ed7778f59eb4f5cddc8",
+          "message": "fix: Read a `pdb.agg()` visibility given as a query parameter (#8007)\n\n# Ticket(s) Closed\n\n- Closes #8005\n\n## What\n\nReads the `visibility` argument of `pdb.agg()` when it is a query\nparameter. Under a generic plan it was read as the default on every scan\npath: `EXECUTE q('raw')` returned the `'transaction'` count (`6` instead\nof `10` in the new test), and the window form over a join, which only\nsupports the default, accepted `'raw'`.\n\n## Why\n\nA generic plan holds the parameter and no value, and\n`visibility_from_agg_arg` read anything that was not a `Const` as the\ndefault. A prepared statement changed its results, without an error,\nonce PostgreSQL switched it to a generic plan.\n\n## How\n\n- `common/src/api/aggregate.rs`: the argument is a\n`ParameterizedValue<MvccVisibility>` (`AggVisibility`).\n- `shared_when_planned` compares the settings known when the query is\nplanned. A parameter has no value yet and is left out.\n- `shared_at_execution` reads the parameters and compares every setting.\n- `FromDatum for MvccVisibility` reads the value with\n`String::try_from_datum` or `bool::try_from_datum`. A type that\nPostgreSQL passes as text without converting it, such as a domain or\n`citext`, is read; any other type is refused.\n- `parameterized_value.rs`:\n- `from_node` / `resolve` pass the value's type to\n`from_polymorphic_datum`.\n- `from_bare_node` accepts a `Const` or an extern `Param` under\n`RelabelType` wrappers only. `from_node` also looks through a function\ncall or a converting cast, whose result is not the parameter's value.\n- Each scan reads the parameter once when it starts:\n`aggregation_results_iter`, `TopKScanExecState::init`,\n`AggregateScan::resolve_visibility`, and\n`WindowAggDef::refuse_non_default_visibility` in the Join Scan.\n- Both `AggregateScan` backends set the visibility at execution.\nPlanning only checks that the known settings agree.\n- The Top K scan uses `resolve` where the module docs prefer\n`resolve_mut`: it keeps two copies of its window aggregates, and\nupdating in place left one unresolved.\n\nBehaviour changes:\n\n- A visibility that is not a literal or a bare parameter (`lower($1)`,\n`$1::boolean`) is an error under a generic plan. It was read as the\ndefault. A custom plan folds such an expression to a constant before\n`pg_search` sees it, so it works there; the docs say to pass a literal\nor a bare parameter in a prepared statement.\n- A parameter beside a literal (`pdb.agg(\u2026, $1)` and `pdb.agg(\u2026,\n'raw')`) is compared when the query runs, so both plans accept the same\ncalls.\n- The window form over a join refuses a non-default visibility in both\nplans, with different text. A custom plan declines the Join Scan when\nthe query is planned, as it does for a literal; a generic plan raises\nthe error when the query runs.\n- The plan serializes the field as `{\"Static\":\"Transaction\"}`, which is\nthe only change in the seven other updated `.out` files.\n\n## Tests\n\nNew `pdb_agg_visibility_param`:\n\n- Each scan path, under `force_custom_plan` and `force_generic_plan`.\n- Each parameter type: `text`, `varchar`, `boolean`, domains over them,\n`citext`, and a `varchar` parameter under `::text`.\n- A parameter beside a literal, on one table and over a join.\n- The refused forms, and `EXPLAIN (GENERIC_PLAN)`.\n- A join that runs on MPP workers, with a check that the plan is\ndistributed.",
+          "timestamp": "2026-12-25T00:27:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/9a7121aaaab45acf8d633ed7778f59eb4f5cddc8"
+        },
+        "date": 1798191501840,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "knn_top10_unfiltered@r90 flat vectors probed",
+            "value": 13836.15,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 router vectors probed, adaptive on",
+            "value": 14118.76,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r90 router routing time",
+            "value": 0.12461923999999999,
+            "unit": "ms"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 flat vectors probed",
+            "value": 27397.55,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 router vectors probed, adaptive on",
+            "value": 29034.82,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r95 router routing time",
+            "value": 0.20453049,
+            "unit": "ms"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 flat vectors probed",
+            "value": 94109.63,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 router vectors probed, adaptive on",
+            "value": 78292.94,
+            "unit": "vectors/query"
+          },
+          {
+            "name": "knn_top10_unfiltered@r99 router routing time",
+            "value": 0.50672711,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "17837613851-router-detail"
       }
     ],
     "benchmarker cohere-1m-8cpu-32gb (index build)": [
@@ -121590,6 +122005,39 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "17645312307-index"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mithun Chicklore Yogendra",
+            "username": "mithuncy",
+            "email": "mithun.cy@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "9a7121aaaab45acf8d633ed7778f59eb4f5cddc8",
+          "message": "fix: Read a `pdb.agg()` visibility given as a query parameter (#8007)\n\n# Ticket(s) Closed\n\n- Closes #8005\n\n## What\n\nReads the `visibility` argument of `pdb.agg()` when it is a query\nparameter. Under a generic plan it was read as the default on every scan\npath: `EXECUTE q('raw')` returned the `'transaction'` count (`6` instead\nof `10` in the new test), and the window form over a join, which only\nsupports the default, accepted `'raw'`.\n\n## Why\n\nA generic plan holds the parameter and no value, and\n`visibility_from_agg_arg` read anything that was not a `Const` as the\ndefault. A prepared statement changed its results, without an error,\nonce PostgreSQL switched it to a generic plan.\n\n## How\n\n- `common/src/api/aggregate.rs`: the argument is a\n`ParameterizedValue<MvccVisibility>` (`AggVisibility`).\n- `shared_when_planned` compares the settings known when the query is\nplanned. A parameter has no value yet and is left out.\n- `shared_at_execution` reads the parameters and compares every setting.\n- `FromDatum for MvccVisibility` reads the value with\n`String::try_from_datum` or `bool::try_from_datum`. A type that\nPostgreSQL passes as text without converting it, such as a domain or\n`citext`, is read; any other type is refused.\n- `parameterized_value.rs`:\n- `from_node` / `resolve` pass the value's type to\n`from_polymorphic_datum`.\n- `from_bare_node` accepts a `Const` or an extern `Param` under\n`RelabelType` wrappers only. `from_node` also looks through a function\ncall or a converting cast, whose result is not the parameter's value.\n- Each scan reads the parameter once when it starts:\n`aggregation_results_iter`, `TopKScanExecState::init`,\n`AggregateScan::resolve_visibility`, and\n`WindowAggDef::refuse_non_default_visibility` in the Join Scan.\n- Both `AggregateScan` backends set the visibility at execution.\nPlanning only checks that the known settings agree.\n- The Top K scan uses `resolve` where the module docs prefer\n`resolve_mut`: it keeps two copies of its window aggregates, and\nupdating in place left one unresolved.\n\nBehaviour changes:\n\n- A visibility that is not a literal or a bare parameter (`lower($1)`,\n`$1::boolean`) is an error under a generic plan. It was read as the\ndefault. A custom plan folds such an expression to a constant before\n`pg_search` sees it, so it works there; the docs say to pass a literal\nor a bare parameter in a prepared statement.\n- A parameter beside a literal (`pdb.agg(\u2026, $1)` and `pdb.agg(\u2026,\n'raw')`) is compared when the query runs, so both plans accept the same\ncalls.\n- The window form over a join refuses a non-default visibility in both\nplans, with different text. A custom plan declines the Join Scan when\nthe query is planned, as it does for a literal; a generic plan raises\nthe error when the query runs.\n- The plan serializes the field as `{\"Static\":\"Transaction\"}`, which is\nthe only change in the seven other updated `.out` files.\n\n## Tests\n\nNew `pdb_agg_visibility_param`:\n\n- Each scan path, under `force_custom_plan` and `force_generic_plan`.\n- Each parameter type: `text`, `varchar`, `boolean`, domains over them,\n`citext`, and a `varchar` parameter under `::text`.\n- A parameter beside a literal, on one table and over a join.\n- The refused forms, and `EXPLAIN (GENERIC_PLAN)`.\n- A join that runs on MPP workers, with a check that the plan is\ndistributed.",
+          "timestamp": "2026-12-25T00:27:19Z",
+          "url": "https://github.com/paradedb/paradedb/commit/9a7121aaaab45acf8d633ed7778f59eb4f5cddc8"
+        },
+        "date": 1798191503091,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "cohere_wiki_bm25_idx build time",
+            "value": 0.35379147678333334,
+            "unit": "min"
+          },
+          {
+            "name": "cohere_wiki_bm25_idx index size",
+            "value": 4601.8984375,
+            "unit": "MiB"
+          }
+        ],
+        "publication_id": "17837613851-index"
       }
     ],
     "benchmarker cohere-10m-8cpu-32gb (latency)": [

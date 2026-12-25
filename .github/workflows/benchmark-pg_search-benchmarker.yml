@@ -66,7 +66,7 @@ jobs:
       - extras=s3-cache+git-cache+apt-cache+real-fsync # Keep PostgreSQL disk flushes enabled. Cache docs: https://runs-on.com/caching/magic-cache/
       # No EBS volume: on-machine NVMe avoids run-to-run variance.
     if: >-
-      github.event_name == 'schedule' ||
+      (github.event_name == 'schedule' && github.repository == 'paradedb/paradedb') ||
       (github.event_name == 'workflow_dispatch' && (inputs.dataset == 'all' || inputs.dataset == 'hackernews' || inputs.dataset == '')) ||
       (github.event_name == 'pull_request' && (github.event.label.name == 'benchmark-benchmarker-all' || github.event.label.name == 'benchmark-benchmarker' || github.event.label.name == 'benchmark-benchmarker-hackernews'))
     env:
@@ -207,7 +207,7 @@ jobs:
       - extras=s3-cache+git-cache+apt-cache+real-fsync # Keep PostgreSQL disk flushes enabled. Cache docs: https://runs-on.com/caching/magic-cache/
       # No EBS volume: on-machine NVMe avoids run-to-run variance.
     if: >-
-      github.event_name == 'schedule' ||
+      (github.event_name == 'schedule' && github.repository == 'paradedb/paradedb') ||
       (github.event_name == 'workflow_dispatch' && (inputs.dataset == 'all' || inputs.dataset == 'stackexchange' || inputs.dataset == 'wikipedia' || inputs.dataset == '')) ||
       (github.event_name == 'pull_request' && (github.event.label.name == 'benchmark-benchmarker-all' || github.event.label.name == 'benchmark-benchmarker' || github.event.label.name == 'benchmark-benchmarker-stackexchange' || github.event.label.name == 'benchmark-benchmarker-wikipedia'))
     strategy:

@@ -1,0 +1,6 @@
+---
+header: features
+title: Capped counts over joins
+---
+
+`pdb.agg('{"count": {"up_to": N}}')` works over joins: it counts the joined rows up to `N`, and the join stops once `N + 1` rows are counted.

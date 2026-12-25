@@ -22,3 +22,16 @@ data and queries.
 [Sign up for ParadeDB Cloud](https://auth.paradedb.com/sign-up) to get started.
 
 To self-host ParadeDB Enterprise, please [contact sales](mailto:sales@paradedb.com).
+
+## Moving from Another Managed Postgres Service
+
+If you use Amazon RDS, Aurora, Supabase, Neon, or Cloud SQL, we recommend
+ParadeDB Cloud for your primary database. We don’t offer `pg_search` for installation
+on those services. On ParadeDB Cloud, we can tune your cluster, manage
+upgrades, and support your workloads directly.
+
+To try your queries on a snapshot, [load a copy of your data](/start/load-data).
+To migrate in stages, use [logical replication](/operate/deploy/logical-replication/getting-started)
+to stream row changes while your application continues writing to the source.
+You can build indexes and test search on ParadeDB Cloud before moving
+application reads and writes.

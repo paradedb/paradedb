@@ -32,7 +32,10 @@ use crate::postgres::storage::metadata::MetaPage;
 use crate::postgres::utils::FieldSource;
 use crate::schema::SearchIndexSchema;
 use pgrx::pg_sys::WalLevel::WAL_LEVEL_REPLICA;
-use pgrx::{PgList, PgTupleDesc, name_data_to_str, pg_sys};
+use pgrx::pg_sys::panic::ErrorReport;
+use pgrx::{
+    PgList, PgLogLevel, PgSqlErrorCode, PgTupleDesc, function_name, name_data_to_str, pg_sys,
+};
 use std::error::Error;
 use std::fmt::{Debug, Display, Formatter};
 use std::num::NonZeroUsize;
@@ -345,6 +348,37 @@ impl PgSearchRelation {
     /// complete, usable index.
     pub fn is_usable(&self) -> bool {
         self.is_valid() && self.is_ready() && self.is_live()
+    }
+
+    /// Match get_relation_info: an older snapshot can see a HOT predecessor
+    /// whose indexed values differ from the successor chosen by CREATE INDEX.
+    pub fn snapshot_too_old(&self) -> bool {
+        unsafe {
+            if self.rd_index.is_null() || !(*self.rd_index).indcheckxmin {
+                return false;
+            }
+            let header = (*self.rd_indextuple).t_data;
+            u32::from((*header).t_infomask) & pg_sys::HEAP_XMIN_FROZEN != pg_sys::HEAP_XMIN_FROZEN
+                && !pg_sys::TransactionIdPrecedes(
+                    (*header).t_choice.t_heap.t_xmin,
+                    pg_sys::TransactionXmin,
+                )
+        }
+    }
+
+    pub fn report_snapshot_too_old(&self) -> ! {
+        ErrorReport::new(
+            PgSqlErrorCode::ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE,
+            format!(
+                "index \"{}\" cannot be used with this transaction snapshot",
+                self.name()
+            ),
+            function_name!(),
+        )
+        .set_detail("The index build skipped older row versions in a HOT chain.")
+        .set_hint("Retry in a new transaction after transactions predating the index build finish.")
+        .report(PgLogLevel::ERROR);
+        unreachable!()
     }
 
     /// Returns true when Postgres is actively validating this index during

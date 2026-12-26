@@ -478,6 +478,7 @@ impl<'a> BuildWorker<'a> {
                     .map(|x| x.as_ptr())
                     .unwrap_or(std::ptr::null_mut()),
             );
+            let broken_hot_chain = (*index_info).ii_BrokenHotChain;
 
             pgrx::debug1!(
                 "build_worker {worker_number}: scanned {reltuples} tuples in {:.3}s",
@@ -498,9 +499,11 @@ impl<'a> BuildWorker<'a> {
                 pg_sys::UnregisterSnapshot(snapshot);
             }
             drained?;
-            build_state
-                .status
-                .record_share(reltuples as f64, build_state.nmerges);
+            build_state.status.record_share(
+                reltuples as f64,
+                build_state.nmerges,
+                broken_hot_chain,
+            );
             Ok(())
         }
     }

@@ -59,8 +59,8 @@ use std::ffi::CStr;
 use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, DisjunctionMaxQuery, EmptyQuery,
     ExistsQuery, FastFieldRangeQuery, FuzzyTermQuery, Occur, PhrasePrefixQuery, PhraseQuery,
-    Query as TantivyQuery, Query, QueryParser, QueryParserError, RangeQuery, RegexPhraseQuery,
-    RegexQuery, SynonymQuery, TermQuery, TermSetQuery,
+    Query as TantivyQuery, Query, QueryParser, QueryParserError, RegexPhraseQuery, RegexQuery,
+    SynonymQuery, TermQuery, TermSetQuery,
 };
 use tantivy::query_grammar::{self, UserInputAst, UserInputBound, UserInputLeaf, UserInputLiteral};
 use tantivy::schema::{Field, FieldType, Type};
@@ -1951,16 +1951,16 @@ fn range_query_from_bounds(
         return Ok(Box::new(EmptyQuery));
     };
 
-    let query = RangeQuery::new(lower_bound, upper_bound);
-    if let FieldType::JsonObject(options) = field_type {
-        query.validate_json_bounds(options)?;
-    }
-    Ok(Box::new(RangeQueryWithEstimate::new(
-        query,
+    let query = RangeQueryWithEstimate::new(
+        (lower_bound, upper_bound),
         search_field.clone(),
         field_path,
         bounds,
-    )))
+    );
+    if let FieldType::JsonObject(options) = field_type {
+        query.range().validate_json_bounds(options)?;
+    }
+    Ok(Box::new(query))
 }
 
 /// Creates a range query for the given field and bounds.

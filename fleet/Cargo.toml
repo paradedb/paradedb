@@ -1,0 +1,24 @@
+[package]
+name = "fleet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+blake3 = "1"
+itertools = "0.14"
+bytemuck.workspace = true
+postcard.workspace = true
+rustc-hash.workspace = true
+serde.workspace = true
+serde_bytes = "0.11"
+serde_json.workspace = true
+tantivy.workspace = true
+tantivy-common.workspace = true
+
+[features]
+fixtures = []

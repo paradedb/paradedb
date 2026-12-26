@@ -21,6 +21,7 @@ block_tracker = ["storage/block_tracker"]
 # `datafusion`, `tonic`, or `prost` here so `index_read` and `planner` can compile without waiting
 # for DataFusion (`index_write` depends only on `storage`, not `index_read`).
 [dependencies]
+fleet = { path = "../fleet" }
 common = { path = "../common", default-features = false }
 storage = { path = "../storage", default-features = false }
 anyhow.workspace = true

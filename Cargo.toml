@@ -5,6 +5,7 @@ members = [
   "benchmarks",
   "common",
   "dst",
+  "fleet",
   "index_read",
   "index_write",
   "joinscan",

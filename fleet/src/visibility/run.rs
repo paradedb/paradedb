@@ -2,16 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::{Committed, blocks};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Error, Result, bail, ensure};
+use blake3::Hasher;
+use serde::{Deserialize, Serialize, Serializer};
+use serde_bytes::ByteBuf;
 use std::ops::Range;
-use std::sync::Arc;
+use std::panic::catch_unwind;
+use std::sync::{Arc, OnceLock};
 use tantivy::columnar::column_index::OptionalIndex;
 use tantivy::columnar::column_values::VecColumn;
 use tantivy::columnar::{
-    Cardinality, CodecType, Column, ColumnIndex, ColumnarReader, DynamicColumn,
+    Cardinality, CodecType, Column, ColumnIndex, ColumnType, ColumnarReader, ColumnarWriter,
+    DynamicColumn,
 };
-#[cfg(test)]
-use tantivy::columnar::{ColumnType, ColumnarWriter};
 use tantivy::directory::{FileSlice, OwnedBytes};
 
 // Keep pending batches small. Bound the document remapping table for sorted merges separately.
@@ -25,8 +28,12 @@ const SAMPLE_STRIDE: usize = 32;
 const READER_BYTES: usize = 1024;
 
 pub type Run = Arc<DeleteRun>;
-#[derive(Debug)]
+pub type RunId = [u8; 32];
+
+#[derive(Debug, Deserialize)]
+#[serde(try_from = "ByteBuf")]
 pub struct DeleteSegment {
+    bytes: OnceLock<OwnedBytes>,
     blocks: Option<OptionalIndex>,
     samples: Box<[u64]>,
     last: u64,
@@ -45,14 +52,13 @@ impl DeleteSegment {
         blocks::append(ctids, bytes)
     }
 
-    #[cfg(test)]
     pub fn write(
         rows: impl ExactSizeIterator<Item = Committed> + Clone,
         output: &mut Vec<u8>,
     ) -> Result<()> {
         let count = rows.len();
         ensure!(
-            (1..=SEGMENT_ROWS).contains(&count),
+            (1..=Self::MAX_ROWS).contains(&count),
             "invalid delete batch size"
         );
         let mut writer = ColumnarWriter::default();
@@ -68,7 +74,7 @@ impl DeleteSegment {
 
     pub fn open(bytes: OwnedBytes) -> Result<Self> {
         ensure!(bytes.len() <= MAX_SEGMENT_BYTES, "oversized delete segment");
-        let (columns, blocks) = blocks::split(bytes)?;
+        let (columns, blocks) = blocks::split(bytes.clone())?;
         let reader = ColumnarReader::open(FileSlice::new(Arc::new(columns)))?;
         ensure!(
             (1..=Self::MAX_ROWS as u32).contains(&reader.num_docs()),
@@ -87,11 +93,22 @@ impl DeleteSegment {
             }
             bail!("invalid delete segment column {name}")
         };
-        Ok(Self::new(column(Self::CTID)?, column(Self::XMAX)?, blocks))
+        Ok(Self::new(
+            column(Self::CTID)?,
+            column(Self::XMAX)?,
+            blocks,
+            OnceLock::from(bytes),
+        ))
     }
 
-    fn new(ctids: Column<u64>, xmax: Column<u64>, blocks: Option<OptionalIndex>) -> Self {
+    fn new(
+        ctids: Column<u64>,
+        xmax: Column<u64>,
+        blocks: Option<OptionalIndex>,
+        bytes: OnceLock<OwnedBytes>,
+    ) -> Self {
         Self {
+            bytes,
             blocks,
             samples: (0..ctids.num_docs())
                 .step_by(SAMPLE_STRIDE)
@@ -101,6 +118,15 @@ impl DeleteSegment {
             ctids,
             xmax,
         }
+    }
+
+    fn encoded(&self) -> &[u8] {
+        self.bytes.get_or_init(|| {
+            let rows = (0..self.ctids.num_docs()).map(|doc| self.row(doc));
+            let mut bytes = Vec::new();
+            Self::write(rows, &mut bytes).expect("encoding pending deletes");
+            OwnedBytes::new(bytes)
+        })
     }
 
     fn lower_bound(&self, ctid: u64) -> u32 {
@@ -130,11 +156,48 @@ impl DeleteSegment {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct DeleteRun {
-    segments: Vec<DeleteSegment>,
+impl Serialize for DeleteSegment {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_bytes(self.encoded())
+    }
 }
 
+impl TryFrom<ByteBuf> for DeleteSegment {
+    type Error = Error;
+
+    fn try_from(bytes: ByteBuf) -> Result<Self> {
+        catch_unwind(|| {
+            let segment = Self::open(OwnedBytes::new(bytes.into_vec()))?;
+            if let Some(index) = &segment.blocks {
+                let first = segment.samples[0] >> u16::BITS;
+                let mut previous = None;
+                let blocks = segment
+                    .ctids
+                    .values
+                    .iter()
+                    .map(|ctid| ctid >> u16::BITS)
+                    .filter(|&block| previous.replace(block) != Some(block));
+                ensure!(
+                    blocks.eq(index
+                        .iter_non_null_docs()
+                        .map(|offset| first + u64::from(offset))),
+                    "delete block summary disagrees with CTIDs"
+                );
+            }
+            Ok(segment)
+        })
+        .map_err(|_| Error::msg("malformed delete segment"))?
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct DeleteRun {
+    segments: Vec<DeleteSegment>,
+    #[serde(skip)]
+    id: OnceLock<RunId>,
+}
+
+// Pending rows are already in memory. Only a remote search needs their serialized form.
 impl From<&[Committed]> for DeleteRun {
     fn from(rows: &[Committed]) -> Self {
         let column = |values: Vec<u64>| Column {
@@ -150,7 +213,7 @@ impl From<&[Committed]> for DeleteRun {
                     .expect("encoding pending block summary");
                 let blocks =
                     blocks::open(OwnedBytes::new(bytes)).expect("opening pending block summary");
-                DeleteSegment::new(column(ctids), column(xmax), blocks)
+                DeleteSegment::new(column(ctids), column(xmax), blocks, OnceLock::new())
             })
             .collect();
         Self::from(segments)
@@ -162,11 +225,29 @@ impl DeleteRun {
         self.segments.is_empty()
     }
 
+    pub fn encoded_bytes(&self) -> usize {
+        self.segments.iter().map(|s| s.encoded().len()).sum()
+    }
+
     pub fn cache_bytes(rows: usize, encoded: usize) -> usize {
         encoded
             + rows.div_ceil(SAMPLE_STRIDE) * size_of::<u64>()
             + rows.div_ceil(SEGMENT_ROWS)
                 * (size_of::<DeleteSegment>() + READER_BYTES + blocks::METADATA_BYTES)
+    }
+
+    pub fn memory_usage(&self) -> usize {
+        self.segments
+            .iter()
+            .map(|s| Self::cache_bytes(s.ctids.num_docs() as usize, s.encoded().len()))
+            .sum()
+    }
+
+    pub fn is_sorted(&self) -> bool {
+        self.segments
+            .iter()
+            .flat_map(|s| s.ctids.values.iter())
+            .is_sorted_by(|a, b| a < b)
     }
 
     fn segments_from(&self, ctid: u64) -> &[DeleteSegment] {
@@ -223,8 +304,32 @@ impl DeleteRun {
 
 impl From<Vec<DeleteSegment>> for DeleteRun {
     fn from(segments: Vec<DeleteSegment>) -> Self {
-        Self { segments }
+        Self {
+            segments,
+            id: OnceLock::new(),
+        }
     }
+}
+
+impl PartialEq for DeleteRun {
+    fn eq(&self, other: &Self) -> bool {
+        self.segments
+            .iter()
+            .map(DeleteSegment::encoded)
+            .eq(other.segments.iter().map(DeleteSegment::encoded))
+    }
+}
+
+pub fn run_id(run: &Run) -> RunId {
+    *run.id.get_or_init(|| {
+        let mut hash = Hasher::new();
+        for segment in &run.segments {
+            let bytes = segment.encoded();
+            hash.update(&(bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        }
+        *hash.finalize().as_bytes()
+    })
 }
 
 #[cfg(test)]
@@ -292,16 +397,16 @@ mod tests {
             original.lookup(rows[SEGMENT_ROWS].ctid),
             Some(rows[SEGMENT_ROWS].snapshot_xid)
         );
-        let mut segments = Vec::new();
-        let mut size = 0;
-        for batch in rows.chunks(SEGMENT_ROWS) {
-            let mut bytes = Vec::new();
-            DeleteSegment::write(batch.iter().copied(), &mut bytes)?;
-            size += bytes.len();
-            segments.push(DeleteSegment::open(OwnedBytes::new(bytes))?);
-        }
-        assert!(size < size_of_val(rows.as_slice()));
-        let run = DeleteRun::from(segments);
+        assert!(original.segments.iter().all(|s| s.bytes.get().is_none()));
+        let wire = postcard::to_allocvec(&original)?;
+        assert!(wire.len() < size_of_val(rows.as_slice()));
+        let run: Run = postcard::from_bytes(&wire)?;
+        assert_eq!(run_id(&run), run_id(&original));
+        assert!(run.is_sorted());
+        assert_eq!(
+            run.memory_usage(),
+            DeleteRun::cache_bytes(rows.len(), run.encoded_bytes())
+        );
         assert!(run.range(0, u64::MAX).eq(rows.iter().copied()));
         for row in &rows {
             assert_eq!(run.lookup(row.ctid), Some(row.snapshot_xid));
@@ -318,6 +423,46 @@ mod tests {
         assert!(run.range(first + 1, last - 1).next().is_none());
         assert!(run.range(last, first).next().is_none());
         assert!(run.range(u64::MAX, u64::MAX).eq(rows.last().copied()));
+        Ok(())
+    }
+
+    #[test]
+    fn merged_segment_larger_than_a_pending_batch_round_trips() -> Result<()> {
+        let count = SEGMENT_ROWS + 1;
+        let rows = (0..count).map(|n| Committed {
+            ctid: (n as u64) << u16::BITS,
+            snapshot_xid: 7,
+        });
+        let mut bytes = Vec::new();
+        DeleteSegment::write(rows.clone(), &mut bytes)?;
+        let run = DeleteRun::from(vec![DeleteSegment::open(OwnedBytes::new(bytes))?]);
+        let encoded = postcard::to_allocvec(&run)?;
+        let decoded: DeleteRun = postcard::from_bytes(&encoded)?;
+        assert!(decoded.range(0, u64::MAX).eq(rows));
+        Ok(())
+    }
+
+    #[test]
+    fn reject_invalid_or_misordered_deletes() -> Result<()> {
+        let row = Committed {
+            ctid: 3,
+            snapshot_xid: 10,
+        };
+        let mut rows = vec![row; SEGMENT_ROWS + 1];
+        for (n, row) in rows.iter_mut().enumerate() {
+            row.ctid = n as u64;
+        }
+        rows[SEGMENT_ROWS].ctid = 0;
+        assert!(!DeleteRun::from(rows.as_slice()).is_sorted());
+        assert!(DeleteSegment::try_from(ByteBuf::from(vec![0u8; 1])).is_err());
+        let mut bytes = Vec::new();
+        DeleteSegment::write(rows[..1].iter().copied(), &mut bytes)?;
+        let (columns, _) = blocks::split(OwnedBytes::new(bytes.clone()))?;
+        let mut mismatched = columns.to_vec();
+        blocks::append([1, 1 << u16::BITS].into_iter(), &mut mismatched)?;
+        assert!(DeleteSegment::try_from(ByteBuf::from(mismatched)).is_err());
+        bytes.pop();
+        assert!(DeleteSegment::try_from(ByteBuf::from(bytes)).is_err());
         Ok(())
     }
 }

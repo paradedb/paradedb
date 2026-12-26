@@ -16,15 +16,15 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
-use super::columnar::Run;
-use super::{Committed, Directory, Pending, merge, merge_sorted};
+use super::{Committed, Directory, Pending};
 use crate::api::{HashMap, HashSet};
 use crate::postgres::heap::HeapFetchState;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::u64_to_item_pointer;
+use fleet::{Snapshot as QuerySnapshot, Visibility as SharedVisibility};
 use pgrx::pg_sys::{self, Datum, Snapshot, TransactionId};
 use pgrx::{direct_function_call_as_datum, varlena_to_byte_slice};
-use std::ops::Range;
+use std::{ops::Deref, sync::Arc};
 use std::{ptr, slice};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,45 +74,32 @@ pub unsafe fn committed_xid(xid: TransactionId) -> Option<u64> {
     Some(full_xid(xid, pg_sys::ReadNextFullTransactionId().value))
 }
 
-#[derive(Debug)]
-struct QuerySnapshot {
-    xmin: u64,
-    xmax: u64,
-    active: HashSet<u64>,
-}
-
-impl QuerySnapshot {
-    unsafe fn capture(snapshot: Snapshot) -> Option<Self> {
-        let snapshot = snapshot.as_ref()?;
-        if snapshot.snapshot_type != pg_sys::SnapshotType::SNAPSHOT_MVCC
-            || snapshot.takenDuringRecovery
-            || snapshot.suboverflowed
-            || pg_sys::XactIsoLevel == pg_sys::XACT_SERIALIZABLE as i32
-        {
-            return None;
-        }
-        let next = pg_sys::ReadNextFullTransactionId().value;
-        // XidInMVCCSnapshot checks both arrays for a non-overflowed primary snapshot.
-        let mut active = HashSet::default();
-        for (xids, len) in [
-            (snapshot.xip, snapshot.xcnt as usize),
-            (snapshot.subxip, snapshot.subxcnt as usize),
-        ] {
-            if len > 0 {
-                let entries = slice::from_raw_parts(xids, len);
-                active.extend(entries.iter().map(|&xid| full_xid(xid, next)));
-            }
-        }
-        Some(Self {
-            xmin: full_xid(snapshot.xmin, next),
-            xmax: full_xid(snapshot.xmax, next),
-            active,
-        })
+unsafe fn capture(snapshot: Snapshot) -> Option<QuerySnapshot> {
+    let snapshot = snapshot.as_ref()?;
+    if snapshot.snapshot_type != pg_sys::SnapshotType::SNAPSHOT_MVCC
+        || snapshot.takenDuringRecovery
+        || snapshot.suboverflowed
+        || pg_sys::XactIsoLevel == pg_sys::XACT_SERIALIZABLE as i32
+    {
+        return None;
     }
-
-    fn sees(&self, xid: u64) -> bool {
-        xid < self.xmin || (xid < self.xmax && !self.active.contains(&xid))
+    let next = pg_sys::ReadNextFullTransactionId().value;
+    // XidInMVCCSnapshot checks both arrays for a non-overflowed primary snapshot.
+    let mut active = HashSet::default();
+    for (xids, len) in [
+        (snapshot.xip, snapshot.xcnt as usize),
+        (snapshot.subxip, snapshot.subxcnt as usize),
+    ] {
+        if len > 0 {
+            let entries = slice::from_raw_parts(xids, len);
+            active.extend(entries.iter().map(|&xid| full_xid(xid, next)));
+        }
     }
+    Some(QuerySnapshot {
+        xmin: full_xid(snapshot.xmin, next),
+        xmax: full_xid(snapshot.xmax, next),
+        active,
+    })
 }
 
 impl Directory<'_> {
@@ -186,9 +173,13 @@ impl Directory<'_> {
 
 /// Owned snapshot and sorted runs. After loading, visibility makes no backend calls.
 #[derive(Debug)]
-pub struct Visibility {
-    snapshot: QuerySnapshot,
-    pub(super) runs: Vec<Run>,
+pub struct Visibility(Arc<SharedVisibility>);
+
+impl Deref for Visibility {
+    type Target = SharedVisibility;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 impl Visibility {
@@ -198,79 +189,23 @@ impl Visibility {
         if !(flags.indisvalid && flags.indisready && flags.indislive) {
             return None;
         }
-        let query = QuerySnapshot::capture(snapshot)?;
+        let query = capture(snapshot)?;
         let directory = Directory::read(index)?;
         let runs =
             directory.cached_runs(|slots| directory.resolve_pending(&query, snapshot, slots))?;
-        Some(Self {
+        Some(Self(Arc::new(SharedVisibility {
             snapshot: query,
             runs,
-        })
+        })))
     }
 
-    pub fn has_deletes(&self) -> bool {
-        !self.runs.is_empty()
-    }
-
-    /// Includes every possible deletion, even those invisible to this snapshot.
-    pub fn delete_blocks(&self, span: Range<u32>) -> Option<Vec<Range<u32>>> {
-        let runs = self
-            .runs
-            .iter()
-            .map(|run| run.blocks(span.clone()))
-            .collect::<Option<Vec<_>>>()?;
-        let mut ranges: Vec<Range<u32>> = Vec::new();
-        for block in merge_sorted(runs) {
-            if let Some(last) = ranges.last_mut()
-                && block <= last.end
-            {
-                last.end = block + 1;
-            } else {
-                ranges.push(block..block + 1);
-            }
-        }
-        Some(ranges)
-    }
-
-    pub fn may_have_deletes(&self, first: u64, last: u64) -> bool {
-        self.runs
-            .iter()
-            .any(|run| run.range(first, last).next().is_some())
-    }
-
-    pub fn all_inserts_visible_through(&self, max_xmin: u64) -> bool {
-        max_xmin < self.snapshot.xmin
-    }
-
-    pub fn sees_insert(&self, xmin: u64) -> bool {
-        self.snapshot.sees(xmin)
-    }
-
-    pub fn is_deleted(&self, ctid: u64) -> bool {
-        self.runs
-            .iter()
-            .any(|run| run.lookup(ctid).is_some_and(|xid| self.snapshot.sees(xid)))
-    }
-
-    pub fn is_visible(&self, ctid: u64, xmin: u64) -> bool {
-        self.sees_insert(xmin) && !self.is_deleted(ctid)
-    }
-
-    pub fn deleted_ctids(&self) -> impl Iterator<Item = u64> + '_ {
-        self.deleted_ctids_in_range(0, u64::MAX)
-    }
-
-    pub fn deleted_ctids_in_range(&self, first: u64, last: u64) -> impl Iterator<Item = u64> + '_ {
-        let runs = self.runs.iter().map(move |run| run.range(first, last));
-        merge(runs)
-            .filter(|entry| self.snapshot.sees(entry.snapshot_xid))
-            .map(|entry| entry.ctid)
+    pub fn share(&self) -> Arc<SharedVisibility> {
+        self.0.clone()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::columnar::DeleteRun;
     use super::*;
 
     #[test]
@@ -280,58 +215,5 @@ mod tests {
         assert_eq!(full_xid(u32::MAX.into(), next), epoch - 1);
         assert_eq!(full_xid(3.into(), next), epoch + 3);
         assert_eq!(full_xid(12.into(), next), next);
-    }
-
-    #[test]
-    fn delete_blocks_coalesces_runs_and_keeps_snapshot_checks() {
-        let delete = |block: u64, snapshot_xid| Committed {
-            ctid: (block << u16::BITS) + 1,
-            snapshot_xid,
-        };
-        let view = Visibility {
-            snapshot: QuerySnapshot {
-                xmin: 13,
-                xmax: 18,
-                active: [13].into_iter().collect(),
-            },
-            runs: vec![
-                DeleteRun::from(&[delete(1, 12), delete(3, 13), delete(7, 9)][..]).into(),
-                DeleteRun::from(&[delete(2, 0), delete(3, 13), delete(6, 18)][..]).into(),
-            ],
-        };
-        assert_eq!(view.delete_blocks(0..8).unwrap(), [1..4, 6..8]);
-        assert_eq!(view.delete_blocks(2..7).unwrap(), [2..4, 6..7]);
-        assert!(view.delete_blocks(4..6).unwrap().is_empty());
-        assert!(!view.is_deleted(delete(3, 13).ctid));
-        assert!(view.is_deleted(delete(7, 9).ctid));
-    }
-
-    #[test]
-    fn point_lookup_and_range_merge_agree() {
-        let delete = |ctid, snapshot_xid| Committed { ctid, snapshot_xid };
-        let view = Visibility {
-            snapshot: QuerySnapshot {
-                xmin: 13,
-                xmax: 18,
-                active: [13, 15].into_iter().collect(),
-            },
-            runs: vec![
-                DeleteRun::from(&[delete(1, 15), delete(3, 16), delete(5, 18)][..]).into(),
-                DeleteRun::from(&[delete(2, 0), delete(3, 16), delete(4, 12)][..]).into(),
-            ],
-        };
-        assert!(view.all_inserts_visible_through(12));
-        assert!(!view.all_inserts_visible_through(13));
-        assert!(view.is_visible(1, 0));
-        assert!(!view.is_visible(1, 15));
-        assert!(!view.is_visible(1, 18));
-        assert!(view.is_visible(5, 17));
-        assert_eq!(view.deleted_ctids().collect::<Vec<_>>(), [2, 3, 4]);
-        for first in 0..=6 {
-            for last in 0..=6 {
-                let point = (first..=last).filter(|&id| view.is_deleted(id));
-                assert!(view.deleted_ctids_in_range(first, last).eq(point));
-            }
-        }
     }
 }

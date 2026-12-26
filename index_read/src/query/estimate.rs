@@ -57,33 +57,45 @@ use crate::postgres::pdb_owned_value::PdbOwnedValue;
 #[cfg(not(test))]
 use crate::schema::HeapStatTarget;
 use crate::schema::{SearchField, SearchFieldType, SearchIndexSchema};
-use tantivy::SegmentReader;
+use fleet::engine::QueryPlan;
 use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, EmptyQuery, EnableScoring, Occur,
     PhraseQuery, Query, RangeQuery, SynonymQuery, TermQuery, Weight,
 };
 use tantivy::schema::Field;
+use tantivy::{SegmentReader, Term};
 
 /// Wraps a Tantivy `RangeQuery` with its logical field metadata and canonicalized bounds for
 /// [`QueryEstimate`].
 #[derive(Clone, Debug)]
 pub(super) struct RangeQueryWithEstimate {
-    query: RangeQuery,
+    terms: (Bound<Term>, Bound<Term>),
     field: SearchField,
     field_path: Option<String>,
     lower_bound: Bound<PdbOwnedValue>,
     upper_bound: Bound<PdbOwnedValue>,
 }
 
+pub fn remote_query(query: &dyn Query) -> Option<QueryPlan> {
+    QueryPlan::compile_with(query, &|q| {
+        let (lower, upper) = &q.downcast_ref::<RangeQueryWithEstimate>()?.terms;
+        Some(QueryPlan::Range(lower.clone(), upper.clone()))
+    })
+}
+
 impl RangeQueryWithEstimate {
+    pub(super) fn range(&self) -> RangeQuery {
+        RangeQuery::new(self.terms.0.clone(), self.terms.1.clone())
+    }
+
     pub(super) fn new(
-        query: RangeQuery,
+        terms: (Bound<Term>, Bound<Term>),
         field: SearchField,
         field_path: Option<String>,
         bounds: (Bound<PdbOwnedValue>, Bound<PdbOwnedValue>),
     ) -> Self {
         Self {
-            query,
+            terms,
             field,
             field_path,
             lower_bound: bounds.0,
@@ -738,7 +750,7 @@ fn estimate_range_docs(
 
 impl Query for RangeQueryWithEstimate {
     fn weight(&self, enable_scoring: EnableScoring<'_>) -> tantivy::Result<Box<dyn Weight>> {
-        self.query.weight(enable_scoring)
+        self.range().weight(enable_scoring)
     }
 }
 
@@ -1210,7 +1222,7 @@ mod tests {
         wrap: u8,
     ) -> Box<dyn Query> {
         let base: Box<dyn Query> = Box::new(RangeQueryWithEstimate::new(
-            RangeQuery::new(
+            (
                 lo.map(|v| Term::from_field_i64(sf.field(), v)),
                 hi.map(|v| Term::from_field_i64(sf.field(), v)),
             ),

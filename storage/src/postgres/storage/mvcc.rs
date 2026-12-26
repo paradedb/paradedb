@@ -27,8 +27,8 @@ use crate::postgres::storage::block::{
 };
 use crate::postgres::storage::metadata::{CleanupAdmission, METAPAGE, MetaPage};
 use bytemuck::{Pod, Zeroable, pod_read_unaligned};
-use columnar::{DeleteRun, DeleteSegment, MAX_SEGMENT_BYTES, SEGMENT_ROWS};
-pub(crate) use itertools::kmerge as merge_sorted;
+pub(crate) use fleet::merge_sorted;
+use fleet::{Committed, DeleteRun, DeleteSegment, MAX_SEGMENT_BYTES, SEGMENT_ROWS};
 use pgrx::pg_sys::{self, BlockNumber, CommandId, FullTransactionId};
 use pgrx::{PgMemoryContexts, check_for_interrupts};
 use segment::XmaxIndex;
@@ -38,9 +38,7 @@ use std::iter;
 use std::slice;
 use tantivy::index::SegmentId;
 
-mod blocks;
 mod cache;
-mod columnar;
 mod segment;
 mod visibility;
 pub use visibility::{Outcome, Visibility, committed_xid, outcome};
@@ -88,13 +86,6 @@ impl Pending {
             status => status,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Pod, Zeroable)]
-#[repr(C)]
-struct Committed {
-    ctid: u64,
-    snapshot_xid: u64,
 }
 
 fn visibility_root(index: &PgSearchRelation) -> Option<BlockNumber> {
@@ -261,13 +252,6 @@ pub fn flush(index: &PgSearchRelation) {
 /// TIDs, including ones outside a partial index, before the heap reuses them.
 pub fn vacuum(index: &PgSearchRelation, mut is_dead: impl FnMut(u64) -> bool) {
     maintain(index, Flush::All, Some(&mut is_dead));
-}
-
-fn merge<I: Iterator<Item = Committed>>(
-    inputs: impl Iterator<Item = I>,
-) -> impl Iterator<Item = Committed> {
-    let mut last = None;
-    merge_sorted(inputs).filter(move |entry| last.replace(entry.ctid) != Some(entry.ctid))
 }
 
 fn maintain(

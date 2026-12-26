@@ -23,12 +23,12 @@ block_tracker = []                  # for debugging when blocks are acquired and
 # compiles in parallel with the Arrow/DataFusion stack and `index_write` stays decoupled from
 # `index_read`.
 [dependencies]
+fleet = { path = "../fleet" }
 common = { path = "../common", default-features = false }
 anyhow.workspace = true
 bincode.workspace = true
 bitpacking.workspace = true
 bytemuck.workspace = true
-itertools = "0.14"
 parking_lot.workspace = true
 pgrx.workspace = true
 postcard.workspace = true

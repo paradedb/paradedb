@@ -10,58 +10,25 @@ use crate::postgres::storage::block::{SegmentMetaEntryImmutable, XMIN_EXT};
 use crate::postgres::storage::buffer::BorrowedBuffer;
 use crate::postgres::storage::mvcc;
 use crate::postgres::utils::u64_to_item_pointer;
+pub use fleet::engine::filter::{DEAD, XminReader};
 use pgrx::pg_sys::{self, HTSV_Result};
 use std::borrow::Cow;
 use std::iter::Peekable;
 use tantivy::columnar::column_index::SerializableColumnIndex;
 use tantivy::columnar::{
-    Cardinality, CodecType, Column, ColumnarReader, DynamicColumn, Version, open_column_u64,
+    Cardinality, CodecType, Column, ColumnarReader, DynamicColumn, Version,
     serialize_column_mappable_to_u64,
 };
-use tantivy::directory::error::OpenReadError;
-use tantivy::directory::{FileSlice, ManagedDirectory, TerminatingWrite};
+use tantivy::directory::{ManagedDirectory, TerminatingWrite};
 use tantivy::fastfield::{AliveBitSet, write_alive_bitset};
-use tantivy::index::{SegmentComponent, SegmentId, SegmentReader};
-use tantivy::{BitSet, Directory, DocId, IndexMeta, Order, SegmentMeta, TantivyError};
+use tantivy::index::{SegmentComponent, SegmentId};
+use tantivy::{BitSet, Directory, IndexMeta, Order, SegmentMeta, TantivyError};
 
 const COLUMN_VERSION: Version = Version::V2;
 const CANCEL_INTERVAL: u32 = 8192;
-pub const DEAD: u64 = u64::MAX;
 
 fn component() -> SegmentComponent {
     SegmentComponent::Custom(XMIN_EXT.to_string())
-}
-
-#[derive(Clone, Debug)]
-pub struct XminReader(Column<u64>);
-
-impl XminReader {
-    pub fn open(segment: &SegmentReader) -> anyhow::Result<Option<Self>> {
-        let file = match segment.open_read(component()) {
-            Ok(file) => file,
-            Err(OpenReadError::FileDoesNotExist(_)) => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        Ok(Some(Self::read(file, segment.max_doc())?))
-    }
-
-    fn read(file: FileSlice, max_doc: u32) -> tantivy::Result<Self> {
-        let column = open_column_u64(file, COLUMN_VERSION)?;
-        if column.get_cardinality() != Cardinality::Full || column.num_docs() != max_doc {
-            return Err(TantivyError::SystemError(
-                "invalid insertion visibility column".into(),
-            ));
-        }
-        Ok(Self(column))
-    }
-
-    pub fn get(&self, doc: DocId) -> u64 {
-        self.0.values.get_val(doc)
-    }
-
-    pub fn max_xmin(&self) -> u64 {
-        self.0.max_value()
-    }
 }
 
 /// Run before collecting the new files and before locking the segment list. A plain insert
@@ -103,7 +70,7 @@ pub(super) fn prepare(
             }
         }
     }
-    let mut known = mvcc::merge_sorted(inputs.into_iter()).peekable();
+    let mut known = mvcc::merge_sorted(inputs).peekable();
     for position in 0..meta.segments.len() {
         let segment = &meta.segments[position];
         if !old.contains(&segment.id()) {

@@ -5,24 +5,17 @@
 
 use std::ops::{Range, RangeInclusive};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
+use fleet::engine::ctid::BlockMap;
 use pgrx::check_for_interrupts;
-use pgrx::pg_sys::{BlockNumber, InvalidBlockNumber};
+use pgrx::pg_sys::BlockNumber;
 use tantivy::DocId;
-use tantivy::columnar::column_index::Set;
-use tantivy::columnar::{Cardinality, Column, ColumnIndex, open_column_u64};
-use tantivy::directory::error::OpenReadError;
-use tantivy::directory::{CompositeFile, FileSlice};
+use tantivy::columnar::{Cardinality, Column};
 use tantivy::index::SegmentReader;
 
 use crate::api::CTID_FIELD_NAME;
 use crate::index::stats::{EmpiricalStats, SegmentStats};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
-use crate::postgres::utils::u64_ctid_block_number;
-
-use super::{COLUMN_VERSION, component};
-
-const CTID_BATCH_SIZE: usize = 2048;
 
 /// Returns the minimum and maximum heap block numbers represented in the segment.
 pub fn block_bounds(segment: &SegmentReader) -> Result<Option<RangeInclusive<BlockNumber>>> {
@@ -52,164 +45,41 @@ pub fn block_bounds(segment: &SegmentReader) -> Result<Option<RangeInclusive<Blo
     Ok(Some(first..=last))
 }
 
-pub struct BlockToDocIdMap {
-    first_block: BlockNumber,
-    last_block: BlockNumber,
-    num_docs: u32,
-    file: FileSlice,
-    values: Option<Column<u64>>,
-}
+pub struct BlockToDocIdMap(BlockMap);
 
 impl BlockToDocIdMap {
-    /// Opens the optional component, reusing CTID statistics for its block bounds.
     pub fn open(segment: &SegmentReader) -> Result<Option<Self>> {
-        let slice = match segment.open_read(component()) {
-            Ok(slice) => slice,
-            Err(OpenReadError::FileDoesNotExist(_)) => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        let file = CompositeFile::open(&slice)?;
-        let field = segment.schema().get_field(CTID_FIELD_NAME)?;
-        let Some(file) = file.open_read(field) else {
-            return Ok(None);
-        };
-        let Some(blocks) = block_bounds(segment)? else {
-            return Ok(None);
-        };
-        let first_block = *blocks.start();
-        let last_block = *blocks.end();
-        let num_docs = segment.max_doc();
-        if num_docs == 0 || first_block > last_block || last_block == InvalidBlockNumber {
-            bail!("invalid heap-block boundaries");
-        }
-        Ok(Some(Self {
-            first_block,
-            last_block,
-            num_docs,
-            file,
-            values: None,
-        }))
+        Ok(BlockMap::open(segment, block_bounds)?.map(Self))
     }
 
-    /// Returns the heap-block span covered by the boundary column.
     pub fn block_range(&self) -> Range<BlockNumber> {
-        self.first_block..self.last_block + 1
+        self.0.block_range()
     }
 
-    /// Merge ascending packed CTIDs with either physical sort order. Visit each
-    /// matching live document once, even if the input contains repeated CTIDs.
+    pub fn doc_id_ranges_for_blocks(
+        &mut self,
+        blocks: &[Range<BlockNumber>],
+    ) -> Result<Vec<Range<DocId>>> {
+        self.0.doc_id_ranges_for_blocks(blocks)
+    }
+
     pub fn visit_matching_docs(
         &mut self,
         segment: &SegmentReader,
         ctids: &Column<u64>,
         deletes: impl Iterator<Item = u64>,
-        mut visit: impl FnMut(DocId),
+        visit: impl FnMut(DocId),
     ) -> Result<()> {
-        let last = self.num_docs - 1;
-        let descending = ctids.first(0) > ctids.first(last);
-        let mut previous = None;
-        let mut deletes = deletes.filter(|&ctid| previous.replace(ctid) != Some(ctid));
-        let mut batch = Vec::with_capacity(CTID_BATCH_SIZE);
-        let mut blocks = Vec::with_capacity(CTID_BATCH_SIZE);
-        loop {
-            batch.clear();
-            batch.extend(deletes.by_ref().take(CTID_BATCH_SIZE));
-            if batch.is_empty() {
-                return Ok(());
-            }
-            check_for_interrupts();
-            debug_assert!(batch.is_sorted());
-            blocks.clear();
-            for &ctid in &batch {
-                let block = u64_ctid_block_number(ctid);
-                if self.block_range().contains(&block) {
-                    blocks.push(block..block + 1);
-                }
-            }
-            blocks.dedup();
-            let mut pending = batch.as_slice();
-            for range in self.doc_id_ranges_for_blocks(&blocks)? {
-                for position in range {
-                    let doc = if descending {
-                        last - position
-                    } else {
-                        position
-                    };
-                    let ctid = ctids.first(doc).context("missing ctid")?;
-                    while pending.first().is_some_and(|&next| next < ctid) {
-                        pending = &pending[1..];
-                    }
-                    if pending.first() == Some(&ctid) && !segment.is_deleted(doc) {
-                        visit(doc);
-                    }
-                }
-            }
-        }
-    }
-
-    /// Given ranges of dirty heap blocks, returns the document ID ranges they map to.
-    pub fn doc_id_ranges_for_blocks(
-        &mut self,
-        block_ranges: &[Range<BlockNumber>],
-    ) -> Result<Vec<Range<DocId>>> {
-        let mut ranges: Vec<Range<DocId>> = Vec::with_capacity(block_ranges.len());
-        let blocks: Vec<_> = block_ranges
-            .iter()
-            .flat_map(|blocks| [blocks.start, blocks.end])
-            .collect();
-        let boundaries = self.boundaries(&blocks)?;
-        for pair in boundaries.as_chunks::<2>().0 {
-            let [start, end] = [pair[0], pair[1]];
-            if start > end || end > self.num_docs {
-                bail!("invalid heap-block boundaries");
-            }
-            if start == end {
-                continue;
-            }
-            if let Some(last) = ranges.last_mut().filter(|last| last.end == start) {
-                last.end = end;
-            } else {
-                ranges.push(start..end);
-            }
-        }
-        Ok(ranges)
-    }
-
-    /// Given sorted block numbers, returns the starting doc ID of each block.
-    fn boundaries(&mut self, blocks: &[BlockNumber]) -> Result<Vec<DocId>> {
-        debug_assert!(blocks.is_sorted());
-        if blocks.is_empty() {
-            return Ok(Vec::new());
-        }
-        if self.values.is_none() {
-            let values = open_column_u64(self.file.clone(), COLUMN_VERSION)?;
-            let count = u64::from(self.last_block) - u64::from(self.first_block) + 2;
-            if values.get_cardinality() == Cardinality::Multivalued
-                || u64::from(values.num_docs()) != count
-                || !values.index.has_value(values.num_docs() - 1)
-                || values.max_value() > u64::from(self.num_docs)
-            {
-                bail!("invalid heap-block boundaries");
-            }
-            self.values = Some(values);
-        }
-        let values = self.values.as_ref().unwrap();
-        blocks
-            .iter()
-            .map(|&block| {
-                let row = block
-                    .checked_sub(self.first_block)
-                    .context("block precedes the segment block range")?;
-                if row >= values.num_docs() {
-                    bail!("invalid heap-block boundaries");
-                }
-                let rank = match &values.index {
-                    ColumnIndex::Optional(index) => index.rank(row),
-                    _ => row,
-                };
-                Ok(values.values.get_val(rank) as DocId)
-            })
-            .collect()
+        self.0.visit_matching_docs(
+            |doc| segment.is_deleted(doc),
+            ctids,
+            deletes,
+            visit,
+            &|| {
+                check_for_interrupts();
+                Ok(())
+            },
+        )
     }
 }
 
@@ -218,11 +88,15 @@ impl BlockToDocIdMap {
 mod tests {
     use std::slice;
 
-    use crate::index::ctid_map::write;
+    use crate::index::ctid_map::{COLUMN_VERSION, component, write};
+    use fleet::engine::ctid::CTID_BATCH_SIZE;
+    use pgrx::pg_sys::InvalidBlockNumber;
     use pgrx::pg_test;
     use tantivy::BitSet;
     use tantivy::columnar::column_values::CodecType;
+    use tantivy::columnar::open_column_u64;
     use tantivy::columnar::{ColumnType, ColumnarWriter};
+    use tantivy::directory::CompositeFile;
     use tantivy::directory::OwnedBytes;
     use tantivy::directory::{CompositeWrite, RamDirectory, TerminatingWrite};
     use tantivy::fastfield::{AliveBitSet, write_alive_bitset};
@@ -379,13 +253,13 @@ mod tests {
                     assert!(file.open_read(field).is_none());
                     continue;
                 }
-                let mut map = BlockToDocIdMap {
-                    first_block,
-                    last_block,
-                    num_docs: blocks.len() as DocId,
-                    file: file.open_read(field).unwrap(),
-                    values: None,
-                };
+                let file = file.open_read(field).unwrap();
+                let mut map = BlockMap::from_file(
+                    file.clone(),
+                    first_block..=last_block,
+                    blocks.len() as DocId,
+                )
+                .unwrap();
                 let requested: Vec<_> = (first_block..=last_block + 1).collect();
                 let expected: Vec<_> = requested
                     .iter()
@@ -403,7 +277,7 @@ mod tests {
                         .as_slice(),
                     slice::from_ref(&(0..blocks.len() as DocId))
                 );
-                let column = map.values.as_ref().unwrap();
+                let column = open_column_u64::<u64>(file, COLUMN_VERSION).unwrap();
                 let distinct = blocks.windows(2).filter(|pair| pair[0] != pair[1]).count() + 1;
                 assert_eq!(
                     column.get_cardinality(),

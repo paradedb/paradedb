@@ -15,9 +15,9 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-use super::columnar::{DeleteRun, Run};
 use super::{Committed, Outcome};
 use super::{Directory, XmaxIndex};
+use fleet::{DeleteRun, Run};
 use pgrx::pg_sys;
 use std::cell::RefCell;
 use std::sync::Arc;

@@ -89,8 +89,7 @@ SELECT
   COUNT(*) FILTER (WHERE category === ARRAY(SELECT category FROM allowed_categories LIMIT 2)),
   COUNT(*) FILTER (WHERE category === ARRAY(SELECT category FROM allowed_categories LIMIT 2 OFFSET 2))
 FROM mock_items;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow. Find the scan that runs the search as shown in the HINT.
  total | count | count 
 -------+-------+-------
     41 |     5 |     0

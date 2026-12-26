@@ -112,13 +112,15 @@ impl Default for KeySetBuilder {
 
 impl KeySetBuilder {
     fn push(&mut self, value: TantivyValue) {
+        let bytes = key_bytes(&value);
+        // Rough resident-size estimate: the value plus hash-set slot overhead. It keeps growing
+        // after a spill, so that the warning can give the `work_mem` that keeps every key resident.
+        self.resident_bytes += bytes.len() + 48;
         if let Some(sort) = self.sort.as_mut() {
-            sort.put(&key_bytes(&value));
+            sort.put(&bytes);
             return;
         }
 
-        // Rough resident-size estimate: the value plus hash-set slot overhead.
-        self.resident_bytes += key_bytes(&value).len() + 48;
         self.in_memory.insert(value);
 
         if self.resident_bytes > self.budget {
@@ -135,7 +137,11 @@ impl KeySetBuilder {
     fn finish(self) -> KeySet {
         match self.sort {
             None => KeySet::InMemory(self.in_memory),
-            Some(sort) => KeySet::Spilled(Spilled::from_sorter(sort)),
+            Some(sort) => {
+                let mut spilled = Spilled::from_sorter(sort);
+                spilled.resident_bytes = self.resident_bytes;
+                KeySet::Spilled(spilled)
+            }
         }
     }
 }
@@ -150,6 +156,7 @@ pub struct Spilled {
     owner: ResourceOwnerStamp,
     index: Vec<IndexEntry>,
     count: usize,
+    resident_bytes: usize,
 }
 
 struct IndexEntry {
@@ -159,6 +166,11 @@ struct IndexEntry {
 }
 
 impl Spilled {
+    /// The `work_mem`, in bytes, with which the whole set stays in memory.
+    pub fn resident_bytes(&self) -> usize {
+        self.resident_bytes
+    }
+
     /// Drain the sorted keys into a `BufFile` + sparse index.
     fn from_sorter(mut sorter: Sorter) -> Box<Self> {
         unsafe {
@@ -192,6 +204,7 @@ impl Spilled {
                 owner,
                 index,
                 count,
+                resident_bytes: 0,
             })
         }
     }

@@ -82,8 +82,7 @@ SELECT explain_redact_oid($$SELECT id FROM fallback_items WHERE body ||| 'couch'
 (4 rows)
 
 SELECT id FROM fallback_items WHERE body ||| 'couch' ORDER BY id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow. Find the scan that runs the search as shown in the HINT.
  id 
 ----
   1

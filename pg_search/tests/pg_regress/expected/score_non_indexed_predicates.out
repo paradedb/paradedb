@@ -1122,8 +1122,7 @@ FROM products
 WHERE description ||| 'Apple'
   AND category_name = 'Electronics'
 ORDER BY score DESC;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow. Find the scan that runs the search as shown in the HINT.
 ERROR:  `pdb.score` must be evaluated by a ParadeDB scan. If the query does apply a ParadeDB operator, please report it at https://github.com/paradedb/paradedb/issues/new/choose
 -- Test edge case: Query with only indexed predicates should still work when GUC is disabled
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)

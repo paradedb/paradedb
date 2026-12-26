@@ -116,8 +116,7 @@ JOIN jflp_orders ON jflp_products.uuid = jflp_orders.uuid
 WHERE (jflp_orders.id @@@ '4') OR (jflp_products.color IS NOT NULL)
 ORDER BY jflp_users.id, jflp_products.id, jflp_orders.id;
 WARNING:  JoinScan not used: LIMIT is required for top-level queries (tables: jflp_orders, jflp_products, jflp_users)
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow. Find the scan that runs the search as shown in the HINT.
  id |  name   
 ----+---------
   1 | bob

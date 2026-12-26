@@ -221,8 +221,7 @@ DEALLOCATE join_or;
 === the same shapes without the custom scan ===
 SET paradedb.enable_custom_scan = off;
 SELECT count(*) FROM orders_part WHERE customer_name ||| 'John';
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow. Turn on paradedb.enable_custom_scan as shown in the HINT.
  count 
 -------
     32
@@ -281,8 +280,7 @@ ANALYZE leak_part;
 ANALYZE leak_plain;
 SELECT o.id, o.body FROM leak_part o JOIN leak_plain p ON o.id = p.id
 WHERE o.body ||| 'alpha' OR p.tag ||| 'zzznomatch' ORDER BY o.id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow. Find the scan that runs the search as shown in the HINT.
  id |      body       
 ----+-----------------
   1 | alpha only here
@@ -290,8 +288,7 @@ if you are not sure why, please file an issue: https://github.com/paradedb/parad
 
 SELECT o.id, o.body FROM leak_part o JOIN leak_plain p ON o.id = p.id
 WHERE o.body ||| 'beta' OR p.tag ||| 'zzznomatch' ORDER BY o.id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow. Find the scan that runs the search as shown in the HINT.
  id |      body      
 ----+----------------
   2 | beta only here
@@ -317,8 +314,7 @@ SELECT o.order_id, o.part_key, o.body
 FROM dup_part o JOIN leak_plain p ON o.order_id = p.id
 WHERE o.body ||| 'alpha' OR p.tag ||| 'zzznomatch'
 ORDER BY o.order_id, o.part_key;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow. Find the scan that runs the search as shown in the HINT.
  order_id | part_key |      body       
 ----------+----------+-----------------
         1 |        0 | alpha only here
@@ -328,8 +324,7 @@ SELECT o.order_id, o.part_key, o.body
 FROM dup_part o JOIN leak_plain p ON o.order_id = p.id
 WHERE o.body ||| 'beta' OR p.tag ||| 'zzznomatch'
 ORDER BY o.order_id, o.part_key;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow. Find the scan that runs the search as shown in the HINT.
  order_id | part_key |      body      
 ----------+----------+----------------
         1 |        1 | beta only here
@@ -365,8 +360,7 @@ SELECT count(*) FROM ml_part WHERE body ||| 'red';
 
 SELECT count(*) FROM ml_part o JOIN ml_part p ON o.id = p.id
 WHERE o.body ||| 'red' OR p.body ||| 'blue';
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow. Find the scan that runs the search as shown in the HINT.
  count 
 -------
     26
@@ -382,8 +376,7 @@ SELECT count(*) FROM ml_part WHERE NOT (body ||| 'red');
 === both join sides partitioned ===
 SELECT count(*) FROM orders_part o JOIN ml_part m ON o.order_id = m.id
 WHERE o.customer_name ||| 'John' OR m.body ||| 'blue';
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow. Find the scan that runs the search as shown in the HINT.
  count 
 -------
     26
@@ -501,8 +494,7 @@ SELECT o.order_id, o.customer_name, i.description
 FROM orders_part o JOIN items i ON o.product_id = i.id
 WHERE i.description ||| 'keyboard' OR o.customer_name ||| 'John'
 ORDER BY o.order_total DESC, o.order_id LIMIT 5;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow. Find the scan that runs the search as shown in the HINT.
  order_id |  customer_name   |       description        
 ----------+------------------+--------------------------
        27 | Natasha Romanoff | Plastic Keyboard
@@ -580,8 +572,7 @@ SELECT o.order_id FROM (SELECT * FROM orders_part ORDER BY order_id LIMIT 100) o
 JOIN items i ON o.product_id = i.id
 WHERE i.description ||| 'keyboard' OR o.customer_name ||| 'John'
 ORDER BY o.order_id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow. Find the scan that runs the search as shown in the HINT.
  order_id 
 ----------
         1
@@ -636,8 +627,7 @@ WHERE customer_name ||| 'John' ORDER BY order_id LIMIT 5;
 SET paradedb.enable_custom_scan = off;
 SELECT order_id, count(*) OVER () AS matches FROM orders_part
 WHERE customer_name ||| 'John' ORDER BY order_id LIMIT 5;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow. Turn on paradedb.enable_custom_scan as shown in the HINT.
  order_id | matches 
 ----------+---------
         1 |       3

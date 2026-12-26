@@ -431,6 +431,18 @@ fn decode_batch(
     Ok(RecordBatch::try_new(schema.clone(), columns)?)
 }
 
+fn segment_out_of_range(
+    field: &PhysicalDeferredField,
+    row: usize,
+    segment_ord: SegmentOrdinal,
+    num_segments: usize,
+) -> DataFusionError {
+    DataFusionError::Execution(format!(
+        "TantivyDecodeExec: column '{}' row {row} names segment {segment_ord}, but its index has {num_segments} segments",
+        field.display_name
+    ))
+}
+
 /// Decodes a State 1 deferred column into the array its term kind reads as.
 ///
 /// Rows are grouped by segment for one bulk dictionary lookup per segment, and
@@ -452,16 +464,19 @@ pub(crate) fn decode_term_ordinals(
                 segment_ord,
                 term_ord,
             } => {
-                let entry = by_segment.get_mut(segment_ord as usize).ok_or_else(|| {
-                    DataFusionError::Execution(format!(
-                        "TantivyDecodeExec: column '{}' row {row} names segment {segment_ord}, but its index has {num_segments} segments",
-                        field.display_name
-                    ))
-                })?;
+                let entry = by_segment
+                    .get_mut(segment_ord as usize)
+                    .ok_or_else(|| segment_out_of_range(field, row, segment_ord, num_segments))?;
                 entry.push((row, term_ord));
             }
             DeferredValue::Null => null_rows.push(row),
-            DeferredValue::DocAddress(doc_address) => plain_rows.push((row, doc_address)),
+            DeferredValue::DocAddress(doc_address) => {
+                let segment_ord = doc_address.segment_ord;
+                if segment_ord as usize >= num_segments {
+                    return Err(segment_out_of_range(field, row, segment_ord, num_segments));
+                }
+                plain_rows.push((row, doc_address));
+            }
         }
     }
 
@@ -515,10 +530,7 @@ fn decode_lists(
             DeferredValue::DocAddress(doc_address) => {
                 let segment_ord = doc_address.segment_ord;
                 if segment_ord as usize >= num_segments {
-                    return Err(DataFusionError::Execution(format!(
-                        "TantivyDecodeExec: column '{}' row {row} names segment {segment_ord}, but its index has {num_segments} segments",
-                        field.display_name
-                    )));
+                    return Err(segment_out_of_range(field, row, segment_ord, num_segments));
                 }
                 doc_addresses.push((row, doc_address));
             }

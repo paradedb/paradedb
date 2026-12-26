@@ -1,10 +1,7 @@
 -- Each segment picks the codec of a `uuid` column from its rows per distinct value.
 -- A query then reads dictionary segments and plain segments of one column.
 
-SET max_parallel_workers_per_gather = 0;
-SET enable_indexscan TO OFF;
-
-CREATE EXTENSION IF NOT EXISTS pg_search;
+\i common/common_setup.sql
 
 SET paradedb.enable_join_custom_scan = on;
 
@@ -14,8 +11,6 @@ DROP TABLE IF EXISTS auto_big CASCADE;
 DROP TABLE IF EXISTS auto_merge CASCADE;
 DROP TABLE IF EXISTS auto_arr CASCADE;
 
-SHOW paradedb.uuid_column_codec;
-SHOW paradedb.uuid_auto_codec_min_rows_per_value;
 -- The tables of this test are sized for a boundary of 4 rows per distinct value.
 SET paradedb.uuid_auto_codec_min_rows_per_value = 4;
 
@@ -82,8 +77,13 @@ RESET paradedb.columnar_exec_column_threshold;
 SET paradedb.enable_aggregate_custom_scan = on;
 
 -- A filter finds its rows in both kinds of segment.
+EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT count(*) FROM auto_uuid
 WHERE body @@@ 'body' AND u IN (md5('u7')::uuid, md5('v7')::uuid, md5('none')::uuid);
+SELECT count(*) FROM auto_uuid
+WHERE body @@@ 'body' AND u IN (md5('u7')::uuid, md5('v7')::uuid, md5('none')::uuid);
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT count(*) FROM auto_uuid WHERE body @@@ 'body' AND u > md5('u7')::uuid;
 SELECT count(*) FROM auto_uuid WHERE body @@@ 'body' AND u > md5('u7')::uuid;
 SET paradedb.enable_custom_scan = off;
 SET paradedb.enable_aggregate_custom_scan = off;
@@ -125,8 +125,12 @@ SELECT p, count(*) FROM auto_big GROUP BY p ORDER BY p LIMIT 3;
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT id, u FROM auto_uuid WHERE body @@@ 'body' ORDER BY u, id LIMIT 5;
 SELECT id, u FROM auto_uuid WHERE body @@@ 'body' ORDER BY u, id LIMIT 5;
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, u FROM auto_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 5;
 SELECT id, u FROM auto_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 5;
 -- The column is also a tiebreaker after another key.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, k, fk FROM auto_uuid WHERE body @@@ 'body' ORDER BY k DESC, fk, id LIMIT 5;
 SELECT id, k, fk FROM auto_uuid WHERE body @@@ 'body' ORDER BY k DESC, fk, id LIMIT 5;
 SET paradedb.enable_custom_scan = off;
 SELECT id, u FROM auto_uuid ORDER BY u, id LIMIT 5;

@@ -188,7 +188,8 @@ pub fn build_state_doc_address(segment_ord: SegmentOrdinal, doc_ids: &[DocId]) -
     Arc::new(pack_doc_addresses(segment_ord, doc_ids))
 }
 
-/// State 0 for one segment's rows, with the NULL rows of a column that has no State 1.
+/// State 0 for one segment's rows of a plain column. A plain column never gets a State 1 value,
+/// so its NULL rows are set here.
 pub fn build_state_doc_address_with_nulls(
     segment_ord: SegmentOrdinal,
     doc_ids: &[DocId],

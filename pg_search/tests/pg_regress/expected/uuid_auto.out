@@ -1,26 +1,17 @@
 -- Each segment picks the codec of a `uuid` column from its rows per distinct value.
 -- A query then reads dictionary segments and plain segments of one column.
-SET max_parallel_workers_per_gather = 0;
-SET enable_indexscan TO OFF;
+\i common/common_setup.sql
 CREATE EXTENSION IF NOT EXISTS pg_search;
+-- Disable parallel workers to avoid differences in plans
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan to OFF;
+SET paradedb.enable_columnar_exec = true;
 SET paradedb.enable_join_custom_scan = on;
 DROP TABLE IF EXISTS auto_uuid CASCADE;
 DROP TABLE IF EXISTS auto_dim CASCADE;
 DROP TABLE IF EXISTS auto_big CASCADE;
 DROP TABLE IF EXISTS auto_merge CASCADE;
 DROP TABLE IF EXISTS auto_arr CASCADE;
-SHOW paradedb.uuid_column_codec;
- paradedb.uuid_column_codec 
-----------------------------
- auto
-(1 row)
-
-SHOW paradedb.uuid_auto_codec_min_rows_per_value;
- paradedb.uuid_auto_codec_min_rows_per_value 
----------------------------------------------
- 12
-(1 row)
-
 -- The tables of this test are sized for a boundary of 4 rows per distinct value.
 SET paradedb.uuid_auto_codec_min_rows_per_value = 4;
 CREATE TABLE auto_uuid (id serial PRIMARY KEY, u uuid, fk uuid, g uuid, k int, body text)
@@ -112,12 +103,35 @@ JOIN auto_uuid h USING (id);
 RESET paradedb.columnar_exec_column_threshold;
 SET paradedb.enable_aggregate_custom_scan = on;
 -- A filter finds its rows in both kinds of segment.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT count(*) FROM auto_uuid
+WHERE body @@@ 'body' AND u IN (md5('u7')::uuid, md5('v7')::uuid, md5('none')::uuid);
+                                                                                                                                                        QUERY PLAN                                                                                                                                                         
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on auto_uuid
+   Index: auto_uuid_idx
+   Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}},{"term_set":{"termset":{"u":["6bce05df-9831-da77-99a5-edc4f7abfbec","e6dd7137-7633-7231-64ae-ea0750ddafa8","334c4a4c-42fd-b79d-7ebc-3e73b517e6f8"]}}}]}}
+     Applies to Aggregates: COUNT(*)
+     Aggregate Definition: {"0":{"filter":"*"}}
+(5 rows)
+
 SELECT count(*) FROM auto_uuid
 WHERE body @@@ 'body' AND u IN (md5('u7')::uuid, md5('v7')::uuid, md5('none')::uuid);
  count 
 -------
      9
 (1 row)
+
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT count(*) FROM auto_uuid WHERE body @@@ 'body' AND u > md5('u7')::uuid;
+                                                                                                                                    QUERY PLAN                                                                                                                                    
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan) on auto_uuid
+   Index: auto_uuid_idx
+   Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}},{"range":{"field":"u","lower_bound":{"excluded":"6bce05df-9831-da77-99a5-edc4f7abfbec"},"upper_bound":null}}]}}
+     Applies to Aggregates: COUNT(*)
+     Aggregate Definition: {"0":{"filter":"*"}}
+(5 rows)
 
 SELECT count(*) FROM auto_uuid WHERE body @@@ 'body' AND u > md5('u7')::uuid;
  count 
@@ -273,6 +287,21 @@ SELECT id, u FROM auto_uuid WHERE body @@@ 'body' ORDER BY u, id LIMIT 5;
  690 | 03d6f1ce-81fd-61ab-e105-96fd60c607a9
 (5 rows)
 
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, u FROM auto_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 5;
+                                                                     QUERY PLAN                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on auto_uuid
+         Table: auto_uuid
+         Index: auto_uuid_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: u desc nulls last, id asc
+            TopK Limit: 5
+         Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(9 rows)
+
 SELECT id, u FROM auto_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id LIMIT 5;
  id  |                  u                   
 -----+--------------------------------------
@@ -284,6 +313,21 @@ SELECT id, u FROM auto_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, id
 (5 rows)
 
 -- The column is also a tiebreaker after another key.
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT id, k, fk FROM auto_uuid WHERE body @@@ 'body' ORDER BY k DESC, fk, id LIMIT 5;
+                                                                     QUERY PLAN                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on auto_uuid
+         Table: auto_uuid
+         Index: auto_uuid_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: k desc, fk asc, id asc
+            TopK Limit: 5
+         Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(9 rows)
+
 SELECT id, k, fk FROM auto_uuid WHERE body @@@ 'body' ORDER BY k DESC, fk, id LIMIT 5;
  id  | k |                  fk                  
 -----+---+--------------------------------------

@@ -420,7 +420,7 @@ impl ExecMethod for TopKScanExecState {
         self.agg_visibility = Some(AggVisibility::shared_at_execution(
             window_infos
                 .flat_map(|info| info.targetlist.aggregates())
-                .filter_map(AggregateType::visibility_setting),
+                .filter_map(AggregateType::pdb_agg_call),
             estate,
         ));
     }

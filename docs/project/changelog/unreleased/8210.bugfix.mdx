@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Fixed `NOT (path <@ ...)` on an indexed `ltree` column returning rows where the column is `NULL`. A row-level security policy with this predicate also showed these rows.

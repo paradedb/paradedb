@@ -1,0 +1,25 @@
+# Quickwit requires tokio_unstable and its own Tantivy revision. Keep them out of pg_search.
+[workspace]
+
+[package]
+name = "fleet_searcher"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bytesize = "2.7"
+clap = { version = "4.6", features = ["derive"] }
+fleet = { path = "../../fleet" }
+fleet_server = { path = ".." }
+quickwit-proto = { git = "https://github.com/quickwit-oss/quickwit.git", rev = "25ab84238556526ec0fc69b463b16afc6028cfab" }
+quickwit-search = { git = "https://github.com/quickwit-oss/quickwit.git", rev = "25ab84238556526ec0fc69b463b16afc6028cfab" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tonic = { version = "0.14", features = ["transport"] }
+tower = { version = "0.5", features = ["timeout"] }
+
+[dev-dependencies]
+fleet = { path = "../../fleet", features = ["fixtures"] }
+tempfile = "3"

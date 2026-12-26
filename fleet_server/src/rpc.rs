@@ -4,8 +4,8 @@
 use std::fs;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Error, Result, ensure};
@@ -17,14 +17,34 @@ use tonic::transport::{
 };
 use tonic::{Code, Request, Response as RpcResponse, Status};
 
+use crate::root::{Coordinator, documents};
 use crate::worker::Worker;
 use crate::{MAX_CONNECTIONS, REQUEST_TIMEOUT};
+use search_service_server::{SearchService, SearchServiceServer};
 use worker_client::WorkerClient;
 use worker_server::{Worker as Service, WorkerServer};
 
 tonic::include_proto!("paradedb.fleet.v1.Worker");
+tonic::include_proto!("quickwit.search.SearchService");
+
+#[derive(Clone, prost::Message)]
+pub struct GetLoadRequest {}
+
+#[derive(Clone, prost::Message)]
+pub struct GetLoadResponse {
+    #[prost(uint64, tag = "1")]
+    load_job_cost: u64,
+}
+
+#[derive(Clone, Copy)]
+pub enum Target {
+    Coordinator,
+    Leaf,
+}
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+// A coordinator may send leaf work to itself while holding an inbound request.
+static COORDINATOR_FRAMES: Semaphore = Semaphore::const_new(MAX_FRAME);
 static WORKER_FRAMES: Semaphore = Semaphore::const_new(MAX_FRAME);
 
 #[derive(Clone, prost::Message)]
@@ -71,22 +91,27 @@ impl Tls {
 
 pub struct Peer {
     pub address: SocketAddr,
-    client: WorkerClient<Channel>,
+    channel: Channel,
     outstanding: AtomicU64,
     failed: Mutex<Option<Instant>>,
 }
 
 pub struct Reservation<'a> {
-    peer: &'a Peer,
+    load: &'a AtomicU64,
     docs: u64,
+}
+
+impl<'a> Reservation<'a> {
+    fn new(load: &'a AtomicU64, docs: u64) -> Self {
+        load.fetch_add(docs, Ordering::Relaxed);
+        Self { load, docs }
+    }
 }
 
 // We intentionally do NOT use `impl_safe_drop!` here because the standalone coordinator only updates an atomic counter.
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
-        self.peer
-            .outstanding
-            .fetch_sub(self.docs, Ordering::Relaxed);
+        self.load.fetch_sub(self.docs, Ordering::Relaxed);
     }
 }
 
@@ -109,15 +134,16 @@ impl Peer {
                     .identity(tls.identity.clone()),
             )?;
         }
-        let client = WorkerClient::new(endpoint.connect_lazy())
-            .max_encoding_message_size(MAX_FRAME)
-            .max_decoding_message_size(MAX_FRAME);
         Ok(Self {
             address,
-            client,
+            channel: endpoint.connect_lazy(),
             outstanding: AtomicU64::new(0),
             failed: Mutex::default(),
         })
+    }
+
+    pub fn channel(&self) -> Channel {
+        self.channel.clone()
     }
 
     pub fn outstanding(&self) -> u64 {
@@ -125,8 +151,7 @@ impl Peer {
     }
 
     pub fn reserve(&self, docs: u64) -> Reservation<'_> {
-        self.outstanding.fetch_add(docs, Ordering::Relaxed);
-        Reservation { peer: self, docs }
+        Reservation::new(&self.outstanding, docs)
     }
 
     pub fn available(&self) -> bool {
@@ -149,39 +174,104 @@ impl Peer {
         retry
     }
 
-    pub async fn search(&self, search: &Search) -> Result<Response> {
+    pub(crate) async fn search(&self, search: &Search, target: Target) -> Result<Response> {
         let mut request = Request::new(Packet::new(postcard::to_allocvec(search)?));
         request.set_timeout(REQUEST_TIMEOUT);
-        let packet = self.client.clone().search(request).await?.into_inner();
+        let mut client = WorkerClient::new(self.channel())
+            .max_encoding_message_size(MAX_FRAME)
+            .max_decoding_message_size(MAX_FRAME);
+        let packet = match target {
+            Target::Coordinator => client.coordinate(request).await?,
+            Target::Leaf => client.search(request).await?,
+        }
+        .into_inner();
         Ok(postcard::from_bytes(packet.checked()?)?)
     }
 }
 
-#[tonic::async_trait]
-impl Service for Worker {
-    async fn search(&self, request: Request<Packet>) -> Result<RpcResponse<Packet>, Status> {
+pub(crate) struct Node {
+    worker: Worker,
+    coordinator: Option<Coordinator>,
+    load: AtomicU64,
+}
+
+impl Node {
+    pub(crate) fn new(worker: Worker, coordinator: Option<Coordinator>) -> Self {
+        Self {
+            worker,
+            coordinator,
+            load: AtomicU64::default(),
+        }
+    }
+
+    async fn handle(
+        &self,
+        request: Request<Packet>,
+        target: Target,
+    ) -> Result<RpcResponse<Packet>, Status> {
+        let budget = match target {
+            Target::Coordinator => &COORDINATOR_FRAMES,
+            Target::Leaf => &WORKER_FRAMES,
+        };
         let packet = request.into_inner();
         let bytes = packet
             .checked()
             .map_err(|error| Status::failed_precondition(error.to_string()))?;
-        let _frame = WORKER_FRAMES
+        let _frame = budget
             .acquire_many(bytes.len() as u32)
             .await
             .map_err(|_| Status::unavailable("worker stopping"))?;
-        let search = postcard::from_bytes(bytes)
+        let search: Search = postcard::from_bytes(bytes)
             .map_err(|error| Status::invalid_argument(error.to_string()))?;
         drop(packet);
-        let result = self
-            .search(search)
-            .await
-            .map_err(|error| Status::internal(format!("{error:#}")))?;
+        let result = match target {
+            Target::Leaf => {
+                let _job = Reservation::new(&self.load, documents(&search.segments));
+                self.worker.search(search).await
+            }
+            Target::Coordinator => {
+                let coordinator = self.coordinator.as_ref().ok_or_else(|| {
+                    Status::failed_precondition("worker cannot coordinate searches")
+                })?;
+                coordinator.search(&self.worker, search).await
+            }
+        }
+        .map_err(|error| Status::internal(format!("{error:#}")))?;
         let bytes =
             postcard::to_allocvec(&result).map_err(|error| Status::internal(error.to_string()))?;
         Ok(RpcResponse::new(Packet::new(bytes)))
     }
 }
 
-pub async fn serve(worker: Worker, address: SocketAddr, tls: Option<Tls>) -> Result<()> {
+#[tonic::async_trait]
+impl Service for Node {
+    async fn search(&self, request: Request<Packet>) -> Result<RpcResponse<Packet>, Status> {
+        self.handle(request, Target::Leaf).await
+    }
+
+    async fn coordinate(&self, request: Request<Packet>) -> Result<RpcResponse<Packet>, Status> {
+        self.handle(request, Target::Coordinator).await
+    }
+}
+
+#[tonic::async_trait]
+impl SearchService for Node {
+    async fn get_load(
+        &self,
+        _: Request<GetLoadRequest>,
+    ) -> Result<RpcResponse<GetLoadResponse>, Status> {
+        Ok(RpcResponse::new(GetLoadResponse {
+            load_job_cost: self.load.load(Ordering::Relaxed),
+        }))
+    }
+}
+
+pub async fn serve(
+    worker: Worker,
+    address: SocketAddr,
+    tls: Option<Tls>,
+    coordinator: Option<Coordinator>,
+) -> Result<()> {
     ensure!(
         address.ip().is_loopback() || tls.is_some(),
         "public listeners require --tls-dir"
@@ -197,9 +287,14 @@ pub async fn serve(worker: Worker, address: SocketAddr, tls: Option<Tls>) -> Res
                 .client_ca_root(tls.ca),
         )?;
     }
-    let service = WorkerServer::new(worker)
+    let node = Arc::new(Node::new(worker, coordinator));
+    let service = WorkerServer::from_arc(node.clone())
         .max_encoding_message_size(MAX_FRAME)
         .max_decoding_message_size(MAX_FRAME);
-    server.add_service(service).serve(address).await?;
+    server
+        .add_service(service)
+        .add_service(SearchServiceServer::from_arc(node))
+        .serve(address)
+        .await?;
     Ok(())
 }

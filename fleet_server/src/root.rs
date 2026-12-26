@@ -7,8 +7,10 @@ use std::fs::{self, Permissions};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
 use std::net::SocketAddr;
+use std::num::NonZeroUsize;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Error, Result, bail, ensure};
@@ -19,9 +21,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
+use tonic::async_trait;
 
 use crate::replies::Replies;
-use crate::rpc::{Peer, Tls};
+use crate::rpc::{Peer, Target, Tls};
 use crate::store::Store;
 use crate::worker::{Worker, received_bytes};
 use crate::{MAX_CONNECTIONS, Options, REQUEST_TIMEOUT};
@@ -38,6 +41,33 @@ struct Pool {
 }
 
 impl Pool {
+    fn new(options: &Options, addresses: &[SocketAddr], file: Option<PathBuf>) -> Result<Self> {
+        let pool = Self {
+            tls: options.tls()?,
+            file,
+            peers: Mutex::default(),
+        };
+        pool.set(addresses)?;
+        pool.snapshot()?;
+        Ok(pool)
+    }
+
+    fn healthy(&self, group: Option<(SocketAddr, NonZeroUsize)>) -> Result<Vec<Arc<Peer>>> {
+        let mut peers = self.snapshot()?;
+        if let Some((local, limit)) = group {
+            // Partition before filtering failures so retries cannot expand the group.
+            peers = peers
+                .chunks(limit.get())
+                .find(|chunk| chunk.iter().any(|peer| peer.address == local))
+                .context("coordinator listen address missing from worker list")?
+                .to_vec();
+        }
+        if peers.iter().any(|peer| peer.available()) {
+            peers.retain(|peer| peer.available());
+        }
+        Ok(peers)
+    }
+
     fn set(&self, addresses: &[SocketAddr]) -> Result<Vec<Arc<Peer>>> {
         let mut peers = self.peers.lock().expect("worker pool lock poisoned");
         if !peers
@@ -82,21 +112,64 @@ impl Pool {
     }
 }
 
+#[async_trait]
+pub trait Placement: Send + Sync {
+    async fn assign(&self, segments: &[Segment], peers: &[Arc<Peer>]) -> Result<Vec<usize>>;
+}
+
+pub struct Coordinator {
+    pool: Pool,
+    placement: Box<dyn Placement>,
+    group: Option<(SocketAddr, NonZeroUsize)>,
+}
+
+impl Coordinator {
+    pub fn new(
+        options: &Options,
+        file: PathBuf,
+        placement: impl Placement + 'static,
+        group: Option<(SocketAddr, NonZeroUsize)>,
+    ) -> Result<Self> {
+        Ok(Self {
+            pool: Pool::new(options, &[], Some(file))?,
+            placement: Box::new(placement),
+            group,
+        })
+    }
+
+    pub(crate) async fn search(&self, worker: &Worker, search: Search) -> Result<Response> {
+        let runs = match worker.runs.resolve(&search).await? {
+            Ok(runs) => runs,
+            Err(missing) => return Ok(Response::Missing(missing)),
+        };
+        let peers = self.pool.healthy(self.group)?;
+        ensure!(!peers.is_empty(), "no search workers configured");
+        validate_segments(&search.segments)?;
+        let assignment = self.placement.assign(&search.segments, &peers).await?;
+        distribute(search, &runs, &peers, assignment).await
+    }
+}
+
 pub struct Root {
     store: Store,
     local: Worker,
     pool: Pool,
+    next_coordinator: Option<AtomicUsize>,
 }
 
 impl Root {
-    pub fn new(options: &Options, addresses: &[SocketAddr], file: Option<PathBuf>) -> Result<Self> {
-        let pool = Pool {
-            tls: options.tls()?,
-            file,
-            peers: Mutex::default(),
-        };
-        pool.set(addresses)?;
-        pool.snapshot()?;
+    pub fn new(
+        options: &Options,
+        addresses: &[SocketAddr],
+        file: Option<PathBuf>,
+        coordinators: Option<PathBuf>,
+    ) -> Result<Self> {
+        ensure!(
+            coordinators.is_none() || (addresses.is_empty() && file.is_none()),
+            "cannot mix worker and coordinator endpoints"
+        );
+        let next_coordinator = coordinators.as_ref().map(|_| AtomicUsize::default());
+        let pool = Pool::new(options, addresses, coordinators.or(file))?;
         let range_budget = options.cache_bytes() / RANGE_CACHE_DIVISOR;
         let store = options.store(range_budget)?;
         let local = Worker::new(
@@ -104,7 +177,12 @@ impl Root {
             options.cache_bytes() - range_budget,
             options.slots,
         );
-        Ok(Self { store, local, pool })
+        Ok(Self {
+            store,
+            local,
+            pool,
+            next_coordinator,
+        })
     }
 
     pub async fn serve(self, path: &Path) -> Result<()> {
@@ -169,18 +247,33 @@ impl Root {
                 Ok(Response::Stored)
             }
             Command::Search(search) => {
-                let mut peers = self.pool.snapshot()?;
+                let peers = self.pool.healthy(None)?;
                 if peers.is_empty() {
+                    ensure!(
+                        self.next_coordinator.is_none(),
+                        "no coordinators configured"
+                    );
                     return self.local.search(*search).await;
-                }
-                if peers.iter().any(|peer| peer.available()) {
-                    peers.retain(|peer| peer.available());
                 }
                 let runs = match self.local.runs.resolve(&search).await? {
                     Ok(runs) => runs,
                     Err(missing) => return Ok(Response::Missing(missing)),
                 };
-                distribute(*search, &runs, &peers).await
+                if let Some(next) = &self.next_coordinator {
+                    let start = next.fetch_add(1, Ordering::Relaxed) % peers.len();
+                    let preferred = (0..peers.len())
+                        .map(|i| (i + start) % peers.len())
+                        .min_by_key(|&i| peers[i].outstanding())
+                        .context("no coordinators configured")?;
+                    let ingress = received_bytes(&search);
+                    let (_, replies, mut stats) =
+                        dispatch_job(&peers, preferred, *search, &runs, Target::Coordinator)
+                            .await?;
+                    stats.run_bytes += ingress;
+                    return Ok(Response::Results { replies, stats });
+                }
+                let assignment = assign(&search.segments, &peers)?;
+                distribute(*search, &runs, &peers, assignment).await
             }
         }
     }
@@ -199,18 +292,23 @@ async fn bind(path: &Path) -> Result<UnixListener> {
     Ok(listener)
 }
 
-fn documents(segments: &[Segment]) -> u64 {
+pub(crate) fn documents(segments: &[Segment]) -> u64 {
     segments.iter().map(|s| u64::from(s.max_doc.max(1))).sum()
 }
 
-// Longest jobs first. Tolerate one query's normal variation to preserve cache affinity.
-fn assign(segments: &[Segment], workers: &[Arc<Peer>]) -> Result<Vec<usize>> {
-    ensure!(!workers.is_empty(), "empty worker fleet");
+fn validate_segments(segments: &[Segment]) -> Result<()> {
     let mut ids = HashSet::new();
     ensure!(
         segments.iter().all(|s| ids.insert(s.id)),
         "duplicate search segment"
     );
+    Ok(())
+}
+
+// Longest jobs first. Tolerate one query's normal variation to preserve cache affinity.
+fn assign(segments: &[Segment], workers: &[Arc<Peer>]) -> Result<Vec<usize>> {
+    ensure!(!workers.is_empty(), "empty worker fleet");
+    validate_segments(segments)?;
     if workers.len() == 1 {
         return Ok(vec![0; segments.len()]);
     }
@@ -241,13 +339,21 @@ fn assign(segments: &[Segment], workers: &[Arc<Peer>]) -> Result<Vec<usize>> {
     Ok(assignments)
 }
 
-async fn distribute(mut search: Search, runs: &[Run], workers: &[Arc<Peer>]) -> Result<Response> {
+async fn distribute(
+    mut search: Search,
+    runs: &[Run],
+    workers: &[Arc<Peer>],
+    assignment: Vec<usize>,
+) -> Result<Response> {
     let mut stats = Stats {
         run_bytes: received_bytes(&search),
         ..Stats::default()
     };
     let mut replies = Replies::new(&search)?;
-    let assignment = assign(&search.segments, workers)?;
+    ensure!(
+        assignment.len() == search.segments.len() && assignment.iter().all(|&i| i < workers.len()),
+        "invalid segment assignment"
+    );
     let mut groups = vec![(Vec::new(), Vec::new()); workers.len()];
     for (i, (worker, segment)) in assignment
         .iter()
@@ -270,7 +376,8 @@ async fn distribute(mut search: Search, runs: &[Run], workers: &[Arc<Peer>]) -> 
                 ..search.clone()
             };
             async move {
-                let (peer, partial, metrics) = dispatch_job(workers, index, job, runs).await?;
+                let (peer, partial, metrics) =
+                    dispatch_job(workers, index, job, runs, Target::Leaf).await?;
                 Ok::<_, Error>((peer, order, partial, metrics))
             }
         });
@@ -291,6 +398,7 @@ async fn dispatch_job(
     preferred: usize,
     mut job: Search,
     runs: &[Run],
+    target: Target,
 ) -> Result<(SocketAddr, Vec<Reply>, Stats)> {
     let mut bytes = 0;
     let docs = documents(&job.segments);
@@ -306,8 +414,7 @@ async fn dispatch_job(
                 "deletion runs exceed worker transfer budget"
             );
             let _transfer = IN_FLIGHT_RUNS.acquire_many(payload as u32).await?;
-            bytes += payload;
-            match peer.search(&job).await {
+            match peer.search(&job, target).await {
                 Ok(Response::Results { replies, mut stats }) => {
                     ensure!(
                         replies.len() == job.segments.len()
@@ -315,10 +422,11 @@ async fn dispatch_job(
                         "incomplete reply from {}",
                         peer.address
                     );
-                    stats.run_bytes = bytes;
+                    stats.run_bytes += bytes;
                     return Ok((peer.address, replies, stats));
                 }
                 Ok(Response::Missing(ids)) => {
+                    bytes += payload;
                     let all = !job.provided.is_empty();
                     ensure!(
                         job.provided.len() < job.runs.len(),
@@ -335,6 +443,7 @@ async fn dispatch_job(
                 }
                 Ok(_) => bail!("invalid worker response"),
                 Err(error) => {
+                    bytes += payload;
                     tried.push(peer.address);
                     if !peer.retry(&error) || tried.len() == workers.len() {
                         return Err(error)

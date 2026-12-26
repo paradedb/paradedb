@@ -14,11 +14,13 @@ use tempfile::tempdir;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::TcpListenerStream;
+use tonic::Status;
 use tonic::transport::{Error as TransportError, Server};
 
 use super::*;
 use crate::MIB;
 use crate::disk::Disk;
+use crate::rpc::Node;
 use crate::rpc::worker_server::WorkerServer;
 use crate::worker::RunCache;
 
@@ -140,7 +142,7 @@ async fn serve_worker(
 ) -> Result<(SocketAddr, JoinHandle<Result<(), TransportError>>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let address = listener.local_addr()?;
-    let service = WorkerServer::new(worker(store));
+    let service = WorkerServer::new(Node::new(worker(store), None));
     let server = tokio::spawn(
         Server::builder()
             .add_service(service)
@@ -174,6 +176,7 @@ async fn retry_counts_each_segment_once_and_caches_only_immutable_data() -> Resu
         store: store.clone(),
         local: worker(store),
         pool,
+        next_coordinator: None,
     };
     let (replies, cold) = query(&root, search.clone()).await?;
     assert!(matches!(
@@ -218,6 +221,7 @@ async fn workers_and_coordinator_reduce_aggregates_without_losing_segments() -> 
         store: store.clone(),
         local: worker(store),
         pool,
+        next_coordinator: None,
     };
     let (request, segment, visibility) = fixture()?;
     let mut search = Search {
@@ -336,5 +340,30 @@ async fn restart_reuses_disk_chunks_without_s3() -> Result<()> {
     let (reused, bytes) = restarted.files(&segment).await?;
     assert_eq!(files, reused);
     assert_eq!(bytes, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn bounded_groups_follow_membership_order_and_never_expand() -> Result<()> {
+    let pool = pool(None);
+    let nodes: Vec<_> = (1..=5)
+        .map(|port| SocketAddr::from(([127, 0, 0, 1], port)))
+        .collect();
+    let peers = pool.set(&nodes)?;
+    let width = NonZeroUsize::new(2).unwrap();
+    let addresses = |local| -> Result<Vec<_>> {
+        Ok(pool
+            .healthy(Some((local, width)))?
+            .iter()
+            .map(|peer| peer.address)
+            .collect())
+    };
+    assert_eq!(addresses(nodes[0])?, nodes[..2]);
+    assert_eq!(addresses(nodes[3])?, nodes[2..4]);
+    assert_eq!(addresses(nodes[4])?, nodes[4..]);
+    assert!(peers[2].retry(&Error::new(Status::unavailable("offline"))));
+    assert_eq!(addresses(nodes[3])?, nodes[3..4]);
+    pool.set(&nodes[..4])?;
+    assert!(addresses(nodes[4]).is_err());
     Ok(())
 }

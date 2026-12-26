@@ -428,6 +428,20 @@ impl NegationContext {
     }
 }
 
+/// Negate a search predicate that is NULL where `null_guard` doesn't match.
+fn guarded_negation(input: SearchQueryInput, null_guard: SearchQueryInput) -> SearchQueryInput {
+    SearchQueryInput::Boolean {
+        // The guard filters NULLs without changing relevance scores.
+        must: vec![SearchQueryInput::ConstScore {
+            query: Box::new(null_guard),
+            score: 0.0,
+        }],
+        should: Default::default(),
+        must_not: vec![input],
+        minimum_should_match: None,
+    }
+}
+
 /// Negate a search predicate, requiring its NULL guard when the schema supplies one.
 fn negate_fielded_input(input: SearchQueryInput, ctx: &mut NegationContext) -> SearchQueryInput {
     match input {
@@ -447,16 +461,7 @@ fn negate_fielded_input(input: SearchQueryInput, ctx: &mut NegationContext) -> S
                 return generic_negation(input);
             };
 
-            SearchQueryInput::Boolean {
-                // The guard filters NULLs without changing relevance scores.
-                must: vec![SearchQueryInput::ConstScore {
-                    query: Box::new(null_guard),
-                    score: 0.0,
-                }],
-                should: Default::default(),
-                must_not: vec![input],
-                minimum_should_match: None,
-            }
+            guarded_negation(input, null_guard)
         }
     }
 }
@@ -509,19 +514,12 @@ fn negated_search_query_input_with_context(
             }
         }
         Qual::OpExpr { .. } => negate_fielded_input(SearchQueryInput::from(qual), ctx),
-        Qual::PushdownLtreeDescendant { field, .. } => SearchQueryInput::Boolean {
-            // Exclude rows where the ltree column is SQL NULL without altering relevance scores.
-            must: vec![SearchQueryInput::ConstScore {
-                query: Box::new(SearchQueryInput::FieldedQuery {
-                    field: field.attname(),
-                    query: pdb::Query::Exists,
-                }),
-                score: 0.0,
-            }],
-            should: Default::default(),
-            must_not: vec![SearchQueryInput::from(qual)],
-            minimum_should_match: None,
-        },
+        Qual::PushdownLtreeDescendant { field, .. } => guarded_negation(
+            SearchQueryInput::from(qual),
+            SearchQueryInput::from(&Qual::PushdownIsNotNull {
+                field: field.clone(),
+            }),
+        ),
         _ => generic_negation(SearchQueryInput::from(qual)),
     }
 }

@@ -2,4 +2,4 @@
 header: stability
 ---
 
-- Fixed an issue where `NOT (path <@ ...)` on an indexed `ltree` column returned rows where the column was `NULL`.
+- Fixed `NOT (path <@ ...)` on an indexed `ltree` column returning rows where the column is `NULL`. A row-level security policy with this predicate also showed these rows.

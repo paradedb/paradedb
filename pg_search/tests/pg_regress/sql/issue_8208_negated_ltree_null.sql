@@ -11,22 +11,18 @@ CREATE INDEX issue_8208_ltree_idx ON issue_8208_ltree USING paradedb (id, path);
 
 SET paradedb.enable_filter_pushdown = on;
 
-SELECT line LIKE '%"exists":{"field":"path"}%'
-   AND line LIKE '%"must_not":%'
-   AND line LIKE '%"query_string":"Top"%'
-   AND line NOT LIKE '%heap_filter%' AS negated_ltree_has_null_guard
-FROM explain_redact_oid($q$
-    SELECT id FROM issue_8208_ltree
-    WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree)
-$q$) AS plan(line)
-WHERE line LIKE '%Tantivy Query:%';
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM issue_8208_ltree
+WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree);
 
 SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree) ORDER BY id;
 SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree AND path <@ 'Top.Science'::ltree) ORDER BY id;
+SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree AND id < 3) ORDER BY id;
 
 SET paradedb.enable_custom_scan = off;
 SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree) ORDER BY id;
 SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree AND path <@ 'Top.Science'::ltree) ORDER BY id;
+SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree AND id < 3) ORDER BY id;
 RESET paradedb.enable_custom_scan;
 
 RESET paradedb.enable_filter_pushdown;

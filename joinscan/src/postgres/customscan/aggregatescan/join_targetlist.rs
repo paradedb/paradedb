@@ -30,7 +30,7 @@ use super::groupby::validate_grouping_casts;
 use super::pdb_agg::{PdbAggFieldRef, PdbAggRequest};
 use super::privdat::FilterExpr;
 use super::{CustomScanBuildError, GroupingShape};
-use crate::api::{OrderByFeature, OrderByInfo, SortDirection, pdb_agg_spec};
+use crate::api::{CountLimit, OrderByFeature, OrderByInfo, SortDirection, pdb_agg_spec};
 use crate::nodecast;
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
@@ -794,6 +794,15 @@ pub unsafe fn extract_aggregate_targetlist(
         );
     }
 
+    let has_group_by = !shape.is_distinct() && !(*parse).groupClause.is_null();
+    if has_group_by
+        && aggregates
+            .iter()
+            .any(|agg| matches!(&agg.agg_kind, AggKind::PdbAgg(request) if request.is_count()))
+    {
+        return Err(CountLimit::WITH_GROUP_BY.into());
+    }
+
     if group_columns.is_empty() && aggregates.is_empty() && window_aggregates.is_empty() {
         return Err(format!(
             "{} target contains no supported grouping columns or aggregates",
@@ -801,7 +810,6 @@ pub unsafe fn extract_aggregate_targetlist(
         )
         .into());
     }
-    let has_group_by = !shape.is_distinct() && !(*parse).groupClause.is_null();
     Ok(ExtractedDataFusionTarget {
         runtime: JoinAggregateTargetList {
             group_columns,
@@ -1255,6 +1263,13 @@ unsafe fn extract_raw_window_entry(
             );
         }
         let mut request = lower_pdb_agg(inner_aggref, context.sources)?;
+        if request.is_count() {
+            return Err(
+                "`count` is not supported inside `pdb.combine_agg()`: call `pdb.agg()` with it \
+                 directly"
+                    .into(),
+            );
+        }
         request.assign_plan_positions(|field| {
             context
                 .plan

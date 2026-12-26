@@ -647,7 +647,7 @@ WHERE o.cid NOT IN (
     LEFT JOIN tc c ON b.y = c.y
     WHERE b.x IS NULL
 ) AND o.txt ||| 'fine';
-WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (tables: o, t)
 WARNING:  join cannot be pushed down: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found
                                                                                                  QUERY PLAN                                                                                                 
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -694,7 +694,7 @@ WHERE o.cid NOT IN (
     LEFT JOIN tc c ON b.y = c.y
     WHERE b.x IS NULL
 ) AND o.txt ||| 'fine';
-WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: subquery cannot be pushed into the scan (tables: o, t)
 WARNING:  join cannot be pushed down: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found
  count 
 -------

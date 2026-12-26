@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- When a query does not imply the `WHERE` clause of a partial index, the Aggregate Scan and Join Scan warnings now show the index and its `WHERE` clause. The `HINT` shows how to recreate the index without the clause. When Aggregate Scan cannot read a table of a join, the warning now shows the table and its type, for example `orders AS o is a partitioned table`. It also lists the table aliases of the join.

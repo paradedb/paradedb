@@ -21,6 +21,7 @@ use std::collections::BTreeSet;
 use std::thread::LocalKey;
 
 use pgrx::pg_sys;
+use pgrx::spi::quote_identifier;
 
 use crate::api::HashMap;
 
@@ -56,9 +57,13 @@ pub fn feature_request(features: &str) -> String {
     )
 }
 
+/// The aliases of the tables that a warning is about. Only a plan for exactly these tables clears
+/// the warning.
+pub type WarningContext = BTreeSet<String>;
+
 #[derive(Default)]
 pub struct WarningData {
-    pub contexts: BTreeSet<String>,
+    pub contexts: BTreeSet<WarningContext>,
     pub details: BTreeSet<String>,
     pub has_contexts: bool,
 }
@@ -69,7 +74,7 @@ struct PlannerWarningState {
     warnings: HashMap<String, HashMap<WarningText, WarningData>>,
     /// Contexts (e.g., table aliases) that have successfully been planned in the current query planning phase.
     /// If a context is in this set, we suppress any future warnings for it across all categories.
-    successful_contexts: BTreeSet<String>,
+    successful_contexts: BTreeSet<WarningContext>,
     /// Texts built by [`shared_warning_text`].
     texts: HashMap<(pg_sys::Oid, String), WarningText>,
 }
@@ -79,44 +84,52 @@ thread_local! {
     static PLANNER_STATE: RefCell<PlannerWarningState> = RefCell::new(PlannerWarningState::default());
 }
 
-/// Trait to convert various types into a list of warning contexts (strings).
+/// Trait to convert various types into a list of warning contexts.
 pub trait ToWarningContexts {
-    fn to_warning_contexts(self) -> Vec<String>;
+    fn to_warning_contexts(self) -> Vec<WarningContext>;
 }
 
 impl ToWarningContexts for () {
-    fn to_warning_contexts(self) -> Vec<String> {
+    fn to_warning_contexts(self) -> Vec<WarningContext> {
         Vec::new()
     }
 }
 
 impl ToWarningContexts for &Vec<String> {
-    fn to_warning_contexts(self) -> Vec<String> {
-        self.to_vec()
+    fn to_warning_contexts(self) -> Vec<WarningContext> {
+        self.as_slice().to_warning_contexts()
     }
 }
 
 impl ToWarningContexts for &[String] {
-    fn to_warning_contexts(self) -> Vec<String> {
-        self.to_vec()
+    fn to_warning_contexts(self) -> Vec<WarningContext> {
+        self.to_vec().to_warning_contexts()
     }
 }
 
 impl ToWarningContexts for &str {
-    fn to_warning_contexts(self) -> Vec<String> {
-        vec![self.to_string()]
+    fn to_warning_contexts(self) -> Vec<WarningContext> {
+        self.to_string().to_warning_contexts()
     }
 }
 
 impl ToWarningContexts for String {
-    fn to_warning_contexts(self) -> Vec<String> {
-        vec![self]
+    fn to_warning_contexts(self) -> Vec<WarningContext> {
+        vec![WarningContext::from([self])]
     }
 }
 
 impl ToWarningContexts for Vec<String> {
-    fn to_warning_contexts(self) -> Vec<String> {
-        self
+    fn to_warning_contexts(self) -> Vec<WarningContext> {
+        self.into_iter()
+            .flat_map(ToWarningContexts::to_warning_contexts)
+            .collect()
+    }
+}
+
+impl ToWarningContexts for WarningContext {
+    fn to_warning_contexts(self) -> Vec<WarningContext> {
+        vec![self]
     }
 }
 
@@ -130,7 +143,8 @@ impl ToWarningContexts for Vec<String> {
 ///   Supported types:
 ///   - `()`: No context (global warning)
 ///   - `&str`: Single context
-///   - `&Vec<String>`: List of contexts
+///   - `&Vec<String>`: List of contexts, one for each table
+///   - `WarningContext`: Single context with the tables of a join
 pub fn add_planner_warning<S1: Into<String>, C: ToWarningContexts>(
     category: S1,
     message: impl Into<WarningText>,
@@ -168,7 +182,7 @@ pub fn add_detailed_planner_warning<
         let mut state = state.borrow_mut();
 
         // Filter out contexts that have already been successfully planned
-        let filtered_ctxs: Vec<String> = ctxs
+        let filtered_ctxs: Vec<WarningContext> = ctxs
             .into_iter()
             .filter(|c| !state.successful_contexts.contains(c))
             .collect();
@@ -455,20 +469,15 @@ pub fn emit_planner_warnings() {
                     output = format!("{output} ({details_label}: {details_str})");
                 }
 
-                if !warning_data.contexts.is_empty() {
-                    let label = if warning_data.contexts.len() > 1 {
-                        "tables"
-                    } else {
-                        "table"
-                    };
-
-                    let context_str = warning_data
-                        .contexts
-                        .iter()
-                        .cloned()
+                let tables: BTreeSet<&String> = warning_data.contexts.iter().flatten().collect();
+                if !tables.is_empty() {
+                    let label = if tables.len() > 1 { "tables" } else { "table" };
+                    let tables = tables
+                        .into_iter()
+                        .map(quote_identifier)
                         .collect::<Vec<_>>()
                         .join(", ");
-                    output = format!("{output} ({label}: {context_str})");
+                    output = format!("{output} ({label}: {tables})");
                 }
 
                 messages.push(WarningText {

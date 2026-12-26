@@ -100,9 +100,16 @@ impl Collector for CountAllCollector {
         // Computing `weight.count(segment)` first would skip the visibility-map check on segments
         // with 0 matching documents, but would walk the segment's postings twice whenever the
         // segment is not all-visible and falls through to `self.inner.collect_segment`.
-        if VisibilityChecker::for_segment_arc(&self.checker, ord)?.is_none() {
+        let index_count = if self.matches_all {
+            self.checker.lock().index_visible_count(ord)
+        } else {
+            None
+        };
+        if index_count.is_some()
+            || VisibilityChecker::for_segment_arc(&self.checker, ord)?.is_none()
+        {
             let doc_count = if self.matches_all {
-                segment.num_docs()
+                index_count.unwrap_or_else(|| segment.num_docs())
             } else {
                 weight.count(segment)?
             };

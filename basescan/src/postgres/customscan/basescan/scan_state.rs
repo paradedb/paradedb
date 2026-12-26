@@ -623,7 +623,8 @@ impl BaseScanState {
                 self.heaprel(),
                 unsafe { pg_sys::GetActiveSnapshot() },
                 self.rel_read_only,
-            );
+            )
+            .with_visibility_stats(self.explain_stage_accounting.then(Default::default));
             if let Some(reader) = &self.search_reader {
                 checker.set_ffhelper(Arc::new(FFHelper::for_ctid(reader)));
             }

@@ -44,6 +44,9 @@ use tantivy_common::TinySet;
 
 pub use storage::postgres::heap::*;
 
+mod index_visibility;
+use index_visibility::{IndexVisibility, SegmentFilter};
+
 // Prefer per-match CTID checks at this heap-block span per live document.
 pub const BLOCKS_PER_DOC_FOR_LAZY_VISIBILITY: u64 = 256;
 
@@ -149,6 +152,7 @@ impl ScannedVisibilityProgress {
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct SegmentVisibilityStats {
     skipped: bool,
+    index_mvcc: bool,
     blocks_requiring_checks: Option<u64>,
 }
 
@@ -170,8 +174,13 @@ impl VisibilityStats {
             .and_modify(|stats| stats.skipped = skipped)
             .or_insert(SegmentVisibilityStats {
                 skipped,
+                index_mvcc: false,
                 blocks_requiring_checks: skipped.then_some(0),
             });
+    }
+
+    pub fn index_mvcc_segments(&self) -> u64 {
+        self.segments.values().filter(|s| s.index_mvcc).count() as u64
     }
 
     /// Total counts heap blocks once; dirty counts come directly from each segment's VM scan.
@@ -295,6 +304,7 @@ pub struct VisibilityChecker {
 
     // TODO: Make this non-optional in the future once all call sites provide an FFHelper.
     ffhelper: Option<Arc<FFHelper>>,
+    index_visibility: IndexVisibility,
     raw_ctids_scratch: Vec<Option<u64>>,
     dirty_blocks: HashMap<SegmentId, Arc<[Range<BlockNumber>]>>,
     scanned_visibility: ScannedVisibilityProgress,
@@ -311,6 +321,7 @@ impl Clone for VisibilityChecker {
         let mut checker = Self::for_scan(&self.heaprel, self.snapshot, self.rel_read_only);
         checker.check_visibility = self.check_visibility;
         checker.ffhelper = self.ffhelper.clone();
+        checker.index_visibility = self.index_visibility.clone();
         checker.visibility_stats = self.visibility_stats.clone();
         checker.topk_retry_state = self.topk_retry_state.clone();
         checker
@@ -488,6 +499,7 @@ impl VisibilityChecker {
                 invisible_tuple_count: 0,
                 check_visibility: true,
                 ffhelper: None,
+                index_visibility: IndexVisibility::default(),
                 raw_ctids_scratch: Vec::new(),
                 dirty_blocks: HashMap::default(),
                 scanned_visibility: ScannedVisibilityProgress::default(),
@@ -513,15 +525,12 @@ impl VisibilityChecker {
 
     /// Attaches an [`FFHelper`] for resolving segment `DocId`s to ctids directly.
     pub fn with_ffhelper(mut self, ffhelper: Arc<FFHelper>) -> Self {
-        self.segment_checks.clear();
-        self.dirty_blocks.clear();
-        self.scanned_visibility = ScannedVisibilityProgress::default();
-        self.segment_visibility.clear();
-        self.ffhelper = Some(ffhelper);
+        self.set_ffhelper(ffhelper);
         self
     }
 
     pub fn set_ffhelper(&mut self, ffhelper: Arc<FFHelper>) {
+        self.index_visibility = IndexVisibility::default();
         self.segment_checks.clear();
         self.dirty_blocks.clear();
         self.scanned_visibility = ScannedVisibilityProgress::default();
@@ -543,6 +552,69 @@ impl VisibilityChecker {
 
     pub fn checks_visibility(&self) -> bool {
         self.check_visibility
+    }
+
+    pub fn index_mvcc_segments(&self) -> u64 {
+        self.visibility_stats
+            .as_ref()
+            .map_or(0, |stats| stats.lock().index_mvcc_segments())
+    }
+
+    fn index_filter(&mut self, ord: SegmentOrdinal) -> Option<&mut SegmentFilter> {
+        if !self.check_visibility {
+            return None;
+        }
+        let helper = self.ffhelper.as_ref()?;
+        let filter = self
+            .index_visibility
+            .for_segment(helper, self.snapshot, ord)?;
+        if let Some(stats) = &self.visibility_stats
+            && self
+                .segment_visibility
+                .insert(ord, filter.all_visible())
+                .is_none()
+        {
+            let segment = helper.immutable_segment_reader(ord)?;
+            stats.lock().segments.insert(
+                segment.segment_id(),
+                SegmentVisibilityStats {
+                    skipped: filter.all_visible(),
+                    index_mvcc: true,
+                    blocks_requiring_checks: Some(0),
+                },
+            );
+        }
+        Some(filter)
+    }
+
+    /// Exact count of Tantivy-live documents visible in an independent segment.
+    pub fn index_visible_count(&mut self, ord: SegmentOrdinal) -> Option<u32> {
+        self.index_filter(ord).map(|filter| filter.visible_count())
+    }
+
+    fn filter_index_docs(
+        &mut self,
+        ord: SegmentOrdinal,
+        docs: &[DocId],
+        mut reject: impl FnMut(usize),
+    ) -> Option<bool> {
+        let retry = self.topk_retry_state.clone();
+        let filter = self.index_filter(ord)?;
+        if filter.all_visible() {
+            return Some(true);
+        }
+        filter.prepare_batch(docs.len());
+        let mut all = true;
+        for (i, &doc) in docs.iter().enumerate() {
+            if !filter.visible(doc) {
+                all = false;
+                reject(i);
+                if let Some(state) = &retry {
+                    state.record_invisible(DocAddress::new(ord, doc));
+                }
+            }
+        }
+        Some(all)
     }
 
     /// If the specified `ctid` is visible in the heap, run the provided closure and return its
@@ -667,13 +739,17 @@ impl VisibilityChecker {
 
     /// Checks whether all documents in the segment are guaranteed to be visible under this checker's snapshot.
     ///
-    /// The proof requires an MVCC snapshot, an immutable segment with non-zero documents, and either:
-    /// 1. An empty set of missing ranges from heap-block presence maps, or
-    /// 2. Heap block bounds confirmed all-visible in Postgres's visibility map.
+    /// Independent segments check their insertion bound and deletion directory.
+    /// Other immutable segments use the heap visibility map.
     ///
     /// Results are cached per segment in `self.segment_visibility`.
     pub fn is_segment_all_visible(&mut self, segment_ord: SegmentOrdinal) -> tantivy::Result<bool> {
         if let Some(&visible) = self.segment_visibility.get(&segment_ord) {
+            return Ok(visible);
+        }
+        if let Some(filter) = self.index_filter(segment_ord) {
+            let visible = filter.all_visible();
+            self.segment_visibility.insert(segment_ord, visible);
             return Ok(visible);
         }
         let Some(ffhelper) = self.ffhelper.clone() else {
@@ -944,6 +1020,12 @@ impl VisibilityChecker {
         if !self.check_visibility {
             return (visible, dirty);
         }
+        if let Some(filter) = self.index_filter(segment_ord) {
+            return match filter.filter_bitmap(base, visible) {
+                Some(filtered) => (filtered, dirty),
+                None => (dirty, visible),
+            };
+        }
         let Some(ranges) = self.doc_id_ranges_needing_visibility_checks(segment_ord) else {
             return (dirty, visible);
         };
@@ -970,6 +1052,9 @@ impl VisibilityChecker {
     pub fn check_doc(&mut self, segment_ord: SegmentOrdinal, doc_id: DocId) -> bool {
         if !self.check_visibility {
             return true;
+        }
+        if let Some(filter) = self.index_filter(segment_ord) {
+            return filter.visible(doc_id);
         }
         if let Some(ranges) = self.doc_id_ranges_needing_visibility_checks(segment_ord) {
             if ranges.is_empty() {
@@ -1097,6 +1182,23 @@ impl VisibilityChecker {
             doc_ids.is_sorted(),
             "visibility batches must be in doc ID order"
         );
+        let mut initialized = false;
+        if let Some(all) = self.filter_index_docs(segment_ord, doc_ids, |i| {
+            if !initialized {
+                mask.clear();
+                mask.resize(doc_ids.len(), true);
+                initialized = true;
+            }
+            mask[i] = false;
+        }) {
+            return if all {
+                VisibilityMask::All {
+                    count: doc_ids.len(),
+                }
+            } else {
+                VisibilityMask::Some(mask.as_slice())
+            };
+        }
         let ranges = self.doc_id_ranges_needing_visibility_checks(segment_ord);
         // Fast path: if all blocks in the segment are confirmed all-visible, exit immediately.
         if ranges.as_ref().is_some_and(|r| r.is_empty()) {
@@ -1180,11 +1282,25 @@ impl VisibilityChecker {
             "visibility batches must be in doc ID order"
         );
 
-        if !self.check_visibility {
+        if !self.check_visibility
+            || self
+                .ffhelper
+                .as_ref()
+                .is_some_and(|h| h.has_xmin(segment_ord))
+        {
             for (i, &doc_id) in doc_ids.iter().enumerate() {
                 results[i] = Some(DeferredCtid::from_doc_address(segment_ord, doc_id).as_u64());
             }
-            return VisibilityCtids::All(results.as_slice());
+            if !self.check_visibility {
+                return VisibilityCtids::All(results.as_slice());
+            }
+            if let Some(all) = self.filter_index_docs(segment_ord, doc_ids, |i| results[i] = None) {
+                return if all {
+                    VisibilityCtids::All(results.as_slice())
+                } else {
+                    VisibilityCtids::Some(results.as_slice())
+                };
+            }
         }
 
         let ranges = self.doc_id_ranges_needing_visibility_checks(segment_ord);
@@ -1262,6 +1378,18 @@ impl VisibilityChecker {
         let mut raw_ctids = std::mem::take(&mut self.raw_ctids_scratch);
         raw_ctids.resize(doc_ids.len(), None);
         ffhelper.ctid(segment_ord).as_u64s(doc_ids, &mut raw_ctids);
+
+        if !resolve_hot && self.check_visibility && ffhelper.has_xmin(segment_ord) {
+            results.copy_from_slice(&raw_ctids);
+            if let Some(all) = self.filter_index_docs(segment_ord, doc_ids, |i| results[i] = None) {
+                self.raw_ctids_scratch = raw_ctids;
+                return if all {
+                    VisibilityCtids::All(results.as_slice())
+                } else {
+                    VisibilityCtids::Some(results.as_slice())
+                };
+            }
+        }
 
         if !self.check_visibility {
             results.copy_from_slice(&raw_ctids);

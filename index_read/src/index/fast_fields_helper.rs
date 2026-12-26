@@ -36,6 +36,7 @@ use arrow_array::types::{BinaryViewType, ByteViewType, StringViewType};
 use arrow_array::{Array, ArrayRef, FixedSizeBinaryArray, UInt64Array};
 use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer};
 use arrow_schema::ArrowError;
+use pgrx::pg_sys::Oid;
 use serde::{Deserialize, Serialize};
 use tantivy::SegmentOrdinal;
 use tantivy::columnar::{BytesColumn, Dictionary, StrColumn};
@@ -59,6 +60,7 @@ pub struct CanonicalColumn {
 struct SegmentCache {
     columns: Vec<OnceLock<FFType>>,
     ctid: OnceLock<FFType>,
+    has_xmin: bool,
 }
 
 /// A helper for tracking specific "fast field" readers from a [`SearchIndexReader`] reference
@@ -88,6 +90,7 @@ struct FFInner {
     // the segment from the heap. The Searcher also keeps the reader's `MVCCDirectory` and its
     // segment pins alive. Initialize on the backend thread only.
     searcher: Searcher,
+    index_oid: Oid,
     segment_view: SegmentView,
     _cleanup_admission: Arc<CleanupAdmission>,
     columns: Vec<WhichFastField>,
@@ -117,18 +120,26 @@ impl FFHelper {
     pub fn with_fields(reader: &SearchIndexReader, fields: &[WhichFastField]) -> Self {
         Self(Some(FFInner {
             searcher: reader.searcher().clone(),
+            index_oid: reader.index_rel().oid(),
             segment_view: reader.segment_view(),
             _cleanup_admission: reader.cleanup_admission(),
-            segment_caches: Self::segment_caches(reader.segment_readers().len(), fields.len()),
+            segment_caches: Self::segment_caches(
+                reader
+                    .segment_readers()
+                    .iter()
+                    .map(|s| reader.has_xmin(&s.segment_id())),
+                fields.len(),
+            ),
             columns: fields.to_vec(),
         }))
     }
 
-    fn segment_caches(segment_count: usize, width: usize) -> Vec<SegmentCache> {
-        (0..segment_count)
-            .map(|_| SegmentCache {
+    fn segment_caches(segments: impl Iterator<Item = bool>, width: usize) -> Vec<SegmentCache> {
+        segments
+            .map(|has_xmin| SegmentCache {
                 columns: (0..width).map(|_| OnceLock::new()).collect(),
                 ctid: OnceLock::new(),
+                has_xmin,
             })
             .collect()
     }
@@ -141,6 +152,14 @@ impl FFHelper {
 
     fn searcher(&self) -> &Searcher {
         &self.inner().searcher
+    }
+
+    pub(crate) fn index_oid(&self) -> Oid {
+        self.inner().index_oid
+    }
+
+    pub(crate) fn has_xmin(&self, ord: SegmentOrdinal) -> bool {
+        self.caches()[ord as usize].has_xmin
     }
 
     /// Reads the sort direction from the existing index settings.
@@ -267,9 +286,13 @@ impl FFHelper {
         }
         Self(Some(FFInner {
             searcher: inner.searcher.clone(),
+            index_oid: inner.index_oid,
             segment_view: inner.segment_view.clone(),
             _cleanup_admission: Arc::clone(&inner._cleanup_admission),
-            segment_caches: Self::segment_caches(inner.segment_caches.len(), columns.len()),
+            segment_caches: Self::segment_caches(
+                inner.segment_caches.iter().map(|cache| cache.has_xmin),
+                columns.len(),
+            ),
             columns,
         }))
     }

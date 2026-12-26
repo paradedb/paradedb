@@ -1473,6 +1473,10 @@ impl SearchIndexReader {
         SegmentView::capture(self.searcher.segment_readers(), &self.directory)
     }
 
+    pub(crate) fn has_xmin(&self, id: &SegmentId) -> bool {
+        self.directory.has_xmin(id)
+    }
+
     /// Freeze this reader's mutable representation for [`MvccSatisfies::ParallelWorker`].
     pub fn segment_view_for_parallel_workers(&self) -> SegmentView {
         self.segment_view().for_parallel_workers(&self.directory)

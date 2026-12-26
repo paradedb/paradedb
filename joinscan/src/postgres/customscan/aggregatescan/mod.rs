@@ -1260,6 +1260,10 @@ impl CustomScan for AggregateScan {
             explainer.add_group("Visibility", |explainer| {
                 explainer.add_unsigned_integer("Segments Skipped", skipped, None);
                 explainer.add_unsigned_integer("Segments Checked", checked, None);
+                let index_segments = stats.index_mvcc_segments();
+                if index_segments > 0 {
+                    explainer.add_unsigned_integer("Index MVCC Segments", index_segments, None);
+                }
                 explainer.add_unsigned_integer("Blocks Total", total, None);
                 explainer.add_unsigned_integer("Blocks Requiring Checks", requiring_checks, None);
             });

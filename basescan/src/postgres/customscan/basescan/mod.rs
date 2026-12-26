@@ -1992,6 +1992,14 @@ impl CustomScan for BaseScan {
                     .map_or(0, |vc| vc.heap_tuple_check_count) as u64,
                 None,
             );
+            let index_segments = state
+                .custom_state()
+                .visibility_checker
+                .as_ref()
+                .map_or(0, VisibilityChecker::index_mvcc_segments);
+            if index_segments > 0 {
+                explainer.add_unsigned_integer("Index MVCC Segments", index_segments, None);
+            }
             if explainer.is_verbose() {
                 explainer.add_unsigned_integer(
                     "Virtual Tuples",
@@ -2179,11 +2187,14 @@ impl CustomScan for BaseScan {
             let rel_read_only =
                 crate::postgres::utils::scan_rel_is_read_only(&raw mut state.csstate.ss);
             state.custom_state_mut().rel_read_only = rel_read_only;
-            state.custom_state_mut().visibility_checker = Some(VisibilityChecker::for_scan(
-                state.custom_state().heaprel(),
-                pg_sys::GetActiveSnapshot(),
-                rel_read_only,
-            ));
+            state.custom_state_mut().visibility_checker = Some(
+                VisibilityChecker::for_scan(
+                    state.custom_state().heaprel(),
+                    pg_sys::GetActiveSnapshot(),
+                    rel_read_only,
+                )
+                .with_visibility_stats(explain_analyze.then(Default::default)),
+            );
             state.custom_state_mut().doc_from_heap_state = Some(HeapFetchState::for_scan(
                 state.custom_state().heaprel(),
                 rel_read_only,

@@ -46,6 +46,10 @@ inputs:
     description: "Force rebuilding the index from the heap snapshot instead of restoring a cached index."
     required: false
     default: "false"
+  independent_mvcc:
+    description: "Use paradedb_heap for Stack Overflow 1M BM25"
+    required: false
+    default: "false"
   backfill:
     description: "Backfill mode for historical commits predating the index_write split."
     required: false
@@ -90,9 +94,9 @@ runs:
         PG_VERSION: ${{ inputs.pg_version }}
         REBUILD_INDEX: ${{ inputs.rebuild_index }}
         BACKFILL: ${{ inputs.backfill }}
-        # paradedb-benchmark-write only trusts refs/heads/main; gate publishing on main until a
-        # dedicated index-cache/*-only IAM role exists for PR runs.
-        CAN_PUBLISH: ${{ github.ref == 'refs/heads/main' }}
+        MVCC_COMPARISON: ${{ inputs.dataset == 'stackoverflow' && inputs.size == '1m' && inputs.index == 'bm25' }}
+        INDEPENDENT_MVCC: ${{ inputs.independent_mvcc }}
+        CAN_PUBLISH: "false"
       run: |
         set -euo pipefail
         REPO_ROOT="$(realpath "$SOURCE_DIR")"
@@ -111,7 +115,7 @@ runs:
           --build-setting "max_parallel_maintenance_workers=8"
           --state-file "$state_file"
         )
-        if [ "$REBUILD_INDEX" = "true" ]; then restore_args+=(--force-rebuild); fi
+        if [ "$REBUILD_INDEX" = "true" ] || [ "$MVCC_COMPARISON" = "true" ]; then restore_args+=(--force-rebuild); fi
         if [ "$BACKFILL" = "true" ]; then restore_args+=(--backfill); fi
 
         (cd "${REPO_ROOT}/pg_search" && cargo pgrx stop "pg${PG_VERSION}")
@@ -123,6 +127,11 @@ runs:
         reason="$(jq -r '.reason' "$state_file")"
         fingerprint="$(jq -r '.fingerprint' "$state_file")"
         builder_commit="$(jq -r '.builder_commit // ""' "$state_file")"
+
+        if [ "$MVCC_COMPARISON" = "true" ] && [ "$cache_hit" != "false" ]; then
+          echo "::error::Expected a fresh heap snapshot for the MVCC comparison"
+          exit 1
+        fi
 
         if [ "$cache_hit" = "true" ]; then
           if ! (cd "${REPO_ROOT}/benchmarks" && cargo run --release -- refresh-extension --mode index --url "$POSTGRES_URL"); then
@@ -140,6 +149,14 @@ runs:
 
         if [ "$cache_hit" != "true" ]; then
           (cd "${REPO_ROOT}/benchmarks" && cargo run --release -- refresh-extension --mode heap --url "$POSTGRES_URL")
+          if [ "$MVCC_COMPARISON" = "true" ]; then
+            if [ "$INDEPENDENT_MVCC" = "true" ]; then
+              for table in stackoverflow_posts badges comments users; do
+                psql -X -v ON_ERROR_STOP=1 "$POSTGRES_URL" -c "ALTER TABLE $table SET ACCESS METHOD paradedb_heap"
+              done
+            fi
+            psql -X -v ON_ERROR_STOP=1 "$POSTGRES_URL" -c "VACUUM (FREEZE, ANALYZE) stackoverflow_posts, badges, comments, users"
+          fi
           if [ "$cache_active" = "true" ]; then
             (cd "${REPO_ROOT}/benchmarks" && cargo run --release -- benchmark \
               --url "$POSTGRES_URL" --dataset "$DATASET" --index "$INDEX" --size "$SIZE" \
@@ -294,3 +311,32 @@ runs:
       with:
         benchmark_type: queries
         metadata: ${{ toJSON(inputs) }}
+
+    - name: Check table access methods and visibility after timing
+      if: steps.select.outputs.skip != 'true' && inputs.dataset == 'stackoverflow' && inputs.size == '1m' && inputs.index == 'bm25'
+      shell: bash
+      env:
+        PG_VERSION: ${{ inputs.pg_version }}
+        INDEPENDENT_MVCC: ${{ inputs.independent_mvcc }}
+      run: |
+        set -euo pipefail
+        url="postgresql://$(whoami)@localhost:288${PG_VERSION}/postgres"
+        psql -X -v ON_ERROR_STOP=1 "$url" <<'SQL'
+        SELECT s.relname, am.amname, s.n_tup_upd, s.n_tup_hot_upd, s.n_dead_tup,
+               c.relpages, vm.all_visible, vm.all_frozen
+        FROM pg_stat_user_tables s
+        JOIN pg_class c ON c.oid = s.relid
+        JOIN pg_am am ON am.oid = c.relam
+        CROSS JOIN LATERAL pg_visibility_map_summary(c.oid) vm
+        WHERE s.relname IN ('stackoverflow_posts', 'badges', 'comments', 'users')
+        ORDER BY s.relname;
+        SQL
+        plan="$(psql -XAtq -v ON_ERROR_STOP=1 "$url" \
+          -c 'SET paradedb.enable_aggregate_custom_scan = on' \
+          -c 'SET max_parallel_workers_per_gather = 0' \
+          -c 'EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) SELECT count(*) FROM stackoverflow_posts WHERE id @@@ pdb.all()')"
+        printf '%s\n' "$plan"
+        if [ "$INDEPENDENT_MVCC" = "true" ] && ! grep -Eq 'Index MVCC Segments: [1-9][0-9]*' <<< "$plan"; then
+          echo "::error::Expected at least one segment using index visibility"
+          exit 1
+        fi

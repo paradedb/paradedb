@@ -24,6 +24,10 @@ on:
         description: "A specific commit hash or tag to benchmark. Uses `main` if not specified."
         required: false
         default: ""
+      independent_mvcc:
+        description: "Use paradedb_heap on servers with pg_search indexes"
+        type: boolean
+        default: false
       use_benchmarks_from_ref:
         description: "Whether to use benchmark code from the specified commit instead of main. Actions always come from this workflow."
         required: false
@@ -269,6 +273,19 @@ jobs:
         working-directory: source/stressgres/
         run: CARGO_TARGET_DIR=../target/ cargo install --path .
 
+      - name: Enable independent MVCC in suite setup
+        if: inputs.independent_mvcc
+        working-directory: source/stressgres/suites
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          sed -i -e '/^CREATE EXTENSION IF NOT EXISTS pg_search;$/a\
+          SET default_table_access_method = paradedb_heap;
+          ' -e '/^CREATE UNLOGGED TABLE segment_sightings /i\
+          RESET default_table_access_method;
+          ' "$SUITE"
+          grep -n '^SET default_table_access_method = paradedb_heap;' "$SUITE"
+
       # Each suite is its own matrix job, so a failure never skips later topologies.
       - name: Benchmark ${{ matrix.suite }}
         uses: ./.github/actions/benchmark-stressgres
@@ -286,7 +303,7 @@ jobs:
   publish-results:
     name: Publish Benchmark Results
     needs: [benchmark-pg_search-stressgres]
-    if: always() && !cancelled() && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure'))
+    if: ${{ !always() }} # Keep this comparison in run artifacts only.
     uses: ./.github/workflows/publish-benchmark-results.yml
     secrets: inherit
 

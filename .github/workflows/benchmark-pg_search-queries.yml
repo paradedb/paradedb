@@ -23,6 +23,10 @@ on:
         description: "A specific commit hash or tag to benchmark. Uses `main` if not specified."
         required: false
         default: ""
+      independent_mvcc:
+        description: "Use paradedb_heap for Stack Overflow 1M BM25"
+        type: boolean
+        default: false
       size:
         description: "Stack Overflow dataset size to benchmark."
         type: choice
@@ -128,6 +132,12 @@ jobs:
       REBUILD_INDEX: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_index }}
 
     steps:
+      - name: Check independent MVCC benchmark selection
+        if: inputs.independent_mvcc && (inputs.size != '1m' || inputs.index != 'bm25')
+        run: |
+          echo "::error::Independent MVCC requires size=1m and index=bm25"
+          exit 1
+
       - name: Determine Ref to Benchmark
         id: determine-ref
         env:
@@ -325,6 +335,7 @@ jobs:
           dataset: stackoverflow
           index: ${{ matrix.index }}
           size: 1m
+          independent_mvcc: ${{ inputs.independent_mvcc }}
           ref: ${{ steps.commit_info.outputs.commit_sha }}
           pg_version: ${{ env.pg_version }}
           fail_on_error: ${{ github.event_name != 'workflow_dispatch' || inputs.fail_on_error }}
@@ -352,7 +363,7 @@ jobs:
   publish-results:
     name: Publish Benchmark Results
     needs: [benchmark-pg_search-queries]
-    if: always() && !cancelled() && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure'))
+    if: ${{ !always() }} # Keep this comparison in run artifacts only.
     permissions:
       actions: read
       contents: write

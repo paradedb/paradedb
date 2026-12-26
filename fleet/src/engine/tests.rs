@@ -15,6 +15,8 @@ use tantivy::{Directory, Term};
 
 use super::fixtures::fixture;
 use super::*;
+use crate::{Committed, DeleteRun};
+use tantivy_common::TinySet;
 
 fn open() -> Result<(Request, Prepared, Visibility)> {
     let (request, segment, visibility) = fixture()?;
@@ -36,6 +38,57 @@ fn hits(reader: &Prepared, request: &Request, view: &Visibility) -> Result<Vec<H
         panic!("expected hits");
     };
     Ok(matches)
+}
+
+#[test]
+fn sparse_delete_mask_requires_visible_inserts_and_a_block_map() -> Result<()> {
+    let (request, segment, mut view) = fixture()?;
+    view.runs = vec![
+        DeleteRun::from(
+            &[Committed {
+                ctid: 2,
+                snapshot_xid: 8,
+            }][..],
+        )
+        .into(),
+    ];
+    for mapped in [true, false] {
+        let files = segment
+            .files
+            .iter()
+            .filter(|file| mapped || !file.name.ends_with(".ctid_map"))
+            .map(|file| (file.name.clone(), OwnedBytes::new(file.inline.clone())))
+            .collect();
+        let reader = Prepared::open(&request, &segment, files)?;
+        let scan = reader.reader.lock().unwrap();
+        for recent in [true, false] {
+            let mut snapshot = view.clone();
+            if !recent {
+                snapshot.snapshot.active.clear();
+                snapshot.snapshot.xmin = snapshot.snapshot.xmax;
+            }
+            let mut filter = SegmentFilter::new(
+                scan.searcher.segment_reader(0),
+                &snapshot,
+                scan.xmin.clone(),
+                || Ok(scan.ctids.clone()),
+            )?;
+            let ranges = filter.delete_ranges(&|| Ok(()))?;
+            assert_eq!(ranges.is_some(), mapped && !recent);
+            if let Some(ranges) = ranges {
+                assert_eq!(ranges.blocks, 1);
+                assert_eq!(ranges.docs.len(), 1);
+                assert_eq!(ranges.docs[0], 0..6);
+            }
+            filter.prepare_batch(2, &|| Ok(()))?;
+            let bitmap = filter.filter_bitmap(0, [TinySet::EMPTY; 16]);
+            assert_eq!(bitmap.is_some(), mapped && !recent);
+            assert!(!filter.visible(1));
+            assert!(filter.visible(3));
+            assert_eq!(filter.visible(5), !recent);
+        }
+    }
+    Ok(())
 }
 
 #[test]

@@ -95,7 +95,7 @@ verify() {
   expected=$(query 'SELECT count(*) FROM docs')
   for enabled in on off; do
     [[ $(query "SET paradedb.enable_remote_scan=$enabled; SELECT count(*) FROM docs WHERE id @@@ pdb.all()") == "$expected" ]]
-    [[ $(query "SET paradedb.enable_remote_scan=$enabled; SELECT count(*) FROM docs WHERE body @@@ 'alpha'") == "$1" ]]
+    [[ $(query "SET paradedb.enable_remote_scan=$enabled; SELECT count(*) FROM docs WHERE body ||| 'alpha'") == "$1" ]]
   done
   query 'SET paradedb.enable_remote_scan=on; EXPLAIN ANALYZE SELECT count(*) FROM docs WHERE id @@@ pdb.all()' | grep -E 'Remote Segments: [1-9]'
 }
@@ -108,10 +108,10 @@ DELETE FROM docs WHERE id=63999;
 INSERT INTO docs VALUES (64001,'alpha','');
 SAVEPOINT s;
 DELETE FROM docs WHERE id<=100;
-SELECT count(*) FROM docs WHERE body @@@ 'alpha';
+SELECT count(*) FROM docs WHERE body ||| 'alpha';
 ROLLBACK TO s;
-SELECT count(*) FROM docs WHERE body @@@ 'alpha';
-SELECT id FROM docs WHERE body @@@ 'alpha' ORDER BY id DESC LIMIT 2;
+SELECT count(*) FROM docs WHERE body ||| 'alpha';
+SELECT id FROM docs WHERE body ||| 'alpha' ORDER BY id DESC LIMIT 2;
 ROLLBACK")
 [[ $mixed == $'63899\n63999\n64001\n63998' ]]
 verify 64000

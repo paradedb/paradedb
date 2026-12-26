@@ -25,6 +25,7 @@ use std::io;
 use std::ops::{Deref, Range};
 use std::sync::Arc;
 
+use crate::aggregate::COLLECTOR_BATCH_SIZE;
 use crate::api::{HashMap, HashSet};
 use crate::gucs::enable_visibility_map_shortcuts;
 use crate::index::ctid_map::BlockToDocIdMap;
@@ -328,6 +329,7 @@ pub struct VisibilityChecker {
     /// Caches whether each segment has been proven all-visible under this checker's snapshot.
     segment_visibility: HashMap<SegmentOrdinal, bool>,
     segment_checks: HashMap<SegmentOrdinal, Option<Arc<[Range<DocId>]>>>,
+    delete_checks: HashMap<SegmentOrdinal, Option<Arc<[Range<DocId>]>>>,
     visibility_stats: Option<Arc<Mutex<VisibilityStats>>>,
     topk_retry_state: Option<TopKRetryState>,
 }
@@ -522,6 +524,7 @@ impl VisibilityChecker {
                 scanned_visibility: ScannedVisibilityProgress::default(),
                 segment_visibility: HashMap::default(),
                 segment_checks: HashMap::default(),
+                delete_checks: HashMap::default(),
                 visibility_stats: None,
                 topk_retry_state: None,
             }
@@ -549,6 +552,7 @@ impl VisibilityChecker {
     pub fn set_ffhelper(&mut self, ffhelper: Arc<FFHelper>) {
         self.index_visibility = IndexVisibility::default();
         self.segment_checks.clear();
+        self.delete_checks.clear();
         self.dirty_blocks.clear();
         self.scanned_visibility = ScannedVisibilityProgress::default();
         self.segment_visibility.clear();
@@ -609,6 +613,26 @@ impl VisibilityChecker {
         self.index_filter(ord).map(|filter| filter.visible_count())
     }
 
+    fn index_delete_ranges(&mut self, ord: SegmentOrdinal) -> Option<Arc<[Range<DocId>]>> {
+        if !self.delete_checks.contains_key(&ord) {
+            let ranges = self.index_filter(ord)?.delete_ranges();
+            if let Some(ranges) = &ranges
+                && let Some(stats) = &self.visibility_stats
+                && let Some(segment) = self.ffhelper.as_ref()?.immutable_segment_reader(ord)
+            {
+                stats
+                    .lock()
+                    .segments
+                    .entry(segment.segment_id())
+                    .or_default()
+                    .blocks_requiring_checks = Some(ranges.blocks);
+            }
+            self.delete_checks
+                .insert(ord, ranges.map(|r| Arc::from(r.docs)));
+        }
+        self.delete_checks[&ord].clone()
+    }
+
     fn filter_index_docs(
         &mut self,
         ord: SegmentOrdinal,
@@ -616,20 +640,35 @@ impl VisibilityChecker {
         mut reject: impl FnMut(usize),
     ) -> Option<bool> {
         let retry = self.topk_retry_state.clone();
+        let use_ranges =
+            docs.len() >= COLLECTOR_BATCH_SIZE || self.delete_checks.contains_key(&ord);
         let filter = self.index_filter(ord)?;
         if filter.all_visible() {
             return Some(true);
         }
-        filter.prepare_batch(docs.len());
+        let (filter, ranges) = if use_ranges && filter.prefers_page_filter() && docs.is_sorted() {
+            let ranges = self.index_delete_ranges(ord);
+            (self.index_filter(ord)?, ranges)
+        } else {
+            (filter, None)
+        };
         let mut all = true;
-        for (i, &doc) in docs.iter().enumerate() {
-            if !filter.visible(doc) {
-                all = false;
-                reject(i);
-                if let Some(state) = &retry {
-                    state.record_invisible(DocAddress::new(ord, doc));
+        let mut check = |start: usize, end: usize| {
+            filter.prepare_batch(end - start);
+            for (offset, &doc) in docs[start..end].iter().enumerate() {
+                if !filter.visible(doc) {
+                    all = false;
+                    reject(start + offset);
+                    if let Some(state) = &retry {
+                        state.record_invisible(DocAddress::new(ord, doc));
+                    }
                 }
             }
+        };
+        if let Some(ranges) = ranges {
+            Self::for_each_dirty_doc_range(&ranges, docs, check);
+        } else {
+            check(0, docs.len());
         }
         Some(all)
     }
@@ -1037,13 +1076,18 @@ impl VisibilityChecker {
         if !self.check_visibility {
             return (visible, dirty);
         }
-        if let Some(filter) = self.index_filter(segment_ord) {
-            return match filter.filter_bitmap(base, visible) {
-                Some(filtered) => (filtered, dirty),
-                None => (dirty, visible),
-            };
-        }
-        let Some(ranges) = self.doc_id_ranges_needing_visibility_checks(segment_ord) else {
+        let ranges = if let Some(filter) = self.index_filter(segment_ord) {
+            if let Some(filtered) = filter.filter_bitmap(base, visible) {
+                return (filtered, dirty);
+            }
+            if !filter.prefers_page_filter() {
+                return (dirty, visible);
+            }
+            self.index_delete_ranges(segment_ord)
+        } else {
+            self.doc_id_ranges_needing_visibility_checks(segment_ord)
+        };
+        let Some(ranges) = ranges else {
             return (dirty, visible);
         };
         let end = base.saturating_add(mask.len() as u32 * 64);
@@ -1419,7 +1463,11 @@ impl VisibilityChecker {
             };
         }
 
-        let ranges = self.doc_id_ranges_needing_visibility_checks(segment_ord);
+        let ranges = if resolve_hot {
+            None
+        } else {
+            self.doc_id_ranges_needing_visibility_checks(segment_ord)
+        };
 
         // Fast path: if all blocks in the segment are confirmed all-visible under MVCC snapshot
         // and resolve_hot is false, all CTIDs in results are already valid without heap reads.

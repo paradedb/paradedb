@@ -21,7 +21,7 @@ tr ',' '\n' <"$members" | awk 'NF { print $1 }' >"$scratch/peers"
 export PGOPTIONS="${PGOPTIONS:-} -c max_parallel_workers_per_gather=0 -c jit=off"
 sql=(psql -X -qAt -v ON_ERROR_STOP=1)
 filter='id % 97 <> 0 AND (id % 3 = 0 OR id % 7 <> 0)'
-query="SELECT tenant, count(*), sum(amount) FROM fleet_bench WHERE body @@@ 'search' GROUP BY tenant ORDER BY tenant"
+query="SELECT tenant, count(*), sum(amount) FROM fleet_bench WHERE body ||| 'search' GROUP BY tenant ORDER BY tenant"
 printf '%s;\n' "$query" >"$scratch/group.sql"
 "${sql[@]}" -c "SET paradedb.enable_custom_scan=off; SET paradedb.enable_aggregate_custom_scan=off;
 SELECT tenant, count(*), sum(amount) FROM fleet_bench WHERE $filter GROUP BY tenant ORDER BY tenant" >"$scratch/oracle"

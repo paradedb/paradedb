@@ -231,13 +231,22 @@ impl ScanReader {
             scorer.seek(doc.saturating_add(1));
         }
         let mut docs = [0; COLLECT_BLOCK_BUFFER_LEN];
+        let mut ranges = None;
+        let mut next_range = 0;
+        let mut first_batch = true;
         loop {
             check()?;
             let n = scorer.fill_buffer(&mut docs);
             if n == 0 {
                 return Ok(());
             }
-            filter.prepare_batch(n, check)?;
+            if first_batch && n == docs.len() {
+                ranges = filter.delete_ranges(check)?;
+            }
+            first_batch = false;
+            if ranges.is_none() {
+                filter.prepare_batch(n, check)?;
+            }
             if filter.all_visible() && reader.alive_bitset().is_none() {
                 if !collect(&docs[..n]) {
                     return Ok(());
@@ -245,11 +254,25 @@ impl ScanReader {
                 continue;
             }
             let mut kept = 0;
+            let mut checked = 0;
             for i in 0..n {
                 let doc = docs[i];
-                if !reader.is_deleted(doc) && filter.visible(doc) {
+                let needs_check = ranges.as_ref().is_none_or(|ranges| {
+                    while ranges.docs.get(next_range).is_some_and(|r| r.end <= doc) {
+                        next_range += 1;
+                    }
+                    ranges.docs.get(next_range).is_some_and(|r| r.start <= doc)
+                });
+                checked += usize::from(needs_check);
+                if !reader.is_deleted(doc) && (!needs_check || filter.visible(doc)) {
                     docs[kept] = doc;
                     kept += 1;
+                }
+            }
+            if ranges.is_some() && checked > 0 {
+                filter.prepare_batch(checked, check)?;
+                if !filter.prefers_page_filter() {
+                    ranges = None;
                 }
             }
             if kept > 0 && !collect(&docs[..kept]) {

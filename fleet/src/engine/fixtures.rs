@@ -4,7 +4,7 @@
 use anyhow::Result;
 use tantivy::columnar::column_index::SerializableColumnIndex;
 use tantivy::columnar::{CodecType, Version, serialize_column_mappable_to_u64};
-use tantivy::directory::{RamDirectory, TerminatingWrite};
+use tantivy::directory::{CompositeWrite, RamDirectory, TerminatingWrite};
 use tantivy::index::SegmentComponent;
 use tantivy::schema::{FAST, INDEXED, Schema, TEXT};
 use tantivy::{Directory, Index, IndexSettings, TantivyDocument, doc};
@@ -51,6 +51,16 @@ pub fn fixture() -> Result<(Request, Segment, Visibility)> {
         Version::V2,
     )?;
     xmin.terminate()?;
+    let map_path = meta.relative_path(SegmentComponent::Custom("ctid_map".to_string()));
+    let mut map = CompositeWrite::wrap(index.directory().open_write(&map_path)?);
+    serialize_column_mappable_to_u64(
+        SerializableColumnIndex::Full,
+        &[0_u64, u64::from(meta.max_doc())].as_slice(),
+        &[CodecType::Bitpacked],
+        map.for_field(ctid),
+        Version::V2,
+    )?;
+    map.close()?;
     let mut files = Vec::new();
     for path in index.directory().list_managed_files()? {
         let name = path.to_str().unwrap().to_owned();

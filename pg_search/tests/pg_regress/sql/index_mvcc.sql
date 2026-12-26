@@ -63,3 +63,32 @@ VACUUM (INDEX_CLEANUP ON) mvcc_docs;
 SELECT count(*) FROM mvcc_docs WHERE id @@@ pdb.all();
 SELECT count(*) FROM mvcc_docs WHERE body ||| 'apple';
 DROP TABLE mvcc_docs;
+
+-- Independent segments still use the xmax summary when heap VM shortcuts are disabled.
+CREATE TABLE mvcc_pages (id int PRIMARY KEY, body text) USING paradedb_heap
+    WITH (autovacuum_enabled = false);
+INSERT INTO mvcc_pages SELECT i, CASE WHEN i % 2 = 0 THEN 'apple' ELSE 'pear' END
+    FROM generate_series(1, 20000) i;
+CREATE INDEX mvcc_pages_idx ON mvcc_pages USING paradedb (id, body)
+    WITH (target_segment_count = 1, mutable_segment_rows = 0);
+VACUUM (FREEZE, ANALYZE) mvcc_pages;
+DELETE FROM mvcc_pages WHERE id IN (1, 2, 8192, 19999, 20000);
+SET max_parallel_workers_per_gather = 0;
+SET paradedb.enable_visibility_map_shortcuts = on;
+SELECT count(*) FROM mvcc_pages WHERE body ||| 'apple';
+SET paradedb.enable_visibility_map_shortcuts = off;
+SELECT count(*) FROM mvcc_pages WHERE body ||| 'apple';
+SET paradedb.enable_aggregate_custom_scan = on;
+DO $$
+DECLARE
+    plan jsonb;
+BEGIN
+    EXECUTE $q$EXPLAIN (ANALYZE, FORMAT JSON)
+        SELECT count(*) FROM mvcc_pages WHERE body ||| 'apple'$q$ INTO plan;
+    ASSERT (plan #>> '{0,Plan,Visibility,Index MVCC Segments}')::int > 0;
+    ASSERT (plan #>> '{0,Plan,Visibility,Blocks Requiring Checks}')::int > 0;
+END
+$$;
+RESET paradedb.enable_aggregate_custom_scan;
+RESET paradedb.enable_visibility_map_shortcuts;
+DROP TABLE mvcc_pages;

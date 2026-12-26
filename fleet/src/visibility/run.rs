@@ -225,6 +225,12 @@ impl DeleteRun {
         self.segments.is_empty()
     }
 
+    pub(crate) fn row_upper_bound(&self) -> usize {
+        self.segments.split_last().map_or(0, |(last, rest)| {
+            rest.len() * SEGMENT_ROWS + last.ctids.num_docs() as usize
+        })
+    }
+
     pub fn encoded_bytes(&self) -> usize {
         self.segments.iter().map(|s| s.encoded().len()).sum()
     }

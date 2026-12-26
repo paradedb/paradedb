@@ -5,7 +5,7 @@
 //! Tantivy already excludes its physical deletes before delivering candidates.
 
 use anyhow::{Result, ensure};
-use std::ops::Deref;
+use std::ops::{Deref, Range};
 use tantivy::columnar::{Cardinality, Column, Version, open_column_u64};
 use tantivy::directory::{FileSlice, error::OpenReadError};
 use tantivy::index::SegmentComponent;
@@ -50,12 +50,18 @@ impl XminReader {
     }
 }
 
+pub struct DeleteRanges {
+    pub blocks: u64,
+    pub docs: Vec<Range<DocId>>,
+}
+
 pub struct SegmentFilter<V> {
     segment: SegmentReader,
     view: V,
     xmin: Option<XminReader>,
     ctids: Option<Column<u64>>,
     candidates: usize,
+    mapped_threshold: Option<usize>,
     hidden: Option<BitSet>,
 }
 
@@ -80,18 +86,80 @@ impl<V: Deref<Target = Visibility>> SegmentFilter<V> {
         } else {
             None
         };
+        // A sparse mask costs one word per 64 documents plus a pass over
+        // the delete entries. Skip the page maps if a full scan is cheaper.
+        let mapped_threshold = if all_inserted && ctids.is_some() {
+            let words = segment.max_doc().div_ceil(u64::BITS) as usize;
+            let deletes: usize = view.runs.iter().map(|run| run.row_upper_bound()).sum();
+            let cost = words + deletes;
+            (cost < Self::full_scan_threshold(segment.max_doc())).then_some(cost)
+        } else {
+            None
+        };
         Ok(Self {
             segment: segment.clone(),
             view,
             xmin: (!all_inserted).then_some(xmin),
             ctids,
             candidates: 0,
+            mapped_threshold,
             hidden: None,
         })
     }
 
     pub fn all_visible(&self) -> bool {
         self.xmin.is_none() && self.ctids.is_none()
+    }
+
+    fn full_scan_threshold(max_doc: DocId) -> usize {
+        let docs = max_doc.max(1) as usize;
+        docs.div_ceil(docs.ilog2().max(1) as usize)
+    }
+
+    pub fn prefers_page_filter(&self) -> bool {
+        self.mapped_threshold.is_some() && self.hidden.is_none()
+    }
+
+    pub fn delete_ranges(&self, check: &dyn Fn() -> Result<()>) -> Result<Option<DeleteRanges>> {
+        if !self.prefers_page_filter() {
+            return Ok(None);
+        }
+        let Some(ctids) = &self.ctids else {
+            return Ok(None);
+        };
+        let Some(mut map) = self.block_map(ctids)? else {
+            return Ok(None);
+        };
+        let Some(blocks) = self.view.delete_blocks(map.block_range()) else {
+            return Ok(None);
+        };
+        let mut docs = Vec::new();
+        for batch in blocks.chunks(CTID_BATCH_SIZE) {
+            check()?;
+            docs.extend(map.doc_id_ranges_for_blocks(batch)?);
+        }
+        let end = self.segment.max_doc();
+        if ctids.first(0) > ctids.first(end - 1) {
+            for range in &mut docs {
+                *range = end - range.end..end - range.start;
+            }
+            docs.reverse();
+        }
+        Ok(Some(DeleteRanges {
+            blocks: blocks
+                .iter()
+                .map(|range| u64::from(range.end - range.start))
+                .sum(),
+            docs,
+        }))
+    }
+
+    fn block_map(&self, ctids: &Column<u64>) -> Result<Option<BlockMap>> {
+        BlockMap::open(&self.segment, |_| {
+            let first = u32::try_from(ctids.min_value() >> u16::BITS)?;
+            let last = u32::try_from(ctids.max_value() >> u16::BITS)?;
+            Ok(Some(first..=last))
+        })
     }
 
     pub fn visible(&self, doc: DocId) -> bool {
@@ -120,13 +188,23 @@ impl<V: Deref<Target = Visibility>> SegmentFilter<V> {
         // Switch from binary searches to a merge once their combined search
         // depth approaches the cost of a full pass over this segment.
         self.candidates = self.candidates.saturating_add(count);
-        let docs = self.segment.max_doc() as usize;
-        if self.candidates >= docs.div_ceil(docs.ilog2().max(1) as usize) {
+        if self.candidates >= Self::full_scan_threshold(self.segment.max_doc()) {
             let mut hidden = BitSet::with_max_value(self.segment.max_doc());
             self.visit_hidden(check, |doc| {
                 hidden.insert(doc);
             })?;
             self.hidden = Some(hidden);
+        } else if self
+            .mapped_threshold
+            .is_some_and(|cost| self.candidates >= cost)
+        {
+            self.mapped_threshold = None;
+            let mut hidden = BitSet::with_max_value(self.segment.max_doc());
+            if self.visit_mapped_deletes(check, |doc| {
+                hidden.insert(doc);
+            })? {
+                self.hidden = Some(hidden);
+            }
         }
         Ok(())
     }
@@ -171,17 +249,14 @@ impl<V: Deref<Target = Visibility>> SegmentFilter<V> {
         Some(bitmap)
     }
 
-    fn visit_hidden(
+    fn visit_mapped_deletes(
         &self,
         check: &dyn Fn() -> Result<()>,
         mut visit: impl FnMut(DocId),
-    ) -> Result<()> {
-        let mapped = if let Some(ctids) = &self.ctids
-            && let Some(mut map) = BlockMap::open(&self.segment, |_| {
-                let first = u32::try_from(ctids.min_value() >> u16::BITS)?;
-                let last = u32::try_from(ctids.max_value() >> u16::BITS)?;
-                Ok(Some(first..=last))
-            })? {
+    ) -> Result<bool> {
+        if let Some(ctids) = &self.ctids
+            && let Some(mut map) = self.block_map(ctids)?
+        {
             let deletes = self
                 .view
                 .deleted_ctids_in_range(ctids.min_value(), ctids.max_value());
@@ -197,10 +272,17 @@ impl<V: Deref<Target = Visibility>> SegmentFilter<V> {
                 },
                 check,
             )?;
-            true
-        } else {
-            false
-        };
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn visit_hidden(
+        &self,
+        check: &dyn Fn() -> Result<()>,
+        mut visit: impl FnMut(DocId),
+    ) -> Result<()> {
+        let mapped = self.visit_mapped_deletes(check, &mut visit)?;
         if !mapped || self.xmin.is_some() {
             for (i, doc) in self.segment.doc_ids_alive().enumerate() {
                 if i.is_multiple_of(CTID_BATCH_SIZE) {

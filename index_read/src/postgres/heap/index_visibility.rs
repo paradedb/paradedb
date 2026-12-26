@@ -8,7 +8,7 @@ use std::cell::OnceCell;
 use std::sync::Arc;
 
 use fleet::Visibility as SharedVisibility;
-use fleet::engine::filter::{SegmentFilter as Filter, XminReader};
+use fleet::engine::filter::{DeleteRanges, SegmentFilter as Filter, XminReader};
 use pgrx::check_for_interrupts;
 use pgrx::pg_sys::Snapshot;
 use tantivy::{DocId, DocIdBitmap, SegmentOrdinal};
@@ -81,6 +81,14 @@ fn check() -> anyhow::Result<()> {
 impl SegmentFilter {
     pub(super) fn all_visible(&self) -> bool {
         self.0.all_visible()
+    }
+    pub(super) fn prefers_page_filter(&self) -> bool {
+        self.0.prefers_page_filter()
+    }
+    pub(super) fn delete_ranges(&self) -> Option<DeleteRanges> {
+        self.0
+            .delete_ranges(&check)
+            .expect("reading delete ranges failed")
     }
     pub(super) fn visible(&self, doc: DocId) -> bool {
         self.0.visible(doc)

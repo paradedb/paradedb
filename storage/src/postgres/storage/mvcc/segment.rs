@@ -2,20 +2,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::{Committed, DeleteRun, DeleteSegment, MAX_SEGMENT_BYTES, SEGMENT_ROWS};
+use crate::api::HashSet;
 use crate::index::mvcc::MVCCDirectory;
 use crate::index::writer::index::PendingSegment;
-use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::storage::block::{
-    CTID_MAP_EXT, SegmentMetaEntry, SegmentMetaEntryContent, SegmentMetaEntryImmutable,
-};
+use crate::postgres::storage::block::{CTID_MAP_EXT, SegmentMetaEntry, SegmentMetaEntryContent};
 use anyhow::{Result, ensure};
-use pgrx::{check_for_interrupts, pg_sys};
+use pgrx::check_for_interrupts;
 use std::io::Write;
 use std::num::NonZeroUsize;
 use std::slice;
 use tantivy::directory::{OwnedBytes, RamDirectory, TerminatingWrite};
 use tantivy::fastfield::{AliveBitSet, write_alive_bitset};
-use tantivy::index::{SegmentComponent, SegmentId};
+use tantivy::index::{SegmentComponent, SegmentId, SegmentMeta};
 use tantivy::indexer::merger::IndexMerger;
 use tantivy::merge_policy::{LogMergePolicy, MergePolicy};
 use tantivy::schema::{FAST, Schema};
@@ -24,7 +22,7 @@ use tantivy::{
     SegmentReader, doc,
 };
 
-fn metadata() -> IndexMeta {
+pub(crate) fn xmax_metadata() -> IndexMeta {
     let mut schema = Schema::builder();
     schema.add_u64_field(DeleteSegment::CTID, FAST);
     schema.add_u64_field(DeleteSegment::XMAX, FAST);
@@ -48,15 +46,14 @@ fn metadata() -> IndexMeta {
 }
 
 pub(super) struct XmaxIndex {
-    pub(super) index: Index,
-    directory: MVCCDirectory,
+    index: Index,
 }
 
 impl XmaxIndex {
-    pub fn open(index: &PgSearchRelation, entries: &[SegmentMetaEntry]) -> Result<Self> {
-        let directory = MVCCDirectory::auxiliary(index, entries, metadata());
-        let index = Index::open(directory.clone())?;
-        Ok(Self { index, directory })
+    pub fn open(directory: MVCCDirectory) -> Result<Self> {
+        Ok(Self {
+            index: Index::open(directory)?,
+        })
     }
 
     fn staging(&self) -> Result<Index> {
@@ -96,14 +93,13 @@ impl XmaxIndex {
         DeleteRun::cache_bytes(entry.max_doc() as usize, bytes)
     }
 
-    fn persist(&self, staged: &Segment) -> Result<SegmentMetaEntry> {
+    fn persist(&self, staged: &Segment) -> Result<SegmentMeta> {
         let target = self.index.new_segment_with_id(staged.id());
-        let write = |component: SegmentComponent, bytes: &[u8]| -> Result<_> {
-            let path = target.relative_path(component.clone());
+        let write = |component: SegmentComponent, bytes: &[u8]| -> Result<()> {
             let mut file = target.open_write(component)?;
             file.write_all(bytes)?;
             file.terminate()?;
-            Ok(self.directory.written_file(&path))
+            Ok(())
         };
         let fields = staged
             .open_read(SegmentComponent::FastFields)?
@@ -120,27 +116,18 @@ impl XmaxIndex {
             fields.len() + summary.len() <= MAX_SEGMENT_BYTES,
             "oversized xmax segment"
         );
-        let fast_fields = Some(write(SegmentComponent::FastFields, &fields)?);
-        let ctid_map = (!summary.is_empty())
-            .then(|| write(SegmentComponent::Custom(CTID_MAP_EXT.into()), &summary))
-            .transpose()?;
-        Ok(SegmentMetaEntry::new_immutable(
-            staged.id(),
-            reader.max_doc(),
-            pg_sys::InvalidTransactionId,
-            SegmentMetaEntryImmutable {
-                fast_fields,
-                ctid_map,
-                ..Default::default()
-            },
-        ))
+        write(SegmentComponent::FastFields, &fields)?;
+        if !summary.is_empty() {
+            write(SegmentComponent::Custom(CTID_MAP_EXT.into()), &summary)?;
+        }
+        Ok(staged.meta().clone())
     }
 
     pub fn insert(
         &self,
         rows: &[Committed],
-        retired: &mut Vec<SegmentId>,
-    ) -> Result<SegmentMetaEntry> {
+        retired: &mut HashSet<SegmentId>,
+    ) -> Result<SegmentMeta> {
         const MIN_INPUTS: usize = 2;
         let mut policy = LogMergePolicy::default();
         policy.set_min_num_segments(MIN_INPUTS);
@@ -164,7 +151,7 @@ impl XmaxIndex {
                 }
                 remaining -= meta.num_docs() as usize;
                 inputs.push(self.index.segment(meta.clone()));
-                retired.push(meta.id());
+                retired.insert(meta.id());
                 false
             });
             ensure!(inputs.len() > 1, "empty xmax merge candidate");
@@ -178,10 +165,10 @@ impl XmaxIndex {
         &self,
         entry: &SegmentMetaEntry,
         dead: &mut dyn FnMut(u64) -> bool,
-    ) -> Result<Option<SegmentMetaEntry>> {
+    ) -> Result<Option<SegmentMeta>> {
         let staging = self.staging()?;
         match retain(&staging, self.segment(entry), dead)? {
-            Some(segment) if segment.id() == entry.segment_id() => Ok(Some(*entry)),
+            Some(segment) if segment.id() == entry.segment_id() => Ok(Some(segment.meta().clone())),
             Some(segment) => self.persist(&segment).map(Some),
             None => Ok(None),
         }

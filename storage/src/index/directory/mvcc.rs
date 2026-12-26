@@ -16,7 +16,9 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
-use super::utils::{load_metas, save_new_metas, save_schema, save_settings};
+use super::utils::{
+    SegmentUpdate, deferred_segments, load_metas, save_new_metas, save_schema, save_settings,
+};
 use crate::api::{HashMap, HashSet};
 use crate::index::reader::io_stats::Trace;
 use crate::index::segment_component::SegmentComponentReader;
@@ -28,7 +30,6 @@ use crate::postgres::heap::{
     ExpressionState, HeapDocFetcher, HeapFetchState, RecentlyDeadExternalToast,
 };
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::storage::MAX_BUFFERS_TO_EXTEND_BY;
 use crate::postgres::storage::block::{
     CTID_MAP_EXT, FileEntry, MVCCEntry, STATS_EXT, SegmentFileDetails, SegmentMetaEntry,
     SegmentMetaEntryContent, SegmentMetaEntryImmutable, SegmentMetaEntryMutable,
@@ -37,6 +38,7 @@ use crate::postgres::storage::block::{
 use crate::postgres::storage::buffer::{BufferManager, PinnedBuffer};
 use crate::postgres::storage::metadata::MetaPage;
 use crate::postgres::storage::mutable_cache::{self, MutableCacheKey};
+use crate::postgres::storage::{LinkedItemList, MAX_BUFFERS_TO_EXTEND_BY};
 use crate::postgres::utils::ActiveSnapshotGuard;
 use common::dst;
 use parking_lot::Mutex;
@@ -442,6 +444,22 @@ struct NewFile {
     total_bytes: Arc<AtomicUsize>,
     checkpoint: SharedCheckpoint,
 }
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub enum IndexKind {
+    Search,
+    Xmax,
+}
+
+impl IndexKind {
+    pub(super) fn segment_metas(self, page: &MetaPage) -> LinkedItemList<SegmentMetaEntry> {
+        match self {
+            Self::Search => page.segment_metas(),
+            Self::Xmax => page.xmax_segment_metas().expect("missing xmax catalog"),
+        }
+    }
+}
+
 /// Tantivy Directory trait implementation over block storage
 /// This Directory implementation respects Postgres MVCC visibility rules
 /// and should back all Tantivy Indexes used in insert and scan operations
@@ -453,7 +471,7 @@ pub struct MVCCDirectory {
     // in terms of memory usage, to clone this struct.
     //
     indexrel: PgSearchRelation,
-    auxiliary: bool,
+    pub(super) kind: IndexKind,
     pub(crate) mvcc_style: Arc<MvccSatisfies>,
 
     // keep a cache of readers behind an Arc<Mutex<_>> so that if/when this MVCCDirectory is
@@ -487,10 +505,18 @@ impl MVCCDirectory {
     }
 
     pub fn with_mvcc_style(index_relation: &PgSearchRelation, mvcc_style: MvccSatisfies) -> Self {
+        Self::new(index_relation, IndexKind::Search, mvcc_style)
+    }
+
+    pub(crate) fn open(index_relation: &PgSearchRelation, kind: IndexKind) -> Self {
+        Self::new(index_relation, kind, MvccSatisfies::Snapshot)
+    }
+
+    fn new(index_relation: &PgSearchRelation, kind: IndexKind, mvcc_style: MvccSatisfies) -> Self {
         Self {
             io_stats: None,
             indexrel: Clone::clone(index_relation),
-            auxiliary: false,
+            kind,
             mvcc_style: Arc::new(mvcc_style),
 
             readers: Default::default(),
@@ -505,40 +531,37 @@ impl MVCCDirectory {
         }
     }
 
-    // The caller holds the auxiliary catalog's read or writer lock for this view.
-    pub(crate) fn auxiliary(
-        index: &PgSearchRelation,
-        entries: &[SegmentMetaEntry],
-        mut meta: IndexMeta,
-    ) -> Self {
-        let mut directory = MvccSatisfies::Snapshot.directory(index);
-        directory.auxiliary = true;
-        let inventory = SegmentMetaInventory::default();
-        let mut loaded = directory.all_entries.lock();
-        for &segment in entries {
-            if let SegmentMetaEntryContent::Immutable(entry) = segment.content {
-                meta.segments.push(segment.as_tantivy().track(&inventory));
-                loaded.insert(
-                    segment.segment_id(),
-                    LoadedSegmentMetaEntry::Persisted {
-                        meta: segment,
-                        entry,
-                    },
-                );
+    pub(crate) fn publish(
+        &self,
+        update: SegmentUpdate<'_>,
+        files: Option<&mut HashMap<PathBuf, FileEntry>>,
+    ) -> tantivy::Result<()> {
+        let mut local;
+        let files = match files {
+            Some(files) => files,
+            None => {
+                local = self.file_entries();
+                &mut local
             }
-        }
-        drop(loaded);
-        directory.loaded_metas.set(Ok(meta)).unwrap();
-        directory
+        };
+        unsafe { save_new_metas(self, update, files) }
+            .map_err(|e| TantivyError::InternalError(e.to_string()))
     }
 
-    pub(crate) fn written_file(&self, path: &Path) -> FileEntry {
-        let files = self.new_files.lock();
-        let file = &files[path];
-        FileEntry {
-            starting_block: file.entry.starting_block,
-            total_bytes: file.total_bytes.load(Ordering::Relaxed),
-        }
+    fn file_entries(&self) -> HashMap<PathBuf, FileEntry> {
+        self.new_files
+            .lock()
+            .iter()
+            .map(|(path, file)| {
+                (
+                    path.clone(),
+                    FileEntry {
+                        starting_block: file.entry.starting_block,
+                        total_bytes: file.total_bytes.load(Ordering::Relaxed),
+                    },
+                )
+            })
+            .collect()
     }
 
     /// Take over this directory's pins on the segments it loaded. See [`SegmentPins`].
@@ -1100,20 +1123,14 @@ impl Directory for MVCCDirectory {
     /// Returns a list of all segment components to Tantivy,
     /// identified by `<uuid>.<ext>` PathBufs
     fn list_managed_files(&self) -> tantivy::Result<std::collections::HashSet<PathBuf>> {
-        if self.auxiliary {
-            return Ok(self
-                .all_entries()
-                .values()
-                .flat_map(|entry| entry.get_component_paths())
-                .collect());
-        }
         let _io = self
             .io_stats
             .as_ref()
             .map(|stats| stats.external("Metadata"));
         unsafe {
-            Ok(MetaPage::open(&self.indexrel)
-                .segment_metas()
+            Ok(self
+                .kind
+                .segment_metas(&MetaPage::open(&self.indexrel))
                 .list(None)
                 .iter()
                 .flat_map(|entry| entry.get_component_paths())
@@ -1141,26 +1158,12 @@ impl Directory for MVCCDirectory {
         previous_meta: &IndexMeta,
         payload: &mut (dyn Any + '_),
     ) -> tantivy::Result<()> {
-        assert!(
-            !self.auxiliary,
-            "auxiliary segments publish through their own catalog"
+        assert_eq!(
+            self.kind,
+            IndexKind::Search,
+            "xmax replacements include pending entries"
         );
-        let mut file_entries = HashMap::default();
-        let payload = if let Some(payload) = payload.downcast_mut::<HashMap<PathBuf, FileEntry>>() {
-            payload
-        } else {
-            for (path, file) in self.new_files.lock().iter() {
-                file_entries.insert(
-                    path.clone(),
-                    FileEntry {
-                        starting_block: file.entry.starting_block,
-                        total_bytes: file.total_bytes.load(Ordering::Relaxed),
-                    },
-                );
-            }
-            &mut file_entries
-        };
-
+        let payload = payload.downcast_mut::<HashMap<PathBuf, FileEntry>>();
         // Save Schema and IndexSettings if this is the first time
         save_schema(&self.indexrel, &meta.schema)
             .map_err(|err| tantivy::TantivyError::SchemaError(err.to_string()))?;
@@ -1209,17 +1212,16 @@ impl Directory for MVCCDirectory {
         };
         unsafe {
             crate::postgres::storage::log_snapshot_conflict(&self.indexrel, horizon);
-            save_new_metas(
-                &self.indexrel,
-                meta,
-                previous_meta,
+            self.publish(
+                SegmentUpdate {
+                    segments: &meta.segments,
+                    previous_ids: previous_meta.segments.iter().map(SegmentMeta::id).collect(),
+                    mutable: deferred_segments(&self.indexrel, &deferred_ctids)
+                        .map_err(|e| TantivyError::InternalError(e.to_string()))?,
+                },
                 payload,
-                &deferred_ctids,
             )
-            .map_err(|err| tantivy::TantivyError::InternalError(err.to_string()))?;
         }
-
-        Ok(())
     }
 
     fn load_metas(&self, inventory: &SegmentMetaInventory) -> tantivy::Result<IndexMeta> {
@@ -1228,15 +1230,7 @@ impl Directory for MVCCDirectory {
             .as_ref()
             .map(|stats| stats.external("Metadata"));
         let loaded_metas = self.loaded_metas.get_or_init(|| unsafe {
-            match load_metas(
-                &self.indexrel,
-                inventory,
-                &self.mvcc_style,
-                self.indexrel
-                    .schema()
-                    .unwrap_or_else(|e| panic!("{e}"))
-                    .tantivy_schema(),
-            ) {
+            match load_metas(&self.indexrel, inventory, &self.mvcc_style, self.kind) {
                 Err(e) => Err(e),
                 Ok(mut loaded) => {
                     // [dst correctness] the visible segment set contains no duplicate

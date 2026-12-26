@@ -17,13 +17,13 @@
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
 use crate::api::HashMap;
+use crate::index::directory::utils::SegmentUpdate;
+use crate::index::mvcc::{IndexKind, MVCCDirectory};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::LinkedItemList;
 use crate::postgres::storage::block::{
     LinkedList, PgItem, SegmentMetaEntry, SegmentMetaEntryContent, bm25_max_free_space,
-    free_entries,
 };
-use crate::postgres::storage::linked_items::RetainItem;
 use crate::postgres::storage::metadata::{CleanupAdmission, METAPAGE, MetaPage};
 use bytemuck::{Pod, Zeroable, pod_read_unaligned};
 use columnar::{DeleteRun, DeleteSegment, MAX_SEGMENT_BYTES, SEGMENT_ROWS};
@@ -31,6 +31,7 @@ pub(crate) use itertools::kmerge as merge_sorted;
 use pgrx::pg_sys::{self, BlockNumber, CommandId, FullTransactionId};
 use pgrx::{PgMemoryContexts, check_for_interrupts};
 use segment::XmaxIndex;
+pub(crate) use segment::xmax_metadata;
 use std::cell::OnceCell;
 use std::iter;
 use std::slice;
@@ -196,7 +197,10 @@ impl<'a> Directory<'a> {
 
     fn load(&self, entry: &SegmentMetaEntry) -> DeleteSegment {
         self.committed
-            .get_or_init(|| XmaxIndex::open(self.index, &self.entries).expect("opening xmax index"))
+            .get_or_init(|| {
+                XmaxIndex::open(MVCCDirectory::open(self.index, IndexKind::Xmax))
+                    .expect("opening xmax index")
+            })
             .read(entry)
             .expect("reading xmax segment")
     }
@@ -316,67 +320,64 @@ fn maintain(
             continue;
         }
 
-        let mut removed = vec![entry.segment_id()];
-        let mut created = Vec::new();
-        if !committed.is_empty() {
-            let catalog = unsafe { metas.list(None) };
-            let xmax = XmaxIndex::open(index, &catalog).expect("opening xmax index");
-            created.push(
-                xmax.insert(&committed, &mut removed)
+        let directory = MVCCDirectory::open(index, IndexKind::Xmax);
+        let mut update = SegmentUpdate::default();
+        update.previous_ids.insert(entry.segment_id());
+        let segment = if committed.is_empty() {
+            None
+        } else {
+            let xmax = XmaxIndex::open(directory.clone()).expect("opening xmax index");
+            Some(
+                xmax.insert(&committed, &mut update.previous_ids)
                     .expect("writing xmax segment"),
-            );
-        }
+            )
+        };
+        update.segments = segment.as_slice();
         if !pending.is_empty() {
-            created.push(unsafe { SegmentMetaEntry::from_items(index, &pending, true) });
+            update
+                .mutable
+                .push(unsafe { SegmentMetaEntry::from_items(index, &pending, true) });
         }
-        publish(index, &mut metas, &removed, &created);
+        directory
+            .publish(update, None)
+            .expect("publishing xmax segment");
     }
     if let Some(dead) = dead {
-        let entries = unsafe { metas.list(None) };
-        for entry in entries.iter().filter(|e| !e.is_mutable()) {
+        let directory = MVCCDirectory::open(index, IndexKind::Xmax);
+        let xmax = XmaxIndex::open(directory.clone()).expect("opening xmax index");
+        let mut update = SegmentUpdate::default();
+        let mut segments = Vec::new();
+        for entry in directory.all_entries().values() {
             check_for_interrupts();
-            let output = XmaxIndex::open(index, slice::from_ref(entry))
-                .expect("opening xmax segment")
-                .prune(entry, dead)
-                .expect("vacuuming xmax segment");
-            if output.is_none_or(|new| new.segment_id() != entry.segment_id()) {
-                publish(index, &mut metas, &[entry.segment_id()], output.as_slice());
+            let output = xmax.prune(entry, dead).expect("vacuuming xmax segment");
+            if output
+                .as_ref()
+                .is_some_and(|new| new.id() == entry.segment_id())
+            {
+                continue;
             }
+            update.previous_ids.insert(entry.segment_id());
+            segments.extend(output);
+        }
+        if !update.previous_ids.is_empty() {
+            update.segments = &segments;
+            directory
+                .publish(update, None)
+                .expect("publishing vacuumed xmax segments");
         }
     }
 }
 
-// A reader copies the segment data before releasing its admission. Replace only
-// frozen inputs, preserving any segments appended since selection.
-fn publish(
-    index: &PgSearchRelation,
-    metas: &mut LinkedItemList<SegmentMetaEntry>,
-    removed: &[SegmentId],
-    created: &[SegmentMetaEntry],
-) {
-    let next = unsafe { pg_sys::ReadNextFullTransactionId() };
-    let retired = unsafe {
-        let _guard = MetaPage::open(index)
-            .page_lock(
-                metas.get_header_blockno(),
-                pg_sys::AccessExclusiveLock as _,
-                false,
-            )
-            .unwrap();
-        let mut edit = metas.atomically();
-        let old = edit.retain(next, |_, entry| {
-            if removed.contains(&entry.segment_id()) {
-                RetainItem::Remove(entry)
-            } else {
-                RetainItem::Retain
-            }
-        });
-        assert_eq!(old.len(), removed.len());
-        edit.add_items(created, None);
-        edit.commit();
-        old
-    };
-    free_entries(index, retired, next);
+pub(crate) fn lock_xmax_catalog(
+    page: &MetaPage,
+    catalog: &LinkedItemList<SegmentMetaEntry>,
+) -> CleanupAdmission {
+    page.page_lock(
+        catalog.get_header_blockno(),
+        pg_sys::AccessExclusiveLock as _,
+        false,
+    )
+    .unwrap()
 }
 
 #[cfg(any(test, feature = "pg_test"))]
@@ -388,12 +389,14 @@ mod tests {
     };
     use super::{Pending, sweep};
     use crate::api::HashMap;
+    use crate::index::mvcc::{IndexKind, MVCCDirectory};
     use crate::postgres::rel::PgSearchRelation;
     use crate::postgres::storage::block::SegmentMetaEntryContent;
     use crate::postgres::storage::metadata::MetaPage;
     use crate::postgres::storage::{LinkedItemList, XLOG_FPI_BATCH_SIZE};
     use pgrx::{Spi, pg_sys, pg_test, spi};
     use std::sync::Arc;
+    use tantivy::{Directory as _, Index};
 
     #[pg_test]
     unsafe fn directory_rollover_and_reuse() -> spi::Result<()> {
@@ -475,19 +478,27 @@ mod tests {
         }
         let dir = Directory::read(&index).unwrap();
         assert_eq!(dir.segments().count(), 1);
-        let auxiliary = super::XmaxIndex::open(&index, &dir.entries).unwrap();
-        let metas = auxiliary.index.searchable_segment_metas().unwrap();
-        assert_eq!(metas.len(), 1);
-        assert_eq!(metas[0].max_doc(), (ROWS * BATCHES) as u32);
-        let search = MetaPage::open(&index).segment_metas().list(None);
-        assert_eq!(search.len(), 1);
-        assert_eq!(search[0].max_doc(), 1);
-        assert!(
-            search
-                .iter()
-                .all(|entry| entry.segment_id() != metas[0].id())
-        );
-        drop(auxiliary);
+        {
+            let xmax = MVCCDirectory::open(&index, IndexKind::Xmax);
+            let search = MVCCDirectory::open(&index, IndexKind::Search);
+            let deletes = Index::open(xmax.clone()).unwrap();
+            let docs = Index::open(search.clone()).unwrap();
+            assert!(deletes.schema().get_field("xmax").is_ok());
+            assert!(deletes.schema().get_field("body").is_err());
+            assert!(docs.schema().get_field("body").is_ok());
+            assert!(docs.schema().get_field("xmax").is_err());
+            let metas = deletes.searchable_segment_metas().unwrap();
+            let indexed = docs.searchable_segment_metas().unwrap();
+            assert_eq!(metas.len(), 1);
+            assert_eq!(metas[0].max_doc(), (ROWS * BATCHES) as u32);
+            assert_eq!(indexed.len(), 1);
+            assert_eq!(indexed[0].max_doc(), 1);
+            assert_ne!(indexed[0].id(), metas[0].id());
+            let files = xmax.list_managed_files().unwrap();
+            let search_files = search.list_managed_files().unwrap();
+            assert!(!files.is_empty() && !search_files.is_empty());
+            assert!(files.is_disjoint(&search_files));
+        }
         assert!(
             dir.runs()
                 .flatten()

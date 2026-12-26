@@ -17,21 +17,24 @@
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
 use crate::api::{HashMap, HashSet};
-use crate::index::mvcc::{MvccSatisfies, PinCushion};
+use crate::index::mvcc::{IndexKind, MVCCDirectory, MvccSatisfies, PinCushion};
 use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
+use crate::postgres::storage::block::free_entries;
 use crate::postgres::storage::block::{
     CTID_MAP_EXT, DeleteEntry, FileEntry, LinkedList, MVCCEntry, MutableSegmentEntry, PgItem,
     STATS_EXT, SegmentFileDetails, SegmentMetaEntry, SegmentMetaEntryImmutable,
     SegmentMetaEntryMutable, VECTOR_CENTROIDS_EXT, VECTOR_VEC_EXT,
 };
+use crate::postgres::storage::linked_items::RetainItem;
 use crate::postgres::storage::metadata::MetaPage;
+use crate::postgres::storage::mvcc::{lock_xmax_catalog, xmax_metadata};
 use anyhow::Result;
 use pgrx::pg_sys;
 use std::path::PathBuf;
 use tantivy::index::SegmentComponent;
 use tantivy::{
-    IndexMeta,
+    IndexMeta, SegmentMeta, TantivyError,
     index::{IndexSettings, SegmentId, SegmentMetaInventory},
     schema::Schema,
 };
@@ -60,37 +63,63 @@ pub fn save_settings(indexrel: &PgSearchRelation, tantivy_settings: &IndexSettin
     Ok(())
 }
 
-pub unsafe fn save_new_metas(
+pub(super) unsafe fn deferred_segments(
     indexrel: &PgSearchRelation,
-    new_meta: &IndexMeta,
-    prev_meta: &IndexMeta,
-    directory_entries: &mut HashMap<PathBuf, FileEntry>,
     deferred_ctids: &[u64],
-) -> Result<()> {
-    // in order to ensure that all of our mutations to the list of segments appear atomically on
-    // physical replicas, we atomically operate on a deep copy of the list.
-    let mut segment_metas_linked_list = MetaPage::open(indexrel).segment_metas();
-    let mut linked_list = segment_metas_linked_list.atomically();
+) -> Result<Vec<SegmentMetaEntry>> {
+    let mut created_entries = Vec::new();
+    if deferred_ctids.is_empty() {
+        return Ok(created_entries);
+    }
+    let mutable_segment_rows = indexrel
+        .mutable_segment_rows()
+        .map_or(DEFAULT_MUTABLE_SEGMENT_ROWS, |rows| rows.get());
+    for deferred_ctids in deferred_ctids.chunks(mutable_segment_rows) {
+        let (mut content, mut items) = SegmentMetaEntryMutable::create(indexrel);
+        content.frozen = true;
+        for chunk in deferred_ctids.chunks(MUTABLE_CTID_WRITE_BATCH_SIZE) {
+            let additions = chunk
+                .iter()
+                .copied()
+                .map(MutableSegmentEntry::Add)
+                .collect::<Vec<_>>();
+            items.add_items(&additions, None);
+        }
+        created_entries.push(SegmentMetaEntry::new_mutable(
+            SegmentId::generate_random(),
+            deferred_ctids.len().try_into()?,
+            pg_sys::InvalidTransactionId,
+            content,
+        ));
+    }
 
-    let incoming_segments = new_meta
+    Ok(created_entries)
+}
+
+#[derive(Default)]
+pub(crate) struct SegmentUpdate<'a> {
+    pub segments: &'a [SegmentMeta],
+    pub previous_ids: HashSet<SegmentId>,
+    pub mutable: Vec<SegmentMetaEntry>,
+}
+
+pub(super) unsafe fn save_new_metas(
+    directory: &MVCCDirectory,
+    update: SegmentUpdate<'_>,
+    directory_entries: &mut HashMap<PathBuf, FileEntry>,
+) -> Result<()> {
+    let indexrel = directory.indexrel();
+    let incoming_segments = update
         .segments
         .iter()
         .map(|s| (s.id(), s))
         .collect::<HashMap<_, _>>();
-    let new_ids = new_meta
-        .segments
-        .iter()
-        .map(|s| s.id())
-        .collect::<HashSet<_>>();
-    let previous_ids = prev_meta
-        .segments
-        .iter()
-        .map(|s| s.id())
-        .collect::<HashSet<_>>();
+    let new_ids = incoming_segments.keys().copied().collect::<HashSet<_>>();
+    let previous_ids = update.previous_ids;
 
     if pg_sys::message_level_is_interesting(pg_sys::DEBUG1 as _) {
         pgrx::debug1!(
-            "entered save_new_metas with {} new ids and {} previous ids",
+            "publishing segments with {} new ids and {} previous ids",
             new_ids.len(),
             previous_ids.len()
         );
@@ -116,7 +145,6 @@ pub unsafe fn save_new_metas(
 
     let created_ids = new_ids.difference(&previous_ids).collect::<Vec<_>>();
     let mut modified_ids = previous_ids.intersection(&new_ids).collect::<Vec<_>>();
-    let deleted_ids = previous_ids.difference(&new_ids).collect::<Vec<_>>();
 
     modified_ids.retain(|id| {
         if let Some(new_files) = new_files.get(id) {
@@ -178,28 +206,20 @@ pub unsafe fn save_new_metas(
         })
         .collect::<Vec<_>>();
 
-    // Deferred rows stay mutable and become visible atomically with the indexed output.
-    let mutable_segment_rows = indexrel
-        .mutable_segment_rows()
-        .map_or(DEFAULT_MUTABLE_SEGMENT_ROWS, |rows| rows.get());
-    for deferred_ctids in deferred_ctids.chunks(mutable_segment_rows) {
-        let (mut content, mut items) = SegmentMetaEntryMutable::create(indexrel);
-        content.frozen = true;
-        for chunk in deferred_ctids.chunks(MUTABLE_CTID_WRITE_BATCH_SIZE) {
-            let additions = chunk
-                .iter()
-                .copied()
-                .map(MutableSegmentEntry::Add)
-                .collect::<Vec<_>>();
-            items.add_items(&additions, None);
-        }
-        created_entries.push(SegmentMetaEntry::new_mutable(
-            SegmentId::generate_random(),
-            deferred_ctids.len().try_into()?,
-            pg_sys::InvalidTransactionId,
-            content,
-        ));
+    if directory.kind == IndexKind::Xmax {
+        assert_eq!(
+            created_entries.len(),
+            new_ids.len(),
+            "missing xmax segment files"
+        );
+        assert!(modified_ids.is_empty());
     }
+    created_entries.extend(update.mutable);
+
+    let page = MetaPage::open(indexrel);
+    let mut catalog = directory.kind.segment_metas(&page);
+    let guard = (directory.kind == IndexKind::Xmax).then(|| lock_xmax_catalog(&page, &catalog));
+    let mut linked_list = catalog.atomically();
 
     //
     // process the modified segments
@@ -242,12 +262,23 @@ pub unsafe fn save_new_metas(
         })
         .collect::<Vec<_>>();
 
-    //
-    // process the deleted segments
-    //
-    // find the deleted segment entries and set their `xmax` to `FrozenTransactionId`, which is
-    // safe because a deleted segment always belongs to a transaction known to not be in progress
-    //
+    // Xmax readers copy their data under the catalog lock. Search readers retain pins.
+    let mut retired = None;
+    let deleted_ids = if directory.kind == IndexKind::Xmax {
+        let next = pg_sys::ReadNextFullTransactionId();
+        let old = linked_list.retain(next, |_, entry| {
+            if previous_ids.contains(&entry.segment_id()) {
+                RetainItem::Remove(entry)
+            } else {
+                RetainItem::Retain
+            }
+        });
+        assert_eq!(old.len(), previous_ids.len());
+        retired = Some((old, next));
+        vec![]
+    } else {
+        previous_ids.difference(&new_ids).collect::<Vec<_>>()
+    };
     let deleted_entries = deleted_ids
         .into_iter()
         .map(|id| {
@@ -277,7 +308,7 @@ pub unsafe fn save_new_metas(
 
     //
     // recycle anything leftover in `new_files` to our input `directory_entries` as they belong to segment(s) we
-    // are not dealing with in this call to save_new_metas()
+    // are not dealing with in this publication
     //
 
     if !new_files.is_empty() {
@@ -361,7 +392,10 @@ pub unsafe fn save_new_metas(
 
     // atomically replace the SegmentMetaEntry list, and then mark any orphaned files deleted.
     linked_list.commit();
-
+    drop(guard);
+    if let Some((old, next)) = retired {
+        free_entries(indexrel, old, next);
+    }
     Ok(())
 }
 
@@ -377,7 +411,7 @@ pub unsafe fn load_metas(
     indexrel: &PgSearchRelation,
     inventory: &SegmentMetaInventory,
     solve_mvcc: &MvccSatisfies,
-    tantivy_schema: &Schema,
+    kind: IndexKind,
 ) -> tantivy::Result<LoadedMetas> {
     let mut total_segments = 0;
     let mut total_docs = 0usize;
@@ -388,7 +422,7 @@ pub unsafe fn load_metas(
 
     // Collect segments from each relevant list.
     let metapage = MetaPage::open(indexrel);
-    let mut segment_metas = metapage.segment_metas();
+    let mut segment_metas = kind.segment_metas(&metapage);
     let mut exhausted_metas_lists = false;
 
     let replay_ids = match solve_mvcc {
@@ -403,6 +437,8 @@ pub unsafe fn load_metas(
     loop {
         // Find all relevant segments in this list.
         segment_metas.for_each(|bman, mut entry| {
+            // Pending xmax records need transaction outcomes before Tantivy can read them.
+            if kind == IndexKind::Xmax && entry.is_mutable() { return; }
             // Skip unrelated segments before recycling checks touch their pin-test buffers.
             if matches!(solve_mvcc, MvccSatisfies::ParallelWorker(_))
                 && !replay_ids.contains(&entry.segment_id())
@@ -492,7 +528,7 @@ pub unsafe fn load_metas(
             }
 
             if need_entry {
-                pin_cushion.push(bman, &entry);
+                if kind == IndexKind::Search { pin_cushion.push(bman, &entry); }
 
                 alive_segments.push(tantivy_meta);
                 alive_entries.push(entry);
@@ -553,17 +589,26 @@ pub unsafe fn load_metas(
         }
     }
 
-    Ok(LoadedMetas {
-        entries: alive_entries,
-        meta: IndexMeta {
-            segments: alive_segments,
-            schema: tantivy_schema.clone(),
+    let mut meta = match kind {
+        IndexKind::Search => IndexMeta {
+            schema: indexrel
+                .schema()
+                .map_err(|e| TantivyError::SchemaError(e.to_string()))?
+                .tantivy_schema()
+                .clone(),
             index_settings: metapage.settings()?,
-            opstamp: opstamp.unwrap_or(0),
+            segments: Vec::new(),
+            opstamp: 0,
             payload: None,
-            // Older segments can lack these optional components; readers fall back when absent.
             persisted_custom_extensions: vec![STATS_EXT.to_string(), CTID_MAP_EXT.to_string()],
         },
+        IndexKind::Xmax => xmax_metadata(),
+    };
+    meta.segments = alive_segments;
+    meta.opstamp = opstamp.unwrap_or(0);
+    Ok(LoadedMetas {
+        entries: alive_entries,
+        meta,
         pin_cushion,
         total_segments,
         total_docs,

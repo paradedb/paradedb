@@ -33,7 +33,7 @@ use crate::api::{
 use crate::gucs;
 use crate::index::directory::utils::load_metas;
 use crate::index::fast_fields_helper::FFHelper;
-use crate::index::mvcc::{MVCCDirectory, MvccSatisfies, SegmentPins, SegmentView};
+use crate::index::mvcc::{IndexKind, MVCCDirectory, MvccSatisfies, SegmentPins, SegmentView};
 use crate::index::reader::io_stats;
 use crate::index::reader::scorer::{DeferredScorer, LazyWeight, ScorerIter};
 use crate::index::reader::sort_by_range::SortByRange;
@@ -1859,7 +1859,7 @@ impl SearchIndexReader {
                     index_relation,
                     &SegmentMetaInventory::default(),
                     &MvccSatisfies::LargestSegment,
-                    schema.tantivy_schema(),
+                    IndexKind::Search,
                 )
             }
             .expect("custom_scan: should be able to read the segment list")

@@ -17,8 +17,8 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use crate::api::version::VersionInfo;
-use crate::api::{CTID_FIELD_NAME, FieldName};
-use crate::gucs;
+use crate::api::{CTID_FIELD_NAME, FieldName, HashSet};
+use crate::gucs::{self, UuidColumnCodec};
 use crate::index::index_settings;
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::synonym_index::rule_field_options;
@@ -38,7 +38,9 @@ use std::ffi::CStr;
 use std::os::raw::c_char;
 use std::ptr::null_mut;
 use tantivy::Index;
+use tantivy::schema::BytesOptions;
 use tantivy::schema::Schema;
+use tantivy::schema::StrColumnCodec;
 use tantivy::schema::VectorOptions;
 
 /// The steps of an index build. A variant's number is its `pg_stat_progress_create_index`
@@ -423,6 +425,15 @@ fn create_index(index_relation: &PgSearchRelation) -> Result<()> {
 fn planned_schema(index_relation: &PgSearchRelation) -> Schema {
     let options = index_relation.options();
     let mut builder = Schema::builder();
+    let auto_uuid_codec = gucs::uuid_column_codec() == UuidColumnCodec::Auto;
+    // A sorted merge reads the term ordinals of the `sort_by` field. Partition pruning reads the
+    // bounds of the `partition_by` field, which a dictionary gives with no pass over the values.
+    let dictionary_fields: HashSet<FieldName> = options
+        .sort_by()
+        .into_iter()
+        .map(|field| field.field_name)
+        .chain(options.partition_by())
+        .collect();
 
     for (
         name,
@@ -452,8 +463,16 @@ fn planned_schema(index_relation: &PgSearchRelation) -> Schema {
             SearchFieldType::Tokenized(..) => builder.add_text_field(name.as_ref(), config.clone()),
             SearchFieldType::Uuid(_) => builder.add_text_field(name.as_ref(), config.clone()),
             SearchFieldType::UuidBytes(_) => match &config {
-                SearchFieldConfig::Uuid { .. } => {
-                    builder.add_bytes_field(name.as_ref(), config.clone())
+                SearchFieldConfig::Uuid { fast, .. } => {
+                    let mut bytes_options = BytesOptions::from(config.clone());
+                    // `set_fast_codec` also makes the field columnar, so only a columnar
+                    // field gets it.
+                    if auto_uuid_codec && *fast && !dictionary_fields.contains(&name) {
+                        bytes_options = bytes_options.set_fast_codec(StrColumnCodec::Auto {
+                            min_values_per_term: gucs::uuid_auto_codec_min_rows_per_value(),
+                        });
+                    }
+                    builder.add_bytes_field(name.as_ref(), bytes_options)
                 }
                 // A `uuid` column in `text_fields` is a text field.
                 _ => builder.add_text_field(name.as_ref(), config.clone()),

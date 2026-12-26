@@ -16,6 +16,8 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 use std::convert::identity;
+use std::fmt;
+use std::io;
 use std::sync::{Arc, OnceLock};
 
 use crate::api::CTID_FIELD_NAME;
@@ -33,12 +35,15 @@ use arrow_array::builder::{
     TimestampMicrosecondBuilder, UInt64Builder,
 };
 use arrow_array::types::{BinaryViewType, ByteViewType, StringViewType};
-use arrow_array::{Array, ArrayRef, FixedSizeBinaryArray, UInt64Array};
-use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer};
+use arrow_array::{Array, ArrayRef, FixedSizeBinaryArray, ListArray, UInt64Array};
+use arrow_buffer::{BooleanBufferBuilder, Buffer, NullBuffer, OffsetBuffer};
 use arrow_schema::ArrowError;
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tantivy::SegmentOrdinal;
-use tantivy::columnar::{BytesColumn, Dictionary, StrColumn};
+use tantivy::columnar::{
+    BytesColumn, Cardinality, Dictionary, PlainBytesColumn, PlainValueReader, StrColumn,
+};
 use tantivy::fastfield::{Column, FastFieldReaders};
 use tantivy::termdict::TermOrdinal;
 use tantivy::{DocAddress, DocId, IndexSortByField, Searcher, SegmentReader};
@@ -245,6 +250,11 @@ impl FFHelper {
             .map_or(0, |inner| inner.segment_caches.len())
     }
 
+    pub fn has_plain_segment(&self, field: FFIndex) -> bool {
+        (0..self.num_segments())
+            .any(|segment_ord| self.column(segment_ord as SegmentOrdinal, field).is_plain())
+    }
+
     /// Whether this helper reads a named column at `field`. A helper rebuilt for one lookup
     /// lays out only the columns that lookup reads, with `Junk` in the gaps.
     pub fn lays_out(&self, field: FFIndex) -> bool {
@@ -339,6 +349,7 @@ pub enum FFType {
     Junk,
     Text(StrColumn),
     Bytes(BytesColumn),
+    PlainUuid(PlainUuidColumn),
     I64(Column<i64>),
     F64(Column<f64>),
     U64(Column<u64>),
@@ -347,6 +358,10 @@ pub enum FFType {
 }
 
 impl FFType {
+    pub fn is_plain(&self) -> bool {
+        matches!(self, FFType::PlainUuid(_))
+    }
+
     /// Construct the proper [`FFType`] for the internal `ctid` field, which
     /// should be a known field name in the Tantivy index
     pub fn new_ctid(ffr: &FastFieldReaders) -> Self {
@@ -382,6 +397,8 @@ impl FFType {
             Some(Self::Bool(ff))
         } else if let Ok(ff) = ffr.date(field_name) {
             Some(Self::Date(ff))
+        } else if let Ok(Some(ff)) = ffr.plain_bytes(field_name) {
+            Some(Self::PlainUuid(PlainUuidColumn::new(ff)))
         } else {
             None
         }
@@ -410,6 +427,11 @@ impl FFType {
                     .expect("bytes should be retrievable for term ord");
                 TantivyValue(PdbOwnedValue::Bytes(bytes))
             }
+            FFType::PlainUuid(ff) => TantivyValue(
+                ff.first_value(doc)
+                    .expect("a plain column should be readable")
+                    .map_or(PdbOwnedValue::Null, PdbOwnedValue::Bytes),
+            ),
             FFType::I64(ff) => {
                 // versions >= DATETIME_I64_STORAGE_VERSION store datetimes as I64
                 if let Some(sft) = search_field_type
@@ -471,8 +493,8 @@ impl FFType {
         ff.first_vals(docs, output);
     }
 
-    /// Fetches the batch of fast field values (or term ordinals for Text/Bytes)
-    /// as an Arrow array.
+    /// Fetches the batch of fast field values (or term ordinals for Text/Bytes with a
+    /// dictionary) as an Arrow array.
     pub fn fetch_values_or_ords_to_arrow(
         &self,
         ids: &[u32],
@@ -481,6 +503,9 @@ impl FFType {
         match self {
             FFType::Text(col) => fetch_term_ords!(col.ords(), ids),
             FFType::Bytes(col) => fetch_term_ords!(col.ords(), ids),
+            FFType::PlainUuid(col) => col
+                .first_values(ids)
+                .expect("a plain uuid column should decode"),
             FFType::Junk => Arc::new(arrow_array::new_null_array(
                 &arrow_schema::DataType::Null,
                 ids.len(),
@@ -539,6 +564,9 @@ impl FFType {
                 |doc| col.term_ords(doc),
                 |b, v| b.append_value(v),
             ),
+            FFType::PlainUuid(col) => col
+                .value_lists(ids)
+                .expect("a plain uuid column should decode"),
             FFType::I64(col) if matches!(search_field_type, SearchFieldType::I64(oid) if crate::postgres::types::is_datetime_type(oid)) => {
                 fetch_list_array(
                     ids,
@@ -724,6 +752,159 @@ impl TermKind {
             ))),
         }
     }
+}
+
+/// One value read on its own costs about as much as this many values read with their block.
+const PLAIN_BLOCK_READ_BREAK_EVEN_VALUES: usize = 512;
+
+pub struct PlainUuidColumn {
+    column: PlainBytesColumn,
+    // Boxed so that this variant does not set the size of every `FFType`.
+    readers: Mutex<Box<PlainReaders>>,
+}
+
+struct PlainReaders {
+    /// This reader keeps its last block, so a scan in doc order loads each block once.
+    block_reader: PlainValueReader,
+    /// Reads a value without its block, for the few rows of a selective query or a late read.
+    value_reader: PlainValueReader,
+    num_values: usize,
+    /// The average over the blocks, which is under the block size when the last block is short.
+    values_per_block: usize,
+}
+
+impl PlainReaders {
+    /// The block reader keeps one block, so `ids` have to be in doc order.
+    fn for_docs(&mut self, ids: &[DocId]) -> &mut PlainValueReader {
+        debug_assert!(ids.is_sorted());
+        let (Some(first), Some(last)) = (ids.first(), ids.last()) else {
+            return &mut self.value_reader;
+        };
+        // The block reader loads every block between the two docs.
+        let block_reader_values = ((last - first) as usize + 1)
+            .next_multiple_of(self.values_per_block)
+            .min(self.num_values);
+        if ids.len().saturating_mul(PLAIN_BLOCK_READ_BREAK_EVEN_VALUES) < block_reader_values {
+            &mut self.value_reader
+        } else {
+            &mut self.block_reader
+        }
+    }
+}
+
+impl fmt::Debug for PlainUuidColumn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlainUuidColumn").finish_non_exhaustive()
+    }
+}
+
+impl PlainUuidColumn {
+    fn new(column: PlainBytesColumn) -> Self {
+        let num_values = column.num_values() as usize;
+        let num_blocks = column.num_blocks().max(1) as usize;
+        Self {
+            readers: Mutex::new(Box::new(PlainReaders {
+                block_reader: column.reader(),
+                value_reader: column.sparse_reader(),
+                num_values,
+                values_per_block: num_values.div_ceil(num_blocks).max(1),
+            })),
+            column,
+        }
+    }
+
+    fn first_value(&self, doc: DocId) -> io::Result<Option<Vec<u8>>> {
+        let mut readers = self.readers.lock();
+        let value = readers.value_reader.read_first_value(doc)?;
+        Ok(value.map(<[u8]>::to_vec))
+    }
+
+    pub fn num_values(&self) -> usize {
+        self.column.num_values() as usize
+    }
+
+    /// Which of `ids` have a value, or `None` when all of them do.
+    pub fn nulls(&self, ids: &[DocId]) -> Option<NullBuffer> {
+        let index = self.column.column_index();
+        if index.get_cardinality() == Cardinality::Full {
+            return None;
+        }
+        let nulls: NullBuffer = ids.iter().map(|doc| index.has_value(*doc)).collect();
+        (nulls.null_count() > 0).then_some(nulls)
+    }
+
+    /// A doc without a value reads as NULL.
+    pub fn first_values(&self, ids: &[DocId]) -> Result<ArrayRef, ArrowError> {
+        let width = UUID_BYTE_WIDTH as usize;
+        let mut readers = self.readers.lock();
+        let reader = readers.for_docs(ids);
+        let mut values = vec![0u8; ids.len() * width];
+        let mut validity = BooleanBufferBuilder::new(ids.len());
+        validity.append_n(ids.len(), false);
+        for (row, doc) in ids.iter().enumerate() {
+            let Some(value) = reader.read_first_value(*doc).map_err(plain_read_error)? else {
+                continue;
+            };
+            if value.len() != width {
+                return Err(uuid_width_error(value.len()));
+            }
+            values[row * width..][..width].copy_from_slice(value);
+            validity.set_bit(row, true);
+        }
+        let nulls = Some(NullBuffer::new(validity.finish())).filter(|nulls| nulls.null_count() > 0);
+        Ok(Arc::new(uuid_array(values, nulls)?))
+    }
+
+    /// A doc without a value reads as a NULL list.
+    fn value_lists(&self, ids: &[DocId]) -> Result<ArrayRef, ArrowError> {
+        let width = UUID_BYTE_WIDTH as usize;
+        let mut readers = self.readers.lock();
+        let reader = readers.for_docs(ids);
+        let mut values = Vec::new();
+        let mut lengths = Vec::with_capacity(ids.len());
+        let mut validity = BooleanBufferBuilder::new(ids.len());
+        for &doc in ids {
+            let start = values.len();
+            let mut bad_width = None;
+            reader
+                .for_each_value(doc, |value| {
+                    if value.len() != width {
+                        bad_width = Some(value.len());
+                    }
+                    values.extend_from_slice(value);
+                })
+                .map_err(plain_read_error)?;
+            if let Some(bad_width) = bad_width {
+                return Err(uuid_width_error(bad_width));
+            }
+            let length = (values.len() - start) / width;
+            lengths.push(length);
+            validity.append(length > 0);
+        }
+        let nulls = Some(NullBuffer::new(validity.finish())).filter(|nulls| nulls.null_count() > 0);
+        let lists = ListArray::try_new(
+            list_item_field(TermKind::Uuid.data_type()),
+            OffsetBuffer::from_lengths(lengths),
+            Arc::new(uuid_array(values, None)?),
+            nulls,
+        )?;
+        Ok(Arc::new(lists))
+    }
+}
+
+fn plain_read_error(error: io::Error) -> ArrowError {
+    ArrowError::ExternalError(Box::new(error))
+}
+
+fn uuid_width_error(width: usize) -> ArrowError {
+    ArrowError::InvalidArgumentError(format!("uuid column holds a value of {width} bytes"))
+}
+
+fn uuid_array(
+    values: Vec<u8>,
+    nulls: Option<NullBuffer>,
+) -> Result<FixedSizeBinaryArray, ArrowError> {
+    FixedSizeBinaryArray::try_new(UUID_BYTE_WIDTH, Buffer::from(values), nulls)
 }
 
 /// The child field of an Arrow list, named "item" by Arrow convention.

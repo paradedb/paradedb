@@ -44,11 +44,14 @@ SELECT md5('k' || i)::uuid,
        i
 FROM generate_series(1, 5000) i;
 
+-- A plain `uuid` column always takes the linear scan, so these keys get a term dictionary.
+SET paradedb.uuid_column_codec = 'dictionary';
 CREATE INDEX strkey_build_idx ON strkey_build
 USING paradedb (id, (id_txt::pdb.literal), keep, ordinal);
 
 CREATE INDEX strkey_probe_idx ON strkey_probe
 USING paradedb (id, fk_uuid, (fk_txt::pdb.literal), amount);
+RESET paradedb.uuid_column_codec;
 
 ANALYZE strkey_build;
 ANALYZE strkey_probe;

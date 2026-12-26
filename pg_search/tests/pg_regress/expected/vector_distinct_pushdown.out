@@ -376,8 +376,8 @@ SELECT * FROM vdp_compare(:'q');
 (1 row)
 
 SELECT * FROM vdp_vector_search(:'q');
-               vdp_vector_search                
-------------------------------------------------
+                vdp_vector_search                
+-------------------------------------------------
  Vector Search:
  Table: vdp
  Segments: ivf=0 flat=1 empty=0
@@ -387,7 +387,7 @@ SELECT * FROM vdp_vector_search(:'q');
  Rows Visited: total=0 filter=0 deleted=0
  Access: routed=0 located=0
  Work: charged=0.0 budget=0.0
- Distinct: groups=6 key_reads=13 term_decodes=6
+ Distinct: groups=6 key_reads=13 term_decodes=11
  Windows: 1
 (11 rows)
 

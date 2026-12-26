@@ -2162,8 +2162,8 @@ fn try_convert_in_list_to_query(
     // batch before heap visibility (`fetch_ctids`) and non-filter column materialization.
     // Keyword text columns (`field.is_text()`), `uuid` bytes columns, fields without a fast
     // representation, and columns the segments are sorted by all push down directly
-    // (`TermSetWeight` resolves dictionary ordinals / postings or gallops the sorted column
-    // inside the search).
+    // (`TermSetWeight` resolves dictionary ordinals / postings, scans a plain column or gallops
+    // the sorted column inside the search).
     // On `lazy_sort` scans (`InListLinearFallback::PushToIndex`), leaving the `InList` out of
     // the Tantivy query causes the top-K collector to fill its window with non-matching rows
     // that `PreFilter` then discards, forcing expanding top-K re-queries; always push to the

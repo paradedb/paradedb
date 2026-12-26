@@ -216,8 +216,8 @@ SELECT id, u FROM bytes_uuid WHERE body @@@ 'body' ORDER BY u DESC NULLS LAST, i
 -- Tantivy cannot group byte values, even with a small `LIMIT`.
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT u, count(*) FROM bytes_uuid WHERE body @@@ 'body' GROUP BY u ORDER BY u LIMIT 3;
-                                                                                                                 QUERY PLAN                                                                                                                 
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                   QUERY PLAN                                                                                                                    
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
    ->  Custom Scan (ParadeDB Aggregate Scan)
          Backend: DataFusion
@@ -226,13 +226,10 @@ SELECT u, count(*) FROM bytes_uuid WHERE body @@@ 'body' GROUP BY u ORDER BY u L
          Aggregates: COUNT(*)
          DataFusion Physical Plan: 
            : SortExec: TopK(fetch=3), expr=[u@0 ASC NULLS LAST], preserve_partitioning=[false]
-           :   AggregateExec: mode=Final, gby=[u@0 as u], aggr=[count(1) as agg_0]
-           :     TantivyDecodeExec: decode=[u]
-           :       AggregateExec: mode=Partial, gby=[u@0 as u], aggr=[count(1) as agg_0]
-           :         TantivyFetchExec: fetch=[u]
-           :           CooperativeExec
-           :             PgSearchScan: table=bytes_uuid, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
-(14 rows)
+           :   AggregateExec: mode=Single, gby=[u@0 as u], aggr=[count(1) as agg_0]
+           :     CooperativeExec
+           :       PgSearchScan: table=bytes_uuid, segments=1, eager=[u], dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"body","lenient":null,"conjunction_mode":null}}}}
+(11 rows)
 
 SELECT u, count(*) FROM bytes_uuid WHERE body @@@ 'body' GROUP BY u ORDER BY u LIMIT 3;
                   u                   | count 

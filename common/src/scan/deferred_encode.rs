@@ -19,7 +19,8 @@
 //!
 //! A deferred string/bytes column is a `UInt64` column. A row is a packed doc address (State 0) or a
 //! packed term ordinal (State 1), told apart by the top bit, and a NULL is an Arrow NULL. A list
-//! column only ever holds doc addresses, since one row of it holds many terms.
+//! column only ever holds doc addresses, since one row of it holds many terms. So does a row
+//! of a segment that stores the column with the plain codec, which has no term ordinals.
 //! One primitive word per row is what makes the column cheap to carry: a join's `take`
 //! copies one buffer and keeps a validity bitmap for the rows it null-extends, and the
 //! fetch changes a row's state without changing the column's type, so it can run in the
@@ -185,6 +186,16 @@ pub fn pack_term_ordinal(segment_ord: SegmentOrdinal, term_ord: TermOrdinal) -> 
 /// State 0 for one segment's rows.
 pub fn build_state_doc_address(segment_ord: SegmentOrdinal, doc_ids: &[DocId]) -> ArrayRef {
     Arc::new(pack_doc_addresses(segment_ord, doc_ids))
+}
+
+/// State 0 for one segment's rows, with the NULL rows of a column that has no State 1.
+pub fn build_state_doc_address_with_nulls(
+    segment_ord: SegmentOrdinal,
+    doc_ids: &[DocId],
+    nulls: Option<NullBuffer>,
+) -> ArrayRef {
+    let (_, words, _) = pack_doc_addresses(segment_ord, doc_ids).into_parts();
+    Arc::new(UInt64Array::new(words, nulls))
 }
 
 /// State 1 for one segment's rows, from their raw ordinals (NULL where the row has no value).

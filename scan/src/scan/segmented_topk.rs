@@ -376,10 +376,14 @@ fn compact_batch(schema: &SchemaRef, batch: RecordBatch) -> Result<RecordBatch> 
 /// When non-deferred sort keys precede the first deferred sort key (`prefix_len > 0`),
 /// a cross-segment `prefix_cutoff` prunes dominated incoming rows before bucketing and
 /// prunes dominated buckets on drain.
+///
+/// A row of a plain segment has no term ordinal to bucket by. It is kept in `plain_rows`, and
+/// the owner compares those rows by value.
 pub(crate) struct SegmentedTopK {
     deferred_sort_cols: Vec<usize>,
     prefix_len: usize,
     buckets: HashMap<Option<SegmentOrdinal>, TopKBucket>,
+    plain_rows: Vec<RecordBatch>,
     prefix_cutoff: Option<Vec<ArrayRef>>,
 }
 
@@ -389,8 +393,26 @@ impl SegmentedTopK {
             deferred_sort_cols,
             prefix_len,
             buckets: HashMap::default(),
+            plain_rows: Vec::new(),
             prefix_cutoff: None,
         }
+    }
+
+    pub fn num_plain_rows(&self) -> usize {
+        self.plain_rows.iter().map(RecordBatch::num_rows).sum()
+    }
+
+    pub fn take_plain_rows(&mut self, cfg: &TopKConfig) -> Result<RecordBatch> {
+        let batches = std::mem::take(&mut self.plain_rows);
+        Ok(concat_batches(&cfg.schema, &batches)?)
+    }
+
+    /// The copy keeps the view buffers of the input batch from staying in memory.
+    pub fn put_plain_rows(&mut self, cfg: &TopKConfig, batch: RecordBatch) -> Result<()> {
+        if batch.num_rows() > 0 {
+            self.plain_rows.push(compact_batch(&cfg.schema, batch)?);
+        }
+        Ok(())
     }
 
     pub fn prefix_len(&self) -> usize {
@@ -444,13 +466,13 @@ impl SegmentedTopK {
             .collect::<std::result::Result<_, _>>()?;
 
         let first_seg = extract_row_segment(&deferred_cols, 0)?;
-        let mut groups: Option<HashMap<Option<SegmentOrdinal>, Vec<u32>>> = None;
+        let mut groups: Option<HashMap<RowSegment, Vec<u32>>> = None;
         for row in 1..batch.num_rows() {
             let seg = extract_row_segment(&deferred_cols, row)?;
             if let Some(ref mut map) = groups {
                 map.entry(seg).or_default().push(row as u32);
             } else if seg != first_seg {
-                let mut map: HashMap<Option<SegmentOrdinal>, Vec<u32>> = HashMap::default();
+                let mut map: HashMap<RowSegment, Vec<u32>> = HashMap::default();
                 map.insert(first_seg, (0..row as u32).collect());
                 map.entry(seg).or_default().push(row as u32);
                 groups = Some(map);
@@ -458,23 +480,26 @@ impl SegmentedTopK {
         }
 
         let mut updated_segs = Vec::new();
-        let mut absorb_seg = |seg: Option<SegmentOrdinal>, sub: &RecordBatch| -> Result<()> {
+        let mut absorb_seg = |row_seg: RowSegment, rows: RecordBatch| -> Result<()> {
+            let RowSegment::Bucket(seg) = row_seg else {
+                return self.put_plain_rows(cfg, rows);
+            };
             let bucket = self
                 .buckets
                 .entry(seg)
                 .or_insert_with(|| TopKBucket::empty(cfg));
-            if bucket.absorb(cfg, sub)? {
+            if bucket.absorb(cfg, &rows)? {
                 bucket.compact(cfg)?;
                 updated_segs.push(seg);
             }
             Ok(())
         };
         match groups {
-            None => absorb_seg(first_seg, &batch)?,
+            None => absorb_seg(first_seg, batch)?,
             Some(map) => {
                 for (seg, indices) in map {
                     let sub_batch = take_record_batch(&batch, &UInt32Array::from(indices))?;
-                    absorb_seg(seg, &sub_batch)?;
+                    absorb_seg(seg, sub_batch)?;
                 }
             }
         }
@@ -548,6 +573,7 @@ impl SegmentedTopK {
                 batches.push(batch);
             }
         }
+        batches.append(&mut self.plain_rows);
         match batches.len() {
             0 => Ok(RecordBatch::new_empty(Arc::clone(&cfg.schema))),
             1 => Ok(batches.pop().unwrap()),
@@ -557,12 +583,18 @@ impl SegmentedTopK {
 
     pub fn memory_usage(&self) -> usize {
         let buckets_size: usize = self.buckets.values().map(TopKBucket::memory_usage).sum();
+        let mut plain_rows_counter = RecordBatchMemoryCounter::new();
+        for batch in &self.plain_rows {
+            plain_rows_counter.count_batch(batch);
+        }
         let cutoff_size: usize = self.prefix_cutoff.as_ref().map_or(0, |cols| {
             cols.iter().map(|c| c.get_array_memory_size()).sum()
         });
         buckets_size
+            + plain_rows_counter.memory_usage()
             + cutoff_size
             + self.buckets.capacity() * size_of::<(Option<SegmentOrdinal>, TopKBucket)>()
+            + self.plain_rows.capacity() * size_of::<RecordBatch>()
             + self.deferred_sort_cols.capacity() * size_of::<usize>()
     }
 }
@@ -667,10 +699,15 @@ fn sorts_before(col: &ArrayRef, refcol: &ArrayRef, opts: &SortOptions) -> Result
     }
 }
 
-fn extract_row_segment(
-    deferred_cols: &[DeferredColumn<'_>],
-    row: usize,
-) -> Result<Option<SegmentOrdinal>> {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum RowSegment {
+    /// `None` when every deferred sort column of the row is NULL.
+    Bucket(Option<SegmentOrdinal>),
+    /// A deferred sort column of the row is a doc address of a plain segment.
+    Plain,
+}
+
+fn extract_row_segment(deferred_cols: &[DeferredColumn<'_>], row: usize) -> Result<RowSegment> {
     let mut row_seg: Option<SegmentOrdinal> = None;
     for col in deferred_cols {
         match col.value(row) {
@@ -685,12 +722,8 @@ fn extract_row_segment(
                 row_seg = Some(segment_ord);
             }
             DeferredValue::Null => {}
-            DeferredValue::DocAddress(_) => {
-                return internal_err!(
-                    "SegmentedTopK: deferred sort column row {row} still carries a doc address; a TantivyFetchExec must resolve it first"
-                );
-            }
+            DeferredValue::DocAddress(_) => return Ok(RowSegment::Plain),
         }
     }
-    Ok(row_seg)
+    Ok(RowSegment::Bucket(row_seg))
 }

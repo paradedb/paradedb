@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use tantivy::columnar::{
-    Cardinality, ColumnType, ColumnarReader, DynamicColumn, DynamicColumnHandle,
+    Cardinality, ColumnType, ColumnarReader, DynamicColumn, DynamicColumnHandle, PlainBytesColumn,
 };
 use tantivy::directory::CompositeWrite;
 use tantivy::directory::error::OpenReadError;
@@ -297,12 +297,46 @@ fn column_stats(handle: &DynamicColumnHandle) -> tantivy::Result<Option<Empirica
                 c.ords().get_cardinality(),
             )
         }
+        DynamicColumn::PlainBytes(c) => {
+            let Some((min, max)) = plain_bounds(&c)? else {
+                return Ok(None);
+            };
+            (
+                PdbOwnedValue::Bytes(min),
+                PdbOwnedValue::Bytes(max),
+                c.get_cardinality(),
+            )
+        }
+        // No field is written as a plain `Str` column.
+        DynamicColumn::PlainStr(_) => return Ok(None),
     };
     Ok(Some(EmpiricalStats {
         min,
         max,
         nullable: cardinality != Cardinality::Full,
     }))
+}
+
+/// A plain column has no sorted dictionary to read its bounds from, so this reads every value.
+fn plain_bounds(column: &PlainBytesColumn) -> tantivy::Result<Option<(Vec<u8>, Vec<u8>)>> {
+    let mut reader = column.reader();
+    let mut bounds: Option<(Vec<u8>, Vec<u8>)> = None;
+    for value_idx in 0..column.num_values() {
+        let value = reader.read_value(value_idx)?;
+        match &mut bounds {
+            None => bounds = Some((value.to_vec(), value.to_vec())),
+            Some((min, _)) if value < min.as_slice() => {
+                min.clear();
+                min.extend_from_slice(value);
+            }
+            Some((_, max)) if value > max.as_slice() => {
+                max.clear();
+                max.extend_from_slice(value);
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(bounds)
 }
 
 /// Unions proven bounds and retains a partition centroid only when every source shares it.

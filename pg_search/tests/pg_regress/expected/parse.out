@@ -56,6 +56,41 @@ WHERE description @@@ pdb.parse_with_field('(running shoes)', lenient => true);
   5 | Generic shoes       | Footwear
 (3 rows)
 
+-- A negated operand excludes matches from either side of AND (#7351).
+SELECT id FROM mock_items
+WHERE id @@@ pdb.parse('description:(shoes AND NOT running)', lenient => false)
+ORDER BY id;
+ id 
+----
+  4
+  5
+(2 rows)
+
+SELECT id FROM mock_items
+WHERE description @@@ pdb.parse_with_field('NOT (running OR jogging) AND shoes', lenient => true)
+ORDER BY id;
+ id 
+----
+  5
+(1 row)
+
+SELECT id FROM mock_items
+WHERE id @@@ pdb.parse('description:(shoes AND NOT running^2)')
+ORDER BY id;
+ id 
+----
+  4
+  5
+(2 rows)
+
+SELECT id FROM mock_items
+WHERE id @@@ pdb.parse('description:(shoes AND NOT NOT running)')
+ORDER BY id;
+ id 
+----
+  3
+(1 row)
+
 SELECT id, description, created_at FROM mock_items
 WHERE id @@@ pdb.parse('created_at:"2023-05-01 09:12:34"') ORDER BY id;
  id |       description        |        created_at        

@@ -15,32 +15,28 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-use std::ffi::c_int;
-use std::slice;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(any(test, feature = "pg_test"))]
 use super::tests::DISCOVERIES;
-use super::{HOOKS, VisibilityHooks, heap};
+use super::{heap, tracks};
 use crate::postgres::catalog::OidExt;
 use crate::postgres::heap::HeapBufferPin;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::buffer::BorrowedBuffer;
+use crate::postgres::storage::mvcc;
+use crate::postgres::utils::item_pointer_to_u64;
 use pgrx::cmacros::c::Pointer;
 use pgrx::itemptr::item_pointer_get_both;
 use pgrx::pg_sys::submodules::{ffi::pg_guard_ffi_boundary, panic::pgrx_extern_c_guard};
 use pgrx::pg_sys::{
-    self, BufferAccessStrategy, BulkInsertState, CommandId, Datum, HeapTupleHeader, ItemPointer,
-    ItemPointerData, LockTupleMode, OffsetNumber, Oid, Page, Relation, Snapshot, TM_FailureData,
-    TM_Result, TableAmRoutine, TupleTableSlot, VacuumParams,
+    self, BufferAccessStrategy, CommandId, Datum, HeapTupleHeader, ItemPointer, ItemPointerData,
+    LockTupleMode, OffsetNumber, Oid, Page, Relation, Snapshot, TM_FailureData, TM_Result,
+    TableAmRoutine, TupleTableSlot, VacuumParams,
 };
-use pgrx::{PgList, PgSqlErrorCode, check_for_interrupts, ereport, error, pg_guard};
+use pgrx::{PgList, check_for_interrupts, error, pg_guard};
 
-#[cfg(feature = "pg19")]
-type InsertOptions = u32;
-#[cfg(not(feature = "pg19"))]
-type InsertOptions = c_int;
 #[cfg(feature = "pg19")]
 type VacuumOptions = *const VacuumParams;
 #[cfg(not(feature = "pg19"))]
@@ -59,21 +55,25 @@ pub(super) unsafe extern "C-unwind" fn invalidate(_arg: Datum, _relid: Oid) {
     RELCACHE_EPOCH.fetch_add(1, Ordering::Relaxed);
 }
 
+#[derive(Clone, Copy)]
+struct Cache {
+    epoch: u64,
+    index: Oid,
+}
+
 #[pg_guard]
 #[unsafe(no_mangle)]
 unsafe extern "C-unwind" fn paradedb_dispatch(rel: Relation) -> *const TableAmRoutine {
     static TRACKED: OnceLock<TableAmRoutine> = OnceLock::new();
     let class = (*rel).rd_rel;
-    let cached = (*rel).rd_amcache.cast::<u64>();
+    let cached = (*rel).rd_amcache.cast::<Cache>();
     if (*class).relhasindex
         && (*class).relpersistence as u8 == pg_sys::RELPERSISTENCE_PERMANENT
-        && (cached.is_null() || *cached != RELCACHE_EPOCH.load(Ordering::Relaxed))
+        && (cached.is_null()
+            || (*cached).index != pg_sys::InvalidOid
+            || (*cached).epoch != RELCACHE_EPOCH.load(Ordering::Relaxed))
     {
         TRACKED.get_or_init(|| TableAmRoutine {
-            tuple_insert: Some(tuple_insert),
-            multi_insert: Some(multi_insert),
-            tuple_insert_speculative: Some(tuple_insert_speculative),
-            tuple_complete_speculative: Some(tuple_complete_speculative),
             tuple_delete: Some(tuple_delete),
             tuple_update: Some(tuple_update),
             relation_vacuum: Some(relation_vacuum),
@@ -84,24 +84,27 @@ unsafe extern "C-unwind" fn paradedb_dispatch(rel: Relation) -> *const TableAmRo
     }
 }
 
-struct Index(Relation);
-
-crate::impl_safe_drop!(Index, |self| {
-    unsafe { pg_sys::index_close(self.0, pg_sys::RowExclusiveLock as _) }
-});
-
-struct Participants {
-    hooks: &'static VisibilityHooks,
-    indexes: Vec<Index>,
-}
+struct Participants(Vec<PgSearchRelation>);
 
 impl Participants {
     unsafe fn open(rel: Relation) -> Option<Self> {
-        #[cfg(any(test, feature = "pg_test"))]
-        DISCOVERIES.with(|count| count.set(count.get() + 1));
-        let hooks = HOOKS?;
         loop {
             let epoch = RELCACHE_EPOCH.load(Ordering::Relaxed);
+            let cache = (*rel).rd_amcache.cast::<Cache>();
+            if !cache.is_null() && (*cache).epoch == epoch {
+                let oid = (*cache).index;
+                if oid == pg_sys::InvalidOid {
+                    return None;
+                }
+                if let Some(index) = PgSearchRelation::try_open(oid, pg_sys::RowExclusiveLock as _)
+                    && epoch == RELCACHE_EPOCH.load(Ordering::Relaxed)
+                {
+                    return Some(Self(vec![index]));
+                }
+            }
+
+            #[cfg(any(test, feature = "pg_test"))]
+            DISCOVERIES.with(|count| count.set(count.get() + 1));
             let mut indexes = Vec::new();
             let oids = PgList::<Oid>::from_pg(pg_sys::RelationGetIndexList(rel));
             for oid in oids.iter_oid() {
@@ -116,12 +119,10 @@ impl Participants {
                 if !am.is_paradedb_am() {
                     continue;
                 }
-                let index = pg_sys::try_index_open(oid, pg_sys::RowExclusiveLock as _);
-                if !index.is_null() {
-                    let index = Index(index);
-                    if hooks.tracks(index.0) {
-                        indexes.push(index);
-                    }
+                if let Some(index) = PgSearchRelation::try_open(oid, pg_sys::RowExclusiveLock as _)
+                    && tracks(&index)
+                {
+                    indexes.push(index);
                 }
             }
             pg_sys::list_free(oids.into_pg());
@@ -129,114 +130,34 @@ impl Participants {
                 check_for_interrupts();
                 continue;
             }
-            if !indexes.is_empty() {
-                return Some(Self { hooks, indexes });
+
+            // Only cache a single OID. During concurrent replacement track both indexes.
+            if indexes.len() <= 1 {
+                if (*rel).rd_amcache.is_null() {
+                    (*rel).rd_amcache =
+                        pg_sys::MemoryContextAlloc(pg_sys::CacheMemoryContext, size_of::<Cache>());
+                }
+                (*rel).rd_amcache.cast::<Cache>().write(Cache {
+                    epoch,
+                    index: indexes
+                        .first()
+                        .map_or(pg_sys::InvalidOid, PgSearchRelation::oid),
+                });
             }
-            if (*rel).rd_amcache.is_null() {
-                (*rel).rd_amcache =
-                    pg_sys::MemoryContextAlloc(pg_sys::CacheMemoryContext, size_of::<u64>());
-            }
-            (*rel).rd_amcache.cast::<u64>().write(epoch);
-            return None;
+            return (!indexes.is_empty()).then_some(Self(indexes));
         }
     }
 
-    unsafe fn for_insert(rel: Relation, options: InsertOptions) -> Option<Self> {
-        let indexes = Self::open(rel)?;
-        if options & pg_sys::TABLE_INSERT_FROZEN as InsertOptions != 0 {
-            ereport!(
-                ERROR,
-                PgSqlErrorCode::ERRCODE_FEATURE_NOT_SUPPORTED,
-                "COPY FREEZE is unsupported with independent index visibility"
-            );
-        }
-        Some(indexes)
-    }
-
-    unsafe fn inserted(&self, slots: &[*mut TupleTableSlot], cid: CommandId, token: u32) {
-        let xid = pg_sys::GetCurrentFullTransactionId();
-        for index in &self.indexes {
-            for &slot in slots {
-                (self.hooks.inserted)(index.0, &raw mut (*slot).tts_tid, xid, cid, token);
-            }
-        }
-    }
-
-    unsafe fn retire(&self, mut root: ItemPointerData, cid: CommandId) {
+    unsafe fn retire(&self, root: ItemPointerData, cid: CommandId) {
         if root.ip_posid == pg_sys::InvalidOffsetNumber {
             error!("could not resolve HOT root for index visibility");
         }
         let xid = pg_sys::GetCurrentFullTransactionId();
-        for index in &self.indexes {
-            (self.hooks.retired)(index.0, &mut root, xid, cid);
-        }
-    }
-}
-
-#[pg_guard]
-unsafe extern "C-unwind" fn tuple_insert(
-    rel: Relation,
-    slot: *mut TupleTableSlot,
-    cid: CommandId,
-    options: InsertOptions,
-    state: BulkInsertState,
-) {
-    let indexes = Participants::for_insert(rel, options);
-    let insert = heap().tuple_insert.unwrap();
-    pg_guard_ffi_boundary(|| insert(rel, slot, cid, options, state));
-    if let Some(indexes) = indexes {
-        indexes.inserted(&[slot], cid, 0);
-    }
-}
-
-#[pg_guard]
-unsafe extern "C-unwind" fn multi_insert(
-    rel: Relation,
-    slots: *mut *mut TupleTableSlot,
-    count: c_int,
-    cid: CommandId,
-    options: InsertOptions,
-    state: BulkInsertState,
-) {
-    let indexes = Participants::for_insert(rel, options);
-    let insert = heap().multi_insert.unwrap();
-    pg_guard_ffi_boundary(|| insert(rel, slots, count, cid, options, state));
-    if let Some(indexes) = indexes {
-        indexes.inserted(slice::from_raw_parts(slots, count as usize), cid, 0);
-    }
-}
-
-#[pg_guard]
-unsafe extern "C-unwind" fn tuple_insert_speculative(
-    rel: Relation,
-    slot: *mut TupleTableSlot,
-    cid: CommandId,
-    options: InsertOptions,
-    state: BulkInsertState,
-    token: u32,
-) {
-    let indexes = Participants::for_insert(rel, options);
-    let insert = heap().tuple_insert_speculative.unwrap();
-    pg_guard_ffi_boundary(|| insert(rel, slot, cid, options, state, token));
-    if let Some(indexes) = indexes {
-        indexes.inserted(&[slot], cid, token);
-    }
-}
-
-#[pg_guard]
-unsafe extern "C-unwind" fn tuple_complete_speculative(
-    rel: Relation,
-    slot: *mut TupleTableSlot,
-    token: u32,
-    succeeded: bool,
-) {
-    let indexes = Participants::open(rel);
-    let complete = heap().tuple_complete_speculative.unwrap();
-    pg_guard_ffi_boundary(|| complete(rel, slot, token, succeeded));
-    if let Some(indexes) = indexes {
-        let xid = pg_sys::GetCurrentFullTransactionId();
-        for index in &indexes.indexes {
-            (indexes.hooks.completed)(index.0, &raw mut (*slot).tts_tid, xid, token, succeeded);
+        let ctid = item_pointer_to_u64(root);
+        for index in &self.0 {
+            mvcc::retire(index, ctid, xid, cid);
+            #[cfg(any(test, feature = "pg_test"))]
+            super::tests::retired(index.as_ptr(), root);
         }
     }
 }
@@ -349,7 +270,6 @@ unsafe extern "C-unwind" fn tuple_update(
             && let Some((indexes, _pin, root)) = target
         {
             indexes.retire(root, cid);
-            indexes.inserted(&[slot], cid, 0);
         }
         result
     })
@@ -361,9 +281,9 @@ unsafe extern "C-unwind" fn relation_vacuum(
     params: VacuumOptions,
     strategy: BufferAccessStrategy,
 ) {
-    if let Some(active) = Participants::open(rel) {
-        for index in &active.indexes {
-            (active.hooks.before_vacuum)(index.0, rel);
+    if let Some(indexes) = Participants::open(rel) {
+        for index in &indexes.0 {
+            mvcc::flush(index);
         }
     }
     let vacuum = heap().relation_vacuum.unwrap();

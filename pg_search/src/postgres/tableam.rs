@@ -20,70 +20,34 @@ use std::ptr;
 use std::sync::OnceLock;
 
 use crate::postgres::catalog::OidExt;
+use crate::postgres::rel::PgSearchRelation;
+use crate::postgres::storage::mvcc;
 use pgrx::pg_sys::{
-    self, BlockNumber, CommandId, Datum, FullTransactionId, IndexBuildCallback, IndexInfo,
-    ItemPointer, Relation, Snapshot, TableAmRoutine, TableScanDesc, ValidateIndexState,
+    self, BlockNumber, Datum, IndexBuildCallback, IndexInfo, Relation, Snapshot, TableAmRoutine,
+    TableScanDesc, ValidateIndexState,
 };
 use pgrx::{PgBox, pg_extern, pg_guard};
 
 mod mutations;
 #[cfg(any(test, feature = "pg_test"))]
 mod tests;
+mod validation;
 
-#[cfg(any(test, feature = "pg_test"))]
-const HOOKS: Option<&VisibilityHooks> = Some(&tests::HOOKS);
-#[cfg(not(any(test, feature = "pg_test")))]
-const HOOKS: Option<&VisibilityHooks> = None;
-
-// Insert notifications supply context. Only aminsert establishes index membership.
-struct VisibilityHooks {
-    participates: unsafe fn(Relation) -> bool,
-    inserted: unsafe fn(Relation, ItemPointer, FullTransactionId, CommandId, u32),
-    retired: unsafe fn(Relation, ItemPointer, FullTransactionId, CommandId),
-    completed: unsafe fn(Relation, ItemPointer, FullTransactionId, u32, bool),
-    before_vacuum: unsafe fn(Relation, Relation),
-    validate: unsafe fn(Relation, ItemPointer, Snapshot, bool),
-    validation_complete: unsafe fn(Relation, Snapshot),
-}
-
-impl VisibilityHooks {
-    unsafe fn tracks(&self, index: Relation) -> bool {
-        let flags = (*index).rd_index;
-        let class = (*index).rd_rel;
-        !flags.is_null()
-            && (*flags).indislive
-            && (*flags).indisready
-            && (*class).relpersistence as u8 == pg_sys::RELPERSISTENCE_PERMANENT
-            && (*class).relam.is_paradedb_am()
-            && (self.participates)(index)
-    }
+unsafe fn tracks(index: &PgSearchRelation) -> bool {
+    let flags = index.rd_index;
+    let class = index.rd_rel;
+    !flags.is_null()
+        && (*flags).indislive
+        && (*flags).indisready
+        && (*class).relpersistence as u8 == pg_sys::RELPERSISTENCE_PERMANENT
+        && (*class).relam.is_paradedb_am()
+        && mvcc::enabled(index)
 }
 
 #[pg_guard]
 #[unsafe(no_mangle)]
 unsafe extern "C-unwind" fn paradedb_tracks_index(index: Relation) -> bool {
-    HOOKS.is_some_and(|hooks| hooks.tracks(index))
-}
-
-#[pg_guard]
-#[unsafe(no_mangle)]
-unsafe extern "C-unwind" fn paradedb_validate_root(
-    index: Relation,
-    root: ItemPointer,
-    snapshot: Snapshot,
-    missing: bool,
-) {
-    if let Some(hooks) = HOOKS {
-        (hooks.validate)(index, root, snapshot, missing);
-    }
-}
-
-#[pg_guard]
-#[unsafe(no_mangle)]
-unsafe extern "C-unwind" fn paradedb_validation_complete(index: Relation, snapshot: Snapshot) {
-    if let Some(hooks) = HOOKS {
-        (hooks.validation_complete)(index, snapshot);
-    }
+    tracks(&PgSearchRelation::from_pg(index))
 }
 
 unsafe extern "C-unwind" {
@@ -133,16 +97,10 @@ fn paradedb_heap_handler(_fcinfo: pg_sys::FunctionCallInfo) -> PgBox<TableAmRout
         am.relation_toast_am = Some(relation_toast_am);
         am.index_build_range_scan = Some(paradedb_index_build_range_scan);
         am.index_validate_scan = Some(paradedb_index_validate_scan);
-        if HOOKS.is_some() {
-            am.tuple_insert = DISPATCH.tuple_insert;
-            am.multi_insert = DISPATCH.multi_insert;
-            am.tuple_insert_speculative = DISPATCH.tuple_insert_speculative;
-            am.tuple_complete_speculative = DISPATCH.tuple_complete_speculative;
-            am.tuple_delete = DISPATCH.tuple_delete;
-            am.tuple_update = DISPATCH.tuple_update;
-            am.relation_vacuum = DISPATCH.relation_vacuum;
-            pg_sys::CacheRegisterRelcacheCallback(Some(mutations::invalidate), Datum::null());
-        }
+        am.tuple_delete = DISPATCH.tuple_delete;
+        am.tuple_update = DISPATCH.tuple_update;
+        am.relation_vacuum = DISPATCH.relation_vacuum;
+        pg_sys::CacheRegisterRelcacheCallback(Some(mutations::invalidate), Datum::null());
         am
     });
     unsafe { PgBox::from_pg(ptr::from_ref(routine).cast_mut()) }

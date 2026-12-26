@@ -21,10 +21,8 @@
 #include "access/tableam.h"
 
 #if PG_VERSION_NUM >= 190000
-typedef uint32 InsertOptions;
 typedef const struct VacuumParams VacuumOptions;
 #else
-typedef int InsertOptions;
 typedef struct VacuumParams VacuumOptions;
 #endif
 #if PG_VERSION_NUM < 160000
@@ -33,34 +31,6 @@ typedef bool TU_UpdateIndexes;
 
 /* Call heap from C so an ERROR on the fast path never jumps over Rust. */
 extern const TableAmRoutine *paradedb_dispatch(Relation rel);
-
-static void
-dispatch_insert(Relation rel, TupleTableSlot *slot, CommandId cid,
-				InsertOptions options, BulkInsertState state)
-{
-	paradedb_dispatch(rel)->tuple_insert(rel, slot, cid, options, state);
-}
-
-static void
-dispatch_multi_insert(Relation rel, TupleTableSlot **slots, int count,
-					  CommandId cid, InsertOptions options, BulkInsertState state)
-{
-	paradedb_dispatch(rel)->multi_insert(rel, slots, count, cid, options, state);
-}
-
-static void
-dispatch_insert_speculative(Relation rel, TupleTableSlot *slot, CommandId cid,
-							InsertOptions options, BulkInsertState state, uint32 token)
-{
-	paradedb_dispatch(rel)->tuple_insert_speculative(rel, slot, cid, options, state, token);
-}
-
-static void
-dispatch_complete_speculative(Relation rel, TupleTableSlot *slot,
-							  uint32 token, bool succeeded)
-{
-	paradedb_dispatch(rel)->tuple_complete_speculative(rel, slot, token, succeeded);
-}
 
 #if PG_VERSION_NUM >= 190000
 static TM_Result
@@ -106,10 +76,6 @@ dispatch_vacuum(Relation rel, VacuumOptions *params, BufferAccessStrategy strate
 
 const TableAmRoutine paradedb_mutation_dispatch = {
 	.type = T_TableAmRoutine,
-	.tuple_insert = dispatch_insert,
-	.multi_insert = dispatch_multi_insert,
-	.tuple_insert_speculative = dispatch_insert_speculative,
-	.tuple_complete_speculative = dispatch_complete_speculative,
 	.tuple_delete = dispatch_delete,
 	.tuple_update = dispatch_update,
 	.relation_vacuum = dispatch_vacuum,

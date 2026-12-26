@@ -24,17 +24,20 @@
 //! pin protects the initial segment-selection phase.
 
 use crate::api::{CTID_FIELD_NAME, HashMap};
+use crate::index::ctid_map::BlockToDocIdMap;
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::writer::index::{Mergeable, SearchIndexMerger};
 use crate::postgres::locks::AdvisoryLock;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::SegmentMetaEntry;
 use crate::postgres::storage::metadata::MetaPage;
+use crate::postgres::storage::mvcc;
 use crate::postgres::utils::vacuum_delay_point;
 use common::dst;
 
 use anyhow::Result;
 use pgrx::pg_sys;
+use pgrx::pg_sys::submodules::ffi::pg_guard_ffi_boundary;
 use pgrx::{IntoDatum, PgTryBuilder, direct_function_call, pg_sys::ItemPointerData, *};
 use std::cell::RefCell;
 use std::panic::AssertUnwindSafe;
@@ -43,11 +46,13 @@ use tantivy::indexer::delete_queue::DeleteQueue;
 use tantivy::indexer::{DeleteOperation, SegmentEntry, advance_deletes};
 use tantivy::{
     Directory, DocId, Index, IndexMeta, IndexReader, Opstamp, ReloadPolicy, SegmentMeta,
+    SegmentReader,
 };
 
 // random key, ensures that this advisory lock key doesn't conflict
 // with other Postgres advisory locks
 const VACUUM_SIGNAL_KEY_BASE: u32 = 0x50475641; // "PGVA"
+const VACUUM_DELAY_INTERVAL: usize = 100;
 
 /// Vacuum signal lock for cooperative cancellation of background merge workers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,7 +113,7 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
     let callback = move |ctid_val: u64| {
         let mut ctid = ItemPointerData::default();
         crate::postgres::utils::u64_to_item_pointer(ctid_val, &mut ctid);
-        callback(&mut ctid, callback_state)
+        pg_guard_ffi_boundary(|| callback(&mut ctid, callback_state))
     };
 
     // Signal background merge workers via an advisory lock so they yield between candidates.
@@ -182,58 +187,35 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
     #[cfg(feature = "pg_test")]
     crate::postgres::storage::coordination_test::vacuum_pause();
 
-    let mut old_metas = Vec::new();
-    let mut new_metas = Vec::new();
+    // Concurrent validation uses the same AM callback to enumerate every indexed TID.
+    // Only VACUUM (including its parallel workers) supplies a dead-TID predicate.
+    let vacuum = u32::from((*pg_sys::MyProc).statusFlags) & pg_sys::PROC_IN_VACUUM != 0;
+    let independent = vacuum && mvcc::enabled(&index_relation);
+    let dead = independent
+        .then(|| mvcc::dead_ctids(&index_relation, callback))
+        .flatten();
 
     let directory = MvccSatisfies::Vacuum.directory(&index_relation);
     let index = crate::index::open_index(directory.clone()).unwrap();
-    let searchable_segment_metas = index.searchable_segment_metas().unwrap();
-    let mut did_delete = !mutable_segments.is_empty();
-
-    for segment_reader in searcher.segment_readers() {
-        let segment_id = segment_reader.segment_id();
-        if !writer_segment_ids.contains(&segment_id) || directory.is_mutable(&segment_id) {
-            // the writer doesn't have this segment reader, and that's fine
-            // we open the writer and reader in separate calls so it's possible
-            // for the reader, which is opened second and outside of the MergeLock,
-            // to see a different view of the segment entries on disk, but we only
-            // need to concern ourselves with the ones the writer is aware of
+    let metas = index.searchable_segment_metas().unwrap();
+    let entries = dead.as_ref().map(|_| directory.all_entries());
+    let mut deletes = Deletes::default();
+    for reader in searcher.segment_readers() {
+        let id = reader.segment_id();
+        if directory.is_mutable(&id) {
             continue;
         }
-
-        let segment_meta = searchable_segment_metas
+        let meta = metas
             .iter()
-            .find(|meta| meta.id() == segment_id)
-            .unwrap_or_else(|| panic!("segment meta not found for segment_id: {segment_id:?}"));
-        let mut deleter = SegmentDeleter::open(segment_meta);
-        let ctid_ff = segment_reader
-            .fast_fields()
-            .u64(CTID_FIELD_NAME)
-            .expect("ctid should be a u64 fast field");
-        let mut num_deleted = 0;
-        for (i, doc_id) in segment_reader.doc_ids_alive().enumerate() {
-            if i % 100 == 0 {
-                vacuum_delay_point();
-            }
-            if callback(ctid_ff.first(doc_id).expect("ctid should be present")) {
-                did_delete = true;
-                num_deleted += 1;
-                deleter.delete(doc_id);
-            }
-        }
-
-        if num_deleted == segment_reader.num_docs() {
-            did_delete = true;
-            old_metas.push(segment_meta.clone());
-        } else if num_deleted > 0 {
-            let meta_change = deleter
-                .commit(&index)
-                .expect("ambulkdelete: segment deleter commit should succeed");
-            if let Some((old_meta, new_meta)) = meta_change {
-                old_metas.push(old_meta);
-                new_metas.push(new_meta);
-            }
-        }
+            .find(|meta| meta.id() == id)
+            .unwrap_or_else(|| panic!("segment meta not found for segment_id: {id:?}"));
+        let candidates = entries
+            .as_ref()
+            .and_then(|entries| entries.get(&id)?.xmin())
+            .and(dead.as_deref());
+        deletes
+            .collect(&index, reader, meta, candidates, &callback)
+            .expect("ambulkdelete: could not mask dead documents");
     }
     // Release our shared admission before requesting exclusive cleanup admission.
     drop(searcher);
@@ -250,11 +232,10 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
         stats.pages_deleted = 0;
     }
 
-    if !old_metas.is_empty() {
-        // Save the new delete metas entries in one atomic operation
-        save_delete_metas(&index, old_metas, new_metas)
-            .expect("ambulkdelete: should be able to save delete metas entries");
-    }
+    let did_delete = !deletes.old.is_empty() || !mutable_segments.is_empty();
+    deletes
+        .publish(&index)
+        .expect("ambulkdelete: could not publish delete masks");
 
     drop(index);
     drop(directory);
@@ -262,16 +243,16 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
     flush_mutable_segments(&index_relation, &mutable_segments, &callback)
         .expect("ambulkdelete: should be able to flush mutable segments");
 
-    if did_delete {
-        // As soon as ambulkdelete returns, Postgres will update the visibility map
-        // This can cause concurrent scans that have just read ctids, which are dead but
-        // are about to be marked visible, to return wrong results. To guard against this,
-        // we acquire exclusive cleanup admission, which waits for concurrent scans to finish.
-        //
-        // Effectively, we're blocking ambulkdelete from finishing until we know that concurrent
-        // scans have finished too
-        drop(metadata.cleanup_lock_for_vacuum());
+    // Retry must drain readers even when a cancelled pass already published its masks.
+    // No reader of an old segment generation may lose a retirement or see a reused TID.
+    if did_delete || independent {
+        let _exclusive = metadata.cleanup_lock_for_vacuum();
         metadata.increment_ambulkdelete_epoch();
+    }
+    if independent {
+        // New readers see the permanent masks. The heap cannot recycle TIDs
+        // until we return, so run compaction need not block their scans.
+        mvcc::vacuum(&index_relation, &callback);
     }
 
     // we're done, no need to hold onto the sentinel any longer
@@ -296,7 +277,7 @@ fn flush_mutable_segments(
                 .into_iter()
                 .enumerate()
                 .filter_map(|(i, ctid)| {
-                    if i % 100 == 0 {
+                    if i.is_multiple_of(VACUUM_DELAY_INTERVAL) {
                         vacuum_delay_point();
                     }
                     // Dead tuples may already have lost their TOAST values. Never fetch them.
@@ -328,6 +309,89 @@ fn flush_mutable_segments(
     Ok(())
 }
 
+/// Concurrent inserts can already be visible in the index. Only the initial
+/// build is reconciled against the validation snapshot.
+pub fn finish_validation(indexrel: &PgSearchRelation, missing: impl Fn(u64) -> bool) -> Result<()> {
+    let metadata = MetaPage::open(indexrel);
+    let _admission = metadata.cleanup_lock_for_reader();
+    let directory = MvccSatisfies::Vacuum.directory(indexrel);
+    let index = crate::index::open_index(directory.clone())?;
+    let metas = index.searchable_segment_metas()?;
+    let entries = directory.all_entries();
+    let mut deletes = Deletes::default();
+    for meta in &metas {
+        if entries[&meta.id()].is_provisional() {
+            let reader = SegmentReader::open(&index.segment(meta.clone()))?;
+            deletes.collect(&index, &reader, meta, None, &missing)?;
+        }
+    }
+    deletes.publish(&index)
+}
+
+#[derive(Default)]
+struct Deletes {
+    old: Vec<SegmentMeta>,
+    new: Vec<SegmentMeta>,
+}
+
+impl Deletes {
+    fn collect(
+        &mut self,
+        index: &Index,
+        reader: &SegmentReader,
+        meta: &SegmentMeta,
+        candidates: Option<&[u64]>,
+        should_delete: &impl Fn(u64) -> bool,
+    ) -> Result<()> {
+        if candidates.is_some_and(<[u64]>::is_empty) {
+            return Ok(());
+        }
+        let ctids = reader.fast_fields().u64(CTID_FIELD_NAME)?;
+        let mut deleter = SegmentDeleter::open(meta);
+        let mut count = 0;
+        let mut delete = |doc| {
+            count += 1;
+            deleter.delete(doc);
+        };
+        if let Some(dead) = candidates
+            && let Some(mut map) = BlockToDocIdMap::open(reader)?
+        {
+            let start = dead.partition_point(|&ctid| ctid < ctids.min_value());
+            let end = dead.partition_point(|&ctid| ctid <= ctids.max_value());
+            map.visit_matching_docs(
+                reader,
+                &ctids,
+                dead[start..end].iter().copied(),
+                &mut delete,
+            )?;
+        } else {
+            for (i, doc) in reader.doc_ids_alive().enumerate() {
+                if i.is_multiple_of(VACUUM_DELAY_INTERVAL) {
+                    vacuum_delay_point();
+                }
+                if should_delete(ctids.first(doc).expect("missing ctid")) {
+                    delete(doc);
+                }
+            }
+        }
+        if count == reader.num_docs() {
+            self.old.push(meta.clone());
+        } else if count > 0 {
+            let (old, new) = deleter.commit(index)?;
+            self.old.push(old);
+            self.new.push(new);
+        }
+        Ok(())
+    }
+
+    fn publish(self, index: &Index) -> Result<()> {
+        if !self.old.is_empty() {
+            save_delete_metas(index, self.old, self.new)?;
+        }
+        Ok(())
+    }
+}
+
 struct SegmentDeleter {
     delete_queue: DeleteQueue,
     segment_entry: SegmentEntry,
@@ -356,7 +420,7 @@ impl SegmentDeleter {
         });
     }
 
-    fn commit(mut self, index: &Index) -> Result<Option<(SegmentMeta, SegmentMeta)>> {
+    fn commit(mut self, index: &Index) -> Result<(SegmentMeta, SegmentMeta)> {
         let old_meta = self.segment_entry.meta().clone();
         let segment = index.segment(self.segment_entry.meta().clone());
         advance_deletes(segment, &mut self.segment_entry, self.opstamp + 1)?;
@@ -396,7 +460,7 @@ impl SegmentDeleter {
                 })
             );
         });
-        Ok(Some((old_meta, new_meta)))
+        Ok((old_meta, new_meta))
     }
 }
 

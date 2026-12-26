@@ -15,21 +15,10 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-use super::VisibilityHooks;
 use pgrx::itemptr::item_pointer_get_both;
-use pgrx::pg_sys::{self, CommandId, FullTransactionId, ItemPointer, Oid, Relation, Snapshot};
+use pgrx::pg_sys::{self, ItemPointer, ItemPointerData, Oid, Relation, Snapshot};
 use pgrx::{name_data_to_str, pg_extern};
 use std::cell::{Cell, RefCell};
-
-pub(super) static HOOKS: VisibilityHooks = VisibilityHooks {
-    participates,
-    inserted,
-    retired,
-    completed,
-    before_vacuum,
-    validate,
-    validation_complete,
-};
 
 thread_local! {
     pub(super) static DISCOVERIES: Cell<usize> = const { Cell::new(0) };
@@ -39,74 +28,41 @@ thread_local! {
 
 #[pg_extern(schema = "pdb")]
 fn test_heap_events(target: Oid) -> Vec<String> {
-    if TARGET.replace(target) != target && target != pg_sys::InvalidOid {
-        unsafe { pg_sys::CacheInvalidateRelcacheByRelid(target) };
-    }
+    TARGET.set(target);
     EVENTS.take()
 }
 
-unsafe fn participates(index: Relation) -> bool {
+unsafe fn observing(index: Relation) -> bool {
     TARGET.get() == (*(*index).rd_index).indrelid
 }
 
-unsafe fn record(index: Relation, action: &str, tid: ItemPointer, xid: FullTransactionId) {
-    assert_eq!(xid.value, pg_sys::GetCurrentFullTransactionId().value);
-    let name = name_data_to_str(&(*(*index).rd_rel).relname);
-    let (block, offset) = item_pointer_get_both(*tid);
-    EVENTS.with_borrow_mut(|events| events.push(format!("{name} {action} ({block},{offset})")));
+pub(super) unsafe fn retired(index: Relation, tid: ItemPointerData) {
+    if observing(index) {
+        let name = name_data_to_str(&(*(*index).rd_rel).relname);
+        let (block, offset) = item_pointer_get_both(tid);
+        EVENTS.with_borrow_mut(|events| events.push(format!("{name} retire ({block},{offset})")));
+    }
 }
 
-unsafe fn inserted(
+pub(super) unsafe fn validate(
     index: Relation,
-    tid: ItemPointer,
-    xid: FullTransactionId,
-    cid: CommandId,
-    token: u32,
+    root: ItemPointer,
+    snapshot: Snapshot,
+    missing: bool,
 ) {
-    assert_ne!(cid, pg_sys::InvalidCommandId);
-    record(
-        index,
-        if token == 0 { "insert" } else { "attempt" },
-        tid,
-        xid,
-    );
-}
-
-unsafe fn retired(index: Relation, tid: ItemPointer, xid: FullTransactionId, cid: CommandId) {
-    assert_ne!(cid, pg_sys::InvalidCommandId);
-    record(index, "retire", tid, xid);
-}
-
-unsafe fn completed(
-    index: Relation,
-    tid: ItemPointer,
-    xid: FullTransactionId,
-    token: u32,
-    succeeded: bool,
-) {
-    assert_ne!(token, 0);
-    record(
-        index,
-        if succeeded { "confirm" } else { "cancel" },
-        tid,
-        xid,
-    );
-}
-
-unsafe fn before_vacuum(index: Relation, heap: Relation) {
-    assert_eq!((*heap).rd_id, (*(*index).rd_index).indrelid);
-    EVENTS.with_borrow_mut(|events| events.push("before vacuum".into()));
-}
-
-unsafe fn validate(_index: Relation, root: ItemPointer, snapshot: Snapshot, missing: bool) {
+    if !observing(index) {
+        return;
+    }
     assert!(!snapshot.is_null());
     let (block, offset) = item_pointer_get_both(*root);
     let status = if missing { "missing" } else { "present" };
     EVENTS.with_borrow_mut(|events| events.push(format!("{status} ({block},{offset})")));
 }
 
-unsafe fn validation_complete(_index: Relation, _snapshot: Snapshot) {
-    EVENTS.with_borrow_mut(|events| events.push("validated".into()));
+pub(super) unsafe fn validation_complete(index: Relation, _snapshot: Snapshot) {
+    if observing(index) {
+        EVENTS.with_borrow_mut(|events| events.push("validated".into()));
+    }
 }
 
 #[pgrx::pg_schema]
@@ -123,7 +79,8 @@ mod tests {
              UPDATE untracked SET id = id + 1;
              DELETE FROM untracked;
              CREATE TEMP TABLE local_only (id int PRIMARY KEY) USING paradedb_heap;
-             INSERT INTO local_only VALUES (1);",
+             INSERT INTO local_only VALUES (1);
+             DELETE FROM local_only;",
         )
         .unwrap();
         assert_eq!(DISCOVERIES.take(), 0);
@@ -143,19 +100,19 @@ mod tests {
         Spi::run(
             "CREATE TABLE readiness (id int PRIMARY KEY, body text) USING paradedb_heap;
              CREATE INDEX ready_idx ON readiness USING paradedb (id, body);
-             INSERT INTO readiness VALUES (1, 'opted out');
+             INSERT INTO readiness VALUES (1, 'building'), (2, 'validating'), (3, 'dropping');
              SELECT pdb.test_heap_events('readiness'::regclass);
              UPDATE pg_index SET indisvalid = false, indisready = false
                WHERE indexrelid = 'ready_idx'::regclass;
-             INSERT INTO readiness VALUES (2, 'building');
+             DELETE FROM readiness WHERE id = 1;
              UPDATE pg_index SET indisready = true WHERE indexrelid = 'ready_idx'::regclass;
-             INSERT INTO readiness VALUES (3, 'validating');
+             DELETE FROM readiness WHERE id = 2;
              UPDATE pg_index SET indisready = false, indislive = false
                WHERE indexrelid = 'ready_idx'::regclass;
              DELETE FROM readiness;",
         )
         .unwrap();
-        assert_eq!(super::EVENTS.take(), ["ready_idx insert (0,3)"]);
+        assert_eq!(super::EVENTS.take(), ["ready_idx retire (0,2)"]);
     }
 
     #[pg_test]
@@ -176,13 +133,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             super::EVENTS.take(),
-            [
-                "search_changes retire (0,1)",
-                "search_changes insert (0,3)",
-                "search_changes retire (0,3)",
-                "search_changes attempt (0,5)",
-                "search_changes confirm (0,5)",
-            ]
+            ["search_changes retire (0,1)", "search_changes retire (0,3)",]
         );
     }
 }

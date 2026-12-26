@@ -527,14 +527,30 @@ mod tests {
         enable(&index);
         let mut command = *pg_sys::GetActiveSnapshot();
         command.curcid = 1;
-        retire(&index, 1, pg_sys::GetCurrentFullTransactionId(), 0);
         retire_committed(&index, &[(2, 0)]);
-        flush(&index);
-        let original = Directory::read(&index).unwrap().cached_runs();
-        assert_eq!(original.len(), 1);
+        let pending = Visibility::load(&index, &mut command).unwrap();
+        assert!(pending.deleted_ctids().eq([2]));
         if index.need_wal() {
-            let warm = Directory::read(&index).unwrap().cached_runs();
-            assert!(Arc::ptr_eq(&original[0], &warm[0]));
+            let warm = Visibility::load(&index, &mut command).unwrap();
+            assert!(Arc::ptr_eq(&pending.runs[0], &warm.runs[0]));
+        }
+        retire(&index, 1, pg_sys::GetCurrentFullTransactionId(), 0);
+        let local = Visibility::load(&index, &mut command).unwrap();
+        assert!(local.deleted_ctids().eq([1, 2]));
+        command.curcid = 0;
+        assert!(
+            Visibility::load(&index, &mut command)
+                .unwrap()
+                .deleted_ctids()
+                .eq([2])
+        );
+        command.curcid = 1;
+        flush(&index);
+        let original = Visibility::load(&index, &mut command).unwrap();
+        assert_eq!(original.runs.len(), 2);
+        if index.need_wal() {
+            let warm = Visibility::load(&index, &mut command).unwrap();
+            assert!(Arc::ptr_eq(&original.runs[1], &warm.runs[1]));
         }
 
         retire_committed(&index, &[(3, 0)]);

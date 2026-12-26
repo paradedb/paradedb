@@ -16,7 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
-use super::columnar::{DeleteRun, Run};
+use super::columnar::Run;
 use super::{Committed, Directory, Pending, merge, merge_sorted};
 use crate::api::{HashMap, HashSet};
 use crate::postgres::heap::HeapFetchState;
@@ -115,11 +115,80 @@ impl QuerySnapshot {
     }
 }
 
+impl Directory<'_> {
+    // Only a batch of final outcomes can be reused. Store the deleting XIDs
+    // so even a query with an earlier snapshot can use the same batch.
+    unsafe fn resolve_pending(
+        &self,
+        query: &QuerySnapshot,
+        snapshot: Snapshot,
+        slots: usize,
+    ) -> (Vec<Committed>, bool) {
+        let mut deleted = Vec::with_capacity(slots);
+        let mut statuses = HashMap::default();
+        let mut heap = None;
+        let current = pg_sys::GetTopFullTransactionIdIfAny().value;
+        let mut reusable = true;
+        for event in self.pending() {
+            let Pending {
+                ctid,
+                xmax,
+                snapshot_xid,
+                cmax,
+            } = event;
+            let visible_xid = if xmax == 0 {
+                snapshot_xid
+            } else if current != 0 && snapshot_xid == current {
+                reusable = false;
+                if cmax >= (*snapshot).curcid
+                    || !pg_sys::TransactionIdIsCurrentTransactionId(TransactionId::from(
+                        xmax as u32,
+                    ))
+                {
+                    continue;
+                }
+                0
+            } else {
+                match event.resolve(&mut statuses) {
+                    Outcome::Committed => snapshot_xid,
+                    Outcome::Aborted => continue,
+                    Outcome::InProgress => {
+                        reusable = false;
+                        continue;
+                    }
+                    Outcome::Unknown => {
+                        reusable = false;
+                        if !query.sees(snapshot_xid) {
+                            continue;
+                        }
+                        let fetch = heap.get_or_insert_with(|| {
+                            HeapFetchState::new(&self.index.heap_relation().expect("missing heap"))
+                        });
+                        let mut tid = pg_sys::ItemPointerData::default();
+                        u64_to_item_pointer(ctid, &mut tid);
+                        if fetch.fetch_tuple(&mut tid, snapshot, &mut false, &mut false) {
+                            continue;
+                        }
+                        0
+                    }
+                }
+            };
+            deleted.push(Committed {
+                ctid,
+                snapshot_xid: visible_xid,
+            });
+        }
+        deleted.sort_unstable();
+        deleted.dedup_by_key(|entry| entry.ctid);
+        (deleted, reusable)
+    }
+}
+
 /// Owned snapshot and sorted runs. After loading, visibility makes no backend calls.
 #[derive(Debug)]
 pub struct Visibility {
     snapshot: QuerySnapshot,
-    runs: Vec<Run>,
+    pub(super) runs: Vec<Run>,
 }
 
 impl Visibility {
@@ -130,55 +199,9 @@ impl Visibility {
             return None;
         }
         let query = QuerySnapshot::capture(snapshot)?;
-        let mut runs;
-        let mut deleted = Vec::new();
-        let mut statuses = HashMap::default();
-        let mut heap = None;
-        let current = pg_sys::GetTopFullTransactionIdIfAny().value;
-        {
-            let directory = Directory::read(index)?;
-            runs = directory.cached_runs();
-            for event in directory.pending() {
-                let Pending {
-                    ctid,
-                    xmax,
-                    snapshot_xid,
-                    cmax,
-                } = event;
-                let hidden = if xmax == 0 {
-                    query.sees(snapshot_xid)
-                } else if current != 0 && snapshot_xid == current {
-                    pg_sys::TransactionIdIsCurrentTransactionId(TransactionId::from(xmax as u32))
-                        && cmax < (*snapshot).curcid
-                } else if !query.sees(snapshot_xid) {
-                    false
-                } else {
-                    match event.resolve(&mut statuses) {
-                        Outcome::Committed => true,
-                        Outcome::Aborted | Outcome::InProgress => false,
-                        Outcome::Unknown => {
-                            let fetch = heap.get_or_insert_with(|| {
-                                HeapFetchState::new(&index.heap_relation().expect("missing heap"))
-                            });
-                            let mut tid = pg_sys::ItemPointerData::default();
-                            u64_to_item_pointer(ctid, &mut tid);
-                            !fetch.fetch_tuple(&mut tid, snapshot, &mut false, &mut false)
-                        }
-                    }
-                };
-                if hidden {
-                    deleted.push(Committed {
-                        ctid,
-                        snapshot_xid: 0,
-                    });
-                }
-            }
-        }
-        if !deleted.is_empty() {
-            deleted.sort_unstable();
-            deleted.dedup();
-            runs.push(DeleteRun::from(deleted.as_slice()).into());
-        }
+        let directory = Directory::read(index)?;
+        let runs =
+            directory.cached_runs(|slots| directory.resolve_pending(&query, snapshot, slots))?;
         Some(Self {
             snapshot: query,
             runs,
@@ -247,6 +270,7 @@ impl Visibility {
 
 #[cfg(test)]
 mod tests {
+    use super::super::columnar::DeleteRun;
     use super::*;
 
     #[test]

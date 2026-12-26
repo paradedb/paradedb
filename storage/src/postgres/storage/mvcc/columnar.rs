@@ -158,6 +158,10 @@ impl From<&[Committed]> for DeleteRun {
 }
 
 impl DeleteRun {
+    pub fn is_empty(&self) -> bool {
+        self.segments.is_empty()
+    }
+
     pub fn cache_bytes(rows: usize, encoded: usize) -> usize {
         encoded
             + rows.div_ceil(SAMPLE_STRIDE) * size_of::<u64>()

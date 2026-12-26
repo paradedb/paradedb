@@ -509,6 +509,19 @@ fn negated_search_query_input_with_context(
             }
         }
         Qual::OpExpr { .. } => negate_fielded_input(SearchQueryInput::from(qual), ctx),
+        Qual::PushdownLtreeDescendant { field, .. } => SearchQueryInput::Boolean {
+            // Exclude rows where the ltree column is SQL NULL without altering relevance scores.
+            must: vec![SearchQueryInput::ConstScore {
+                query: Box::new(SearchQueryInput::FieldedQuery {
+                    field: field.attname(),
+                    query: pdb::Query::Exists,
+                }),
+                score: 0.0,
+            }],
+            should: Default::default(),
+            must_not: vec![SearchQueryInput::from(qual)],
+            minimum_should_match: None,
+        },
         _ => generic_negation(SearchQueryInput::from(qual)),
     }
 }
@@ -2625,6 +2638,38 @@ mod tests {
                 },
             ],
             must_not: vec![],
+            minimum_should_match: None,
+        };
+        assert_eq!(got, want);
+    }
+
+    #[pg_test]
+    fn test_negated_ltree_descendant_adds_exists_null_guard() {
+        let qual = Qual::Not(Box::new(Qual::PushdownLtreeDescendant {
+            field: PushdownField::new("path"),
+            ancestor: "Top.Science".into(),
+        }));
+
+        let got = SearchQueryInput::from(&qual);
+        let want = SearchQueryInput::Boolean {
+            must: vec![SearchQueryInput::ConstScore {
+                query: Box::new(SearchQueryInput::FieldedQuery {
+                    field: "path".into(),
+                    query: pdb::Query::Exists,
+                }),
+                score: 0.0,
+            }],
+            should: vec![],
+            must_not: vec![SearchQueryInput::FieldedQuery {
+                field: "path".into(),
+                query: pdb::Query::ParseWithField {
+                    query_string: "Top.Science".into(),
+                    lenient: Some(false),
+                    conjunction_mode: None,
+                    fuzzy_data: None,
+                    synonyms: None,
+                },
+            }],
             minimum_should_match: None,
         };
         assert_eq!(got, want);

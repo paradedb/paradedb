@@ -1,0 +1,73 @@
+\i common/common_setup.sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+-- Disable parallel workers to avoid differences in plans
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan to OFF;
+SET paradedb.enable_columnar_exec = true;
+CREATE EXTENSION IF NOT EXISTS ltree;
+-- Negated ltree `<@` pushdown must exclude SQL NULL rows (#8208).
+CREATE TABLE issue_8208_ltree (id int PRIMARY KEY, path ltree);
+INSERT INTO issue_8208_ltree VALUES
+    (1, 'Top.Science'::ltree),
+    (2, 'Other'::ltree),
+    (3, NULL);
+CREATE INDEX issue_8208_ltree_idx ON issue_8208_ltree USING paradedb (id, path);
+WARNING:  Direct indexing of `ltree` fields in ParadeDB is deprecated and will be removed in a future release. Use a PostgreSQL GiST index ('USING gist (path)') alongside the ParadeDB index instead.
+SET paradedb.enable_filter_pushdown = on;
+SELECT line LIKE '%"exists":{"field":"path"}%'
+   AND line LIKE '%"must_not":%'
+   AND line LIKE '%"query_string":"Top"%'
+   AND line NOT LIKE '%heap_filter%' AS negated_ltree_has_null_guard
+FROM explain_redact_oid($q$
+    SELECT id FROM issue_8208_ltree
+    WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree)
+$q$) AS plan(line)
+WHERE line LIKE '%Tantivy Query:%';
+ negated_ltree_has_null_guard 
+------------------------------
+ t
+(1 row)
+
+SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree) ORDER BY id;
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree AND path <@ 'Top.Science'::ltree) ORDER BY id;
+ id 
+----
+  2
+(1 row)
+
+SET paradedb.enable_custom_scan = off;
+SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree) ORDER BY id;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+ id 
+----
+  2
+(1 row)
+
+SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree AND path <@ 'Top.Science'::ltree) ORDER BY id;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+ id 
+----
+  2
+(1 row)
+
+RESET paradedb.enable_custom_scan;
+RESET paradedb.enable_filter_pushdown;
+DROP TABLE issue_8208_ltree;
+\i common/common_cleanup.sql
+-- Reset parallel workers setting to default
+RESET max_parallel_workers_per_gather;
+RESET enable_indexscan;
+RESET paradedb.enable_columnar_exec;
+SELECT 'Common tests cleanup complete' AS status; 
+            status             
+-------------------------------
+ Common tests cleanup complete
+(1 row)
+

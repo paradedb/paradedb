@@ -352,6 +352,10 @@ impl SerialIndexWriter {
             index_relation.options(),
             writer.config.memory_budget.get(),
         );
+        // A build worker can use only its share of `maintenance_work_mem`.
+        writer
+            .index
+            .set_max_codec_conversion_bytes(writer.config.memory_budget.get() as u64);
         let directory = BuildDirectory::new();
         let mut index = writer.index.clone();
         *index.directory_mut() = ManagedDirectory::wrap(Box::new(directory.clone()))?;

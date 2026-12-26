@@ -42,13 +42,15 @@ use tantivy::vector::VectorQuantizationConfig;
 use tantivy::vector::clustering::SuperKMeansClusterer;
 use tantivy::{Index, IndexSettings};
 
-/// Opens the tantivy index behind `directory` with the index's IVF clusterer installed.
+/// Opens the tantivy index behind `directory` with the index's IVF clusterer and codec conversion
+/// budget installed.
 pub fn open_index(directory: MVCCDirectory) -> tantivy::Result<Index> {
     let indexrel = directory.indexrel().clone();
     let mut index = Index::open(directory)?;
     let memory_limit =
         (unsafe { pgrx::pg_sys::maintenance_work_mem as usize }).saturating_mul(1024);
     set_ivf_clusterer(&mut index, indexrel.options(), memory_limit);
+    index.set_max_codec_conversion_bytes(memory_limit as u64);
     Ok(index)
 }
 

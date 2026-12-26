@@ -310,4 +310,31 @@ RESET paradedb.uuid_auto_codec_min_rows_per_value;
 SELECT d.columnar_bytes > p.columnar_bytes AS dictionary_is_larger
 FROM pdb.index_info('auto_dictionary_idx') d, pdb.index_info('auto_plain_idx') p;
 
-DROP TABLE auto_uuid, auto_dim, auto_big, auto_merge, auto_arr, auto_plain, auto_dictionary CASCADE;
+-- A merge converts plain segments to a dictionary only if their values fit in
+-- `maintenance_work_mem`. Each second insert merges two plain segments that have the same values.
+SET paradedb.uuid_auto_codec_min_rows_per_value = 2;
+CREATE TABLE auto_low_mem (id serial PRIMARY KEY, u uuid) WITH (autovacuum_enabled = false);
+CREATE TABLE auto_high_mem (id serial PRIMARY KEY, u uuid) WITH (autovacuum_enabled = false);
+CREATE INDEX auto_low_mem_idx ON auto_low_mem USING paradedb (id, u)
+    WITH (target_segment_count = 1, mutable_segment_rows = 0, layer_sizes = '2MB',
+          background_layer_sizes = '0');
+CREATE INDEX auto_high_mem_idx ON auto_high_mem USING paradedb (id, u)
+    WITH (target_segment_count = 1, mutable_segment_rows = 0, layer_sizes = '2MB',
+          background_layer_sizes = '0');
+RESET paradedb.uuid_auto_codec_min_rows_per_value;
+-- The default `work_mem` cuts an insert of this size into two segments.
+SET work_mem = '64MB';
+SET maintenance_work_mem = '1MB';
+INSERT INTO auto_low_mem (u) SELECT md5('w' || i)::uuid FROM generate_series(1, 40000) i;
+INSERT INTO auto_low_mem (u) SELECT md5('w' || i)::uuid FROM generate_series(1, 40000) i;
+SET maintenance_work_mem = '64MB';
+INSERT INTO auto_high_mem (u) SELECT md5('w' || i)::uuid FROM generate_series(1, 40000) i;
+INSERT INTO auto_high_mem (u) SELECT md5('w' || i)::uuid FROM generate_series(1, 40000) i;
+RESET work_mem;
+RESET maintenance_work_mem;
+SELECT l.num_docs AS low_mem_rows, h.num_docs AS high_mem_rows,
+       l.columnar_bytes > h.columnar_bytes AS low_mem_is_plain
+FROM pdb.index_info('auto_low_mem_idx') l, pdb.index_info('auto_high_mem_idx') h;
+
+DROP TABLE auto_uuid, auto_dim, auto_big, auto_merge, auto_arr, auto_plain, auto_dictionary,
+    auto_low_mem, auto_high_mem CASCADE;

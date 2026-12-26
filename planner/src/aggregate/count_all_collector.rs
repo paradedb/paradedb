@@ -113,29 +113,33 @@ impl Collector for CountAllCollector {
             } else {
                 weight.count(segment)?
             };
-            let mut result = IntermediateAggregationResults::default();
-            result.push(
-                "0".to_string(),
-                IntermediateAggregationResult::Bucket(IntermediateBucketResult::Filter {
-                    doc_count: u64::from(doc_count),
-                    sub_aggregations: IntermediateAggregationResults::default(),
-                }),
-            )?;
-            if self.include_doc_count {
-                result.push(
-                    DocCountKey::NAME.to_string(),
-                    IntermediateAggregationResult::Metric(IntermediateMetricResult::Count(
-                        IntermediateCount::from_stats(IntermediateStats::from_parts(
-                            u64::from(doc_count),
-                            0.0,
-                            0.0,
-                            0.0,
-                        )),
-                    )),
-                )?;
-            }
-            return Ok(Ok(result));
+            return Ok(count_result(u64::from(doc_count), self.include_doc_count));
         }
         self.inner.collect_segment(weight, ord, segment)
     }
+}
+
+pub(super) fn count_result(
+    doc_count: u64,
+    include_doc_count: bool,
+) -> tantivy::Result<IntermediateAggregationResults> {
+    let mut result = IntermediateAggregationResults::default();
+    result.push(
+        "0".to_string(),
+        IntermediateAggregationResult::Bucket(IntermediateBucketResult::Filter {
+            doc_count,
+            sub_aggregations: IntermediateAggregationResults::default(),
+        }),
+    )?;
+    if include_doc_count {
+        result.push(
+            DocCountKey::NAME.to_string(),
+            IntermediateAggregationResult::Metric(IntermediateMetricResult::Count(
+                IntermediateCount::from_stats(IntermediateStats::from_parts(
+                    doc_count, 0.0, 0.0, 0.0,
+                )),
+            )),
+        )?;
+    }
+    Ok(result)
 }

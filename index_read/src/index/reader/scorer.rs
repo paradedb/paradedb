@@ -17,6 +17,9 @@
 
 use crate::index::reader::index::enable_scoring;
 use std::sync::{Arc, OnceLock};
+use tantivy::BitSet;
+use tantivy::fastfield::AliveBitSet;
+use tantivy::query::BitSetDocSet;
 use tantivy::query::{BooleanQuery, Occur, PruningScorer, Query, Scorer, TermQuery, Weight};
 use tantivy::{DocAddress, DocId, DocSet, Score, Searcher, SegmentOrdinal, SegmentReader};
 
@@ -87,6 +90,30 @@ impl LazyWeight {
     }
 }
 
+struct RemoteMatches(BitSetDocSet);
+
+impl DocSet for RemoteMatches {
+    fn advance(&mut self) -> DocId {
+        self.0.advance()
+    }
+    fn doc(&self) -> DocId {
+        self.0.doc()
+    }
+    fn size_hint(&self) -> u32 {
+        self.0.size_hint()
+    }
+}
+
+impl Scorer for RemoteMatches {
+    fn score(&mut self) -> Score {
+        1.0
+    }
+}
+
+impl PruningScorer for RemoteMatches {
+    fn set_threshold(&mut self, _: Score) {}
+}
+
 pub struct DeferredScorer {
     weight: Arc<LazyWeight>,
     segment_reader: SegmentReader,
@@ -104,6 +131,14 @@ impl DeferredScorer {
             scorer: Default::default(),
             initial_threshold: Score::MIN,
         }
+    }
+
+    pub(super) fn set_matches(&mut self, matches: AliveBitSet) {
+        let mut docs = BitSet::with_max_value_and_full(self.segment_reader.max_doc());
+        docs.intersect_update(matches.bitset());
+        self.scorer = OnceLock::from(
+            Box::new(RemoteMatches(BitSetDocSet::from(docs))) as Box<dyn PruningScorer>
+        );
     }
 
     #[track_caller]

@@ -34,6 +34,7 @@ use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::buffer::{BorrowedBuffer, BufferManager, PinnedBuffer};
 use crate::postgres::utils;
 use crate::scan::deferred_encode::DeferredCtid;
+use fleet::Stats as RemoteStats;
 use parking_lot::Mutex;
 use pgrx::check_for_interrupts;
 use pgrx::pg_sys::{self, BlockNumber};
@@ -158,6 +159,7 @@ struct SegmentVisibilityStats {
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct VisibilityStats {
+    pub remote: RemoteStats,
     blocks_total: u64,
     segments: HashMap<SegmentId, SegmentVisibilityStats>,
 }
@@ -166,6 +168,21 @@ impl VisibilityStats {
     pub fn merge(&mut self, other: Self) {
         self.blocks_total = self.blocks_total.max(other.blocks_total);
         self.segments.extend(other.segments);
+        self.remote += other.remote;
+    }
+
+    pub fn record_remote(&mut self, ids: impl Iterator<Item = SegmentId>, report: RemoteStats) {
+        self.remote += report;
+        for id in ids {
+            self.segments.insert(
+                id,
+                SegmentVisibilityStats {
+                    skipped: false,
+                    index_mvcc: true,
+                    blocks_requiring_checks: Some(0),
+                },
+            );
+        }
     }
 
     pub fn record_segment(&mut self, segment: &SegmentReader, skipped: bool) {

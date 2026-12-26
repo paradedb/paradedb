@@ -15,7 +15,11 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-use std::cell::OnceCell;
+mod remote;
+pub use remote::RemoteScan;
+
+use fleet::Stats as RemoteStats;
+use std::cell::{OnceCell, RefCell};
 use std::cmp::Ordering;
 use std::fmt::{Debug, Display};
 use std::ops::RangeInclusive;
@@ -788,6 +792,7 @@ pub struct SearchIndexReader {
     candidate_segments: Arc<[OnceLock<bool>]>,
 
     // Keep cleanup admission alive across reader clones.
+    remote_stats: Rc<RefCell<RemoteStats>>,
     _cleanup_lock: Arc<CleanupAdmission>,
 }
 
@@ -837,6 +842,7 @@ impl Clone for SearchIndexReader {
             vector_segment_info: self.vector_segment_info,
             pruning_estimate: self.pruning_estimate.clone(),
             candidate_segments: Arc::clone(&self.candidate_segments),
+            remote_stats: self.remote_stats.clone(),
             _cleanup_lock: self._cleanup_lock.clone(),
         }
     }
@@ -1448,6 +1454,7 @@ impl SearchIndexReader {
             index_created_by_version,
             scan_init_ns: 0,
             directory,
+            remote_stats: Default::default(),
             _cleanup_lock: cleanup_lock,
             vector_segments_valid: OnceCell::new(),
             vector_routing_plan: None,
@@ -2589,6 +2596,36 @@ impl SearchIndexReader {
         parallel_state_holding_shared_threshold: Option<*mut crate::postgres::ParallelScanState>,
         routing: &VectorRouting,
     ) -> TopKSearch {
+        if self.can_dispatch()
+            && parallel_state_holding_shared_threshold.is_none()
+            && aux_collector.is_none()
+            && orderby_info.len() == 1
+            && self.topk_rejected_docs.is_empty()
+            && n > 0
+            && let Some(order) = self.remote_order(&orderby_info[0])
+        {
+            let ids = segments.collect::<Vec<_>>();
+            let window = TopKWindow {
+                limit: TopKLimit(n),
+                offset: TopKOffset(offset),
+            };
+            if let Some(hits) = self
+                .remote_top_k(&ids, order, orderby_info, window, routing)
+                .expect("distributed top-k search failed")
+            {
+                return hits;
+            }
+            return self.search_top_k_in_segments_internal(
+                ids.into_iter()
+                    .map(|id| (id, SegmentQueryKind::Unconstrained)),
+                None,
+                orderby_info,
+                window,
+                None,
+                None,
+                routing,
+            );
+        }
         self.search_top_k_in_segments_internal(
             segments.map(|id| (id, SegmentQueryKind::Unconstrained)),
             None,

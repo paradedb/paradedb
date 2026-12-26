@@ -2476,6 +2476,7 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
                         // (each worker runs the full serial plan, so a full search is correct).
                         // MPP-dispatched fragments cannot land here: their decode always injects
                         // the state, and the worker entrypoint errors when the DSM lacks it.
+                        None if ss.visibility.checks_visibility() => ss.reader.search_visible().map_err(|error| DataFusionError::Execution(error.to_string()))?,
                         None => ss.reader.search(),
                     }
                 };

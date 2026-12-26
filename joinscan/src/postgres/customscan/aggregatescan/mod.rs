@@ -1257,6 +1257,24 @@ impl CustomScan for AggregateScan {
             state.custom_state().segment_pruning.explain(explainer);
             let stats = &state.custom_state().visibility_stats;
             let [skipped, checked, total, requiring_checks] = stats.totals();
+            if stats.remote.segments > 0 {
+                let remote = &stats.remote;
+                explainer.add_group("Fleet", |explainer| {
+                    explainer.add_unsigned_integer(
+                        "Remote Segments",
+                        u64::from(remote.segments),
+                        None,
+                    );
+                    explainer.add_unsigned_integer(
+                        "Search Workers",
+                        u64::from(remote.workers),
+                        None,
+                    );
+                    explainer.add_unsigned_integer("Cached Segments", remote.cache_hits, None);
+                    explainer.add_unsigned_integer("Object Store Bytes", remote.store_bytes, None);
+                    explainer.add_unsigned_integer("Visibility Run Bytes", remote.run_bytes, None);
+                });
+            }
             explainer.add_group("Visibility", |explainer| {
                 explainer.add_unsigned_integer("Segments Skipped", skipped, None);
                 explainer.add_unsigned_integer("Segments Checked", checked, None);

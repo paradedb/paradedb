@@ -234,7 +234,11 @@ impl ExecMethod for NormalScanExecState {
             Some(search_reader.search_lazy(parallel_state, None, 0))
         } else {
             // not parallel, first time query
-            Some(search_reader.search())
+            Some(
+                search_reader
+                    .search_visible()
+                    .expect("searching visible segments"),
+            )
         };
 
         self.did_query = true;

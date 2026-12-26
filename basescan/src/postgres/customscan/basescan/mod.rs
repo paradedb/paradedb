@@ -1992,6 +1992,21 @@ impl CustomScan for BaseScan {
                     .map_or(0, |vc| vc.heap_tuple_check_count) as u64,
                 None,
             );
+            if let Some(reader) = state.custom_state().search_reader.as_ref() {
+                let remote = reader.remote_stats();
+                if remote.segments > 0 {
+                    explainer.add_unsigned_integer(
+                        "Remote Segments",
+                        u64::from(remote.segments),
+                        None,
+                    );
+                    explainer.add_unsigned_integer(
+                        "Search Workers",
+                        u64::from(remote.workers),
+                        None,
+                    );
+                }
+            }
             let index_segments = state
                 .custom_state()
                 .visibility_checker

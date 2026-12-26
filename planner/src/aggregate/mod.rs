@@ -17,6 +17,7 @@
 
 mod count_all_collector;
 pub mod exec;
+mod remote;
 
 use std::error::Error;
 use std::ptr::NonNull;
@@ -29,6 +30,7 @@ use crate::aggregate::mvcc_collector::MVCCFilterCollector;
 use crate::api::aggregate::MvccVisibilityExt;
 use crate::api::version::VersionInfo;
 use crate::api::{HashSet, MvccVisibility};
+use crate::gucs::enable_remote_scan;
 use crate::index::mvcc::{MvccSatisfies, SegmentView};
 use crate::index::reader::index::{SearchIndexReader, SegmentPruningEstimate};
 use crate::launch_parallel_process;
@@ -79,6 +81,12 @@ pub enum AggregateRequest {
 }
 
 impl AggregateRequest {
+    fn is_count_all(&self) -> bool {
+        matches!(self, Self::Sql(clause)
+            if clause.is_bare_doc_count()
+                && matches!(clause.aggregates().next(), Some(AggregateType::CountAny { .. })))
+    }
+
     /// Estimates the number of logical operations needed to aggregate each matching document.
     /// Each collector update counts as one operation; string cardinality also includes
     /// sorting its distinct values. The caller multiplies this count by estimated matching
@@ -495,9 +503,10 @@ impl<'a> ParallelAggregationWorker<'a> {
             _ => HashSet::default(),
         };
         let from_sql = matches!(self.aggregation.as_ref(), Some(AggregateRequest::Sql(_)));
-        let count_all = matches!(self.aggregation.as_ref(), Some(AggregateRequest::Sql(clause))
-                if clause.is_bare_doc_count()
-                    && matches!(clause.aggregates().next(), Some(AggregateType::CountAny { .. })));
+        let count_all = self
+            .aggregation
+            .as_ref()
+            .is_some_and(AggregateRequest::is_count_all);
         let mut aggregations: Aggregations = self.aggregation.take().unwrap().try_into()?;
         let include_doc_count = aggregations.contains_key(DocCountKey::NAME);
         let schema = indexrel.schema()?;
@@ -746,6 +755,23 @@ pub fn execute_aggregate(
                 ),
             );
             return Ok(results);
+        }
+
+        if solve_mvcc
+            && fleet::configured()
+            && enable_remote_scan()
+            && bitmap_exec.is_none()
+            && let Some(result) = remote::execute(
+                index,
+                &reader,
+                &query,
+                &agg_req,
+                memory_limit,
+                bucket_limit,
+                visibility_stats.as_deref_mut(),
+            )?
+        {
+            return Ok(result);
         }
 
         let (nworkers, parallel_cost) =

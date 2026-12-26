@@ -70,6 +70,8 @@ static SPILL_TO_DISK: GucSetting<bool> = GucSetting::<bool>::new(false);
 
 static ENABLE_CONNECT_BANNER: GucSetting<bool> = GucSetting::<bool>::new(true);
 
+static ENABLE_REMOTE_SCAN: GucSetting<bool> = GucSetting::<bool>::new(true);
+
 /// Allows the user to toggle the use of our "ParadeDB Base Scan".
 static ENABLE_CUSTOM_SCAN: GucSetting<bool> = GucSetting::<bool>::new(true);
 
@@ -536,6 +538,15 @@ pub fn init() {
         c"Spill DataFusion queries to disk instead of erroring on work_mem overflow",
         c"When a JoinScan or AggregateScan query would exceed work_mem, spill sorts and aggregates (and the join operators DataFusion can spill) to a BufFile-backed temp file and complete the query, instead of returning a work_mem-exceeded error",
         &SPILL_TO_DISK,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_bool_guc(
+        c"paradedb.enable_remote_scan",
+        c"Send eligible immutable segments to search workers",
+        c"Disable to search the same object-backed segments inside Postgres.",
+        &ENABLE_REMOTE_SCAN,
         GucContext::Userset,
         GucFlags::default(),
     );
@@ -1374,6 +1385,10 @@ pub fn synonyms_max_alternatives() -> usize {
 
 pub fn synonyms_max_rules_per_key() -> usize {
     SYNONYMS_MAX_RULES_PER_KEY.get() as usize
+}
+
+pub fn enable_remote_scan() -> bool {
+    ENABLE_REMOTE_SCAN.get()
 }
 
 pub fn enable_custom_scan() -> bool {

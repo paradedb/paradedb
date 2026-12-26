@@ -162,6 +162,7 @@ impl SearchHandle {
         request: Request,
         segments: Vec<Segment>,
         visibility: Arc<Visibility>,
+        interrupt: impl Fn(),
     ) -> Result<Self> {
         let command = Command::Search(Box::new(Search {
             request,
@@ -170,7 +171,10 @@ impl SearchHandle {
             runs: visibility.runs.iter().map(run_id).collect(),
             provided: vec![],
         }));
-        let connection = Connection::send(&command, &|| Ok(()))?;
+        let connection = Connection::send(&command, &|| {
+            interrupt();
+            Ok(())
+        })?;
         Ok(Self {
             command,
             visibility,

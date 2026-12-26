@@ -25,6 +25,7 @@ pg_test = [
 # add `datafusion` here so `planner` compiles in parallel with `scan` and `index_write` without
 # waiting for DataFusion.
 [dependencies]
+fleet = { path = "../fleet" }
 common = { path = "../common", default-features = false }
 storage = { path = "../storage", default-features = false }
 index_read = { path = "../index_read", default-features = false }

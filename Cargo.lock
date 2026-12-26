@@ -5744,6 +5744,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "common",
+ "fleet",
  "index_read",
  "lazy_static",
  "parking_lot 0.13.0",

@@ -36,7 +36,9 @@ use tantivy::index::{Segment, SegmentComponent};
 use crate::api::CTID_FIELD_NAME;
 
 mod plugin;
+mod reader;
 pub use plugin::{component, register};
+pub use reader::{BlockToDocIdMap, block_bounds};
 
 /// The ctid map is one column, not a columnar file, so it has no version footer and keeps the
 /// v2 layout. Its column index covers heap blocks, so the index length always fits `u32`.

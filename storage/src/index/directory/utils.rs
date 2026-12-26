@@ -24,7 +24,7 @@ use crate::postgres::storage::block::free_entries;
 use crate::postgres::storage::block::{
     CTID_MAP_EXT, DeleteEntry, FileEntry, LinkedList, MVCCEntry, MutableSegmentEntry, PgItem,
     STATS_EXT, SegmentFileDetails, SegmentMetaEntry, SegmentMetaEntryImmutable,
-    SegmentMetaEntryMutable, VECTOR_CENTROIDS_EXT, VECTOR_VEC_EXT,
+    SegmentMetaEntryMutable, VECTOR_CENTROIDS_EXT, VECTOR_VEC_EXT, XMIN_EXT,
 };
 use crate::postgres::storage::linked_items::RetainItem;
 use crate::postgres::storage::metadata::MetaPage;
@@ -101,6 +101,7 @@ pub(crate) struct SegmentUpdate<'a> {
     pub segments: &'a [SegmentMeta],
     pub previous_ids: HashSet<SegmentId>,
     pub mutable: Vec<SegmentMetaEntry>,
+    pub provisional: bool,
 }
 
 pub(super) unsafe fn save_new_metas(
@@ -199,6 +200,10 @@ pub(super) unsafe fn save_new_metas(
                         .map(|e| e.0),
                     posting_norms: files.remove(&SegmentComponent::PostingNorms).map(|e| e.0),
                     posting_bitmaps: files.remove(&SegmentComponent::PostingBitmaps).map(|e| e.0),
+                    xmin: files
+                        .remove(&SegmentComponent::Custom(XMIN_EXT.to_string()))
+                        .map(|e| e.0),
+                    provisional: update.provisional,
                 },
             );
 
@@ -324,31 +329,8 @@ pub(super) unsafe fn save_new_metas(
     // now change things on disk
     //
 
-    // Retire entries removed by a merge or VACUUM.
-    for (entry, blockno) in &deleted_entries {
-        assert!(entry.xmax() == pg_sys::FrozenTransactionId);
-        let mut buffer = linked_list.bman_mut().get_buffer_mut(*blockno);
-        let mut page = buffer.page_mut();
-
-        let Some(offno) =
-            page.find_item::<SegmentMetaEntry, _>(|item| item.segment_id() == entry.segment_id())
-        else {
-            panic!(
-                "DELETE:  could not find SegmentMetaEntry for segment_id `{}` on block #{blockno}",
-                entry.segment_id()
-            );
-        };
-
-        let PgItem(pg_item, size) = (*entry).into();
-
-        let did_replace = page.replace_item(offno, pg_item, size);
-        assert!(did_replace);
-
-        drop(buffer);
-    }
-
-    // replace the modified entries -- only happens because of vacuum
-    for (entry, blockno) in modified_entries {
+    // Even retiring an older entry can grow it when new metadata fields are serialized.
+    for (entry, blockno) in deleted_entries.into_iter().chain(modified_entries) {
         let mut buffer = linked_list.bman_mut().get_buffer_mut(blockno);
         let mut page = buffer.page_mut();
         let Some(offno) =

@@ -15,13 +15,13 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-pub mod ctid_map;
 #[cfg(any(test, feature = "pg_test"))]
 mod directory_tests;
 pub mod fast_fields_helper;
 pub mod reader;
 pub use storage::index::{
-    directory, index_settings, kdtree, needs_rebuild, open_index, search, set_ivf_clusterer, writer,
+    ctid_map, directory, index_settings, kdtree, needs_rebuild, open_index, search,
+    set_ivf_clusterer, writer,
 };
 pub mod segment_pruning;
 pub mod stats;

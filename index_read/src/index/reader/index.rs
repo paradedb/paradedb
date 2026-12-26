@@ -27,10 +27,9 @@ use std::time::Instant;
 
 use crate::aggregate::mvcc_collector::MVCCFilterCollector;
 use crate::api::version::Version;
-use crate::api::{
-    CTID_FIELD_NAME, FieldName, HashMap, HashSet, OrderByFeature, OrderByInfo, SortDirection,
-};
+use crate::api::{FieldName, HashMap, HashSet, OrderByFeature, OrderByInfo, SortDirection};
 use crate::gucs;
+use crate::index::ctid_map;
 use crate::index::directory::utils::load_metas;
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::mvcc::{IndexKind, MVCCDirectory, MvccSatisfies, SegmentPins, SegmentView};
@@ -43,10 +42,9 @@ use crate::index::reader::vector::{
 use crate::index::reader::vector_scan_stats::VectorScanStats;
 use crate::index::segment_pruning::SegmentStatsSnapshot;
 use crate::index::setup_tokenizers;
-use crate::index::stats::{EmpiricalStats, PartitionSegments, SegmentStats};
+use crate::index::stats::{PartitionSegments, SegmentStats};
 use crate::postgres::heap::VisibilityChecker;
 use crate::postgres::options::{SortByDirection, SortByField};
-use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::sequentialscan::KeySet;
 use crate::postgres::storage::metadata::{CleanupAdmission, MetaPage};
@@ -62,7 +60,7 @@ use crate::query::segment_pruning::SegmentPruner;
 use crate::scan::info::RowEstimate;
 use crate::schema::{SearchFieldType, SearchIndexSchema};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use pgrx::PgLogLevel;
 use pgrx::pg_sys::BlockNumber;
 use tantivy::aggregation::DistributedAggregationCollector;
@@ -72,7 +70,6 @@ use tantivy::collector::sort_key::{
     SortByString,
 };
 use tantivy::collector::{Collector, SegmentCollector, SortKeyComputer, TopDocs};
-use tantivy::columnar::Cardinality;
 use tantivy::index::{Index, Order, SegmentId, SegmentMetaInventory};
 use tantivy::query::{
     BooleanQuery, BoostQuery, ConstScoreQuery, EnableScoring, QueryParser, Scorer,
@@ -1216,32 +1213,7 @@ impl SearchIndexReader {
 
     /// Returns the minimum and maximum heap block numbers represented in the segment.
     pub fn block_bounds(segment: &SegmentReader) -> Result<Option<RangeInclusive<BlockNumber>>> {
-        let field = segment.schema().get_field(CTID_FIELD_NAME)?;
-        let stats = SegmentStats::of_reader(segment)?;
-        let empirical = stats
-            .map(|stats| stats.empirical(field))
-            .transpose()?
-            .flatten();
-        let (min, max) = if let Some(EmpiricalStats {
-            min: PdbOwnedValue::U64(min),
-            max: PdbOwnedValue::U64(max),
-            nullable: false,
-        }) = empirical
-        {
-            (min, max)
-        } else {
-            let ctids = segment.fast_fields().u64(CTID_FIELD_NAME)?;
-            if ctids.get_cardinality() != Cardinality::Full || ctids.num_docs() != segment.max_doc()
-            {
-                return Ok(None);
-            }
-            (ctids.min_value(), ctids.max_value())
-        };
-        let first =
-            BlockNumber::try_from(min >> 16).context("heap block number exceeds BlockNumber")?;
-        let last =
-            BlockNumber::try_from(max >> 16).context("heap block number exceeds BlockNumber")?;
-        Ok(Some(first..=last))
+        ctid_map::block_bounds(segment)
     }
 
     fn open_index_components(
@@ -4127,6 +4099,7 @@ mod tests {
     }
     use crate::index::segment_pruning::{InjectedStatsFailure, STATS_OPENS, inject_stats_failure};
     use crate::index::stats::SegmentStats;
+    use crate::postgres::pdb_owned_value::PdbOwnedValue;
     use crate::postgres::storage::mutable_cache;
     use crate::query::pdb_query::pdb;
     use crate::query::pdb_query::to_search_query_input;

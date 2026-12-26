@@ -26,6 +26,7 @@ pub mod segment_component;
 pub mod stats;
 pub mod synonym_index;
 pub mod writer;
+pub mod xmin;
 
 pub use directory::*;
 

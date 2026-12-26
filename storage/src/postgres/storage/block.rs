@@ -45,6 +45,7 @@ pub const VECTOR_CENTROIDS_EXT: &str = "centroids";
 /// Extension of the per-segment statistics component, see `crate::index::stats`.
 pub const STATS_EXT: &str = "stats";
 pub const CTID_MAP_EXT: &str = "ctid_map";
+pub const XMIN_EXT: &str = "xmin";
 
 // ---------------------------------------------------------
 // BM25 page special data
@@ -349,6 +350,8 @@ pub struct SegmentMetaEntryImmutable {
     pub ctid_map: Option<FileEntry>,
     pub posting_norms: Option<FileEntry>,
     pub posting_bitmaps: Option<FileEntry>,
+    pub xmin: Option<FileEntry>,
+    pub provisional: bool,
 }
 
 /// The pre-vector on-disk layout of [`SegmentMetaEntryImmutable`]. Indexes built before vector
@@ -456,6 +459,11 @@ impl SegmentMetaEntryImmutable {
                 self.posting_bitmaps
                     .iter()
                     .map(|fe| (fe, SegmentComponent::PostingBitmaps)),
+            )
+            .chain(
+                self.xmin
+                    .iter()
+                    .map(|fe| (fe, SegmentComponent::Custom(XMIN_EXT.to_string()))),
             )
     }
 }
@@ -825,6 +833,18 @@ impl SegmentMetaEntry {
         }
     }
 
+    pub fn xmin(&self) -> Option<FileEntry> {
+        match self.content {
+            SegmentMetaEntryContent::Immutable(content) => content.xmin,
+            SegmentMetaEntryContent::Mutable(_) => None,
+        }
+    }
+
+    /// Initial concurrent-build output. Keep these documents separate until validation.
+    pub fn is_provisional(&self) -> bool {
+        matches!(self.content, SegmentMetaEntryContent::Immutable(content) if content.provisional)
+    }
+
     pub unsafe fn is_mergeable(&self, indexrel: &PgSearchRelation) -> bool {
         // mergeable if we haven't deleted it, and if it isn't a mutable segment which is still
         // receiving writes.
@@ -832,7 +852,9 @@ impl SegmentMetaEntry {
             SegmentMetaEntryContent::Mutable(content) => {
                 content.frozen || indexrel.mutable_segment_rows().is_none()
             }
-            SegmentMetaEntryContent::Immutable(_) => true,
+            SegmentMetaEntryContent::Immutable(content) => {
+                !content.provisional || (*indexrel.rd_index).indisvalid
+            }
         };
 
         !self.is_deleted() && immutable_or_mergable(self.content)
@@ -976,6 +998,7 @@ impl SegmentMetaEntry {
             .as_ref()
             .map(|entry| entry.total_bytes as u64)
             .unwrap_or(0);
+        size += content.xmin.map_or(0, |entry| entry.total_bytes as u64);
         size
     }
 
@@ -1131,6 +1154,17 @@ impl From<PgItem> for SegmentMetaEntry {
                 } else {
                     None
                 };
+                let (xmin, provisional) = if content_bytes.len() > offset {
+                    let (entry, len) = bincode::serde::decode_from_slice(
+                        &content_bytes[offset..],
+                        bincode::config::legacy(),
+                    )
+                    .expect("invalid SegmentMetaEntry insertion visibility");
+                    offset += len;
+                    entry
+                } else {
+                    (None, false)
+                };
                 debug_assert_eq!(offset, content_bytes.len());
 
                 SegmentMetaEntryContent::Immutable(SegmentMetaEntryImmutable {
@@ -1148,6 +1182,8 @@ impl From<PgItem> for SegmentMetaEntry {
                     ctid_map,
                     posting_norms,
                     posting_bitmaps,
+                    xmin,
+                    provisional,
                 })
             }
             SegmentMetaEntryTag::Mutable => {
@@ -1376,29 +1412,39 @@ mod tests {
             file(13)
         );
         assert!(full.get_component_paths().any(|path| path == bitmap_path));
+        let bytes = encoded(full);
+        assert_eq!(decoded(&bytes[..bytes.len() - 2]), full);
+        let mut green = full;
+        if let SegmentMetaEntryContent::Immutable(content) = &mut green.content {
+            content.xmin = file(14);
+            content.provisional = true;
+        }
+        assert_eq!(decoded(encoded(green)), green);
+        assert_eq!(green.byte_size(), 7800);
+        assert_eq!(green.xmin(), file(14));
+        assert!(green.is_provisional());
         let norm_era = entry_with(file(8), file(10), file(9), file(11), file(12), None);
         let bytes = encoded(norm_era);
-        assert_eq!(decoded(&bytes[..bytes.len() - 1]), norm_era);
+        assert_eq!(decoded(&bytes[..bytes.len() - 3]), norm_era);
 
         let ctid_map_era = entry_with(file(8), file(10), file(9), file(11), None, None);
         let bytes = encoded(ctid_map_era);
-        assert_eq!(decoded(&bytes[..bytes.len() - 2]), ctid_map_era);
+        assert_eq!(decoded(&bytes[..bytes.len() - 4]), ctid_map_era);
 
         let stats_era = entry_with(file(8), file(10), file(9), None, None, None);
         let bytes = encoded(stats_era);
-        assert_eq!(decoded(&bytes[..bytes.len() - 3]), stats_era);
+        assert_eq!(decoded(&bytes[..bytes.len() - 5]), stats_era);
 
-        // The vector generation stopped before the stats, CTID map, posting norm, and bitmap markers.
+        // The vector generation stopped before the stats and later markers.
         let vector_era = entry_with(file(8), file(10), None, None, None, None);
         let bytes = encoded(vector_era);
         assert_eq!(decoded(bytes), vector_era);
-        assert_eq!(decoded(&bytes[..bytes.len() - 4]), vector_era);
+        assert_eq!(decoded(&bytes[..bytes.len() - 6]), vector_era);
 
-        // The first generation stopped before the vector markers too: one `None` byte each for
-        // `vec`, `centroids`, `stats`, `ctid_map`, `posting_norms`, and `posting_bitmaps`.
+        // The first generation stopped before the vector markers too.
         let first = entry_with(None, None, None, None, None, None);
         let bytes = encoded(first);
-        assert_eq!(decoded(&bytes[..bytes.len() - 6]), first);
+        assert_eq!(decoded(&bytes[..bytes.len() - 8]), first);
     }
 }
 

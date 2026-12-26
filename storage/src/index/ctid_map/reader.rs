@@ -1,11 +1,12 @@
 // Copyright (c) 2023-2026 ParadeDB, Inc.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Query-time reader for the `.ctid_map` component written by `storage::index::ctid_map`.
+//! Map heap blocks and packed CTIDs to immutable segment document IDs.
 
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
-use anyhow::{Context, bail};
+use anyhow::{Context, Result, bail};
+use pgrx::check_for_interrupts;
 use pgrx::pg_sys::{BlockNumber, InvalidBlockNumber};
 use tantivy::DocId;
 use tantivy::columnar::column_index::Set;
@@ -15,9 +16,41 @@ use tantivy::directory::{CompositeFile, FileSlice};
 use tantivy::index::SegmentReader;
 
 use crate::api::CTID_FIELD_NAME;
-use crate::index::reader::index::SearchIndexReader;
+use crate::index::stats::{EmpiricalStats, SegmentStats};
+use crate::postgres::pdb_owned_value::PdbOwnedValue;
+use crate::postgres::utils::u64_ctid_block_number;
 
-pub use storage::index::ctid_map::{COLUMN_VERSION, component, register, write};
+use super::{COLUMN_VERSION, component};
+
+const CTID_BATCH_SIZE: usize = 2048;
+
+/// Returns the minimum and maximum heap block numbers represented in the segment.
+pub fn block_bounds(segment: &SegmentReader) -> Result<Option<RangeInclusive<BlockNumber>>> {
+    let field = segment.schema().get_field(CTID_FIELD_NAME)?;
+    let stats = SegmentStats::of_reader(segment)?;
+    let empirical = stats
+        .map(|stats| stats.empirical(field))
+        .transpose()?
+        .flatten();
+    let (min, max) = if let Some(EmpiricalStats {
+        min: PdbOwnedValue::U64(min),
+        max: PdbOwnedValue::U64(max),
+        nullable: false,
+    }) = empirical
+    {
+        (min, max)
+    } else {
+        let ctids = segment.fast_fields().u64(CTID_FIELD_NAME)?;
+        if ctids.get_cardinality() != Cardinality::Full || ctids.num_docs() != segment.max_doc() {
+            return Ok(None);
+        }
+        (ctids.min_value(), ctids.max_value())
+    };
+    let first =
+        BlockNumber::try_from(min >> 16).context("heap block number exceeds BlockNumber")?;
+    let last = BlockNumber::try_from(max >> 16).context("heap block number exceeds BlockNumber")?;
+    Ok(Some(first..=last))
+}
 
 pub struct BlockToDocIdMap {
     first_block: BlockNumber,
@@ -29,7 +62,7 @@ pub struct BlockToDocIdMap {
 
 impl BlockToDocIdMap {
     /// Opens the optional component, reusing CTID statistics for its block bounds.
-    pub fn open(segment: &SegmentReader) -> anyhow::Result<Option<Self>> {
+    pub fn open(segment: &SegmentReader) -> Result<Option<Self>> {
         let slice = match segment.open_read(component()) {
             Ok(slice) => slice,
             Err(OpenReadError::FileDoesNotExist(_)) => return Ok(None),
@@ -40,7 +73,7 @@ impl BlockToDocIdMap {
         let Some(file) = file.open_read(field) else {
             return Ok(None);
         };
-        let Some(blocks) = SearchIndexReader::block_bounds(segment)? else {
+        let Some(blocks) = block_bounds(segment)? else {
             return Ok(None);
         };
         let first_block = *blocks.start();
@@ -63,11 +96,62 @@ impl BlockToDocIdMap {
         self.first_block..self.last_block + 1
     }
 
+    /// Merge ascending packed CTIDs with either physical sort order. Visit each
+    /// matching live document once, even if the input contains repeated CTIDs.
+    pub fn visit_matching_docs(
+        &mut self,
+        segment: &SegmentReader,
+        ctids: &Column<u64>,
+        deletes: impl Iterator<Item = u64>,
+        mut visit: impl FnMut(DocId),
+    ) -> Result<()> {
+        let last = self.num_docs - 1;
+        let descending = ctids.first(0) > ctids.first(last);
+        let mut previous = None;
+        let mut deletes = deletes.filter(|&ctid| previous.replace(ctid) != Some(ctid));
+        let mut batch = Vec::with_capacity(CTID_BATCH_SIZE);
+        let mut blocks = Vec::with_capacity(CTID_BATCH_SIZE);
+        loop {
+            batch.clear();
+            batch.extend(deletes.by_ref().take(CTID_BATCH_SIZE));
+            if batch.is_empty() {
+                return Ok(());
+            }
+            check_for_interrupts();
+            debug_assert!(batch.is_sorted());
+            blocks.clear();
+            for &ctid in &batch {
+                let block = u64_ctid_block_number(ctid);
+                if self.block_range().contains(&block) {
+                    blocks.push(block..block + 1);
+                }
+            }
+            blocks.dedup();
+            let mut pending = batch.as_slice();
+            for range in self.doc_id_ranges_for_blocks(&blocks)? {
+                for position in range {
+                    let doc = if descending {
+                        last - position
+                    } else {
+                        position
+                    };
+                    let ctid = ctids.first(doc).context("missing ctid")?;
+                    while pending.first().is_some_and(|&next| next < ctid) {
+                        pending = &pending[1..];
+                    }
+                    if pending.first() == Some(&ctid) && !segment.is_deleted(doc) {
+                        visit(doc);
+                    }
+                }
+            }
+        }
+    }
+
     /// Given ranges of dirty heap blocks, returns the document ID ranges they map to.
     pub fn doc_id_ranges_for_blocks(
         &mut self,
         block_ranges: &[Range<BlockNumber>],
-    ) -> anyhow::Result<Vec<Range<DocId>>> {
+    ) -> Result<Vec<Range<DocId>>> {
         let mut ranges: Vec<Range<DocId>> = Vec::with_capacity(block_ranges.len());
         let blocks: Vec<_> = block_ranges
             .iter()
@@ -92,7 +176,7 @@ impl BlockToDocIdMap {
     }
 
     /// Given sorted block numbers, returns the starting doc ID of each block.
-    fn boundaries(&mut self, blocks: &[BlockNumber]) -> anyhow::Result<Vec<DocId>> {
+    fn boundaries(&mut self, blocks: &[BlockNumber]) -> Result<Vec<DocId>> {
         debug_assert!(blocks.is_sorted());
         if blocks.is_empty() {
             return Ok(Vec::new());
@@ -134,15 +218,95 @@ impl BlockToDocIdMap {
 mod tests {
     use std::slice;
 
+    use crate::index::ctid_map::write;
     use pgrx::pg_test;
+    use tantivy::BitSet;
     use tantivy::columnar::column_values::CodecType;
     use tantivy::columnar::{ColumnType, ColumnarWriter};
+    use tantivy::directory::OwnedBytes;
     use tantivy::directory::{CompositeWrite, RamDirectory, TerminatingWrite};
+    use tantivy::fastfield::{AliveBitSet, write_alive_bitset};
     use tantivy::index::{IndexSortByField, Order, SegmentComponent};
     use tantivy::schema::{FAST, Schema};
     use tantivy::{Index, IndexSettings};
 
     use super::*;
+
+    #[pg_test]
+    fn ctid_merge_live_docs() {
+        let mut values: Vec<_> = (0..=CTID_BATCH_SIZE as u64)
+            .flat_map(|i| {
+                let base = (i * 2) << u16::BITS;
+                [base + 1, base + 2, base + 2, base + 4]
+            })
+            .collect();
+        let mut deletes: Vec<_> = values
+            .iter()
+            .copied()
+            .filter(|ctid| ctid.is_multiple_of(2))
+            .collect();
+        deletes.insert(2, 3); // A missing CTID, offsetting batch boundaries.
+        for order in [Order::Asc, Order::Desc] {
+            if order == Order::Desc {
+                values.reverse();
+            }
+            let mut schema = Schema::builder();
+            schema.add_u64_field(CTID_FIELD_NAME, FAST);
+            let index = Index::create(
+                RamDirectory::create(),
+                schema.build(),
+                IndexSettings {
+                    sort_by_field: Some(IndexSortByField {
+                        field: CTID_FIELD_NAME.into(),
+                        order,
+                    }),
+                    ..IndexSettings::default()
+                },
+            )
+            .unwrap();
+            let segment = index.new_segment().with_max_doc(values.len() as u32);
+            let mut writer = ColumnarWriter::default();
+            writer.record_column_type(CTID_FIELD_NAME, ColumnType::U64, false);
+            for (doc, &ctid) in values.iter().enumerate() {
+                writer.record_numerical(doc as DocId, CTID_FIELD_NAME, ctid);
+            }
+            let mut fast = segment.open_write(SegmentComponent::FastFields).unwrap();
+            writer
+                .serialize(
+                    values.len() as DocId,
+                    None,
+                    &[CodecType::BlockwiseLinearV2],
+                    &mut fast,
+                )
+                .unwrap();
+            fast.terminate().unwrap();
+            let mut output = CompositeWrite::wrap(segment.open_write(component()).unwrap());
+            write(&segment, &mut output).unwrap();
+            output.close().unwrap();
+            let mut alive = BitSet::with_max_value_and_full(values.len() as u32);
+            alive.remove(1);
+            let mut bytes = Vec::new();
+            write_alive_bitset(&alive, &mut bytes).unwrap();
+            let reader = SegmentReader::open_with_custom_alive_set(
+                &segment,
+                Some(AliveBitSet::open(OwnedBytes::new(bytes))),
+            )
+            .unwrap();
+            let mut map = BlockToDocIdMap::open(&reader).unwrap().unwrap();
+            let ctids = reader.fast_fields().u64(CTID_FIELD_NAME).unwrap();
+            let mut actual = Vec::new();
+            map.visit_matching_docs(&reader, &ctids, deletes.iter().copied(), |doc| {
+                actual.push(doc)
+            })
+            .unwrap();
+            actual.sort_unstable();
+            let expected: Vec<_> = reader
+                .doc_ids_alive()
+                .filter(|&doc| values[doc as usize].is_multiple_of(2))
+                .collect();
+            assert_eq!(actual, expected);
+        }
+    }
 
     #[pg_test]
     fn nullable_ctid_map_boundaries() {

@@ -467,6 +467,15 @@ unsafe fn try_launch_background_merger(index: &PgSearchRelation, largest_layer_s
     }
 }
 
+// Background workers already hold the index lock. Never queue behind DDL
+// that took the table lock first. PostgreSQL releases the lock at transaction end.
+pub(super) unsafe fn lock_merge_heap(index: &PgSearchRelation) -> bool {
+    let Some(flags) = index.rd_index.as_ref() else {
+        return false;
+    };
+    pg_sys::ConditionalLockRelationOid(flags.indrelid, pg_sys::AccessShareLock as _)
+}
+
 /// Actually do the merge
 /// This function is called by the background worker.
 #[pg_guard]
@@ -514,7 +523,7 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
         }
         let index = index.unwrap();
         let validating = !index.is_valid();
-        if validating && !index.is_validating() {
+        if (validating && !index.is_validating()) || !lock_merge_heap(&index) {
             return;
         }
         // we allow up to 2 mergers per index: one for "small" layers and one for "large" layers

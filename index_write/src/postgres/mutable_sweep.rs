@@ -25,8 +25,8 @@ use crate::postgres::delete::VacuumSignal;
 use crate::postgres::index::free_leaf_partition_indexes;
 use crate::postgres::locks::AdvisoryLock;
 use crate::postgres::merge::{
-    MergeMode, MergeSlot, MergeSlotVariant, MergeStyle, do_merge, merge_crash_details, merge_index,
-    warn_unsupported_vector_merge,
+    MergeMode, MergeSlot, MergeSlotVariant, MergeStyle, do_merge, lock_merge_heap,
+    merge_crash_details, merge_index, warn_unsupported_vector_merge,
 };
 use crate::postgres::ps_status::{MERGING, set_ps_display_suffix};
 use crate::postgres::storage::block::{MVCCEntry, SegmentMetaEntry};
@@ -306,7 +306,9 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                             return;
                         };
                         if (*index.rd_rel).relam.is_paradedb_am() && index.is_valid() {
-                            if VacuumSignal::new(index.oid()).wants_cancel() {
+                            if VacuumSignal::new(index.oid()).wants_cancel()
+                                || !lock_merge_heap(&index)
+                            {
                                 return;
                             }
                             PgTryBuilder::new(AssertUnwindSafe(|| {

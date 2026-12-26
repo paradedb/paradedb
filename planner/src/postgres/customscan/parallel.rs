@@ -154,9 +154,11 @@ pub fn aggregate_nworkers(
             return (0, None);
         };
         let rel_pw = RelParallelWorkers::from_opt(heap.parallel_workers());
-        let mut nworkers = (pg_sys::max_parallel_workers_per_gather as usize)
-            .min(reader.segment_pruning_estimate().candidate_segments)
-            .saturating_sub(usize::from(pg_sys::parallel_leader_participation));
+        let mut nworkers = aggregate_segment_worker_budget(
+            reader.segment_pruning_estimate().candidate_segments,
+            pg_sys::max_parallel_workers_per_gather as usize,
+            pg_sys::parallel_leader_participation,
+        );
         match rel_pw {
             RelParallelWorkers::Disabled => return (0, None),
             RelParallelWorkers::Fixed(cap) => nworkers = nworkers.min(cap.get()),
@@ -247,6 +249,16 @@ pub fn aggregate_nworkers(
         );
         (nworkers, Some(parallel_cost))
     }
+}
+
+fn aggregate_segment_worker_budget(
+    candidate_segments: usize,
+    max_parallel_workers_per_gather: usize,
+    leader_participates: bool,
+) -> usize {
+    candidate_segments
+        .saturating_sub(usize::from(leader_participates))
+        .min(max_parallel_workers_per_gather)
 }
 
 fn clamp_to_gather_limits(nworkers: usize) -> usize {
@@ -452,3 +464,20 @@ pub fn max_useful_workers(structure: ScanParallelStructure) -> usize {
 }
 
 pub use index_read::postgres::customscan::parallel::{checkout_segment_for_source, segment_view};
+
+#[cfg(test)]
+mod tests {
+    use super::aggregate_segment_worker_budget;
+
+    #[test]
+    fn aggregate_budget_subtracts_leader_from_segments_before_gather_cap() {
+        assert_eq!(aggregate_segment_worker_budget(8, 0, true), 0);
+        assert_eq!(aggregate_segment_worker_budget(8, 1, true), 1);
+        assert_eq!(aggregate_segment_worker_budget(8, 2, true), 2);
+        assert_eq!(aggregate_segment_worker_budget(8, 4, true), 4);
+        assert_eq!(aggregate_segment_worker_budget(8, 8, true), 7);
+        assert_eq!(aggregate_segment_worker_budget(1, 2, true), 0);
+        assert_eq!(aggregate_segment_worker_budget(1, 2, false), 1);
+        assert_eq!(aggregate_segment_worker_budget(8, 8, false), 8);
+    }
+}

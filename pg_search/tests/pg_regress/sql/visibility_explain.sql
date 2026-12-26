@@ -40,7 +40,7 @@ BEGIN
     ASSERT NOT (plan #> '{0,Plan}') ? 'Visibility';
     ASSERT NOT (plan #> '{0,Plan}') ? 'Parallelism';
     FOR workers, worker_limit, leader, setup_cost, include_doc_count IN
-        SELECT * FROM (VALUES (0), (4)) w(n), (VALUES (1), (4)) cap(n),
+        SELECT * FROM (VALUES (0), (1), (4)) w(n), (VALUES (1), (4)) cap(n),
             (VALUES (false), (true)) l(participates), (VALUES (0::float8), (1e9)) c(setup),
             (VALUES (false), (true)) d(include_doc_count)
     LOOP
@@ -74,6 +74,9 @@ BEGIN
                 IF requested > 0 THEN
                     ASSERT abs((parallelism ->> 'Parallel Threshold')::float8 -
                         (setup_cost + requested * 0.1)) < 0.01;
+                END IF;
+                IF phase <> 'dirty' AND setup_cost = 0 AND leader AND workers = 1 AND worker_limit >= 1 THEN
+                    ASSERT requested = 1;
                 END IF;
             END IF;
             SELECT count(*) INTO actual_count FROM visibility_stats_docs

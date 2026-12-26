@@ -212,6 +212,10 @@ fn node_tag_label(tag: pg_sys::NodeTag) -> &'static str {
 }
 
 impl<'a> PredicateTranslator<'a> {
+    pub(crate) unsafe fn is_integer_arithmetic(node: *mut pg_sys::Node) -> bool {
+        plain_int_arith_depth(node, MAX_NATIVE_INT_ARITH_DEPTH).is_some_and(|depth| depth > 0)
+    }
+
     /// Translate a `FuncExpr` node.
     ///
     /// Looks up the function's `(schema, name)` identity via the Postgres
@@ -706,7 +710,7 @@ impl<'a> PredicateTranslator<'a> {
         if let Some(int_op) = int_arith_op(pg_sys::get_opcode((*op_expr).opno))
             && let Some(result_type) = int_arrow_type((*op_expr).opresulttype)
         {
-            if plain_int_arith_depth(node, MAX_NATIVE_INT_ARITH_DEPTH).is_none() {
+            if !Self::is_integer_arithmetic(node) {
                 pgrx::debug1!(
                     "PredicateTranslator: integer arithmetic over other expressions or deeper than {} left to PostgreSQL [OpExpr] | {}",
                     MAX_NATIVE_INT_ARITH_DEPTH,

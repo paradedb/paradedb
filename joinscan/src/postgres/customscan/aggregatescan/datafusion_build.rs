@@ -1896,6 +1896,14 @@ impl FilterExpr {
             return None;
         }
 
+        if let FilterExprBuildContext::Having {
+            extracted_target, ..
+        } = ctx
+            && let Some(idx) = unsafe { extracted_target.group_index(node) }
+        {
+            return Some(Self::GroupRef(idx));
+        }
+
         if unsafe { SearchPredicate::from_node(node) }.is_some() {
             // Search predicates are row-level, so they only make sense in FILTER.
             let FilterExprBuildContext::Filter { root, plan, .. } = ctx else {

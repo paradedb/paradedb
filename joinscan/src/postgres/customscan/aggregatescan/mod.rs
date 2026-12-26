@@ -91,7 +91,7 @@ use crate::postgres::customscan::aggregatescan::exec::{
 };
 use crate::postgres::customscan::aggregatescan::explain::AggregateParallelism;
 use crate::postgres::customscan::aggregatescan::join_targetlist::{
-    AggKind, ExtractedDataFusionTarget, GroupingTransform, PdbAggRoute,
+    AggKind, ExtractedDataFusionTarget, GroupingTransform, PdbAggRoute, arithmetic_var,
     extract_aggregate_targetlist, pdb_agg_route,
 };
 use crate::postgres::customscan::aggregatescan::pdb_agg::assemble_pdb_agg_rows;
@@ -854,6 +854,8 @@ impl CustomScan for AggregateScan {
                             // This only selects the backend to consider: the extractor still
                             // rejects DATE(timestamptz) and non-bare timestamp expressions.
                             || (!has_paradedb_agg && builder.args().has_date_group())
+                            || (tantivy_candidate && !has_paradedb_agg
+                                && builder.args().has_aggregate_or_group_expr(|expr| arithmetic_var(expr).is_some()))
                             || groupby::has_ungrouped_column(builder.args())
                     };
                 let use_datafusion = use_datafusion && (!has_paradedb_agg || pdb_route.is_some());
@@ -1151,6 +1153,9 @@ impl CustomScan for AggregateScan {
                         .grouping_keys()
                         .map(|gc| match gc.transform {
                             GroupingTransform::Identity => gc.field_name.clone(),
+                            GroupingTransform::Arithmetic(ref expr) => {
+                                explainer.deparse_serialized(expr)
+                            }
                             GroupingTransform::TimestampToDate => {
                                 format!("date({})", gc.field_name)
                             }
@@ -1208,6 +1213,8 @@ impl CustomScan for AggregateScan {
                         // CountStar displays as "COUNT(*)" — no extra wrapping needed.
                         // Other no-arg aggregates (none currently) also use Display directly.
                         a.agg_kind.to_string()
+                    } else if let Some(expr) = &a.field_refs[0].arithmetic {
+                        format!("{}({})", a.agg_kind, explainer.deparse_serialized(expr))
                     } else {
                         let fields: Vec<&str> =
                             a.field_refs.iter().map(|r| r.field_name.as_str()).collect();
@@ -3039,6 +3046,7 @@ unsafe fn resolve_topk_sort_target(
     if let Some(gc_idx) = extracted_target.group_index(sort_expr) {
         let gc = &targetlist.group_columns[gc_idx];
         match gc.transform {
+            GroupingTransform::Arithmetic(_) => {}
             GroupingTransform::Identity => {
                 if (*sort_expr).type_ != pg_sys::NodeTag::T_Var {
                     return Err(

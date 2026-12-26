@@ -370,20 +370,25 @@ impl CreateUpperPathsHookArgs {
         &self,
         matches: impl Fn(*mut pg_sys::Var) -> bool,
     ) -> bool {
+        self.has_aggregate_or_group_expr(|expr| {
+            aggregatescan::join_targetlist::unwrap_to_var(expr).is_some_and(&matches)
+        })
+    }
+
+    pub unsafe fn has_aggregate_or_group_expr(
+        &self,
+        matches: impl Fn(*mut pg_sys::Node) -> bool,
+    ) -> bool {
         let parse = self.root().parse;
         if parse.is_null() || (*parse).targetList.is_null() {
             return false;
         }
 
-        let is_matching_var = |expr: *mut pg_sys::Node| {
-            aggregatescan::join_targetlist::unwrap_to_var(expr).is_some_and(&matches)
-        };
-
         let is_matching_aggregate = |node: *mut pg_sys::Node| {
             crate::nodecast!(Aggref, node).is_some_and(|aggref| {
                 PgList::<pg_sys::TargetEntry>::from_pg((*aggref).args)
                     .iter_ptr()
-                    .any(|arg| is_matching_var((*arg).expr.cast()))
+                    .any(|arg| matches((*arg).expr.cast()))
             })
         };
         if (*parse).targetList.any(is_matching_aggregate)
@@ -396,7 +401,7 @@ impl CreateUpperPathsHookArgs {
             let group_clauses = PgList::<pg_sys::SortGroupClause>::from_pg((*parse).groupClause);
             for gc in group_clauses.iter_ptr() {
                 let expr = pg_sys::get_sortgroupclause_expr(gc, (*parse).targetList);
-                if !expr.is_null() && is_matching_var(expr) {
+                if !expr.is_null() && matches(expr) {
                     return true;
                 }
             }

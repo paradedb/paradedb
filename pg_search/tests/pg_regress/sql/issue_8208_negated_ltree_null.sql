@@ -17,6 +17,7 @@ WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree);
 
 SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree) ORDER BY id;
 SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree AND path <@ 'Top.Science'::ltree) ORDER BY id;
+-- Row 3 has to stay. `id < 3` is false for it, so its NULL path doesn't matter.
 SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree AND id < 3) ORDER BY id;
 
 SET paradedb.enable_custom_scan = off;

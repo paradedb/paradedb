@@ -514,6 +514,8 @@ fn negated_search_query_input_with_context(
             }
         }
         Qual::OpExpr { .. } => negate_fielded_input(SearchQueryInput::from(qual), ctx),
+        // This query has no `WithIndex`, so `negate_fielded_input` can't look up its NULL guard.
+        // `Exists` needs a columnar field, and an indexed `ltree` column is always columnar.
         Qual::PushdownLtreeDescendant { field, .. } => guarded_negation(
             SearchQueryInput::from(qual),
             SearchQueryInput::from(&Qual::PushdownIsNotNull {

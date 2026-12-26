@@ -107,6 +107,12 @@ PrintResults(await dbContext
 If your query does not contain a ParadeDB operator, a way to "force" aggregate pushdown is to append the [all query](/reference/full-text/all) to the query's
 `WHERE` clause.
 
+## Integer Arithmetic
+
+ParadeDB can evaluate integer `+`, `-` and `*` in single-table `GROUP BY` keys and arguments to `SUM`, `MIN`, `MAX` and `COUNT`. Each expression can contain one reference to a columnar indexed integer field and integer constants. For example, `SUM(rating + 1)` and `SUM(rating + 2)` can both use the same indexed `rating` field. Each operation follows Postgres integer overflow rules.
+
+This pushdown excludes arithmetic arguments in aggregates with `FILTER`, `DISTINCT` or an internal `ORDER BY`. It also excludes queries that compute `AVG` on an integer, which requires an exact decimal result.
+
 ## Date Grouping
 
 `GROUP BY DATE(created_at)` and `GROUP BY created_at::date` support aggregate pushdown when `created_at` is a bare `timestamp without time zone` column that is [columnar indexed](/reference/indexing/field-types/scalar). The usual aggregate pushdown requirements still apply, including a ParadeDB operator in the query.

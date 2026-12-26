@@ -34,13 +34,15 @@ use crate::api::{CountLimit, OrderByFeature, OrderByInfo, SortDirection, pdb_agg
 use crate::nodecast;
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
+use crate::postgres::customscan::datafusion::translator::PredicateTranslator;
 use crate::postgres::customscan::joinscan::build::{
-    JoinLevelSearchPredicate, RelationAlias, VectorScoreColumn,
+    JoinLevelSearchPredicate, RelNode, RelationAlias, VectorScoreColumn,
 };
 pub use crate::postgres::customscan::joinscan::window_func::SupportedWindowAggType;
 use crate::postgres::customscan::orderby::{SortExpressionType, extract_vector_distance};
 use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
 use crate::postgres::customscan::qual_inspect::is_vector_not_null;
+use crate::postgres::deparse::node_to_string_owned;
 use crate::postgres::node::{NodeExt, WalkControl};
 use crate::postgres::utils::{strip_relabel, strip_unnest_and_relabel};
 use crate::postgres::var::{VarContext, find_one_fieldname, find_one_var};
@@ -128,9 +130,7 @@ impl std::fmt::Display for AggKind {
 }
 
 /// A transformation applied to a fast-field value before DataFusion groups it.
-#[derive(
-    Debug, Clone, Copy, serde::Serialize, serde::Deserialize, Default, Hash, PartialEq, Eq,
-)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default, Hash, PartialEq, Eq)]
 pub enum GroupingTransform {
     /// Group by the fast field's stored value without changing it.
     #[default]
@@ -138,6 +138,9 @@ pub enum GroupingTransform {
 
     /// Apply PostgreSQL's `date(timestamp)` semantics before grouping.
     TimestampToDate,
+
+    /// Serialized PostgreSQL expression over this field and integer constants.
+    Arithmetic(String),
 }
 
 /// A GROUP BY column reference in a join aggregate query.
@@ -222,6 +225,8 @@ pub struct JoinAggColRef {
     pub plan_position: usize,
     pub attno: pg_sys::AttrNumber,
     pub field_name: String,
+    #[serde(default)]
+    pub arithmetic: Option<String>,
     /// Set when the referenced field is NUMERIC.
     #[serde(default)]
     pub numeric: Option<SearchFieldType>,
@@ -408,6 +413,10 @@ impl JoinAggregateTargetList {
         self.group_columns.iter().filter(|gc| !gc.row_value)
     }
 
+    pub(super) fn group_name(&self, idx: usize) -> String {
+        format!("{}group_{idx}", self.internal_prefix())
+    }
+
     /// The DataFusion name of the aggregate at `idx` in `aggregates`.
     pub fn aggregate_name(&self, idx: usize) -> String {
         format!("{}agg_{idx}", self.internal_prefix())
@@ -440,10 +449,12 @@ impl JoinAggregateTargetList {
     fn internal_prefix(&self) -> String {
         let is_internal = |name: &str| {
             name == "__one_group"
-                || ["agg_", "row_", "win_", "precombine_"].iter().any(|kind| {
-                    name.strip_prefix(kind)
-                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-                })
+                || ["agg_", "row_", "win_", "precombine_", "group_"]
+                    .iter()
+                    .any(|kind| {
+                        name.strip_prefix(kind)
+                            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                    })
         };
         let mut prefix = String::new();
         while self.group_columns.iter().any(|gc| {
@@ -634,7 +645,7 @@ unsafe fn collect_output_nodes(
 pub unsafe fn extract_aggregate_targetlist(
     args: &CreateUpperPathsHookArgs,
     sources: &[SourceContext],
-    plan: &crate::postgres::customscan::joinscan::build::RelNode,
+    plan: &RelNode,
     shape: GroupingShape,
     mut pdb_route: Option<PdbAggRoute>,
     vector_distinct: bool,
@@ -734,12 +745,24 @@ pub unsafe fn extract_aggregate_targetlist(
         );
     }
 
+    // DataFusion averages integers in f64. Keep mixed queries exact.
+    let has_integer_avg = aggrefs.iter().any(|&agg| {
+        matches!(
+            (*agg).aggfnoid.to_u32(),
+            F_AVG_INT2 | F_AVG_INT4 | F_AVG_INT8
+        )
+    });
     let context = RawColumnContext {
         root: args.root,
         sources,
         plan,
         outer_root_id,
         shape,
+        allow_arithmetic: matches!(plan, RelNode::Scan(_))
+            && pdb_route.is_none()
+            && window_funcs.is_empty()
+            && !vector_distinct
+            && !has_integer_avg,
         pdb_agg_funcoids: crate::api::agg_funcoids(),
         combine_agg_funcoid,
     };
@@ -881,6 +904,7 @@ unsafe fn extract_vector_distance_aggregate(
                 plan_position,
                 attno: (*var).varattno,
                 field_name: score.to_string(),
+                arithmetic: None,
                 numeric: None,
             }],
             result_type_oid: (*aggref).aggtype,
@@ -990,9 +1014,10 @@ unsafe fn agg_group_clauses(root: *mut pg_sys::PlannerInfo) -> PgList<pg_sys::So
 struct RawColumnContext<'a> {
     root: *mut pg_sys::PlannerInfo,
     sources: &'a [SourceContext],
-    plan: &'a crate::postgres::customscan::joinscan::build::RelNode,
+    plan: &'a RelNode,
     outer_root_id: crate::postgres::customscan::joinscan::build::PlannerRootId,
     shape: GroupingShape,
+    allow_arithmetic: bool,
     pdb_agg_funcoids: [u32; 3],
     combine_agg_funcoid: pg_sys::Oid,
 }
@@ -1052,6 +1077,13 @@ unsafe fn resolve_var_source<'a>(
         field_name,
         plan_position,
     })
+}
+
+pub(super) unsafe fn arithmetic_var(expr: *mut Node) -> Option<*mut pg_sys::Var> {
+    if !PredicateTranslator::is_integer_arithmetic(expr) {
+        return None;
+    }
+    expr.find_single_node::<pg_sys::Var>()
 }
 
 unsafe fn extract_raw_group_column(
@@ -1143,6 +1175,12 @@ unsafe fn extract_raw_group_column(
                 let field_name =
                     match source.resolve_fast_field(ResTarget::Expr(expr), Access::Scalar) {
                         Some(resolved) => resolved.field.name(),
+                        None if context.allow_arithmetic
+                            && PredicateTranslator::is_integer_arithmetic(expr) =>
+                        {
+                            transform = GroupingTransform::Arithmetic(node_to_string_owned(expr));
+                            resolve_var_source(context, rti, attno, &label)?.field_name
+                        }
                         None if is_cast => return Err(cast().into()),
                         None => find_one_fieldname(var_context, expr)
                             .map(|f| f.into_inner())
@@ -1442,7 +1480,7 @@ unsafe fn extract_raw_aggregate_entry(
             "string_agg with a non-constant separator is not supported for aggregate-on-join",
         )?);
     }
-    let field_refs = extract_aggref_field_refs(context, aggref, is_string_agg)?;
+    let field_refs = extract_aggref_field_refs(context, aggref, &agg_kind)?;
     // Only these aggregates use the ORDER BY keys during DataFusion execution.
     let uses_ordering = is_string_agg || matches!(agg_kind, AggKind::ArrayAgg);
     let order_by = extract_aggref_order_by(
@@ -1626,7 +1664,7 @@ unsafe fn extract_string_agg_separator(aggref: *mut pg_sys::Aggref) -> Option<St
 unsafe fn extract_aggref_field_refs(
     context: &RawColumnContext<'_>,
     aggref: *mut pg_sys::Aggref,
-    is_string_agg: bool,
+    kind: &AggKind,
 ) -> Result<Vec<JoinAggColRef>, CustomScanBuildError> {
     // COUNT(*) has no arguments
     if (*aggref).aggstar {
@@ -1640,23 +1678,41 @@ unsafe fn extract_aggref_field_refs(
 
     // For STRING_AGG, only the first arg is the column reference;
     // the second arg is the separator constant.
-    let num_field_args = if is_string_agg { 1 } else { args.len() };
+    let num_field_args = if matches!(kind, AggKind::StringAgg(_)) {
+        1
+    } else {
+        args.len()
+    };
 
     let mut refs = Vec::with_capacity(num_field_args);
     for (arg_idx, arg_ptr) in args.iter_ptr().enumerate() {
         if arg_idx >= num_field_args {
             break;
         }
-        let expr = (*arg_ptr).expr;
-
-        // The argument must be a bare Var (possibly wrapped in RelabelType).
-        // Reject complex expressions like COALESCE(score, 0) - find_single_node
-        // would strip the wrapper, causing DataFusion to compute e.g. SUM(score)
-        // instead of the intended SUM(COALESCE(score, 0)).
-        let var = unwrap_to_var(expr as *mut pg_sys::Node).ok_or(
-            "aggregate argument must be a direct column reference; \
-                     wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join",
-        )?;
+        let expr = (*arg_ptr).expr.cast();
+        let (var, arithmetic) = if let Some(var) = unwrap_to_var(expr) {
+            (var, None)
+        } else if context.allow_arithmetic
+            && let Some(var) = arithmetic_var(expr)
+        {
+            if !(*aggref).aggfilter.is_null() {
+                return Err("aggregate arithmetic can overflow on rows skipped by FILTER".into());
+            }
+            if !(*aggref).aggorder.is_null()
+                || !(*aggref).aggdistinct.is_null()
+                || !matches!(
+                    kind,
+                    AggKind::Count | AggKind::Sum | AggKind::Min | AggKind::Max
+                )
+            {
+                return Err("arithmetic requires plain COUNT, SUM, MIN or MAX".into());
+            }
+            (var, Some(node_to_string_owned(expr)))
+        } else {
+            return Err("aggregate argument must be a direct column reference; \
+                     wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join"
+                .into());
+        };
 
         let resolved = resolve_var_source(
             context,
@@ -1670,6 +1726,7 @@ unsafe fn extract_aggref_field_refs(
             .and_then(|hf| hf.field.numeric_field_type());
 
         refs.push(JoinAggColRef {
+            arithmetic,
             plan_position: resolved.plan_position,
             attno: resolved.attno,
             field_name: resolved.field_name,
@@ -1690,7 +1747,7 @@ unsafe fn extract_aggref_field_refs(
 unsafe fn extract_aggref_order_by(
     aggref: *mut pg_sys::Aggref,
     sources: &[SourceContext],
-    plan: &crate::postgres::customscan::joinscan::build::RelNode,
+    plan: &RelNode,
     outer_root_id: crate::postgres::customscan::joinscan::build::PlannerRootId,
     uses_ordering: bool,
 ) -> Result<Vec<AggOrderByEntry>, String> {

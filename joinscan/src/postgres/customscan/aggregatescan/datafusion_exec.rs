@@ -60,7 +60,8 @@ use crate::postgres::customscan::datafusion::topk_agg::{
 };
 use crate::postgres::customscan::datafusion::translator::{
     ColumnMapper, PredicateTranslator, apply_join_level_filter, apply_relnode_unnest,
-    build_join_df_with_filter, make_col, make_source_col, unnest_plan_column,
+    build_join_df_with_filter, make_col, make_source_col, translate_pg_node_string,
+    unnest_plan_column,
 };
 use crate::postgres::customscan::joinscan::build::{
     JoinSource, LateralUnnestInfo, RelNode, RelationAlias,
@@ -191,7 +192,7 @@ pub async fn build_join_aggregate_plan(
         // a source, transform distinguishes different transformations of the same column.
         // Keying by rti would collapse rti-aliased sources from
         // sub-PlannerInfos into one DataFusion column.
-        let entry = field_to_df_idx.entry((gc.plan_position, gc.field_name.clone(), gc.transform));
+        let entry = field_to_df_idx.entry((gc.plan_position, &gc.field_name, &gc.transform));
         let df_idx = match entry {
             std::collections::hash_map::Entry::Vacant(v) => {
                 let df_idx = group_exprs.len();
@@ -200,6 +201,9 @@ pub async fn build_join_aggregate_plan(
 
                 let group_expr = match gc.transform {
                     GroupingTransform::Identity => column,
+                    GroupingTransform::Arithmetic(ref expr) => {
+                        arithmetic_expr(expr, column)?.alias(targetlist.group_name(gc_idx))
+                    }
                     GroupingTransform::TimestampToDate => {
                         timestamp_to_date_udf().call(vec![column])
                     }
@@ -1679,12 +1683,27 @@ fn with_filter(expr: Expr, filter: Expr) -> Expr {
     }
 }
 
+fn arithmetic_expr(expr: &str, column: Expr) -> Result<Expr> {
+    // Planning admitted exactly one Var and bound it to this column.
+    struct Input(Expr);
+    impl ColumnMapper for Input {
+        fn map_var(&self, _: pg_sys::Index, _: pg_sys::AttrNumber) -> Option<Expr> {
+            Some(self.0.clone())
+        }
+    }
+    unsafe { translate_pg_node_string(expr, &[], Box::new(Input(column)), "aggregate arithmetic") }
+}
+
 /// Build a DataFusion column expression for an aggregate's first field reference.
 fn agg_field_col(agg: &JoinAggregateEntry, plan: &RelNode) -> Result<Expr> {
     let r = agg.field_refs.first().ok_or_else(|| {
         DataFusionError::Internal("non-COUNT(*) aggregate must have a field reference".to_string())
     })?;
-    Ok(make_plan_position_col(plan, r.plan_position, &r.field_name))
+    let column = make_plan_position_col(plan, r.plan_position, &r.field_name);
+    match &r.arithmetic {
+        Some(expr) => arithmetic_expr(expr, column),
+        None => Ok(column),
+    }
 }
 
 /// Convert aggregate ORDER BY entries to DataFusion `Sort` expressions.

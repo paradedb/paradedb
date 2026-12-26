@@ -231,7 +231,7 @@ fn cstr_to_rust_str(value: *const std::os::raw::c_char) -> String {
         .to_string()
 }
 
-const NUM_REL_OPTS: usize = 20;
+const NUM_REL_OPTS: usize = 21;
 #[pg_guard]
 pub unsafe extern "C-unwind" fn amoptions(
     reloptions: pg_sys::Datum,
@@ -305,6 +305,13 @@ pub unsafe extern "C-unwind" fn amoptions(
             optname: "layer_sizes".as_pg_cstr(),
             opttype: pg_sys::relopt_type::RELOPT_TYPE_STRING,
             offset: std::mem::offset_of!(BM25IndexOptionsData, layer_sizes_offset) as i32,
+            #[cfg(feature = "pg18")]
+            isset_offset: 0,
+        },
+        pg_sys::relopt_parse_elt {
+            optname: "remote_storage".as_pg_cstr(),
+            opttype: pg_sys::relopt_type::RELOPT_TYPE_BOOL,
+            offset: std::mem::offset_of!(BM25IndexOptionsData, remote_storage) as i32,
             #[cfg(feature = "pg18")]
             isset_offset: 0,
         },
@@ -447,6 +454,10 @@ impl BM25IndexOptions {
         }
 
         self.options_data().background_layer_sizes()
+    }
+
+    pub fn remote_storage(&self) -> bool {
+        self.options_data().remote_storage
     }
 
     /// Whether new vector segments use one-bit router codes and exact reranking.
@@ -903,6 +914,7 @@ struct BM25IndexOptionsData {
     training_sample_ratio: f64,
     partition_by_offset: i32,
     vector_router_quantization: bool,
+    remote_storage: bool,
     replication: i32,
 }
 
@@ -927,6 +939,7 @@ static DEFAULT_INDEX_OPTIONS: BM25IndexOptionsData = BM25IndexOptionsData {
     training_sample_ratio: DEFAULT_TRAINING_SAMPLE_RATIO,
     partition_by_offset: 0,
     vector_router_quantization: true,
+    remote_storage: false,
     replication: DEFAULT_REPLICATION,
 };
 
@@ -1175,6 +1188,13 @@ pub unsafe fn init() {
         "The sizes of each layer to merge in the foreground".as_pg_cstr(),
         std::ptr::null(),
         Some(validate_layer_sizes),
+        pg_sys::AccessExclusiveLock as pg_sys::LOCKMODE,
+    );
+    pg_sys::add_bool_reloption(
+        RELOPT_KIND_PDB,
+        "remote_storage".as_pg_cstr(),
+        "Store newly certified immutable segments in the configured object store".as_pg_cstr(),
+        false,
         pg_sys::AccessExclusiveLock as pg_sys::LOCKMODE,
     );
     pg_sys::add_bool_reloption(

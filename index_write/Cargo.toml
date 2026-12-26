@@ -21,6 +21,7 @@ pg_test = ["dep:proptest", "common/pg_test", "storage/pg_test"]
 # `index_read`, `scan`, and `planner`, and so read-only query changes never invalidate CI index
 # build fingerprints.
 [dependencies]
+fleet = { path = "../fleet" }
 common = { path = "../common", default-features = false }
 storage = { path = "../storage", default-features = false }
 anyhow.workspace = true

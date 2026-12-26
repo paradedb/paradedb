@@ -17,5 +17,7 @@
 
 pub mod build;
 pub mod mvcc;
+mod remote;
 pub mod utils;
+pub use remote::RemoteCtids;
 pub use utils::*;

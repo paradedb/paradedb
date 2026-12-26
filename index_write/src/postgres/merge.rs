@@ -382,7 +382,8 @@ pub unsafe fn do_merge(index: &PgSearchRelation, style: MergeStyle) -> anyhow::R
         needs_background_merge && try_launch_background_merger(index, largest_layer_size);
     // If a background merger launched successfully, exit before applying more backpressure
     // so foreground backpressure does not race with it to claim segments.
-    if background_launched {
+    // A busy background pool must not move S3 uploads into the inserting transaction.
+    if background_launched || (needs_background_merge && index.options().remote_storage()) {
         return Ok(false);
     }
     if let MergeStyle::Insert {

@@ -137,6 +137,13 @@ pub extern "C-unwind" fn ambuild(
             && heap.relam == pg_sys::get_table_am_oid(c"paradedb_heap".as_ptr(), true)
         {
             mvcc::enable(&index_relation);
+        } else if index_relation.options().remote_storage() {
+            error!("remote_storage requires a permanent table using paradedb_heap");
+        }
+        if index_relation.options().remote_storage() && !fleet::configured() {
+            error!(
+                "remote_storage requires PARADEDB_FLEET_SOCKET in the PostgreSQL server environment"
+            );
         }
     }
 

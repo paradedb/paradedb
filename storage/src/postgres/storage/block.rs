@@ -352,6 +352,8 @@ pub struct SegmentMetaEntryImmutable {
     pub posting_bitmaps: Option<FileEntry>,
     pub xmin: Option<FileEntry>,
     pub provisional: bool,
+    /// For remote segments the local CTID column also pins this generation.
+    pub remote_ctids: Option<FileEntry>,
 }
 
 /// The pre-vector on-disk layout of [`SegmentMetaEntryImmutable`]. Indexes built before vector
@@ -388,6 +390,9 @@ impl SegmentMetaEntryImmutable {
     }
 
     pub fn pintest_blockno(&self) -> pg_sys::BlockNumber {
+        if let Some(projection) = self.remote_ctids {
+            return projection.starting_block;
+        }
         match self.file_entries().next() {
             None => panic!("SegmentMetaEntry has no files"),
             Some((file_entry, _)) => file_entry.starting_block,
@@ -1026,6 +1031,17 @@ impl SegmentMetaEntry {
                 let block = content.delete.as_ref().unwrap().file_entry.starting_block;
                 Box::new(LinkedBytesList::open(indexrel, block).freeable_blocks())
             }
+            SegmentMetaEntryContent::Immutable(ref content) if content.remote_ctids.is_some() => {
+                // Object lifetime extends past local reclamation, including for physical backups.
+                let local = content
+                    .remote_ctids
+                    .into_iter()
+                    .chain(content.ctid_map)
+                    .chain(content.delete.map(|delete| delete.file_entry));
+                Box::new(local.flat_map(move |file| {
+                    LinkedBytesList::open(indexrel, file.starting_block).freeable_blocks()
+                }))
+            }
             SegmentMetaEntryContent::Immutable(ref content) => {
                 // Free all files.
                 Box::new(content.file_entries().flat_map(move |(file_entry, _)| {
@@ -1165,6 +1181,17 @@ impl From<PgItem> for SegmentMetaEntry {
                 } else {
                     (None, false)
                 };
+                let remote_ctids = if content_bytes.len() > offset {
+                    let (entry, len) = bincode::serde::decode_from_slice(
+                        &content_bytes[offset..],
+                        bincode::config::legacy(),
+                    )
+                    .expect("invalid SegmentMetaEntry remote CTID column");
+                    offset += len;
+                    entry
+                } else {
+                    None
+                };
                 debug_assert_eq!(offset, content_bytes.len());
 
                 SegmentMetaEntryContent::Immutable(SegmentMetaEntryImmutable {
@@ -1184,6 +1211,7 @@ impl From<PgItem> for SegmentMetaEntry {
                     posting_bitmaps,
                     xmin,
                     provisional,
+                    remote_ctids,
                 })
             }
             SegmentMetaEntryTag::Mutable => {
@@ -1413,7 +1441,7 @@ mod tests {
         );
         assert!(full.get_component_paths().any(|path| path == bitmap_path));
         let bytes = encoded(full);
-        assert_eq!(decoded(&bytes[..bytes.len() - 2]), full);
+        assert_eq!(decoded(&bytes[..bytes.len() - 3]), full);
         let mut green = full;
         if let SegmentMetaEntryContent::Immutable(content) = &mut green.content {
             content.xmin = file(14);
@@ -1423,28 +1451,36 @@ mod tests {
         assert_eq!(green.byte_size(), 7800);
         assert_eq!(green.xmin(), file(14));
         assert!(green.is_provisional());
+        let bytes = encoded(green);
+        assert_eq!(decoded(&bytes[..bytes.len() - 1]), green);
+        let mut remote = green;
+        if let SegmentMetaEntryContent::Immutable(content) = &mut remote.content {
+            content.remote_ctids = file(15);
+        }
+        assert_eq!(decoded(encoded(remote)), remote);
+        assert_eq!(remote.pintest_blockno(), 15);
         let norm_era = entry_with(file(8), file(10), file(9), file(11), file(12), None);
         let bytes = encoded(norm_era);
-        assert_eq!(decoded(&bytes[..bytes.len() - 3]), norm_era);
+        assert_eq!(decoded(&bytes[..bytes.len() - 4]), norm_era);
 
         let ctid_map_era = entry_with(file(8), file(10), file(9), file(11), None, None);
         let bytes = encoded(ctid_map_era);
-        assert_eq!(decoded(&bytes[..bytes.len() - 4]), ctid_map_era);
+        assert_eq!(decoded(&bytes[..bytes.len() - 5]), ctid_map_era);
 
         let stats_era = entry_with(file(8), file(10), file(9), None, None, None);
         let bytes = encoded(stats_era);
-        assert_eq!(decoded(&bytes[..bytes.len() - 5]), stats_era);
+        assert_eq!(decoded(&bytes[..bytes.len() - 6]), stats_era);
 
         // The vector generation stopped before the stats and later markers.
         let vector_era = entry_with(file(8), file(10), None, None, None, None);
         let bytes = encoded(vector_era);
         assert_eq!(decoded(bytes), vector_era);
-        assert_eq!(decoded(&bytes[..bytes.len() - 6]), vector_era);
+        assert_eq!(decoded(&bytes[..bytes.len() - 7]), vector_era);
 
         // The first generation stopped before the vector markers too.
         let first = entry_with(None, None, None, None, None, None);
         let bytes = encoded(first);
-        assert_eq!(decoded(&bytes[..bytes.len() - 8]), first);
+        assert_eq!(decoded(&bytes[..bytes.len() - 9]), first);
     }
 }
 

@@ -16,6 +16,8 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
+use super::build::BuildDirectory;
+use super::remote::{self, RemoteFile};
 use super::utils::{
     SegmentUpdate, deferred_segments, load_metas, save_new_metas, save_schema, save_settings,
 };
@@ -39,6 +41,7 @@ use crate::postgres::storage::block::{
 use crate::postgres::storage::buffer::{BufferManager, PinnedBuffer};
 use crate::postgres::storage::metadata::MetaPage;
 use crate::postgres::storage::mutable_cache::{self, MutableCacheKey};
+use crate::postgres::storage::mvcc;
 use crate::postgres::storage::{LinkedItemList, MAX_BUFFERS_TO_EXTEND_BY};
 use crate::postgres::utils::ActiveSnapshotGuard;
 use common::dst;
@@ -63,7 +66,7 @@ use tantivy::directory::{
     DirectoryLock, DirectoryPanicHandler, FileHandle, FileSlice, InnerWritePtr, Lock, RamDirectory,
     TempFilePtr, WatchCallback, WatchHandle,
 };
-use tantivy::index::{SegmentId, SegmentMetaInventory};
+use tantivy::index::{SegmentComponent, SegmentId, SegmentMetaInventory};
 use tantivy::{Directory, IndexMeta, SegmentMeta, TantivyError};
 
 /// By default Tantivy writes 8192 bytes at a time (the `BufWriter` default).
@@ -480,6 +483,7 @@ pub struct MVCCDirectory {
     // it's cloned a lot!
     readers: Arc<Mutex<HashMap<PathBuf, Arc<dyn FileHandle>>>>,
     new_files: Arc<Mutex<HashMap<PathBuf, NewFile>>>,
+    staging: Arc<OnceLock<Option<BuildDirectory>>>,
 
     // a lazily loaded [`IndexMeta`], which is only created once per MVCCDirectory instance
     // we cannot tolerate tantivy calling `load_metas()` multiple times and giving it a different
@@ -522,6 +526,7 @@ impl MVCCDirectory {
 
             readers: Default::default(),
             new_files: Default::default(),
+            staging: Default::default(),
             loaded_metas: Default::default(),
             pin_cushion: Default::default(),
             all_entries: Default::default(),
@@ -808,6 +813,15 @@ impl MVCCDirectory {
                         OpenDirectoryError::DoesNotExist(path.to_path_buf()),
                     ));
                 };
+                if entry.remote_ctids.is_some()
+                    && file_entry.starting_block == pg_sys::InvalidBlockNumber
+                {
+                    return Ok(Arc::new(RemoteFile::new(
+                        file_name,
+                        file_entry.total_bytes,
+                        matches!(*self.mvcc_style, MvccSatisfies::Mergeable),
+                    )));
+                }
                 Ok(Arc::new(unsafe {
                     SegmentComponentReader::new(
                         &self.indexrel,
@@ -973,6 +987,11 @@ impl MVCCDirectory {
 impl Directory for MVCCDirectory {
     /// Returns a segment reader that implements std::io::Read
     fn get_file_handle(&self, path: &Path) -> Result<Arc<dyn FileHandle>, OpenReadError> {
+        if let Some(Some(staging)) = self.staging.get()
+            && staging.exists(path)?
+        {
+            return staging.get_file_handle(path);
+        }
         let reader: Result<Arc<dyn FileHandle>, OpenReadError> =
             match self.readers.lock().entry(path.to_path_buf()) {
                 Entry::Occupied(reader) => Ok(reader.get().clone()),
@@ -1023,6 +1042,11 @@ impl Directory for MVCCDirectory {
     /// reader opens once bytes follow the checkpoint: the writer buffers, so those bytes could
     /// reach the prefix's last page under it.
     fn open_unfinished(&self, path: &Path, len: usize) -> Result<FileSlice, OpenReadError> {
+        if let Some(Some(staging)) = self.staging.get()
+            && staging.exists(path)?
+        {
+            return staging.open_unfinished(path, len);
+        }
         let refused = |reason: String| {
             OpenReadError::wrap_io_error(
                 io::Error::new(io::ErrorKind::InvalidInput, reason),
@@ -1079,6 +1103,26 @@ impl Directory for MVCCDirectory {
 
     /// Returns a segment writer that implements std::io::Write
     fn open_write_inner(&self, path: &Path) -> result::Result<InnerWritePtr, OpenWriteError> {
+        let staging = self.staging.get_or_init(|| {
+            (self.kind == IndexKind::Search
+                && (self.indexrel.is_create_index()
+                    || matches!(*self.mvcc_style, MvccSatisfies::Mergeable))
+                && self.indexrel.options().remote_storage()
+                && mvcc::enabled(&self.indexrel))
+            .then(BuildDirectory::new)
+        });
+        if let Some(staging) = staging
+            && !matches!(
+                path.component_type(),
+                Some(
+                    SegmentComponent::Delete
+                        | SegmentComponent::Store
+                        | SegmentComponent::TempStore
+                )
+            )
+        {
+            return staging.open_write_inner(path);
+        }
         let writer = unsafe { SegmentComponentWriter::new(&self.indexrel, path) };
         self.new_files.lock().insert(
             path.to_path_buf(),
@@ -1225,7 +1269,23 @@ impl Directory for MVCCDirectory {
             &retained_ids,
             &mut deferred_ctids,
         )?;
-        let payload = payload.downcast_mut::<HashMap<PathBuf, FileEntry>>();
+        let mut payload = payload.downcast_mut::<HashMap<PathBuf, FileEntry>>();
+        let mut local;
+        let mut remote_ctids = HashMap::default();
+        if let Some(Some(staging)) = self.staging.get() {
+            if payload.is_none() {
+                local = self.file_entries();
+                payload = Some(&mut local);
+            }
+            remote::publish(
+                self,
+                staging,
+                &meta,
+                previous_meta,
+                payload.as_deref_mut().unwrap(),
+                &mut remote_ctids,
+            )?;
+        }
         unsafe {
             crate::postgres::storage::log_snapshot_conflict(&self.indexrel, horizon);
             self.publish(
@@ -1235,6 +1295,7 @@ impl Directory for MVCCDirectory {
                     mutable: deferred_segments(&self.indexrel, &deferred_ctids)
                         .map_err(|e| TantivyError::InternalError(e.to_string()))?,
                     provisional,
+                    remote_ctids,
                 },
                 payload,
             )
@@ -1250,6 +1311,7 @@ impl Directory for MVCCDirectory {
             match load_metas(&self.indexrel, inventory, &self.mvcc_style, self.kind) {
                 Err(e) => Err(e),
                 Ok(mut loaded) => {
+                    remote::BACKEND.set(true);
                     // [dst correctness] the visible segment set contains no duplicate
                     // SegmentId. A duplicate would make a segment double-counted/double-read for
                     // this snapshot (wrong result counts) and corrupt the parallel-worker claim

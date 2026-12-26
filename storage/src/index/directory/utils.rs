@@ -102,6 +102,7 @@ pub(crate) struct SegmentUpdate<'a> {
     pub previous_ids: HashSet<SegmentId>,
     pub mutable: Vec<SegmentMetaEntry>,
     pub provisional: bool,
+    pub remote_ctids: HashMap<SegmentId, FileEntry>,
 }
 
 pub(super) unsafe fn save_new_metas(
@@ -204,6 +205,7 @@ pub(super) unsafe fn save_new_metas(
                         .remove(&SegmentComponent::Custom(XMIN_EXT.to_string()))
                         .map(|e| e.0),
                     provisional: update.provisional,
+                    remote_ctids: update.remote_ctids.get(id).copied(),
                 },
             );
 

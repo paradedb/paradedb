@@ -29,8 +29,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tantivy::directory::error::{DeleteError, LockError, OpenReadError, OpenWriteError};
 use tantivy::directory::{
-    AntiCallToken, DirectoryLock, FileHandle, InnerWritePtr, Lock, OwnedBytes, TempFilePtr,
-    TerminatingWrite, WatchCallback, WatchHandle,
+    AntiCallToken, DirectoryLock, FileHandle, FileSlice, InnerWritePtr, Lock, OwnedBytes,
+    TempFilePtr, TerminatingWrite, WatchCallback, WatchHandle,
 };
 use tantivy::index::SegmentId;
 use tantivy::{Directory, HasLen};
@@ -116,6 +116,17 @@ impl Directory for BuildDirectory {
             .ok_or_else(|| OpenReadError::FileDoesNotExist(path.to_path_buf()))?;
         let len = file.lock().len;
         Ok(Arc::new(BuildFileReader::new(file, len)))
+    }
+
+    fn open_unfinished(&self, path: &Path, len: usize) -> Result<FileSlice, OpenReadError> {
+        let file = self.open_read(path)?;
+        if len > file.len() {
+            return Err(OpenReadError::wrap_io_error(
+                io::ErrorKind::UnexpectedEof.into(),
+                path.to_owned(),
+            ));
+        }
+        Ok(file.slice_to(len))
     }
 
     fn delete(&self, path: &Path) -> Result<(), DeleteError> {
@@ -299,6 +310,11 @@ impl Write for BuildFileWriter {
 }
 
 impl TerminatingWrite for BuildFileWriter {
+    // VFD writes are append-only. Readers fix their length when the handle opens.
+    fn checkpoint(&mut self) -> io::Result<()> {
+        self.flush()
+    }
+
     fn terminate_ref(&mut self, _token: AntiCallToken) -> io::Result<()> {
         self.flush()
     }

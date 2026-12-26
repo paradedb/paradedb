@@ -24,8 +24,9 @@
 //! pin protects the initial segment-selection phase.
 
 use crate::api::{CTID_FIELD_NAME, HashMap};
+use crate::index::RemoteCtids;
 use crate::index::ctid_map::BlockToDocIdMap;
-use crate::index::mvcc::MvccSatisfies;
+use crate::index::mvcc::{MVCCDirectory, MvccSatisfies};
 use crate::index::writer::index::{Mergeable, SearchIndexMerger};
 use crate::postgres::locks::AdvisoryLock;
 use crate::postgres::rel::PgSearchRelation;
@@ -42,11 +43,13 @@ use pgrx::{IntoDatum, PgTryBuilder, direct_function_call, pg_sys::ItemPointerDat
 use std::cell::RefCell;
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
+use tantivy::directory::TerminatingWrite;
+use tantivy::fastfield::{AliveBitSet, write_alive_bitset};
+use tantivy::index::SegmentComponent;
 use tantivy::indexer::delete_queue::DeleteQueue;
 use tantivy::indexer::{DeleteOperation, SegmentEntry, advance_deletes};
 use tantivy::{
-    Directory, DocId, Index, IndexMeta, IndexReader, Opstamp, ReloadPolicy, SegmentMeta,
-    SegmentReader,
+    BitSet, Directory, DocId, Index, IndexMeta, Opstamp, Segment, SegmentMeta, SegmentReader,
 };
 
 // random key, ensures that this advisory lock key doesn't conflict
@@ -161,20 +164,11 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
     crate::postgres::storage::coordination_test::vacuum_setup_pause();
 
     let cleanup_lock = metadata.cleanup_lock_for_reader();
-    let reader_directory = MvccSatisfies::Vacuum.directory(&index_relation);
-    let reader_index = crate::index::open_index(reader_directory)
+    let directory = MvccSatisfies::Vacuum.directory(&index_relation);
+    let index = crate::index::open_index(directory.clone())
         .expect("ambulkdelete: should be able to open index for reading");
-    let reader: IndexReader = reader_index
-        .reader_builder()
-        .reload_policy(ReloadPolicy::Manual)
-        .try_into()
-        .expect("ambulkdelete: should be able to open an IndexReader");
-    let searcher = reader.searcher();
-    let writer_segment_ids: Vec<_> = searcher
-        .segment_readers()
-        .iter()
-        .map(|segment_reader| segment_reader.segment_id())
-        .collect();
+    let metas = index.searchable_segment_metas().unwrap();
+    let writer_segment_ids: Vec<_> = metas.iter().map(SegmentMeta::id).collect();
 
     // Write out the list of segment ids we're about to operate on
     // Then acquire a `vacuum_sentinel` to notify concurrent backends that a vacuum is happening
@@ -195,32 +189,17 @@ pub unsafe extern "C-unwind" fn ambulkdelete(
         .then(|| mvcc::dead_ctids(&index_relation, callback))
         .flatten();
 
-    let directory = MvccSatisfies::Vacuum.directory(&index_relation);
-    let index = crate::index::open_index(directory.clone()).unwrap();
-    let metas = index.searchable_segment_metas().unwrap();
-    let entries = dead.as_ref().map(|_| directory.all_entries());
     let mut deletes = Deletes::default();
-    for reader in searcher.segment_readers() {
-        let id = reader.segment_id();
-        if directory.is_mutable(&id) {
+    for meta in &metas {
+        if directory.is_mutable(&meta.id()) {
             continue;
         }
-        let meta = metas
-            .iter()
-            .find(|meta| meta.id() == id)
-            .unwrap_or_else(|| panic!("segment meta not found for segment_id: {id:?}"));
-        let candidates = entries
-            .as_ref()
-            .and_then(|entries| entries.get(&id)?.xmin())
-            .and(dead.as_deref());
+        let candidates = dead.as_deref().filter(|_| directory.has_xmin(&meta.id()));
         deletes
-            .collect(&index, reader, meta, candidates, &callback)
+            .collect(&index, &directory, meta, candidates, &callback)
             .expect("ambulkdelete: could not mask dead documents");
     }
     // Release our shared admission before requesting exclusive cleanup admission.
-    drop(searcher);
-    drop(reader);
-    drop(reader_index);
     drop(cleanup_lock);
 
     if stats.is_null() {
@@ -321,8 +300,7 @@ pub fn finish_validation(indexrel: &PgSearchRelation, missing: impl Fn(u64) -> b
     let mut deletes = Deletes::default();
     for meta in &metas {
         if entries[&meta.id()].is_provisional() {
-            let reader = SegmentReader::open(&index.segment(meta.clone()))?;
-            deletes.collect(&index, &reader, meta, None, &missing)?;
+            deletes.collect(&index, &directory, meta, None, &missing)?;
         }
     }
     deletes.publish(&index)
@@ -338,7 +316,7 @@ impl Deletes {
     fn collect(
         &mut self,
         index: &Index,
-        reader: &SegmentReader,
+        directory: &MVCCDirectory,
         meta: &SegmentMeta,
         candidates: Option<&[u64]>,
         should_delete: &impl Fn(u64) -> bool,
@@ -346,6 +324,11 @@ impl Deletes {
         if candidates.is_some_and(<[u64]>::is_empty) {
             return Ok(());
         }
+        let segment = index.segment(meta.clone());
+        if let Some(projection) = directory.remote_ctids(&segment)? {
+            return self.collect_remote(segment, projection, candidates, should_delete);
+        }
+        let reader = SegmentReader::open(&segment)?;
         let ctids = reader.fast_fields().u64(CTID_FIELD_NAME)?;
         let mut deleter = SegmentDeleter::open(meta);
         let mut count = 0;
@@ -354,12 +337,12 @@ impl Deletes {
             deleter.delete(doc);
         };
         if let Some(dead) = candidates
-            && let Some(mut map) = BlockToDocIdMap::open(reader)?
+            && let Some(mut map) = BlockToDocIdMap::open(&reader)?
         {
             let start = dead.partition_point(|&ctid| ctid < ctids.min_value());
             let end = dead.partition_point(|&ctid| ctid <= ctids.max_value());
             map.visit_matching_docs(
-                reader,
+                &reader,
                 &ctids,
                 dead[start..end].iter().copied(),
                 &mut delete,
@@ -380,6 +363,68 @@ impl Deletes {
             let (old, new) = deleter.commit(index)?;
             self.old.push(old);
             self.new.push(new);
+        }
+        Ok(())
+    }
+
+    // Tantivy's advance_deletes opens the whole segment. Use the local projection
+    // and previous mask so VACUUM can safely recycle heap slots even during an outage.
+    fn collect_remote(
+        &mut self,
+        segment: Segment,
+        projection: RemoteCtids,
+        candidates: Option<&[u64]>,
+        should_delete: &impl Fn(u64) -> bool,
+    ) -> Result<()> {
+        let meta = segment.meta();
+        let RemoteCtids { column, map } = projection;
+        let dead = candidates.map(|dead| {
+            let start = dead.partition_point(|&ctid| ctid < column.min_value());
+            let end = dead.partition_point(|&ctid| ctid <= column.max_value());
+            &dead[start..end]
+        });
+        if dead.is_some_and(<[u64]>::is_empty) {
+            return Ok(());
+        }
+        let mut alive = BitSet::with_max_value_and_full(meta.max_doc());
+        if meta.has_deletes() {
+            let file = segment.open_read(SegmentComponent::Delete)?;
+            let previous = AliveBitSet::open(file.read_bytes()?);
+            alive.intersect_update(previous.bitset());
+        }
+        if let (Some(dead), Some(mut map)) = (dead, map) {
+            // Removal is idempotent, including for documents masked by an earlier vacuum.
+            map.visit_matching_docs(
+                |_| false,
+                &column,
+                dead.iter().copied(),
+                |doc| alive.remove(doc),
+                &|| {
+                    vacuum_delay_point();
+                    Ok(())
+                },
+            )?;
+        } else {
+            for doc in 0..meta.max_doc() {
+                if (doc as usize).is_multiple_of(VACUUM_DELAY_INTERVAL) {
+                    vacuum_delay_point();
+                }
+                if alive.contains(doc) && should_delete(column.values.get_val(doc)) {
+                    alive.remove(doc);
+                }
+            }
+        }
+        let remaining = u32::try_from(alive.len())?;
+        if remaining < meta.num_docs() {
+            self.old.push(meta.clone());
+            if remaining > 0 {
+                let deleted = meta.max_doc() - remaining;
+                let updated = segment.with_delete_meta(deleted, 0);
+                let mut output = updated.open_write(SegmentComponent::Delete)?;
+                write_alive_bitset(&alive, &mut output)?;
+                output.terminate()?;
+                self.new.push(updated.meta().clone());
+            }
         }
         Ok(())
     }

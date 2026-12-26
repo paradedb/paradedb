@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::env;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::ops::Range;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -38,36 +38,48 @@ struct Connection {
 }
 
 impl Connection {
-    fn send(command: &Command) -> Result<Self> {
+    fn send(command: &Command, interrupt: &impl Fn() -> Result<()>) -> Result<Self> {
         let path = socket().context("this index needs PARADEDB_FLEET_SOCKET")?;
         let bytes = postcard::to_allocvec(command)?;
         ensure!(
             bytes.len() <= MAX_FRAME,
             "search request exceeds the coordinator frame limit"
         );
-        let mut stream = UnixStream::connect(path)
+        let stream = UnixStream::connect(path)
             .with_context(|| format!("connecting to search coordinator at {}", path.display()))?;
-        stream.set_write_timeout(Some(RPC_TIMEOUT))?;
+        stream.set_write_timeout(Some(INTERRUPT_INTERVAL))?;
         stream.set_read_timeout(Some(INTERRUPT_INTERVAL))?;
-        stream.write_all(&MAGIC)?;
-        stream.write_all(&(bytes.len() as u64).to_be_bytes())?;
-        stream.write_all(&bytes)?;
-        Ok(Self {
+        let mut connection = Self {
             stream,
             deadline: Instant::now() + RPC_TIMEOUT,
-        })
+        };
+        for mut buf in [
+            MAGIC.as_slice(),
+            &(bytes.len() as u64).to_be_bytes(),
+            &bytes,
+        ] {
+            while !buf.is_empty() {
+                let n = connection.transfer(interrupt, |stream| stream.write(buf))?;
+                buf = &buf[n..];
+            }
+        }
+        Ok(connection)
     }
 
-    fn read(&mut self, mut buf: &mut [u8], interrupt: &impl Fn()) -> Result<()> {
-        while !buf.is_empty() {
-            interrupt();
+    fn transfer(
+        &mut self,
+        interrupt: &impl Fn() -> Result<()>,
+        mut io: impl FnMut(&mut UnixStream) -> io::Result<usize>,
+    ) -> Result<usize> {
+        loop {
+            interrupt()?;
             ensure!(
                 Instant::now() < self.deadline,
                 "search coordinator timed out"
             );
-            match self.stream.read(buf) {
+            match io(&mut self.stream) {
                 Ok(0) => bail!("search coordinator disconnected"),
-                Ok(n) => buf = &mut buf[n..],
+                Ok(n) => return Ok(n),
                 Err(e)
                     if matches!(
                         e.kind(),
@@ -79,10 +91,17 @@ impl Connection {
                 Err(e) => return Err(e.into()),
             }
         }
+    }
+
+    fn read(&mut self, mut buf: &mut [u8], interrupt: &impl Fn() -> Result<()>) -> Result<()> {
+        while !buf.is_empty() {
+            let n = self.transfer(interrupt, |stream| stream.read(buf))?;
+            buf = &mut buf[n..];
+        }
         Ok(())
     }
 
-    fn receive(mut self, interrupt: &impl Fn()) -> Result<Response> {
+    fn receive(mut self, interrupt: &impl Fn() -> Result<()>) -> Result<Response> {
         let mut magic = [0; MAGIC.len()];
         self.read(&mut magic, interrupt)?;
         ensure!(magic == MAGIC, "incompatible search coordinator");
@@ -96,7 +115,7 @@ impl Connection {
     }
 }
 
-pub fn get(key: &str, range: Range<u64>) -> Result<Vec<u8>> {
+pub fn get(key: &str, range: Range<u64>, interrupt: impl Fn() -> Result<()>) -> Result<Vec<u8>> {
     let n = range
         .end
         .checked_sub(range.start)
@@ -109,20 +128,23 @@ pub fn get(key: &str, range: Range<u64>) -> Result<Vec<u8>> {
         start: range.start,
         end: range.end,
     };
-    let Response::Data(data) = Connection::send(&command)?.receive(&|| {})? else {
+    let Response::Data(data) = Connection::send(&command, &interrupt)?.receive(&interrupt)? else {
         bail!("unexpected segment read response")
     };
     ensure!(data.len() as u64 == n, "incomplete read of {key}");
     Ok(data)
 }
 
-pub fn put(key: &str, bytes: &[u8]) -> Result<()> {
+pub fn put(key: &str, bytes: &[u8], interrupt: impl Fn() -> Result<()>) -> Result<()> {
     let cmd = Command::Put {
         key: key.to_owned(),
         bytes: bytes.to_vec(),
     };
     ensure!(
-        matches!(Connection::send(&cmd)?.receive(&|| {})?, Response::Stored),
+        matches!(
+            Connection::send(&cmd, &interrupt)?.receive(&interrupt)?,
+            Response::Stored
+        ),
         "segment upload was not acknowledged"
     );
     Ok(())
@@ -148,7 +170,7 @@ impl SearchHandle {
             runs: visibility.runs.iter().map(run_id).collect(),
             provided: vec![],
         }));
-        let connection = Connection::send(&command)?;
+        let connection = Connection::send(&command, &|| Ok(()))?;
         Ok(Self {
             command,
             visibility,
@@ -157,6 +179,10 @@ impl SearchHandle {
     }
 
     pub fn finish(mut self, interrupt: impl Fn()) -> Result<(Vec<Reply>, Stats)> {
+        let interrupt = || {
+            interrupt();
+            Ok(())
+        };
         // On a miss, supply the missing runs. If another run is evicted during that
         // round trip, supply the full pinned set exactly once to avoid livelock.
         loop {
@@ -189,7 +215,7 @@ impl SearchHandle {
                         !search.provided.is_empty(),
                         "unknown visibility run requested"
                     );
-                    self.connection = Connection::send(&self.command)?;
+                    self.connection = Connection::send(&self.command, &interrupt)?;
                 }
                 _ => bail!("unexpected search coordinator response"),
             }

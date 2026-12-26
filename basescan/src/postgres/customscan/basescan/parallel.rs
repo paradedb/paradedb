@@ -25,6 +25,7 @@ use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::index::mvcc::SegmentPins;
 use crate::index::reader::io_stats::Trace;
 use crate::postgres::ParallelScanState;
 use crate::postgres::customscan::basescan::BaseScan;
@@ -102,6 +103,8 @@ impl ParallelScanHandle {
 }
 
 struct BaseScanDsmDetach {
+    // Workers can still replay this view after the leader replaces its reader.
+    _published_view: SegmentPins,
     parallel: ParallelScanHandle,
     trace: Option<Trace>,
     runtime_shutdown: Rc<RefCell<Option<PgTokioRuntimeShutdownHandle>>>,
@@ -118,6 +121,7 @@ unsafe extern "C-unwind" fn on_basescan_dsm_detach(
     arg: pg_sys::Datum,
 ) {
     let BaseScanDsmDetach {
+        _published_view,
         parallel,
         trace,
         runtime_shutdown,
@@ -174,6 +178,12 @@ impl ParallelQueryCapable for BaseScan {
             if !(*pcxt).seg.is_null() {
                 let runtime_shutdown = state.custom_state_mut().alloc_dsm_runtime_shutdown_slot();
                 let callback = Box::new(BaseScanDsmDetach {
+                    _published_view: state
+                        .custom_state()
+                        .search_reader
+                        .as_ref()
+                        .expect("parallel scan must have a reader to publish")
+                        .segment_pins(),
                     parallel: ParallelScanHandle::new(pscan_state, ParallelRole::Leader),
                     trace: state.custom_state().io_trace.clone(),
                     runtime_shutdown,

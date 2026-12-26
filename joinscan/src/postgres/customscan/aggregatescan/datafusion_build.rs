@@ -41,6 +41,8 @@ use crate::api::operator::{SearchPredicate, expr_contains_search_predicate};
 use crate::index::fast_fields_helper::WhichFastField;
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::SearchIndexReader;
+use crate::postgres::columnar_remedy::UnreadableField;
+use crate::postgres::customscan::aggregatescan::CustomScanBuildError;
 use crate::postgres::customscan::builders::custom_path::RestrictInfoType;
 use crate::postgres::customscan::datafusion::translator::PredicateTranslator;
 use crate::postgres::customscan::joinscan::build::{
@@ -145,6 +147,30 @@ pub fn resolve_source_field(
     }
 }
 
+/// The field that [`resolve_source_field`] turns down as `field`, when columnar storage is all
+/// that it lacks. `None` when several tables have one, because the query needs an alias first.
+pub fn not_columnar_field(sources: &[SourceContext], field: &str) -> Option<UnreadableField> {
+    let find = |alias: Option<&str>, name: &str| -> Vec<UnreadableField> {
+        sources
+            .iter()
+            .filter(|source| {
+                let shown = RelationAlias::new(source.alias.as_deref());
+                alias.is_none_or(|alias| shown.display(source.heap_rti as usize) == alias)
+            })
+            .filter_map(|source| {
+                source.lacks_columnar(format!("field \"{name}\""), ResTarget::Field(name))
+            })
+            .collect()
+    };
+    let mut found = find(None, field);
+    if found.is_empty()
+        && let Some((alias, name)) = field.split_once('.')
+    {
+        found = find(Some(alias), name);
+    }
+    found.pop().filter(|_| found.is_empty())
+}
+
 /// The sources that carry `field`, and the reasons the others turned it down.
 fn source_field_candidates<'a>(
     sources: &'a [SourceContext],
@@ -235,7 +261,20 @@ fn check_json_sub_field_is_text(index: &PgSearchRelation, field: &str) -> Result
     Ok(())
 }
 
-/// Extract all tables participating in the join from `input_rel.relids` and look up
+/// Get the base relations of `input_rel`. A grouped relation has no `relids`, so this returns all
+/// base relations of the query for it.
+pub unsafe fn input_relids(
+    root: *mut pg_sys::PlannerInfo,
+    input_rel: &pg_sys::RelOptInfo,
+) -> *mut pg_sys::Bitmapset {
+    if pg_sys::bms_num_members(input_rel.relids) > 0 {
+        input_rel.relids
+    } else {
+        (*root).all_baserels
+    }
+}
+
+/// Extract all tables participating in the join from [`input_relids`] and look up
 /// their RTE / ParadeDB index information.
 ///
 /// Delegates per-relation metadata lookup to the shared [`lookup_base_rel_info`]
@@ -245,14 +284,7 @@ pub unsafe fn collect_join_agg_sources(
     input_rel: &pg_sys::RelOptInfo,
 ) -> Vec<SourceContext> {
     let mut sources = Vec::new();
-    let relids = if !input_rel.relids.is_null() && pg_sys::bms_num_members(input_rel.relids) > 0 {
-        input_rel.relids
-    } else if !root.is_null() && !(*root).all_baserels.is_null() {
-        (*root).all_baserels
-    } else {
-        std::ptr::null_mut()
-    };
-    let rtis: Vec<pg_sys::Index> = bms_iter(relids).collect();
+    let rtis: Vec<pg_sys::Index> = bms_iter(input_relids(root, input_rel)).collect();
 
     for rti in rtis {
         let Some((relid, alias, paradedb_index)) = lookup_base_rel_info(root, rti) else {
@@ -292,7 +324,7 @@ pub unsafe fn extract_join_tree_from_parse(
     root: *mut pg_sys::PlannerInfo,
     sources: &[SourceContext],
     path_info: PathRestrictInfo,
-) -> Result<JoinTreeResult, String> {
+) -> Result<JoinTreeResult, CustomScanBuildError> {
     let parse = (*root).parse;
     if parse.is_null() {
         return Err("parse tree is null".into());
@@ -442,7 +474,7 @@ unsafe fn build_relnode_from_fromexpr(
     root: *mut pg_sys::PlannerInfo,
     from: *mut pg_sys::FromExpr,
     sources: &[SourceContext],
-) -> Result<RelNode, String> {
+) -> Result<RelNode, CustomScanBuildError> {
     let from_list = PgList::<pg_sys::Node>::from_pg((*from).fromlist);
 
     if from_list.is_empty() {
@@ -508,7 +540,7 @@ unsafe fn build_relnode_from_node(
     root: *mut pg_sys::PlannerInfo,
     node: *mut pg_sys::Node,
     sources: &[SourceContext],
-) -> Result<RelNode, String> {
+) -> Result<RelNode, CustomScanBuildError> {
     if node.is_null() {
         return Err("null node in FROM clause".into());
     }
@@ -529,7 +561,7 @@ unsafe fn build_relnode_from_node(
         let from = node as *mut pg_sys::FromExpr;
         build_relnode_from_fromexpr(root, from, sources)
     } else {
-        Err(format!("unexpected node type {:?} in join tree", tag))
+        Err(format!("unexpected node type {:?} in join tree", tag).into())
     }
 }
 
@@ -538,7 +570,7 @@ unsafe fn build_scan_node(
     root: *mut pg_sys::PlannerInfo,
     rti: pg_sys::Index,
     sources: &[SourceContext],
-) -> Result<RelNode, String> {
+) -> Result<RelNode, CustomScanBuildError> {
     let source = match sources.iter().find(|s| s.heap_rti == rti) {
         Some(s) => s,
         None => {
@@ -560,7 +592,8 @@ unsafe fn build_scan_node(
             return Err(match rel_name {
                 Some(name) => format!("relation '{name}' not found in join sources"),
                 None => "relation not found in join sources".to_string(),
-            });
+            }
+            .into());
         }
     };
 
@@ -595,7 +628,7 @@ unsafe fn build_scan_node(
         if !rel.is_null() {
             let baserestrictinfo = PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo);
             if missing_partial_index_predicate(paradedb_index.rd_indpred, rti, &baserestrictinfo) {
-                return Err("query does not imply the partial index predicate".into());
+                return Err(CustomScanBuildError::PartialIndex(paradedb_index.clone()));
             }
             classified = classify_base_restrictinfo(root, (*rel).baserestrictinfo);
 
@@ -685,7 +718,7 @@ unsafe fn build_join_node(
     root: *mut pg_sys::PlannerInfo,
     join_expr: *mut pg_sys::JoinExpr,
     sources: &[SourceContext],
-) -> Result<RelNode, String> {
+) -> Result<RelNode, CustomScanBuildError> {
     let join = &*join_expr;
 
     // The planner removes an outer join whose nullable side is unique on the
@@ -703,7 +736,7 @@ unsafe fn build_join_node(
 
     let try_unnest = |node_arg: *mut pg_sys::Node,
                       other_arg: *mut pg_sys::Node|
-     -> Result<Option<RelNode>, String> {
+     -> Result<Option<RelNode>, CustomScanBuildError> {
         if !node_arg.is_null() && (*node_arg).type_ == pg_sys::NodeTag::T_RangeTblRef {
             let rti = (*(node_arg as *mut pg_sys::RangeTblRef)).rtindex as pg_sys::Index;
             if let Some(mut unnest_info) =
@@ -762,10 +795,7 @@ unsafe fn build_join_node(
         | JoinType::RightSemi
         | JoinType::RightAnti => {}
         _ => {
-            return Err(format!(
-                "aggregate-on-join does not support {} JOIN",
-                join_type
-            ));
+            return Err(format!("aggregate-on-join does not support {} JOIN", join_type).into());
         }
     }
 

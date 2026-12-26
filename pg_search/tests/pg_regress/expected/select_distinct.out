@@ -253,7 +253,7 @@ SELECT DISTINCT name
 FROM dist_products
 WHERE name ||| 'laptop'
 ORDER BY name;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column dist_products.name is not columnar indexed (table: dist_products)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column dist_products.name is not columnar in index "dist_products_idx". Enable columnar storage as shown in the HINT. (table: dist_products)
                                                                                                QUERY PLAN                                                                                                
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Unique
@@ -271,7 +271,7 @@ SELECT DISTINCT name
 FROM dist_products
 WHERE name ||| 'laptop'
 ORDER BY name;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column dist_products.name is not columnar indexed (table: dist_products)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column dist_products.name is not columnar in index "dist_products_idx". Enable columnar storage as shown in the HINT. (table: dist_products)
      name      
 ---------------
  Gaming Laptop

@@ -505,7 +505,15 @@ fn build_mpp_worker(
                 .with_distributed_channel_resolver(peer_resolver)
                 .with_distributed_worker_plan_rewrite_handler(
                     move |ev: WorkerPlanRewriteEvent<'_>| {
-                        stage_pool.resize_for_plan(&ev.plan, work_mem_bytes, hash_mem_multiplier);
+                        stage_pool.resize_for_plan(
+                            &ev.plan,
+                            work_mem_bytes,
+                            hash_mem_multiplier,
+                            ev.session_config
+                                .options()
+                                .execution
+                                .sort_spill_reservation_bytes,
+                        );
                         Ok(WorkerPlanRewriteEventResponse::new(ev.plan))
                     },
                 )

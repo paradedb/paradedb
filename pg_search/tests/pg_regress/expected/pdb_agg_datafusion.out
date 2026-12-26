@@ -1400,7 +1400,7 @@ FROM pa_posts p JOIN pa_authors a ON p.author_id = a.id
 WHERE p.title ||| 'post'
 GROUP BY p.tags
 ORDER BY p.tags;
-WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column tags is an array, which is not read from the index (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column tags is an array, which is not read from the index (tables: a, p)
                                                                                                      QUERY PLAN                                                                                                     
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  GroupAggregate
@@ -1431,7 +1431,7 @@ FROM pa_posts p JOIN pa_authors a ON p.author_id = a.id
 WHERE p.title ||| 'post'
 GROUP BY p.tags
 ORDER BY p.tags;
-WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column tags is an array, which is not read from the index (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column tags is an array, which is not read from the index (tables: a, p)
             tags            | count 
 ----------------------------+-------
  {}                         |     1

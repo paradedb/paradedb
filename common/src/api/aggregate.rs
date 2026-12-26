@@ -18,8 +18,11 @@
 
 use pgrx::{FromDatum, JsonB};
 use serde::{Deserialize, Serialize};
+use tantivy::aggregation::agg_req::{Aggregation, AggregationVariants};
+use tantivy::aggregation::metric::RowCountAggregation;
 
 use crate::nodecast;
+use crate::postgres::customscan::parameterized_value::ParameterizedValue;
 use crate::postgres::utils::lookup_pdb_function;
 
 /// Get the OID of the pdb.combine_agg(jsonb) aggregate function.
@@ -71,34 +74,65 @@ pub fn is_agg_funcoid(aggfnoid: u32) -> bool {
     agg_funcoids().contains(&aggfnoid)
 }
 
+/// The visibility argument of a `pdb.agg()` call: a value known when the query
+/// is planned, or a query parameter whose value each execution brings.
+pub type AggVisibility = ParameterizedValue<MvccVisibility>;
+
+impl AggVisibility {
+    /// The visibility of this execution, with a query parameter read from `estate`.
+    pub fn at_execution(&self, estate: *mut pgrx::pg_sys::EState) -> MvccVisibility {
+        self.resolve(estate)
+            .expect("pdb.agg() visibility must be resolvable from EState (param missing)")
+    }
+
+    /// The one setting that the `pdb.agg()` calls of a query share, from those
+    /// known when it is planned. A query parameter has no value yet and is left
+    /// out: [`Self::shared_at_execution`] compares it.
+    pub fn shared_when_planned<'a>(settings: impl Iterator<Item = &'a Self>) -> MvccVisibility {
+        MvccVisibility::resolve_shared(settings.filter_map(|s| s.static_value().copied()))
+    }
+
+    /// The one setting that the `pdb.agg()` calls of a query share for this
+    /// execution, with query parameters read from `estate`. Takes the spec of each
+    /// call beside its setting, and errors if the spec does not support the setting.
+    pub fn shared_at_execution<'a>(
+        calls: impl Iterator<Item = (&'a serde_json::Value, &'a Self)>,
+        estate: *mut pgrx::pg_sys::EState,
+    ) -> MvccVisibility {
+        MvccVisibility::resolve_shared(calls.map(|(spec, setting)| {
+            let visibility = setting.at_execution(estate);
+            CountLimit::check_visibility(spec, visibility);
+            visibility
+        }))
+    }
+}
+
 /// Decode the visibility argument of a `pdb.agg()` call.
 ///
 /// `second_arg` is the second argument's expression, or `None` for the one-argument
-/// overload. A non-`Const` or NULL argument, and any overload without a visibility
-/// argument, yield the default: an undecodable mode must not silently downgrade
-/// accuracy.
+/// overload. A NULL argument, and any overload without a visibility argument, yield
+/// the default: an undecodable mode must not silently downgrade accuracy. An argument
+/// that does not fold to a constant and is not a query parameter is an error.
 ///
 /// # Safety
 /// The caller must ensure `second_arg`, when present, is a valid `Node` pointer.
 pub unsafe fn visibility_from_agg_arg(
     aggfnoid: u32,
     second_arg: Option<*mut pgrx::pg_sys::Node>,
-) -> MvccVisibility {
-    let Some(const_node) = second_arg.and_then(|node| nodecast!(Const, node)) else {
-        return MvccVisibility::default();
+) -> AggVisibility {
+    let default = AggVisibility::Static(MvccVisibility::default());
+    let Some(arg) = second_arg else {
+        return default;
     };
-
-    if aggfnoid == agg_with_solve_mvcc_funcoid().to_u32() {
-        if extract_solve_mvcc_from_const(const_node) {
-            MvccVisibility::Transaction
-        } else {
-            MvccVisibility::Raw
-        }
-    } else if aggfnoid == agg_with_visibility_funcoid().to_u32() {
-        extract_visibility_from_const(const_node)
-    } else {
-        MvccVisibility::default()
+    // What follows the spec of the one-argument overload is an ORDER BY expression.
+    if aggfnoid == agg_funcoid().to_u32() {
+        return default;
     }
+    // The window form is read from the parse tree, before Postgres folds constants.
+    let arg = pgrx::pg_sys::eval_const_expressions(std::ptr::null_mut(), arg);
+    AggVisibility::from_bare_node(arg).unwrap_or_else(|| {
+        pgrx::error!("pdb.agg() visibility must be a constant or a bare query parameter such as $1")
+    })
 }
 
 /// The spec and visibility of a `pdb.agg()` call, or `None` when the spec is not
@@ -112,32 +146,59 @@ pub unsafe fn pdb_agg_spec(
     aggfnoid: u32,
     spec_arg: *mut pgrx::pg_sys::Node,
     visibility_arg: Option<*mut pgrx::pg_sys::Node>,
-) -> Option<(serde_json::Value, MvccVisibility)> {
+) -> Option<(serde_json::Value, AggVisibility)> {
     let const_node = nodecast!(Const, spec_arg)?;
     let spec = JsonB::from_datum((*const_node).constvalue, (*const_node).constisnull)?.0;
-    Some((spec, visibility_from_agg_arg(aggfnoid, visibility_arg)))
+    let visibility = visibility_from_agg_arg(aggfnoid, visibility_arg);
+    // A parameter has no value yet: `AggVisibility::shared_at_execution` checks it.
+    if let Some(known) = visibility.static_value() {
+        CountLimit::check_visibility(&spec, *known);
+    }
+    Some((spec, visibility))
 }
 
-/// Extract solve_mvcc boolean from a Const node.
-/// Returns true (MVCC enabled) if the value can't be extracted or is null.
-fn extract_solve_mvcc_from_const(const_node: *mut pgrx::pg_sys::Const) -> bool {
-    if const_node.is_null() || unsafe { (*const_node).constisnull } {
-        return true;
-    }
-    let bool_datum = unsafe { (*const_node).constvalue };
-    unsafe { pgrx::FromDatum::from_datum(bool_datum, false) }.unwrap_or(true)
-}
+/// A `{"count": {"up_to": 1000}}` at the top of a `pdb.agg()` spec: Tantivy's
+/// count of rows that is exact up to its limit.
+#[derive(Clone, Copy)]
+pub struct CountLimit(RowCountAggregation);
 
-/// Extract a `visibility` mode from a `text` Const node. A NULL or undecodable
-/// value yields the default; an unrecognized string is an error.
-fn extract_visibility_from_const(const_node: *mut pgrx::pg_sys::Const) -> MvccVisibility {
-    if const_node.is_null() || unsafe { (*const_node).constisnull } {
-        return MvccVisibility::default();
+impl CountLimit {
+    /// What a planner answers a capped count under a `GROUP BY`.
+    pub const WITH_GROUP_BY: &'static str = "`count` is not supported with GROUP BY: for a count per group, nest it under `terms` \
+         in the pdb.agg() spec";
+
+    /// The count `spec` asks for, if that is what it is. A spec Tantivy does
+    /// not accept has none: whoever runs it reports why.
+    pub fn of(spec: &serde_json::Value) -> Option<Self> {
+        let AggregationVariants::RowCount(count) = Aggregation::deserialize(spec).ok()?.agg else {
+            return None;
+        };
+        Some(Self(count))
     }
-    let datum = unsafe { (*const_node).constvalue };
-    match unsafe { <String as pgrx::FromDatum>::from_datum(datum, false) } {
-        Some(value) => MvccVisibility::from_sql_value(&value),
-        None => MvccVisibility::default(),
+
+    /// True when `spec` holds a count anywhere, the top or under a bucket.
+    fn is_in(spec: &serde_json::Value) -> bool {
+        fn holds_a_count(request: &Aggregation) -> bool {
+            matches!(request.agg, AggregationVariants::RowCount(_))
+                || request.sub_aggregation.values().any(holds_a_count)
+        }
+        Aggregation::deserialize(spec).is_ok_and(|request| holds_a_count(&request))
+    }
+
+    /// Refuses a count in `spec` under a visibility other than the default:
+    /// `"eq"` and `"gte"` are claims about the rows the transaction can see.
+    fn check_visibility(spec: &serde_json::Value, visibility: MvccVisibility) {
+        if visibility != MvccVisibility::Transaction && Self::is_in(spec) {
+            pgrx::error!(
+                "pdb.agg() `count` only supports visibility '{}'",
+                MvccVisibility::Transaction.as_sql_value()
+            );
+        }
+    }
+
+    /// The result of a count over no rows.
+    pub fn result_of_no_rows(self) -> serde_json::Value {
+        serde_json::to_value(self.0.result(0)).expect("a count result is plain JSON")
     }
 }
 
@@ -161,6 +222,35 @@ pub enum MvccVisibility {
     /// count is below `paradedb.visibility_threshold`. Resolved per execution,
     /// not per plan.
     Threshold,
+}
+
+/// The boolean of the deprecated `solve_mvcc` overload, or the name of a mode.
+/// NULL is the default.
+impl FromDatum for MvccVisibility {
+    unsafe fn from_polymorphic_datum(
+        datum: pgrx::pg_sys::Datum,
+        is_null: bool,
+        typoid: pgrx::pg_sys::Oid,
+    ) -> Option<Self> {
+        if is_null {
+            return Some(Self::default());
+        }
+        // A value read as a type it is not can crash the backend. `try_from_datum`
+        // also accepts a type that PostgreSQL only relabels: a domain, or `citext`.
+        if let Ok(mode) = String::try_from_datum(datum, false, typoid) {
+            return Some(Self::from_sql_value(&mode?));
+        }
+        match bool::try_from_datum(datum, false, typoid) {
+            Ok(solve_mvcc) => Some(match solve_mvcc? {
+                true => Self::Transaction,
+                false => Self::Raw,
+            }),
+            Err(_) => pgrx::error!(
+                "pdb.agg() visibility must be text or boolean, not {}",
+                std::ffi::CStr::from_ptr(pgrx::pg_sys::format_type_be(typoid)).to_string_lossy()
+            ),
+        }
+    }
 }
 
 impl MvccVisibility {

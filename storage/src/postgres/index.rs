@@ -158,3 +158,25 @@ pub fn partition_member_index(
                 .any(|ancestor| ancestor == parent_index_oid)
         })
 }
+
+/// The name of the partitioned index that `index` is a member of, or of `index` itself. Users
+/// create and drop the partitioned index, not its members.
+pub fn root_index_name(index: &PgSearchRelation) -> String {
+    if unsafe { !(*index.rd_rel).relispartition } {
+        return index.name().to_string();
+    }
+    let ancestors =
+        unsafe { PgList::<pg_sys::Oid>::from_pg(pg_sys::get_partition_ancestors(index.oid())) };
+    ancestors
+        .iter_oid()
+        .last()
+        .and_then(|root| {
+            let name = unsafe { pg_sys::get_rel_name(root) };
+            (!name.is_null()).then(|| {
+                unsafe { std::ffi::CStr::from_ptr(name) }
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        })
+        .unwrap_or_else(|| index.name().to_string())
+}

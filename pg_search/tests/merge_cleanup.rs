@@ -185,17 +185,32 @@ impl Fixture {
 
     fn segments_with_batches(&mut self, rows: i32, batches: i32) {
         self.insert_segments(rows, batches);
-        self.controller
-            .batch_execute(&format!("DELETE FROM {} WHERE id % 2=0", self.table))
-            .unwrap();
+        self.delete_and_wait("id % 2 = 0");
+    }
+
+    fn delete_and_wait(&mut self, predicate: &str) {
+        let mut tx = self.controller.transaction().unwrap();
+        let sql = format!("DELETE FROM {} WHERE {predicate}", self.table);
+        assert!(tx.execute(&sql, &[]).unwrap() > 0);
+        let deletion_xid: String = tx
+            .query_one("SELECT pg_current_xact_id()::xid::text", &[])
+            .unwrap()
+            .get(0);
+        tx.commit().unwrap();
+
         // VACUUM skips the index while a snapshot older than the DELETE exists, and the pauses
         // are in `ambulkdelete`. Autovacuum holds such a snapshot while it analyzes a catalog.
-        wait_until("snapshots older than the DELETE ending", || {
+        // Include our own xmin so the next cursor cannot hold back the deletion.
+        wait_until("the removal horizon to pass the DELETE", || {
             self.controller
                 .query_one(
-                    "SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE pid<>pg_backend_pid()
-                     AND (backend_xid IS NOT NULL OR backend_xmin IS NOT NULL))",
-                    &[],
+                    "SELECT NOT EXISTS (
+                        SELECT FROM pg_stat_activity
+                        WHERE datname = current_database()
+                          AND (age(backend_xid) >= age($1::text::xid)
+                            OR age(backend_xmin) >= age($1::text::xid))
+                    )",
+                    &[&deletion_xid],
                 )
                 .unwrap()
                 .get(0)
@@ -328,11 +343,135 @@ impl Fixture {
         );
     }
 
-    fn assert_rows(&mut self, expected: i64) {
-        assert_eq!(
-            self.value::<i64>(&format!("SELECT count(*) FROM {}", self.table)),
-            expected
+    fn cursor(&self) -> (Client, i32) {
+        let mut client = connect();
+        client
+            .batch_execute(&format!(
+                "SET statement_timeout='3s'; SET max_parallel_workers_per_gather=0;
+             BEGIN; DECLARE c CURSOR FOR SELECT id FROM {} WHERE body @@@ 'alpha'",
+                self.table
+            ))
+            .unwrap();
+        assert_eq!(client.query("FETCH 1 FROM c", &[]).unwrap().len(), 1);
+        let page = client
+            .query_one(
+                &format!(
+                    "SELECT page FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='page'
+             AND relation='{}'::regclass AND mode='ShareLock' AND granted",
+                    self.index
+                ),
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        (client, page)
+    }
+
+    fn pending_page(&mut self, pid: i32) -> i32 {
+        let sql = format!(
+            "SELECT page FROM pg_locks WHERE pid=$1 AND locktype='page'
+             AND relation='{}'::regclass AND mode='ExclusiveLock' AND NOT granted",
+            self.index
         );
+        let mut page = None;
+        wait_until(
+            &format!("backend {pid} waiting for cleanup admission"),
+            || {
+                page = self
+                    .controller
+                    .query_opt(&sql, &[&pid])
+                    .unwrap()
+                    .map(|row| row.get(0));
+                page.is_some()
+            },
+        );
+        page.unwrap()
+    }
+
+    fn assert_empty_retry_drains(&mut self, mut old: Client, page: i32) {
+        let retry = self.actor("vacuum", format!("VACUUM {}", self.table));
+        self.stage(&retry);
+        // The retry has not switched yet, so a new cursor shares the old cursor's lock.
+        let (mut during, same_page) = self.cursor();
+        assert_eq!(same_page, page);
+        // After the switch, VACUUM waits on that lock and new cursors take the other one.
+        self.release(&retry);
+        assert_eq!(self.pending_page(retry.pid), page);
+        let (mut fresh, new_page) = self.cursor();
+        assert_ne!(new_page, page);
+        old.batch_execute("COMMIT").unwrap();
+        assert_eq!(self.pending_page(retry.pid), page);
+        during.batch_execute("COMMIT").unwrap();
+        retry.finish().1.unwrap();
+        assert_eq!(fresh.query("FETCH 1 FROM c", &[]).unwrap().len(), 1);
+        fresh.batch_execute("COMMIT").unwrap();
+    }
+
+    fn cleanup_round(&mut self, expected: i64, cancellations: usize) -> (i32, i32) {
+        let live_docs = format!("SELECT paradedb.test_live_docs('{}')", self.index);
+        let before = self.value::<i64>(&live_docs);
+        let (mut old, old_page) = self.cursor();
+        let mut vacuum = self.actor("vacuum_published", format!("VACUUM {}", self.table));
+        self.stage(&vacuum);
+        // VACUUM can leave deleted tuples on a heap page pinned by the cursor.
+        let after = self.value::<i64>(&live_docs);
+        assert!(expected <= after && after < before);
+        // VACUUM has switched locks but has not started waiting for the old cursor.
+        let (mut fresh, fresh_page) = self.cursor();
+        assert_ne!(fresh_page, old_page);
+        self.release(&vacuum);
+        assert_eq!(self.pending_page(vacuum.pid), old_page);
+        self.assert_rows(expected);
+        // Each retry must first drain the lock its cancelled predecessor was waiting on.
+        for _ in 0..cancellations {
+            self.cancel(&vacuum, false);
+            assert_vacuum_error(vacuum);
+            vacuum = self.actor("vacuum", format!("VACUUM {}", self.table));
+            assert_eq!(self.pending_page(vacuum.pid), old_page);
+            self.release(&vacuum);
+        }
+        old.batch_execute("COMMIT").unwrap();
+        if cancellations > 0 {
+            // The fresh cursor predates the retry's switch.
+            assert_eq!(self.pending_page(vacuum.pid), fresh_page);
+            let (latest, page) = self.cursor();
+            assert_eq!(page, old_page);
+            fresh.batch_execute("COMMIT").unwrap();
+            fresh = latest;
+        }
+        vacuum.finish().1.unwrap();
+        assert_eq!(fresh.query("FETCH 1 FROM c", &[]).unwrap().len(), 1);
+        fresh.batch_execute("COMMIT").unwrap();
+        (old_page, fresh_page)
+    }
+
+    fn assert_rows(&mut self, expected: i64) {
+        // The reference query can use this index even without a search predicate.
+        let mut tx = self.controller.transaction().unwrap();
+        tx.batch_execute(
+            "SET LOCAL enable_indexscan = off;
+             SET LOCAL enable_indexonlyscan = off;
+             SET LOCAL enable_bitmapscan = off;
+             SET LOCAL paradedb.enable_custom_scan = off",
+        )
+        .unwrap();
+        let reference = format!("SELECT ARRAY(SELECT id FROM {} ORDER BY id)", self.table);
+        let plan = tx
+            .query(&format!("EXPLAIN (COSTS OFF) {reference}"), &[])
+            .unwrap();
+        assert!(
+            plan.iter()
+                .any(|row| row.get::<_, &str>(0).contains("Seq Scan on ")),
+            "expected a heap scan for {reference}"
+        );
+        let heap_ids: Vec<i64> = tx.query_one(&reference, &[]).unwrap().get(0);
+        tx.commit().unwrap();
+        assert_eq!(heap_ids.len() as i64, expected);
+        let search_ids: Vec<i64> = self.value(&format!(
+            "SELECT ARRAY(SELECT id FROM {} WHERE body @@@ 'alpha' ORDER BY id)",
+            self.table
+        ));
+        assert_eq!(search_ids, heap_ids);
         assert_eq!(
             self.value::<i64>(&format!(
                 "SELECT count(*) FROM {} WHERE body @@@ 'alpha'",
@@ -412,6 +551,7 @@ fn merger_admission_and_vacuum_waits_remain_interruptible() {
     fixture.stage(&holder);
     let vacuum = fixture.actor("vacuum", format!("VACUUM {}", fixture.table));
     fixture.waiting(&vacuum, CLEANUP_LOCK_WAIT);
+    // VACUUM waits for merge-page pins without holding the merge lock, so mergers still get in.
     let newcomer = fixture.actor(
         "merge",
         format!(
@@ -437,6 +577,41 @@ fn merger_admission_and_vacuum_waits_remain_interruptible() {
 }
 
 #[test]
+fn cancelling_an_old_merger_unblocks_vacuum_with_a_fresh_merger_still_running() {
+    let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
+    let mut fixture = Fixture::new("cleanup_merger_cancel", false);
+    fixture.segments();
+    // VACUUM pauses before deleting anything or switching locks.
+    let vacuum = fixture.actor("vacuum", format!("VACUUM {}", fixture.table));
+    fixture.stage(&vacuum);
+    let hold = format!(
+        "SELECT paradedb.test_hold_merger('{}',false)",
+        fixture.index
+    );
+    // The old merger is admitted on the lock VACUUM is about to retire.
+    let old = fixture.actor("merge", hold.clone());
+    fixture.stage(&old);
+    fixture.release(&vacuum);
+    let retired = fixture.pending_page(vacuum.pid);
+
+    // A merger that starts after the switch takes the other lock.
+    let fresh = fixture.actor("merge", hold);
+    fixture.stage(&fresh);
+    let active: i32 = fixture.value(&format!(
+        "SELECT page FROM pg_locks WHERE pid={} AND locktype='page'
+         AND relation='{}'::regclass AND mode='ShareLock' AND granted",
+        fresh.pid, fixture.index
+    ));
+    assert_ne!(active, retired);
+    fixture.cancel(&old, false);
+    assert_error(old.finish().1, "57014");
+    vacuum.finish().1.unwrap();
+    fixture.release(&fresh);
+    assert_eq!(fresh.finish().1.unwrap()[0].get::<_, i32>(0), 0);
+    fixture.assert_rows(500);
+}
+
+#[test]
 fn cancelled_vacuum_does_not_make_retired_segments_mergeable() {
     let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
     for mutable in [false, true] {
@@ -451,6 +626,7 @@ fn cancelled_vacuum_does_not_make_retired_segments_mergeable() {
         );
         // The merger has cached the original segments but has not selected inputs.
         fixture.stage(&merger);
+        // VACUUM publishes its deletions, switches locks and waits for the merger.
         fixture.release(&vacuum);
         wait_until("segment metadata publication", || {
             fixture.value::<i64>(&format!(
@@ -458,17 +634,176 @@ fn cancelled_vacuum_does_not_make_retired_segments_mergeable() {
                 fixture.index
             )) == live_docs
         });
-        fixture.waiting(&vacuum, "page");
+        let retired = fixture.pending_page(vacuum.pid);
+        let (mut fresh, fresh_page) = fixture.cursor();
+        fixture.assert_rows(live_docs);
+        assert_ne!(retired, fresh_page);
+        // Cancelling VACUUM drops its exclusion list while the merger still has the old segments.
         fixture.cancel(&vacuum, false);
-        assert_error(vacuum.finish().1, "57014");
+        assert_vacuum_error(vacuum);
         assert!(!fixture.value::<bool>(&format!(
             "SELECT paradedb.test_vacuum_active('{}')",
             fixture.index
         )));
+
+        // The retry first waits for the merger left on the retired lock.
+        let retry = fixture.actor("vacuum", format!("VACUUM {}", fixture.table));
+        assert_eq!(fixture.pending_page(retry.pid), retired);
+        let (mut during, page) = fixture.cursor();
+        assert_eq!(page, fresh_page);
+        // The merger must refuse its cached inputs even though no exclusion list is active.
         fixture.release(&merger);
         assert_eq!(merger.finish().1.unwrap()[0].get::<_, i64>(0), 0);
+        fixture.stage(&retry);
+        // The retry switches back to the drained lock, then waits for both cursors on the other.
+        fixture.release(&retry);
+        assert_eq!(fixture.pending_page(retry.pid), fresh_page);
+        let (mut latest, page) = fixture.cursor();
+        assert_eq!(page, retired);
+        fresh.batch_execute("COMMIT").unwrap();
+        assert_eq!(fixture.pending_page(retry.pid), fresh_page);
+        during.batch_execute("COMMIT").unwrap();
+        retry.finish().1.unwrap();
+        assert_eq!(latest.query("FETCH 1 FROM c", &[]).unwrap().len(), 1);
+        latest.batch_execute("COMMIT").unwrap();
         fixture.assert_rows(live_docs);
     }
+}
+
+#[test]
+fn vacuum_cannot_switch_while_a_reader_is_choosing_its_lock() {
+    let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
+    let mut fixture = Fixture::new("cleanup_admit", false);
+    fixture.segments();
+    // Finish the deletion before testing the switch.
+    let vacuum = fixture.actor("vacuum_after_delete", "VACUUM cleanup_admit".into());
+    fixture.stage(&vacuum);
+    // The reader stops after reading the selector and before taking the lock it names.
+    let reader = fixture.actor(
+        "admit",
+        "SELECT count(*) FROM cleanup_admit WHERE body @@@ 'alpha'".into(),
+    );
+    fixture.stage(&reader);
+    // The reader's share lock on the metapage blocks the switch.
+    fixture.release(&vacuum);
+    fixture.waiting(&vacuum, EXCLUSIVE_LOCK_WAIT);
+    assert!(fixture.value::<bool>("SELECT paradedb.test_vacuum_active('cleanup_admit_idx')"));
+    fixture.release(&reader);
+    assert_eq!(reader.finish().1.unwrap()[0].get::<_, i64>(0), 500);
+    vacuum.finish().1.unwrap();
+    fixture.assert_rows(500);
+}
+
+#[test]
+fn cancellation_between_last_write_and_switch_still_requires_a_drain() {
+    let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
+    let mut fixture = Fixture::new("cleanup_gap", false);
+    fixture.insert_segments(100, 6);
+    fixture.delete_and_wait("id = 597");
+    let (old, page) = fixture.cursor();
+    let vacuum = fixture.actor("vacuum_after_delete", "VACUUM cleanup_gap".into());
+    fixture.stage(&vacuum);
+    assert_eq!(
+        fixture.value::<i64>("SELECT paradedb.test_live_docs('cleanup_gap_idx')"),
+        599
+    );
+    assert_eq!(
+        fixture.cursor().1,
+        page,
+        "admission switched before cleanup finished"
+    );
+    // The old cursor can still yield the CTID for 597, so even an empty retry must wait for it.
+    fixture.cancel(&vacuum, false);
+    assert_vacuum_error(vacuum);
+    fixture.assert_empty_retry_drains(old, page);
+    fixture.assert_rows(599);
+}
+
+fn cancel_after_first_deletion() -> (Fixture, Client, i32) {
+    let mut fixture = Fixture::new("cleanup_partial", false);
+    fixture.insert_segments(100, 6);
+    fixture
+        .controller
+        .batch_execute("SET paradedb.global_mutable_segment_rows=1000")
+        .unwrap();
+    // VACUUM flushes mutable segments last, so cancelling it early leaves these unprocessed.
+    for first in (601..3101).step_by(500) {
+        fixture
+            .controller
+            .batch_execute(&format!(
+                "INSERT INTO cleanup_partial SELECT i, 'alpha beta ' || md5(i::text)
+             FROM generate_series({first}, {}) i",
+                first + 499
+            ))
+            .unwrap();
+    }
+    fixture
+        .controller
+        .batch_execute("RESET paradedb.global_mutable_segment_rows")
+        .unwrap();
+    fixture.delete_and_wait("id = 597");
+    let (old, page) = fixture.cursor();
+    let vacuum = fixture.actor("vacuum_after_delete", "VACUUM cleanup_partial".into());
+    fixture.stage(&vacuum);
+    fixture.cancel(&vacuum, false);
+    assert_vacuum_error(vacuum);
+    let counts = "SELECT ARRAY[count(*) FILTER (WHERE mutable), sum(num_deleted)::bigint]
+                  FROM pdb.index_info('cleanup_partial_idx') WHERE visible";
+    assert_eq!(fixture.value::<Vec<i64>>(counts), [3, 1]);
+
+    // Trigger a foreground merge so the retry has no mutable batches to flush.
+    fixture
+        .controller
+        .batch_execute("INSERT INTO cleanup_partial VALUES (3601, 'alpha new')")
+        .unwrap();
+    assert_eq!(fixture.value::<Vec<i64>>(counts), [0, 1]);
+    (fixture, old, page)
+}
+
+#[test]
+fn cancelled_partial_publication_still_drains_after_a_foreground_merge() {
+    let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
+    let (mut fixture, old, page) = cancel_after_first_deletion();
+    fixture.assert_empty_retry_drains(old, page);
+    fixture.assert_rows(3100);
+}
+
+#[test]
+fn retry_with_new_deletions_drains_a_reader_admitted_after_cancellation() {
+    let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
+    let (mut fixture, mut old, page) = cancel_after_first_deletion();
+    old.batch_execute("COMMIT").unwrap();
+    fixture.delete_and_wait("id = 598");
+
+    // The cursor's index view excludes 597 but can still yield the CTID for 598.
+    let (mut during, same_page) = fixture.cursor();
+    assert_eq!(same_page, page);
+    let retry = fixture.actor("vacuum_published", "VACUUM cleanup_partial".into());
+    fixture.stage(&retry);
+    assert_eq!(
+        fixture.value::<i64>("SELECT paradedb.test_live_docs('cleanup_partial_idx')"),
+        3099
+    );
+    // The retry is paused after its switch, so new cursors take the other lock.
+    let (mut fresh, new_page) = fixture.cursor();
+    assert_ne!(new_page, page);
+    fixture.release(&retry);
+    assert_eq!(fixture.pending_page(retry.pid), page);
+    during.batch_execute("COMMIT").unwrap();
+    retry.finish().1.unwrap();
+    assert_eq!(fresh.query("FETCH 1 FROM c", &[]).unwrap().len(), 1);
+    fresh.batch_execute("COMMIT").unwrap();
+    fixture.assert_rows(3099);
+}
+
+#[test]
+fn cleanup_switches_after_publication_and_reuses_only_drained_pages() {
+    let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
+    let mut fixture = Fixture::new("cleanup_rotation", false);
+    fixture.segments();
+    let (primary, secondary) = fixture.cleanup_round(500, 0);
+    fixture.delete_and_wait("id % 4 = 1");
+    assert_eq!(fixture.cleanup_round(250, 2), (secondary, primary));
 }
 
 #[test]
@@ -758,47 +1093,21 @@ fn late_reader_does_not_cancel_autovacuum_waiting_for_merger() {
         .controller
         .query_one("SELECT pg_advisory_unlock($1)", &[&gate])
         .unwrap();
-    wait_until("autovacuum waiting for the overlapping merge", || {
-        fixture
-            .controller
-            .query_opt(
-                "SELECT wait_event FROM pg_stat_activity WHERE pid=$1",
-                &[&vacuum_pid],
-            )
-            .unwrap()
-            .is_some_and(|row| {
-                matches!(
-                    row.get::<_, Option<String>>(0).as_deref(),
-                    Some(CLEANUP_LOCK_WAIT | "page")
-                )
-            })
-    });
+    fixture.pending_page(vacuum_pid);
     let mut reader = connect();
     reader
-        .batch_execute("SET deadlock_timeout='100ms'; SET log_lock_waits=on")
+        .batch_execute(
+            "SET deadlock_timeout='100ms'; SET log_lock_waits=on; SET statement_timeout='3s'",
+        )
         .unwrap();
-    let reader_pid: i32 = reader
-        .query_one("SELECT pg_backend_pid()", &[])
-        .unwrap()
-        .get(0);
-    let late_reader = spawn(move || {
-        reader.query_one(
+    let count: i64 = reader
+        .query_one(
             "SELECT count(*) FROM merge_cleanup_autovacuum WHERE id @@@ paradedb.all()",
             &[],
         )
-    });
-    wait_until("late reader queuing for admission", || {
-        fixture
-            .controller
-            .query_one(
-                "SELECT EXISTS(SELECT FROM pg_locks WHERE pid=$1 AND locktype='page'
-             AND mode='ShareLock' AND NOT granted)",
-                &[&reader_pid],
-            )
-            .unwrap()
-            .get(0)
-    });
-    sleep(Duration::from_millis(500));
+        .unwrap()
+        .get(0);
+    assert_eq!(count, 1500);
     let survived: bool = fixture
         .controller
         .query_one(
@@ -808,17 +1117,11 @@ fn late_reader_does_not_cancel_autovacuum_waiting_for_merger() {
         )
         .unwrap()
         .get(0);
-    let reader_still_waiting = !late_reader.is_finished();
     fixture.release(&merger);
     assert!(merger.finish().1.unwrap()[0].get::<_, i64>(0) > 0);
-    assert_eq!(late_reader.join().unwrap().unwrap().get::<_, i64>(0), 1500);
     assert!(
         survived,
         "late reader canceled autovacuum while the merger held its pins"
-    );
-    assert!(
-        reader_still_waiting,
-        "late reader bypassed autovacuum admission"
     );
     wait_until("successful automatic vacuum", || {
         fixture.value::<i64>(
@@ -995,7 +1298,7 @@ fn vacuum_cleanup_skips_busy_merge_scheduling() {
         (
             "vacuum_busy_admission",
             "merge",
-            "test_hold_cleanup_admission",
+            "test_hold_retired_cleanup",
         ),
     ] {
         let mut fixture = Fixture::new(table, false);
@@ -1230,7 +1533,7 @@ fn periodic_sweep_skips_immutable_indexes_with_a_busy_merge_lock() {
 }
 
 #[test]
-fn periodic_sweep_skips_exclusive_vacuum_admission() {
+fn periodic_sweep_proceeds_while_retired_lock_is_exclusive() {
     let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
     let mut fixture = Fixture::new("sweep_busy_admission", false);
     fixture.segments_with_batches(IMMUTABLE_SEGMENT_ROWS, SWEEP_PRESSURE_SEGMENT_COUNT);
@@ -1238,45 +1541,32 @@ fn periodic_sweep_skips_exclusive_vacuum_admission() {
         .controller
         .batch_execute("ALTER INDEX sweep_busy_admission_idx SET (background_layer_sizes='1mb')")
         .unwrap();
+    let visible = "SELECT count(*) FROM pdb.index_info('sweep_busy_admission_idx') WHERE visible";
+    let before = fixture.value::<i64>(visible);
+    assert_eq!(before, i64::from(SWEEP_PRESSURE_SEGMENT_COUNT));
     let holder = fixture.actor(
         "merge",
         format!(
-            "SELECT paradedb.test_hold_cleanup_admission('{}')",
+            "SELECT paradedb.test_hold_retired_cleanup('{}')",
             fixture.index
         ),
     );
     fixture.stage(&holder);
-    fixture.controller.batch_execute(
-        "DROP TABLE IF EXISTS sweep_free_admission;
-         CREATE TABLE sweep_free_admission (id bigint,body text);
-         CREATE INDEX sweep_free_admission_idx ON sweep_free_admission USING paradedb(id,body) WITH(mutable_segment_rows=10000);
-         INSERT INTO sweep_free_admission VALUES(1,'alpha beta')"
-    ).unwrap();
-    fixture
-        .controller
-        .batch_execute("ALTER SYSTEM SET paradedb.mutable_sweep_interval = 1000")
-        .unwrap();
-    fixture
-        .controller
-        .simple_query("SELECT pg_reload_conf()")
-        .unwrap();
-    wait_until("sweep skipping busy VACUUM admission", || {
-        assert!(!fixture.value::<bool>(
-            "SELECT EXISTS(SELECT FROM pg_locks l JOIN pg_stat_activity a ON l.pid=a.pid
-             WHERE a.backend_type='pg_search mutable sweep' AND l.locktype='page'
-               AND l.relation='sweep_busy_admission_idx'::regclass AND NOT l.granted)"
-        ));
-        fixture.value::<bool>("SELECT NOT EXISTS(SELECT FROM pdb.index_info('sweep_free_admission_idx') WHERE visible AND mutable)")
-    });
+    fixture.start_sweep();
+    wait_until(
+        "the sweep to merge the index during the retired lock drain",
+        || fixture.value::<i64>(visible) < before,
+    );
+    assert!(fixture.value::<bool>(&format!(
+        "SELECT EXISTS (SELECT FROM pg_locks WHERE pid={} AND locktype='page'
+         AND relation='sweep_busy_admission_idx'::regclass AND mode='ExclusiveLock' AND granted)",
+        holder.pid
+    )));
     fixture.release(&holder);
     holder.finish().1.unwrap();
     fixture
         .controller
         .batch_execute("VACUUM sweep_busy_admission")
-        .unwrap();
-    fixture
-        .controller
-        .batch_execute("DROP TABLE sweep_free_admission")
         .unwrap();
     fixture.assert_rows(i64::from(
         SWEEP_PRESSURE_SEGMENT_COUNT * IMMUTABLE_SEGMENT_ROWS / 2,

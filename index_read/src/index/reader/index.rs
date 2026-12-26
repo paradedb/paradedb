@@ -25,6 +25,7 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
+use crate::aggregate::capped_counts_collector::StopWhenReached;
 use crate::aggregate::mvcc_collector::MVCCFilterCollector;
 use crate::api::version::Version;
 use crate::api::{
@@ -44,6 +45,7 @@ use crate::index::reader::vector_scan_stats::VectorScanStats;
 use crate::index::segment_pruning::SegmentStatsSnapshot;
 use crate::index::setup_tokenizers;
 use crate::index::stats::{EmpiricalStats, PartitionSegments, SegmentStats};
+use crate::postgres::columnar_remedy::UnreadableField;
 use crate::postgres::heap::VisibilityChecker;
 use crate::postgres::options::{SortByDirection, SortByField};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
@@ -98,7 +100,7 @@ const DEFAULT_VECTOR_MATCH_FRACTION: f64 = 0.01;
 
 #[cold]
 #[track_caller]
-fn report_segment_collection_error(error: TantivyError) -> ! {
+fn report_segment_collection_error(index: &PgSearchRelation, error: TantivyError) -> ! {
     // Tantivy exposes this failure as a string, not a distinct error variant.
     // Keep its quoted field name and leave unrelated collection errors intact.
     if let TantivyError::InvalidArgument(message) = &error
@@ -106,17 +108,8 @@ fn report_segment_collection_error(error: TantivyError) -> ! {
             .strip_prefix("Field ")
             .and_then(|message| message.strip_suffix(" is not configured as fast field"))
     {
-        pgrx::pg_sys::panic::ErrorReport::new(
-            pgrx::PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
-            format!("field {field} requires columnar storage"),
-            pgrx::function_name!(),
-        )
-        .set_hint(
-            "Recreate the index with 'columnar=true' on the field's tokenizer, or use \
-             pdb.literal or pdb.literal_normalized, which enable columnar storage by default. \
-             For a JSON path, configure its parent JSON field.",
-        )
-        .report(pgrx::PgLogLevel::ERROR);
+        UnreadableField::not_columnar(format!("field {field}"), index, field.trim_matches('"'))
+            .report(str::to_string);
     }
     if let TantivyError::SchemaError(message) = error {
         panic!("{message}");
@@ -1253,7 +1246,7 @@ impl SearchIndexReader {
         let _metadata = io_stats.as_ref().map(|stats| stats.external("Metadata"));
         #[cfg(any(test, feature = "pg_test"))]
         test_support::INDEX_COMPONENT_OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let cleanup_lock = Arc::new(MetaPage::open(index_relation).cleanup_lock_for_reader());
+        let cleanup_lock = Arc::new(MetaPage::admit_reader(index_relation));
 
         let mut directory = mvcc_style.directory(index_relation);
         directory.io_stats = io_stats;
@@ -1509,7 +1502,7 @@ impl SearchIndexReader {
     /// Take over this reader's pins on its segments, so they outlive the reader. See
     /// [`SegmentPins`].
     pub fn segment_pins(&self) -> SegmentPins {
-        self.directory.segment_pins()
+        self.directory.segment_pins(self._cleanup_lock.clone())
     }
 
     pub fn cleanup_admission(&self) -> Arc<CleanupAdmission> {
@@ -3563,6 +3556,25 @@ impl SearchIndexReader {
         self.collect_readers(self.segment_readers_in_segments(segment_ids), collector)
     }
 
+    /// [`Self::collect`] of `wrap(aggregation)` that ends once every capped count of
+    /// `aggregation` is above its limit: between the blocks of a segment, and before the
+    /// next segment is opened. `wrap` must pass on to the aggregation only the rows that
+    /// count.
+    pub fn collect_until_reached<C: Collector>(
+        &self,
+        aggregation: DistributedAggregationCollector,
+        wrap: impl FnOnce(DistributedAggregationCollector) -> C,
+    ) -> C::Fruit {
+        let Some(progress) = aggregation.count_progress().cloned() else {
+            return self.collect(wrap(aggregation));
+        };
+        self.collect_readers(
+            self.candidate_segment_readers()
+                .take_while(|_| !progress.all_reached()),
+            StopWhenReached::new(wrap(aggregation), Arc::clone(&progress)),
+        )
+    }
+
     fn collect_readers<'a, C: Collector>(
         &'a self,
         readers: impl Iterator<Item = (SegmentOrdinal, &'a SegmentReader)>,
@@ -3969,7 +3981,9 @@ impl SearchIndexReader {
                 let fruit = collector
                     .collect_segment(weight, segment_ord, segment_reader)
                     .inspect_err(|error| report_vector_error(self.index_rel.name(), error))
-                    .unwrap_or_else(|error| report_segment_collection_error(error));
+                    .unwrap_or_else(|error| {
+                        report_segment_collection_error(&self.index_rel, error)
+                    });
                 if let Some(stats) = &self.directory.io_stats {
                     stats.end_segment(segment_reader.segment_id());
                 }
@@ -4009,7 +4023,9 @@ impl SearchIndexReader {
                 let fruit = collector
                     .collect_segment(weight, segment_ord, segment_reader)
                     .inspect_err(|error| report_vector_error(self.index_rel.name(), error))
-                    .unwrap_or_else(|error| report_segment_collection_error(error));
+                    .unwrap_or_else(|error| {
+                        report_segment_collection_error(&self.index_rel, error)
+                    });
                 if let Some(stats) = &self.directory.io_stats {
                     stats.end_segment(segment_reader.segment_id());
                 }

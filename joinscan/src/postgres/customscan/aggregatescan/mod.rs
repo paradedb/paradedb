@@ -67,7 +67,7 @@ use crate::postgres::customscan::mpp::worker::{
 };
 
 use crate::PARAMETERIZED_SELECTIVITY;
-use crate::api::{MvccVisibility, SortDirection};
+use crate::api::{AggVisibility, MvccVisibility, SortDirection};
 use crate::gucs;
 use crate::postgres::customscan::joinscan::build::{JoinLevelExpr, RelNode};
 use crate::postgres::customscan::joinscan::vector_explain;
@@ -122,6 +122,7 @@ use crate::postgres::customscan::{
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::pgstat::count_index_scan;
+use crate::postgres::planner_warnings::{WarningContext, WarningText, report_warning_text};
 use crate::postgres::serializable::predicate_lock_read_oid;
 use crate::postgres::types::{TantivyValue, is_datetime_type};
 use crate::postgres::utils::{ExprContextGuard, add_vars_to_tlist};
@@ -129,7 +130,8 @@ use crate::postgres::{lookup_paradedb_index, rel_get_paradedb_index};
 use crate::query::SearchQueryInput;
 use arrow_array::cast::AsArray;
 use arrow_array::{BooleanArray, RecordBatch};
-use pgrx::{PgList, PgMemoryContexts, PgTupleDesc, pg_sys};
+use pgrx::spi::quote_identifier;
+use pgrx::{IntoDatum, JsonB, PgList, PgLogLevel, PgMemoryContexts, PgTupleDesc, pg_sys};
 use std::ffi::CStr;
 
 use super::joinscan::build::FunctionRti;
@@ -159,7 +161,7 @@ pub fn aggregation_results_iter(
     let query = aggregate_clause.query().clone();
 
     let bucket_limit: u32 = gucs::max_term_agg_buckets() as u32;
-    let visibility = aggregate_clause.visibility();
+    let visibility = aggregate_clause.visibility_at_execution(state.csstate.ss.ps.state);
     let grouping_fields: Vec<String> = aggregate_clause
         .grouping_columns()
         .into_iter()
@@ -455,9 +457,10 @@ enum AggregateDeclineReason {
     JoinPredicate(datafusion_build::PathPredicateDeclineReason),
     DistinctOn,
     NondeterministicCollation,
-    /// Errors carrying a free-form message (parse-tree extraction, target-list
-    /// extraction, fast-field population) — the underlying helper already
-    /// produces a contextual string.
+    JoinTree(CustomScanBuildError),
+    TargetList(CustomScanBuildError),
+    /// Errors carrying a free-form message (fast-field population). The underlying
+    /// helper already produces a contextual string.
     Other(String),
 }
 
@@ -477,8 +480,9 @@ impl RequiredPdbFunc {
 }
 
 impl AggregateDeclineReason {
-    fn detail(&self) -> std::borrow::Cow<'static, str> {
-        match self {
+    fn text(&self, wrap: impl Fn(&str) -> String) -> WarningText {
+        let detail: std::borrow::Cow<'static, str> = match self {
+            Self::JoinTree(error) | Self::TargetList(error) => return error.text(wrap),
             Self::NotAllParadeDb => "all tables in the join must have ParadeDB indexes".into(),
             Self::JoinPredicate(reason) => reason.detail().into(),
             Self::DistinctOn => "DISTINCT ON is not supported".into(),
@@ -486,42 +490,65 @@ impl AggregateDeclineReason {
                 "DISTINCT on a nondeterministic collation is not supported".into()
             }
             Self::Other(msg) => msg.clone().into(),
-        }
+        };
+        wrap(&detail).into()
     }
 
-    fn emit(&self, alias: String) {
-        AggregateScan::add_planner_warning(
-            format!("Aggregate Scan (DataFusion) not used: {}", self.detail()),
-            alias,
-        );
+    fn emit(&self, context: WarningContext) {
+        let text = self.text(|detail| format!("Aggregate Scan (DataFusion) not used: {detail}"));
+        AggregateScan::add_planner_warning(text, context);
     }
 
     fn emit_error(&self, func: RequiredPdbFunc) {
-        pgrx::error!("Cannot execute {}: {}", func.as_str(), self.detail());
+        let text = self.text(|detail| format!("Cannot execute {}: {detail}", func.as_str()));
+        report_warning_text(&text, PgLogLevel::ERROR);
     }
 }
 
-/// Resolve the table alias used in planner-warning messages emitted by a
-/// declined `DataFusion` aggregate path. Single-table cases report the actual
-/// relation alias; multi-table joins keep the generic "join" shorthand.
-unsafe fn resolve_decline_alias(args: &CreateUpperPathsHookArgs) -> String {
-    let Some(input_rel) = args.scan_join_rel() else {
-        return "join".to_string();
+/// Get the aliases of the tables that a declined `DataFusion` aggregate path reads. They are one
+/// context, so a Join Scan plan for the same aliases in a CTE does not clear the warning.
+unsafe fn decline_context(args: &CreateUpperPathsHookArgs) -> WarningContext {
+    let relids = match args.scan_join_rel() {
+        Some(input_rel) => datafusion_build::input_relids(args.root, input_rel),
+        None => args.root().all_baserels,
     };
-    if input_rel.reloptkind != pg_sys::RelOptKind::RELOPT_BASEREL {
-        return "join".to_string();
+    let rte = |rti| {
+        range_table::get_rte(
+            args.root().simple_rel_array_size as usize,
+            args.root().simple_rte_array,
+            rti,
+        )
+    };
+    range_table::bms_iter(relids)
+        .filter_map(rte)
+        .filter(|&rte| (*rte).rtekind != pg_sys::RTEKind::RTE_JOIN)
+        .map(|rte| rte_alias_or_unknown(rte))
+        .collect()
+}
+
+/// Get the reason why the `DataFusion` aggregate path cannot read `rte`.
+unsafe fn unsupported_source(rte: *mut pg_sys::RangeTblEntry) -> String {
+    // The subquery of a view has the OID of the view.
+    let relkind = pg_sys::get_rel_relkind((*rte).relid) as u8;
+    let mut source = quote_identifier(rte_alias_or_unknown(rte));
+    if (*rte).rtekind == pg_sys::RTEKind::RTE_RELATION || relkind == pg_sys::RELKIND_VIEW {
+        let table = quote_identifier(PgSearchRelation::open((*rte).relid).name());
+        if table != source {
+            source = format!("{table} AS {source}");
+        }
     }
-    let Some(rti) = range_table::bms_exactly_one_member(input_rel.relids) else {
-        return "join".to_string();
+    let kind = match ((*rte).rtekind, relkind) {
+        (pg_sys::RTEKind::RTE_RELATION, pg_sys::RELKIND_PARTITIONED_TABLE) => "a partitioned table",
+        (pg_sys::RTEKind::RTE_RELATION, pg_sys::RELKIND_FOREIGN_TABLE) => "a foreign table",
+        (pg_sys::RTEKind::RTE_RELATION, _) if (*rte).inh => "a table with inheritance children",
+        (pg_sys::RTEKind::RTE_SUBQUERY, pg_sys::RELKIND_VIEW) => "a view",
+        (pg_sys::RTEKind::RTE_SUBQUERY, _) => "a subquery",
+        (pg_sys::RTEKind::RTE_FUNCTION, _) => "a function call",
+        (pg_sys::RTEKind::RTE_VALUES, _) => "a VALUES list",
+        (pg_sys::RTEKind::RTE_CTE, _) => "a CTE",
+        _ => "not a plain table",
     };
-    let Some(rte) = range_table::get_rte(
-        args.root().simple_rel_array_size as usize,
-        args.root().simple_rte_array,
-        rti,
-    ) else {
-        return "unknown".to_string();
-    };
-    rte_alias_or_unknown(rte)
+    format!("{source} is {kind}, which is not supported")
 }
 
 /// A grouping operation, unifying GROUP BY and SELECT DISTINCT
@@ -719,7 +746,7 @@ impl CustomScan for AggregateScan {
                          To disable this warning: SET paradedb.planner_warnings = 'off'",
                         reason.detail()
                     ),
-                    unsafe { resolve_decline_alias(builder.args()) },
+                    unsafe { decline_context(builder.args()) },
                 );
             }
             return Vec::new();
@@ -1714,7 +1741,8 @@ impl AggregateScan {
 
                 vec![custom_path]
             }
-            Err(CustomScanBuildError::Incompatible(e)) => {
+            Err(CustomScanBuildError::NotInteresting) => Vec::new(),
+            Err(error) => {
                 if ungrouped_pdb_agg {
                     pgrx::error!(
                         "Cannot execute pdb.agg: the DataFusion backend cannot run this spec, \
@@ -1723,20 +1751,27 @@ impl AggregateScan {
                          one value"
                     );
                 } else if has_paradedb_agg {
-                    pgrx::error!("Cannot execute pdb.agg: {}", e);
+                    let text = error.text(|reason| format!("Cannot execute pdb.agg: {reason}"));
+                    report_warning_text(&text, PgLogLevel::ERROR);
                 } else if gucs::enable_aggregate_custom_scan()
                     && gucs::planner_warnings() != gucs::PlannerWarnings::Off
                 {
-                    let warning_msg = format!(
-                        "Aggregate Scan not used: {}. \
-                         To disable this warning: SET paradedb.planner_warnings = 'off'",
-                        e,
-                    );
-                    Self::add_planner_warning(warning_msg, _table.name().to_string());
+                    let text = error.text(|reason| match error {
+                        // The remedy for these reasons is in the HINT, so the message does not
+                        // suggest turning off the warning.
+                        CustomScanBuildError::NotColumnar(_)
+                        | CustomScanBuildError::PartialIndex(_) => {
+                            format!("Aggregate Scan not used: {reason}")
+                        }
+                        _ => format!(
+                            "Aggregate Scan not used: {reason}. \
+                             To disable this warning: SET paradedb.planner_warnings = 'off'"
+                        ),
+                    });
+                    Self::add_planner_warning(text, _table.name().to_string());
                 }
                 Vec::new()
             }
-            Err(CustomScanBuildError::NotInteresting) => Vec::new(),
         }
     }
 
@@ -1791,7 +1826,7 @@ impl AggregateScan {
         shape: GroupingShape,
         pdb_route: Option<PdbAggRoute>,
     ) -> Vec<pg_sys::CustomPath> {
-        let alias = unsafe { resolve_decline_alias(builder.args()) };
+        let context = unsafe { decline_context(builder.args()) };
         let is_join_distinct = shape.is_distinct()
             && unsafe {
                 builder
@@ -1818,7 +1853,7 @@ impl AggregateScan {
                     // Emitting an AggregateScan warning here produces false-alarm warnings
                     // on queries that JoinScan subsequently accepts and plans.
                     if !is_join_distinct {
-                        reason.emit(alias);
+                        reason.emit(context);
                     }
                 }
                 Vec::new()
@@ -1901,10 +1936,9 @@ impl AggregateScan {
                             }
                         }
 
-                        return Err(warn(AggregateDeclineReason::Other(format!(
-                            "RTI {} is not a plain relation (rtekind: {:?}), which is not supported",
-                            rti, rtekind
-                        ))));
+                        return Err(warn(AggregateDeclineReason::Other(unsafe {
+                            unsupported_source(rte_ptr)
+                        })));
                     } else {
                         return Err(warn(AggregateDeclineReason::Other(format!(
                             "RTI {} not found in simple_rte_array",
@@ -1959,7 +1993,7 @@ impl AggregateScan {
         // Extract the join tree from the parse tree
         let (mut plan, multi_table_clauses) =
             unsafe { extract_join_tree_from_parse(root, &sources, path_info) }
-                .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
+                .map_err(|e| warn(AggregateDeclineReason::JoinTree(e)))?;
 
         let is_join = input_rel.reloptkind == pg_sys::RelOptKind::RELOPT_JOINREL;
         // The planner can simplify the operator out of the quals, so the query as written counts too.
@@ -2005,7 +2039,7 @@ impl AggregateScan {
                         false,
                     )
                 }
-                .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
+                .map_err(|e| warn(AggregateDeclineReason::TargetList(e)))?;
                 (extracted_target, None)
             }
         };
@@ -2030,9 +2064,11 @@ impl AggregateScan {
         .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
 
         // `pdb.agg()` decides the visibility check for the whole query, so every
-        // source scans under the one resolved mode.
-        let visibility =
-            MvccVisibility::resolve_shared(targetlist.pdb_agg_requests().map(|r| r.visibility));
+        // source scans under the one resolved mode. This is the mode of the settings
+        // known here: `resolve_visibility` sets the one each execution has.
+        let visibility = AggVisibility::shared_when_planned(
+            targetlist.pdb_agg_requests().map(|r| &r.visibility),
+        );
         for source in plan.sources_mut() {
             source.scan_info.mvcc_visibility = visibility;
         }
@@ -2356,6 +2392,7 @@ impl AggregateScan {
                     .datafusion_state
                     .as_mut()
                     .expect("DataFusion state must be initialized");
+                Self::resolve_visibility(df_state, estate);
                 Self::resolve_threshold_visibility(df_state);
                 Self::build_agg_physical_plan(
                     df_state,
@@ -2535,7 +2572,7 @@ impl AggregateScan {
                 }
                 Some(Err(e)) => report_execution_error(
                     "Aggregate Scan",
-                    "paradedb.enable_aggregate_custom_scan",
+                    df_state.physical_task_ctx.as_deref(),
                     &e,
                 ),
                 None => {
@@ -2548,6 +2585,22 @@ impl AggregateScan {
 }
 
 impl AggregateScan {
+    /// Sets on the sources the visibility of this execution. Planning only knew
+    /// the settings that are not query parameters.
+    fn resolve_visibility(
+        df_state: &mut scan_state::DataFusionAggState,
+        estate: *mut pg_sys::EState,
+    ) {
+        let requests = df_state.targetlist.pdb_agg_requests();
+        let visibility = AggVisibility::shared_at_execution(
+            requests.map(|r| (&r.agg_json, &r.visibility)),
+            estate,
+        );
+        for source in df_state.plan.sources_mut() {
+            source.scan_info.mvcc_visibility = visibility;
+        }
+    }
+
     /// Settle a `threshold` visibility for the whole query before the providers
     /// are built, so every source scans under the same decision. Resolved per
     /// execution, like the Tantivy backend, because the row estimate can move
@@ -2601,7 +2654,7 @@ impl AggregateScan {
                     Ok(batch) => batches.push(batch),
                     Err(e) => report_execution_error(
                         "Aggregate Scan",
-                        "paradedb.enable_aggregate_custom_scan",
+                        df_state.physical_task_ctx.as_deref(),
                         &e,
                     ),
                 }
@@ -2706,6 +2759,7 @@ fn uses_doc_count_path(agg_type: &AggregateType, aggregate_clause: &AggregateCSC
 ///
 /// Handles three branches in order:
 /// 1. Empty result row: use the agg type's `nullish` fallback (always F64).
+///    A capped count is an exact zero instead.
 /// 2. `can_use_doc_count` fast path: forward `row.doc_count()` directly,
 ///    bypassing the aggregate iterator. Requires no FILTER and a GROUP BY.
 /// 3. Otherwise: call into [`exec::aggregate_result_to_datum`] with the
@@ -2726,6 +2780,9 @@ unsafe fn aggregate_value_to_datum(
     index_info: &AggIndexInfo,
 ) -> Option<pg_sys::Datum> {
     if row.is_empty() {
+        if let Some(limit) = agg_type.count_limit() {
+            return JsonB(limit.result_of_no_rows()).into_datum();
+        }
         return agg_type.nullish().value.and_then(|value| {
             TantivyValue(PdbOwnedValue::F64(value))
                 .try_into_datum(target_typoid.into())

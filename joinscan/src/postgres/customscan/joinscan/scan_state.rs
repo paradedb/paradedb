@@ -571,6 +571,9 @@ static BASE_SESSION_STATE: std::sync::LazyLock<datafusion::execution::SessionSta
             .with_physical_optimizer_rule(Arc::new(
                 crate::scan::filter_passthrough_exec::UnwrapFilterPassthroughRule,
             ))
+            .with_physical_optimizer_rule(Arc::new(
+                crate::scan::capped_counts_rule::CappedCountsRule,
+            ))
             .build()
     });
 
@@ -749,8 +752,19 @@ pub fn build_task_context(
     hash_mem_multiplier: f64,
     on_spill: crate::postgres::customscan::datafusion::spill::SpillNotify,
 ) -> Arc<TaskContext> {
-    let memory_pool = create_memory_pool(plan, work_mem_bytes, hash_mem_multiplier);
-    Arc::new(TaskContext::from(ctx).with_runtime(build_runtime_env(memory_pool, on_spill)))
+    let task_ctx = TaskContext::from(ctx);
+    let sort_spill_reservation = task_ctx
+        .session_config()
+        .options()
+        .execution
+        .sort_spill_reservation_bytes;
+    let memory_pool = create_memory_pool(
+        plan,
+        work_mem_bytes,
+        hash_mem_multiplier,
+        sort_spill_reservation,
+    );
+    Arc::new(task_ctx.with_runtime(build_runtime_env(memory_pool, on_spill)))
 }
 
 /// Clones `task_ctx` with an updated `SessionConfig`, preserving all function registries

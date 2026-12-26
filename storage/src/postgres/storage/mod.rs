@@ -32,8 +32,9 @@
 // ---------------------------------------------------------------
 // Lock blocks
 // The merge block provides the merge lock and initial VACUUM pin barrier.
-// The cleanup block is retained for its block number, which identifies the
-// shared/exclusive PAGE admission lock; its buffer is no longer pinned.
+// The cleanup block is unused. It stays allocated because releases up to
+// 0.26.3 lock it.  The PAGE admission locks use the labels in `CleanupLock`,
+// not this block.  They are separate from the metapage buffer lock.
 // ---------------------------------------------------------------
 
 // +-------------------------------------------------------------+

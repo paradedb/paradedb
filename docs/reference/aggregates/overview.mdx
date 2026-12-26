@@ -470,6 +470,12 @@ The estimate is made for the query as a whole, so a bucketed aggregation such as
 </Note>
 
 <Note>
+  For prepared statements, pass `visibility` as a literal or a bare parameter
+  such as `$1`. An expression that works with a custom plan can fail when
+  PostgreSQL switches to a generic plan.
+</Note>
+
+<Note>
   The `solve_mvcc` argument is deprecated in favor of `visibility`. Passing a
   boolean is still accepted, where `true` means `'transaction'` and `false`
   means `'raw'`.

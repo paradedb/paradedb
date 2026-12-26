@@ -215,6 +215,7 @@ use crate::postgres::customscan::parameterized_value::ParameterizedValue;
 use crate::postgres::customscan::{CreateUpperPathsHookArgs, CustomScan};
 use crate::postgres::heap::VisibilityChecker;
 use crate::postgres::pgstat::count_index_scan;
+use crate::postgres::planner_warnings::WarningText;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::search_operator_relations;
 use crate::postgres::serializable::predicate_lock_read;
@@ -226,7 +227,8 @@ use crate::scan::codec::{
 use crate::{DEFAULT_PARAMETERIZED_LIMIT_ESTIMATE, nodecast};
 
 use datafusion::physical_plan::ExecutionPlan;
-use pgrx::{PgList, PgMemoryContexts, PgSqlErrorCode, pg_sys};
+use pgrx::pg_sys::panic::ErrorReport;
+use pgrx::{PgList, PgLogLevel, PgMemoryContexts, PgSqlErrorCode, pg_sys};
 use std::ffi::CStr;
 use std::sync::Arc;
 
@@ -269,7 +271,7 @@ enum JoinPathDecline {
 pub enum JoinDeclineReason {
     ContainsAggregate,
     Message {
-        message: String,
+        message: WarningText,
         details: Option<Vec<String>>,
     },
     /// The vector index does not serve the join's vector distance ORDER BY.
@@ -277,7 +279,7 @@ pub enum JoinDeclineReason {
 }
 
 impl JoinDeclineReason {
-    pub fn new(message: impl Into<String>) -> Self {
+    pub fn new(message: impl Into<WarningText>) -> Self {
         Self::Message {
             message: message.into(),
             details: None,
@@ -322,12 +324,12 @@ impl JoinDeclineReason {
             Self::Message { message, details } => {
                 if let Some(details) = details {
                     JoinScan::add_detailed_planner_warning(
-                        message.as_str(),
+                        message.clone(),
                         aliases,
                         details.clone(),
                     );
                 } else {
-                    JoinScan::add_planner_warning(message.as_str(), aliases);
+                    JoinScan::add_planner_warning(message.clone(), aliases);
                 }
             }
             Self::VectorSort(decline) => {
@@ -336,13 +338,13 @@ impl JoinDeclineReason {
         }
     }
 
-    /// The reason as the `DETAIL` of an error. A planner warning does not reach the client
-    /// when the query fails during planning.
-    fn detail(&self) -> String {
+    /// The reason as the `DETAIL` and `HINT` of an error. A planner warning does not reach the
+    /// client when the query fails during planning.
+    fn detail(&self) -> WarningText {
         match self {
             Self::ContainsAggregate => "JoinScan not used: aggregates are not supported".into(),
             Self::Message { message, .. } => message.clone(),
-            Self::VectorSort(decline) => decline.warning().message,
+            Self::VectorSort(decline) => decline.warning(),
         }
     }
 }
@@ -740,7 +742,9 @@ impl JoinScan {
                 ) {
                     Ok(wa) => wa,
                     Err(e) => {
-                        return Err(JoinDeclineReason::new(format!("JoinScan not used: {e}")));
+                        return Err(JoinDeclineReason::new(
+                            e.text(|reason| format!("JoinScan not used: {reason}")),
+                        ));
                     }
                 };
                 window_aggs.push(window_agg);
@@ -1244,12 +1248,18 @@ impl CustomScan for JoinScan {
                     Vec::new()
                 }
                 Err(JoinPathDecline::Error { message, reason }) => {
-                    pgrx::ereport!(
-                        ERROR,
+                    let detail = reason.detail();
+                    let mut report = ErrorReport::new(
                         PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
                         message,
-                        reason.detail()
-                    );
+                        pgrx::function_name!(),
+                    )
+                    .set_detail(detail.message);
+                    if let Some(hint) = detail.hint {
+                        report = report.set_hint(hint);
+                    }
+                    report.report(PgLogLevel::ERROR);
+                    unreachable!("an ERROR does not return")
                 }
             }
         }
@@ -1753,6 +1763,9 @@ impl CustomScan for JoinScan {
         eflags: i32,
     ) {
         if eflags & (pg_sys::EXEC_FLAG_EXPLAIN_ONLY as i32) == 0 {
+            for window_agg in state.custom_state().join_clause.window_aggs.iter() {
+                window_agg.agg_def.refuse_non_default_visibility(estate);
+            }
             unsafe {
                 let planstate = state.planstate();
                 // Always assign an ExprContext — heap filters, runtime
@@ -2102,9 +2115,11 @@ impl CustomScan for JoinScan {
                         state.custom_state_mut().current_batch = Some(batch);
                         state.custom_state_mut().batch_index = 0;
                     }
-                    Some(Err(e)) => {
-                        report_execution_error("Join Scan", "paradedb.enable_join_custom_scan", &e)
-                    }
+                    Some(Err(e)) => report_execution_error(
+                        "Join Scan",
+                        state.custom_state().physical_task_ctx.as_deref(),
+                        &e,
+                    ),
                     None => return std::ptr::null_mut(),
                 }
             }
@@ -2659,9 +2674,14 @@ impl JoinScan {
         };
 
         // Extract join tree from parse
-        let (plan, multi_table_clauses) =
-            datafusion_build::extract_join_tree_from_parse(root, &sources, path_info)
-                .map_err(|e| decline(JoinDeclineReason::new(format!("JoinScan not used: {e}"))))?;
+        let (plan, multi_table_clauses) = datafusion_build::extract_join_tree_from_parse(
+            root, &sources, path_info,
+        )
+        .map_err(|e| {
+            decline(JoinDeclineReason::new(
+                e.text(|reason| format!("JoinScan not used: {reason}")),
+            ))
+        })?;
 
         // Need at least one search predicate in the plan (unless enable_custom_scan_without_operator is set).
         // Quietly decline before validating clauses or join shapes to avoid false-alarm planner warnings.

@@ -57,6 +57,7 @@
 //!    `nodecast!` is correct — document why.
 
 use crate::nodecast;
+use crate::postgres::utils::strip_relabel;
 use pgrx::{FromDatum, PgList, pg_sys};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -101,12 +102,28 @@ where
         }
 
         if let Some(const_node) = unsafe { nodecast!(Const, node) } {
-            let value =
-                unsafe { T::from_datum((*const_node).constvalue, (*const_node).constisnull)? };
+            let value = unsafe {
+                T::from_polymorphic_datum(
+                    (*const_node).constvalue,
+                    (*const_node).constisnull,
+                    (*const_node).consttype,
+                )?
+            };
             return Some(ParameterizedValue::Static(value));
         }
 
         unwrap_to_extern_param_id(node).map(|param_id| ParameterizedValue::Param { param_id })
+    }
+
+    /// [`Self::from_node`] for a value that must be the node's own: a `Const` or
+    /// an extern `Param`, under `RelabelType` wrappers only.
+    ///
+    /// Returns `None` for a parameter under a function call or a cast that
+    /// converts it, whose result is not the parameter's value.
+    pub fn from_bare_node(node: *mut pg_sys::Node) -> Option<Self> {
+        let node = unsafe { strip_relabel(node) };
+        let bare = unsafe { nodecast!(Const, node).is_some() || nodecast!(Param, node).is_some() };
+        bare.then(|| Self::from_node(node)).flatten()
     }
 
     /// Resolve at execution time using the executor's parameter list.
@@ -123,7 +140,7 @@ where
                     return None;
                 }
                 let param = fetch_extern_param(unsafe { (*estate).es_param_list_info }, *param_id)?;
-                unsafe { T::from_datum(param.value, param.isnull) }
+                unsafe { T::from_polymorphic_datum(param.value, param.isnull, param.ptype) }
             }
         }
     }

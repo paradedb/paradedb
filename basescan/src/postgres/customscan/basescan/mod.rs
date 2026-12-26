@@ -2687,77 +2687,53 @@ fn validate_topk_expectation(
         ExecMethodType::TopK { .. } => "TopK",
     };
 
-    let (reason, remedies) = match topk_pathkey_info {
-        PathKeyInfo::Unusable(UnusableReason::TooManyColumns { count, max }) => (
-            format!(
-                "ORDER BY has {} columns but Top K supports maximum {}",
-                count, max
-            ),
-            format!("Reduce ORDER BY columns to {} or fewer", max),
+    let message = |reason: &str| {
+        format!(
+            "Query has LIMIT {limit} but is not using Top K scan (using {method_name} instead). \
+             Reason: {reason}. \
+             This may cause poor performance on large datasets."
+        )
+    };
+    // Only a change to the index keeps the query's results, so the other reasons get no HINT.
+    if let Some(field) = topk_pathkey_info.fixable() {
+        BaseScan::add_planner_warning(field.text(message), table_name);
+        return;
+    }
+
+    let reason = match topk_pathkey_info {
+        PathKeyInfo::Unusable(UnusableReason::TooManyColumns { count, max }) => {
+            format!("ORDER BY has {count} columns but Top K supports maximum {max}")
+        }
+        PathKeyInfo::Unusable(UnusableReason::PrefixOnly { matched, .. }) => format!(
+            "only partial prefix of ORDER BY can be pushed down ({matched} columns matched)"
         ),
-        PathKeyInfo::Unusable(UnusableReason::PrefixOnly { matched }) => (
-            format!(
-                "only partial prefix of ORDER BY can be pushed down ({} columns matched)",
-                matched
-            ),
-            "Ensure all ORDER BY columns are indexed with pdb::literal tokenizer for strings, \
-                 or verify that normalizer/collation matches the index"
-                .to_string(),
-        ),
-        PathKeyInfo::Unusable(UnusableReason::NotSortable) => (
-            "ORDER BY columns cannot be pushed down to the index".to_string(),
-            "Ensure ORDER BY columns are included in the ParadeDB index. Numeric columns are fast by default. \
-                 For string columns, use pdb.literal tokenizer"
-                .to_string(),
-        ),
+        PathKeyInfo::Unusable(UnusableReason::NotSortable { .. }) => {
+            "ORDER BY columns cannot be pushed down to the index".to_string()
+        }
         PathKeyInfo::Unusable(UnusableReason::Vector(decline)) => {
             warn_vector_sort(decline, table_name);
             return;
         }
-        PathKeyInfo::Unusable(UnusableReason::UnsafeCollation) => (
+        PathKeyInfo::Unusable(UnusableReason::UnsafeCollation) => {
             "ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index"
-                .to_string(),
-            "Specify COLLATE \"C\" in your query, or use a byte-ordered collation instead".to_string(),
+                .to_string()
+        }
+        PathKeyInfo::Unusable(UnusableReason::UnsupportedScoreExpression) => {
+            "ORDER BY expressions containing pdb.score() cannot be evaluated in the index".to_string()
+        }
+        PathKeyInfo::UsablePrefix(matched, _) => format!(
+            "only partial prefix of ORDER BY can be pushed down ({} of {} columns)",
+            matched.len(),
+            privdata
+                .maybe_orderby_info()
+                .as_ref()
+                .map_or(0, |o| o.len()),
         ),
-        PathKeyInfo::Unusable(UnusableReason::UnsupportedScoreExpression) => (
-            "ORDER BY expressions containing pdb.score() cannot be evaluated in the index".to_string(),
-            "Only standalone pdb.score() or sums of pdb.score() across tables are supported in ORDER BY".to_string(),
-        ),
-        PathKeyInfo::UsablePrefix(matched) => (
-            format!(
-                "only partial prefix of ORDER BY can be pushed down ({} of {} columns)",
-                matched.len(),
-                privdata
-                    .maybe_orderby_info()
-                    .as_ref()
-                    .map_or(0, |o| o.len()),
-            ),
-            "Ensure all ORDER BY columns are indexed with pdb::literal tokenizer for strings, \
-                 or verify that normalizer/collation matches the index"
-                .to_string(),
-        ),
-        PathKeyInfo::None => (
-            // This case should normally use Top K with no ordering
-            "unknown reason (no pathkeys but should still use Top K)".to_string(),
-            "This is unexpected - please report this issue".to_string(),
-        ),
-        PathKeyInfo::UsableAll(_) => (
-            "unknown reason (pathkeys are usable)".to_string(),
-            "This is unexpected - please report this issue".to_string(),
-        ),
+        // This case should normally use Top K with no ordering
+        PathKeyInfo::None => "unknown reason (no pathkeys but should still use Top K)".to_string(),
+        PathKeyInfo::UsableAll(_) => "unknown reason (pathkeys are usable)".to_string(),
     };
-
-    BaseScan::add_planner_warning(
-        format!(
-            "Query has LIMIT {} but is not using Top K scan (using {} instead). \
-             Reason: {}. \
-             This may cause poor performance on large datasets. \
-             Remedies: {}. \
-             To disable this warning: SET paradedb.planner_warnings = 'off'",
-            limit, method_name, reason, remedies
-        ),
-        table_name,
-    );
+    BaseScan::add_planner_warning(message(&reason), table_name);
 }
 
 ///
@@ -3238,7 +3214,7 @@ unsafe fn pullup_topk_pathkeys(
                 max: MAX_TOPK_FEATURES,
             })
         }
-        PathKeyInfo::UsablePrefix(_) => {
+        PathKeyInfo::UsablePrefix(..) => {
             Some(VectorSortReason::TiebreakerNotSortable { tiebreaker: None })
         }
         _ => None,
@@ -3267,11 +3243,12 @@ unsafe fn pullup_topk_pathkeys(
                 max: MAX_TOPK_FEATURES,
             })
         }
-        PathKeyInfo::UsablePrefix(ref prefix) => {
+        PathKeyInfo::UsablePrefix(prefix, fixable) => {
             // Top K cannot execute for a prefix of pathkeys, because it eliminates results before
             // the suffix of the pathkey comes into play.
             PathKeyInfo::Unusable(UnusableReason::PrefixOnly {
                 matched: prefix.len(),
+                fixable,
             })
         }
         pki @ (PathKeyInfo::None | PathKeyInfo::Unusable(_)) => pki,

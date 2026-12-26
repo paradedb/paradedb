@@ -1,0 +1,6 @@
+---
+header: features
+title: Capped counts
+---
+
+`pdb.agg()` counts rows up to a limit with `{"count": {"up_to": N}}`: `pdb.agg('{"count": {"up_to": 1000}}')`. The count reports at most `N` with a `relation` of `"gte"` or `"eq"`. Eligible scans can stop early once `N + 1` matching rows have been counted. It works with an aggregate `FILTER` and as a window function.

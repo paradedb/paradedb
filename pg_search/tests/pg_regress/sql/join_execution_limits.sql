@@ -69,8 +69,8 @@ WHERE lo.description ||| 'wireless'
 ORDER BY lo.id
 LIMIT 10;
 
--- With paradedb.spill_to_disk on, the error does not suggest it. The DETAIL shows the
--- DataFusion error.
+-- With paradedb.spill_to_disk on, the query still fails with the same remedy. The
+-- DETAIL shows the DataFusion error.
 SET paradedb.spill_to_disk = on;
 \set VERBOSITY default
 SELECT lo.id, lo.description, ls.name AS supplier_name

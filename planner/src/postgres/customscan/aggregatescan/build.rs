@@ -18,7 +18,7 @@
 
 use crate::api::SortDirection;
 use crate::api::version::Version;
-use crate::api::{CTID_FIELD_NAME, HashSet, MvccVisibility};
+use crate::api::{AggVisibility, CTID_FIELD_NAME, CountLimit, HashSet, MvccVisibility};
 use crate::gucs;
 use crate::postgres::PgSearchRelation;
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
@@ -154,7 +154,7 @@ pub trait CollectAggregations {
 impl CollectAggregations for AggregateCSClause {
     fn collect(&self) -> Result<Aggregations> {
         // Validate that no contradicting visibility settings exist among custom aggregates
-        self.visibility();
+        self.validate_visibility();
 
         // Validate that all fields referenced in custom aggregates exist in the index schema
         if self.indexrelid != pg_sys::InvalidOid {
@@ -312,10 +312,21 @@ impl AggregateCSClause {
         self.index_created_by_version
     }
 
-    /// The query-level visibility setting for this aggregate scan.
-    /// Also validates that there are no contradicting settings among custom aggregates.
-    pub fn visibility(&self) -> MvccVisibility {
-        AggregateType::resolve_visibility(self.aggregates())
+    fn pdb_agg_calls(&self) -> impl Iterator<Item = (&serde_json::Value, &AggVisibility)> {
+        self.aggregates().filter_map(AggregateType::pdb_agg_call)
+    }
+
+    /// Errors if the visibility settings known when the query is planned contradict
+    /// each other. One given as a query parameter is compared when the query runs.
+    fn validate_visibility(&self) {
+        AggVisibility::shared_when_planned(self.pdb_agg_calls().map(|(_, setting)| setting));
+    }
+
+    /// The query-level visibility setting of one execution, with a setting given
+    /// as a query parameter read from `estate`.
+    /// Also validates that there are no contradicting settings.
+    pub fn visibility_at_execution(&self, estate: *mut pg_sys::EState) -> MvccVisibility {
+        AggVisibility::shared_at_execution(self.pdb_agg_calls(), estate)
     }
 
     /// True when this clause is a single doc-count aggregate with no GROUP BY,
@@ -433,7 +444,7 @@ impl AggregateCSClause {
         // clauses below report a narrower reason for the same decline.
         let (restrict_info, _) = restrict_info(args.input_rel());
         if missing_partial_index_predicate(index.rd_indpred, context.heap_rti, &restrict_info) {
-            return Err("query does not imply the partial index predicate".into());
+            return Err(CustomScanBuildError::PartialIndex(index.clone()));
         }
 
         let extracted_target = ExtractedTantivyTarget::from_pg(args, context)?;
@@ -450,6 +461,15 @@ impl AggregateCSClause {
             && !unsafe { search_operator_relations::applies_to(args.root, context.heap_rti) }
         {
             return Err(CustomScanBuildError::NotInteresting);
+        }
+
+        let targetlist = extracted_target.targetlist();
+        if !targetlist.grouping_columns().is_empty()
+            && targetlist
+                .aggregates()
+                .any(|aggregate| aggregate.count_limit().is_some())
+        {
+            return Err(CountLimit::WITH_GROUP_BY.into());
         }
 
         // Detect ORDER BY on aggregate for TopK optimization

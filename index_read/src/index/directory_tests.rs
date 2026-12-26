@@ -31,6 +31,39 @@ mod tests {
     use crate::postgres::test_support::parallel_state_for_view;
 
     #[pg_test]
+    fn empty_reader_holds_admission_until_replay_pins_drop() {
+        Spi::run(
+            "CREATE TABLE empty_view (id bigint, body text);
+             CREATE INDEX empty_view_idx ON empty_view USING paradedb (id, body);",
+        )
+        .unwrap();
+        let oid = Spi::get_one::<pg_sys::Oid>("SELECT 'empty_view_idx'::regclass::oid")
+            .unwrap()
+            .unwrap();
+        let index = PgSearchRelation::open(oid);
+        let held = || {
+            Spi::get_one::<bool>(
+                "SELECT EXISTS (SELECT FROM pg_locks WHERE pid = pg_backend_pid()
+             AND locktype = 'page' AND mode = 'ShareLock' AND granted
+             AND relation = 'empty_view_idx'::regclass)",
+            )
+            .unwrap()
+            .unwrap()
+        };
+        assert!(!held());
+        let reader = SearchIndexReader::empty(&index, MvccSatisfies::Snapshot).unwrap();
+        assert!(reader.segment_ids().is_empty());
+        let other = reader.clone();
+        drop(reader);
+        assert!(held());
+        let pins = other.segment_pins();
+        drop(other);
+        assert!(held());
+        drop(pins);
+        assert!(!held());
+    }
+
+    #[pg_test]
     unsafe fn test_segment_view_replays_invalidated_toast_cache() {
         Spi::run(
             "CREATE EXTENSION IF NOT EXISTS dblink;
@@ -444,7 +477,12 @@ mod tests {
 
         // What a scan keeps when it replaces its reader: the reader goes, its pins stay.
         let pins = origin.segment_pins();
+        let admission = std::sync::Arc::downgrade(&origin.cleanup_admission());
         drop(origin);
+        assert!(
+            admission.upgrade().is_some(),
+            "pins retain cleanup admission"
+        );
 
         // A mutable segment is mergeable once the index stops collecting rows into one, and it
         // is then a merge candidate on its own. This insert creates a segment, so its cleanup
@@ -482,6 +520,7 @@ mod tests {
         // entries report recyclable, and a replay drops a recyclable segment.
         assert_eq!(count_recyclable(&retired), 0, "held pins block recycling");
         drop(pins);
+        assert!(admission.upgrade().is_none(), "last pin releases admission");
         assert_eq!(
             count_recyclable(&retired),
             retired.len() as i64,

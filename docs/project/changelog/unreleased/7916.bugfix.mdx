@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- The Join Scan warning for an unsupported `ORDER BY` column now shows the column and the cause. If the column is missing from the index or isn't columnar, the `HINT` shows how to change the index definition. Join Scan and Top K warnings also show the column's type when it can't be sorted, such as `jsonb` or `char(n)`.

@@ -4,6 +4,7 @@
 //! Portable segment execution and the versioned interface to a local search coordinator.
 
 use serde::{Deserialize, Serialize};
+use std::ops::AddAssign;
 
 mod client;
 pub mod engine;
@@ -90,7 +91,7 @@ pub enum Response {
     },
 }
 
-impl std::ops::AddAssign for Stats {
+impl AddAssign for Stats {
     fn add_assign(&mut self, other: Self) {
         self.segments += other.segments;
         self.workers = self.workers.max(other.workers);

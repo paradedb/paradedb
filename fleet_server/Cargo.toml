@@ -1,0 +1,37 @@
+[package]
+name = "fleet_server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+blake3 = "1"
+bytes.workspace = true
+clap = { version = "4.6", features = ["derive"] }
+fleet = { path = "../fleet" }
+futures.workspace = true
+lru = "0.18"
+moka = { version = "0.12", features = ["future"] }
+object_store = { version = "0.14.2", default-features = false, features = [
+  "aws",
+] }
+postcard.workspace = true
+prost.workspace = true
+tantivy.workspace = true
+tempfile = "3.27"
+tokio = { workspace = true, features = ["io-util"] }
+tonic = { workspace = true, features = ["tls-aws-lc"] }
+tonic-prost = "0.14"
+url.workspace = true
+
+[build-dependencies]
+tonic-build = "0.14"
+
+[dev-dependencies]
+fleet = { path = "../fleet", features = ["fixtures"] }
+tokio-stream.workspace = true

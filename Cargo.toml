@@ -6,6 +6,7 @@ members = [
   "common",
   "dst",
   "fleet",
+  "fleet_server",
   "index_read",
   "index_write",
   "joinscan",

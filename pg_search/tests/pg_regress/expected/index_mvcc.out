@@ -6,6 +6,25 @@ CREATE TABLE mvcc_docs (id int PRIMARY KEY, body text, payload int) USING parade
 INSERT INTO mvcc_docs SELECT i, 'apple', 0 FROM generate_series(1, 2000) i;
 CREATE INDEX mvcc_search ON mvcc_docs USING paradedb (id, body)
     WITH (layer_sizes = '0', background_layer_sizes = '0');
+-- A nested statement must see its caller's delete. Rolling back its own
+-- page-sized batches leaves that delete intact.
+BEGIN;
+CREATE FUNCTION mvcc_nested_read() RETURNS bigint LANGUAGE plpgsql AS $$
+BEGIN
+    BEGIN
+        DELETE FROM mvcc_docs WHERE id BETWEEN 2 AND 1000;
+        RAISE EXCEPTION 'discard inner delete';
+    EXCEPTION WHEN raise_exception THEN
+        NULL;
+    END;
+    RETURN (SELECT count(*) FROM mvcc_docs WHERE id @@@ pdb.all());
+END
+$$;
+DELETE FROM mvcc_docs WHERE id = 1 RETURNING mvcc_nested_read();
+mvcc_nested_read
+1999
+(1 row)
+ROLLBACK;
 -- A delete is visible to the next command, even inside a savepoint.
 BEGIN;
 WITH removed AS (DELETE FROM mvcc_docs WHERE id <= 100 RETURNING id)

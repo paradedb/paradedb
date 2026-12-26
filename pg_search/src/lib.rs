@@ -206,6 +206,7 @@ pub unsafe extern "C-unwind" fn _PG_init() {
     postgres::fake_aminsertcleanup::register();
 
     postgres::vacuum_index_cleanup::register();
+    postgres::storage::mvcc::register();
 
     postgres::index_only::register_hook();
 

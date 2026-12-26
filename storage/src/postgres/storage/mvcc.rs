@@ -19,8 +19,9 @@
 use crate::api::HashMap;
 use crate::index::directory::utils::SegmentUpdate;
 use crate::index::mvcc::{IndexKind, MVCCDirectory};
-use crate::postgres::rel::PgSearchRelation;
+use crate::postgres::rel::{AmCache, PgSearchRelation};
 use crate::postgres::storage::LinkedItemList;
+use crate::postgres::storage::block::block_number_is_valid;
 use crate::postgres::storage::block::{
     LinkedList, PgItem, SegmentMetaEntry, SegmentMetaEntryContent, bm25_max_free_space,
 };
@@ -97,7 +98,13 @@ struct Committed {
 }
 
 fn visibility_root(index: &PgSearchRelation) -> Option<BlockNumber> {
-    MetaPage::open(index).visibility_root()
+    let cached = unsafe { (*AmCache::get(index.as_ptr())).visibility_root };
+    if block_number_is_valid(cached) {
+        return Some(cached);
+    }
+    let block = MetaPage::open(index).visibility_root()?;
+    unsafe { (*AmCache::get(index.as_ptr())).visibility_root = block };
+    Some(block)
 }
 
 pub fn enabled(index: &PgSearchRelation) -> bool {
@@ -411,10 +418,15 @@ mod tests {
         let snapshot = pg_sys::GetActiveSnapshot();
         let count = (PENDING_PER_PAGE * XLOG_FPI_BATCH_SIZE * 2 + 1) as u64;
         let deletes: Vec<_> = (1..=count).rev().map(|i| ((i << 16) | 1, 0)).collect();
-        retire_committed(&index, &deletes);
+        let (batch, remaining) = deletes.split_at(PENDING_PER_PAGE * XLOG_FPI_BATCH_SIZE);
+        retire_committed(&index, batch);
+        Spi::run("SET LOCAL work_mem = '64kB'")?;
+        assert!(Visibility::load(&index, snapshot).is_none());
+        retire_committed(&index, remaining);
         flush(&index);
         assert_eq!(Directory::read(&index).unwrap().pending().count(), 0);
-        let original = Visibility::load(&index, snapshot).unwrap();
+        let original = Visibility::load(&index, snapshot).expect("compressed deletes fit work_mem");
+        Spi::run("RESET work_mem")?;
         assert!(
             original
                 .deleted_ctids()

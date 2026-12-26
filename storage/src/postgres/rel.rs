@@ -83,6 +83,7 @@ pub enum Returnable {
 #[repr(C)]
 pub struct AmCache {
     pub promotion: PromotionState,
+    pub(crate) visibility_root: pg_sys::BlockNumber,
     pub returnable: Returnable,
 }
 

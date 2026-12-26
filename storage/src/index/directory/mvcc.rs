@@ -453,6 +453,7 @@ pub struct MVCCDirectory {
     // in terms of memory usage, to clone this struct.
     //
     indexrel: PgSearchRelation,
+    auxiliary: bool,
     pub(crate) mvcc_style: Arc<MvccSatisfies>,
 
     // keep a cache of readers behind an Arc<Mutex<_>> so that if/when this MVCCDirectory is
@@ -489,6 +490,7 @@ impl MVCCDirectory {
         Self {
             io_stats: None,
             indexrel: Clone::clone(index_relation),
+            auxiliary: false,
             mvcc_style: Arc::new(mvcc_style),
 
             readers: Default::default(),
@@ -500,6 +502,42 @@ impl MVCCDirectory {
             total_docs: Default::default(),
             heap_fetch_state: Default::default(),
             expression_state: Default::default(),
+        }
+    }
+
+    // The caller holds the auxiliary catalog's read or writer lock for this view.
+    pub(crate) fn auxiliary(
+        index: &PgSearchRelation,
+        entries: &[SegmentMetaEntry],
+        mut meta: IndexMeta,
+    ) -> Self {
+        let mut directory = MvccSatisfies::Snapshot.directory(index);
+        directory.auxiliary = true;
+        let inventory = SegmentMetaInventory::default();
+        let mut loaded = directory.all_entries.lock();
+        for &segment in entries {
+            if let SegmentMetaEntryContent::Immutable(entry) = segment.content {
+                meta.segments.push(segment.as_tantivy().track(&inventory));
+                loaded.insert(
+                    segment.segment_id(),
+                    LoadedSegmentMetaEntry::Persisted {
+                        meta: segment,
+                        entry,
+                    },
+                );
+            }
+        }
+        drop(loaded);
+        directory.loaded_metas.set(Ok(meta)).unwrap();
+        directory
+    }
+
+    pub(crate) fn written_file(&self, path: &Path) -> FileEntry {
+        let files = self.new_files.lock();
+        let file = &files[path];
+        FileEntry {
+            starting_block: file.entry.starting_block,
+            total_bytes: file.total_bytes.load(Ordering::Relaxed),
         }
     }
 
@@ -1062,6 +1100,13 @@ impl Directory for MVCCDirectory {
     /// Returns a list of all segment components to Tantivy,
     /// identified by `<uuid>.<ext>` PathBufs
     fn list_managed_files(&self) -> tantivy::Result<std::collections::HashSet<PathBuf>> {
+        if self.auxiliary {
+            return Ok(self
+                .all_entries()
+                .values()
+                .flat_map(|entry| entry.get_component_paths())
+                .collect());
+        }
         let _io = self
             .io_stats
             .as_ref()
@@ -1096,6 +1141,10 @@ impl Directory for MVCCDirectory {
         previous_meta: &IndexMeta,
         payload: &mut (dyn Any + '_),
     ) -> tantivy::Result<()> {
+        assert!(
+            !self.auxiliary,
+            "auxiliary segments publish through their own catalog"
+        );
         let mut file_entries = HashMap::default();
         let payload = if let Some(payload) = payload.downcast_mut::<HashMap<PathBuf, FileEntry>>() {
             payload

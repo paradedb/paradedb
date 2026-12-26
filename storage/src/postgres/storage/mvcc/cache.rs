@@ -15,22 +15,20 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-use super::columnar::Run;
-use super::{Directory, LinkedBytesList, LinkedList};
-use pgrx::pg_sys::{self, BlockNumber, Oid, XLogRecPtr};
+use super::columnar::{DeleteRun, Run};
+use super::{Directory, XmaxIndex};
+use pgrx::pg_sys;
 use std::cell::RefCell;
 use std::sync::Arc;
+use tantivy::index::SegmentId;
 
 #[derive(Eq, PartialEq)]
-struct Key {
-    tablespace: Oid,
-    file: Oid,
-    block: BlockNumber,
-    lsn: XLogRecPtr,
+enum Key {
+    Immutable(SegmentId),
 }
 
-// Keep at most one index's immutable runs per backend. No relation handles,
-// ResourceOwner-managed pins or snapshot decisions survive a query.
+// Cached runs own their bytes. Only immutable segments and final transaction
+// outcomes survive a query. A mutable segment's ID and bound name a fixed prefix.
 thread_local! {
     static RUNS: RefCell<Vec<(Key, Run)>> = const { RefCell::new(Vec::new()) };
 }
@@ -42,37 +40,15 @@ impl Directory<'_> {
         let mut runs = Vec::new();
         const BYTES_PER_KB: usize = 1024;
         let mut budget = (unsafe { pg_sys::work_mem as usize }).saturating_mul(BYTES_PER_KB);
-        #[cfg(feature = "pg15")]
-        let (tablespace, file) = (self.index.rd_node.spcNode, self.index.rd_node.relNode);
-        #[cfg(not(feature = "pg15"))]
-        let (tablespace, file) = (
-            self.index.rd_locator.spcOid,
-            self.index.rd_locator.relNumber,
-        );
-        for entry in self.state.segments(self.index) {
-            let block = entry.block;
-            let list = LinkedBytesList::open(self.index, block);
-            let (_, header) = list.get_start_blockno();
-            let lsn = header.page().lsn();
-            drop(header);
-            let key = Key {
-                tablespace,
-                file,
-                block,
-                lsn,
-            };
-            // finalize_and_write gives each published list header its own WAL record.
-            let logged = lsn != 0 && self.index.need_wal();
-            let hit = logged
-                .then(|| previous.iter().position(|(k, _)| k == &key))
-                .flatten();
-            let run = if let Some(pos) = hit {
+        for entry in self.segments() {
+            let key = Key::Immutable(entry.segment_id());
+            let run = if let Some(pos) = previous.iter().position(|(k, _)| k == &key) {
                 previous.swap_remove(pos).1
             } else {
-                Arc::new(entry.load(self.index, list))
+                Arc::new(DeleteRun::from(vec![self.load(entry)]))
             };
-            let bytes = entry.cache_bytes();
-            if logged && bytes <= budget {
+            let bytes = XmaxIndex::cache_bytes(entry);
+            if bytes <= budget {
                 budget -= bytes;
                 retained.push((key, run.clone()));
             }

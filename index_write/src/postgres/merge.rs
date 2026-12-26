@@ -26,9 +26,7 @@ use crate::postgres::delete::VacuumSignal;
 use crate::postgres::locks::AdvisoryLock;
 use crate::postgres::merge_progress::MergeProgress;
 use crate::postgres::ps_status::{MERGING, set_ps_display_suffix};
-use crate::postgres::storage::block::{MVCCEntry, SegmentMetaEntry};
-use crate::postgres::storage::buffer::BufferManager;
-use crate::postgres::storage::fsm::FreeSpaceManager;
+use crate::postgres::storage::block::{MVCCEntry, free_entries};
 use crate::postgres::storage::merge::MergeLock;
 use crate::postgres::storage::metadata::{MergePins, MetaPage};
 use crate::postgres::{IsLogicalWorker, PgSearchRelation};
@@ -749,22 +747,6 @@ pub unsafe fn garbage_collect_index(
     free_entries(indexrel, entries, current_xid);
 }
 
-/// Chase down all the files in a segment and return them to the FSM.
-pub fn free_entries(
-    indexrel: &PgSearchRelation,
-    freeable_entries: Vec<SegmentMetaEntry>,
-    current_xid: pg_sys::FullTransactionId,
-) {
-    let mut bman = BufferManager::new(indexrel);
-    bman.fsm().extend_with_when_recyclable(
-        &mut bman,
-        current_xid,
-        freeable_entries
-            .iter()
-            .flat_map(move |entry| entry.freeable_blocks(indexrel)),
-    );
-}
-
 // random key, ensures that this advisory slot key doesn't conflict
 // with other Postgres advisory locks
 const MERGE_SLOT_KEY_BASE: u32 = 0x5047534D;
@@ -855,6 +837,7 @@ mod tests {
     use crate::postgres::options::{
         DEFAULT_BACKGROUND_LAYER_SIZES, DEFAULT_FOREGROUND_LAYER_SIZES,
     };
+    use crate::postgres::storage::block::SegmentMetaEntry;
     use pgrx::prelude::*;
 
     #[pg_test]

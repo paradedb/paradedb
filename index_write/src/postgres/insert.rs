@@ -27,9 +27,7 @@ use crate::postgres::IsLogicalWorker;
 use crate::postgres::composite::CompositeSlotValues;
 use crate::postgres::merge::{MergeStyle, do_merge};
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::storage::block::{
-    MutableSegmentEntry, SegmentMetaEntry, SegmentMetaEntryContent, SegmentMetaEntryMutable,
-};
+use crate::postgres::storage::block::MutableSegmentEntry;
 use crate::postgres::storage::metadata::MetaPage;
 use crate::postgres::types::TantivyValue;
 use crate::postgres::utils::{
@@ -40,7 +38,6 @@ use crate::schema::{CategorizedFieldData, SearchField};
 
 use pgrx::{PgBuiltInOids, PgMemoryContexts, PgOid, pg_guard, pg_sys};
 use tantivy::TantivyDocument;
-use tantivy::index::SegmentId;
 
 pub struct InsertModeImmutable {
     writer: Box<SerialIndexWriter>,
@@ -475,36 +472,10 @@ unsafe fn insertcleanup_mutable(indexrel: &PgSearchRelation, mode: InsertModeMut
         .map(MutableSegmentEntry::Add)
         .collect::<Vec<_>>();
 
-    let mut segment_metas = MetaPage::open(indexrel).segment_metas();
-
-    // Attempt to insert into an existing mutable segment.
-    let inserted = segment_metas.update_item(
-        |entry| {
-            matches!(entry.content, SegmentMetaEntryContent::Mutable(content) if !content.frozen)
-        },
-        |entry| {
-            entry.mutable_add_items(indexrel, &entries).expect("update_item guard not executed properly")
-        },
-    );
-
-    // TODO: `lookup_ex` and `update_item` should probably return an `Option` rather than a
-    // `Result`.
-    if inserted.is_ok() {
-        return false;
-    }
-
-    // If we didn't find an existing mutable segment, create a new one.
-    let (content, mut items) = SegmentMetaEntryMutable::create(indexrel);
-    items.add_items(&entries, None);
-    let entry = SegmentMetaEntry::new_mutable(
-        SegmentId::generate_random(),
-        entries.len().try_into().unwrap(),
-        pg_sys::InvalidTransactionId,
-        content,
-    );
-    segment_metas.add_items(&[entry], None);
-
-    true
+    MetaPage::open(indexrel)
+        .segment_metas()
+        .append_mutable(indexrel, &entries, mode.row_limit)
+        .created
 }
 
 #[cfg(any(test, feature = "pg_test"))]

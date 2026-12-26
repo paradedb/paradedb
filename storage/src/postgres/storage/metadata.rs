@@ -18,9 +18,7 @@
 
 use crate::api::version::{Version, parse_version_component};
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::storage::block::{
-    SegmentMetaEntry, SegmentMetaEntryContent, block_number_is_valid,
-};
+use crate::postgres::storage::block::{SegmentMetaEntry, block_number_is_valid};
 use crate::postgres::storage::buffer::{
     BufferManager, Page, PageMut, PinnedBuffer, init_new_buffer,
 };
@@ -109,7 +107,8 @@ pub struct MetaPageData {
     standby_taint: pg_sys::BlockNumber,
 
     /// Zero on legacy indexes and indexes using heap visibility only.
-    mvcc_root: pg_sys::BlockNumber,
+    legacy_mvcc_root: pg_sys::BlockNumber,
+    xmax_segment_metas: pg_sys::BlockNumber,
 }
 
 /// Contents of the standby-taint block. The primary writes this page once, when it allocates
@@ -421,8 +420,17 @@ impl MetaPage {
     const LEGACY_SETTINGS_START: pg_sys::BlockNumber = 4;
     const LEGACY_SEGMENT_METAS_START: pg_sys::BlockNumber = 6;
 
+    pub fn xmax_segment_metas(&self) -> Option<LinkedItemList<SegmentMetaEntry>> {
+        let block = self.data.xmax_segment_metas;
+        block_number_is_valid(block)
+            .then(|| LinkedItemList::open(self.bman.buffer_access().rel(), block))
+    }
+
     pub(super) fn visibility_root(&self) -> Option<pg_sys::BlockNumber> {
-        block_number_is_valid(self.data.mvcc_root).then_some(self.data.mvcc_root)
+        if block_number_is_valid(self.data.legacy_mvcc_root) {
+            pgrx::error!("obsolete experimental MVCC index format, rebuild with REINDEX");
+        }
+        block_number_is_valid(self.data.xmax_segment_metas).then_some(self.data.xmax_segment_metas)
     }
 
     pub(super) fn set_visibility_root(&mut self, root: pg_sys::BlockNumber) {
@@ -430,9 +438,9 @@ impl MetaPage {
         let mut buffer = self.bman.get_buffer_mut(METAPAGE);
         let mut page = buffer.page_mut();
         let metadata = page.contents_mut::<MetaPageData>();
-        assert!(!block_number_is_valid(metadata.mvcc_root));
-        metadata.mvcc_root = root;
-        self.data.mvcc_root = root;
+        assert!(!block_number_is_valid(metadata.xmax_segment_metas));
+        metadata.xmax_segment_metas = root;
+        self.data.xmax_segment_metas = root;
     }
 
     fn cleanup_admission(&self, mode: pg_sys::LOCKMODE) -> CleanupAdmission {
@@ -541,40 +549,8 @@ impl MetaPage {
         &self,
         eligible: impl Fn(&SegmentMetaEntry) -> bool,
     ) -> Vec<SegmentMetaEntry> {
-        let eligible = |entry: &SegmentMetaEntry| {
-            entry.is_mutable() && entry.xmax() == pg_sys::InvalidTransactionId && eligible(entry)
-        };
-        let mut metas = self.segment_metas();
-        if !metas.list(None).iter().any(&eligible) {
-            return Vec::new();
-        }
-
-        let mut frozen = metas.atomically();
-        let mut entries = frozen
-            .list(None)
-            .into_iter()
-            .filter(&eligible)
-            .collect::<Vec<_>>();
-        for entry in &mut entries {
-            frozen
-                .update_item(
-                    |candidate| candidate.segment_id() == entry.segment_id(),
-                    |candidate| {
-                        let SegmentMetaEntryContent::Mutable(content) = &mut candidate.content
-                        else {
-                            unreachable!();
-                        };
-                        content.frozen = true;
-                    },
-                )
-                .expect("mutable segment should exist while freezing");
-            let SegmentMetaEntryContent::Mutable(content) = &mut entry.content else {
-                unreachable!();
-            };
-            content.frozen = true;
-        }
-        frozen.commit();
-        entries
+        self.segment_metas()
+            .freeze_mutable_segments_matching(eligible)
     }
 
     // Note that this value is read when not under a share lock, so there's no guarantee that it hasn't

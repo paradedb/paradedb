@@ -41,10 +41,6 @@ impl DeleteSegment {
     // Worker threads share readers. BlockwiseLinearV2 has a thread-locality requirement.
     pub const CODECS: &[CodecType] = &[CodecType::Bitpacked, CodecType::Linear];
 
-    pub fn fast_fields(bytes: OwnedBytes) -> Result<OwnedBytes> {
-        Ok(blocks::split(bytes)?.0)
-    }
-
     pub fn append_summary(ctids: impl Iterator<Item = u64>, bytes: &mut Vec<u8>) -> Result<()> {
         blocks::append(ctids, bytes)
     }

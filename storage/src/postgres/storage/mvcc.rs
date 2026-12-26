@@ -18,56 +18,57 @@
 
 use crate::api::HashMap;
 use crate::postgres::rel::PgSearchRelation;
+use crate::postgres::storage::LinkedItemList;
 use crate::postgres::storage::block::{
-    BM25PageSpecialData, LinkedList, block_number_is_valid, bm25_max_free_space,
+    LinkedList, PgItem, SegmentMetaEntry, SegmentMetaEntryContent, bm25_max_free_space,
+    free_entries,
 };
-use crate::postgres::storage::buffer::{Buffer, BufferManager};
-use crate::postgres::storage::fsm::FreeSpaceManager;
+use crate::postgres::storage::linked_items::RetainItem;
 use crate::postgres::storage::metadata::{CleanupAdmission, METAPAGE, MetaPage};
-use crate::postgres::storage::{LinkedBytesList, XLOG_FPI_BATCH_SIZE};
-use bytemuck::{Pod, Zeroable, bytes_of, cast_slice};
+use bytemuck::{Pod, Zeroable, pod_read_unaligned};
+use columnar::{DeleteRun, DeleteSegment, MAX_SEGMENT_BYTES, SEGMENT_ROWS};
 pub(crate) use itertools::kmerge as merge_sorted;
-use pgrx::check_for_interrupts;
 use pgrx::pg_sys::{self, BlockNumber, CommandId, FullTransactionId};
+use pgrx::{PgMemoryContexts, check_for_interrupts};
+use segment::XmaxIndex;
+use std::cell::OnceCell;
 use std::iter;
+use std::slice;
+use tantivy::index::SegmentId;
 
 mod blocks;
 mod cache;
 mod columnar;
-mod run;
+mod segment;
 mod visibility;
-use run::RunRef;
 pub use visibility::{Outcome, Visibility, committed_xid, outcome};
 
-const RUN_SLOTS: usize = BlockNumber::BITS as usize;
 const PENDING_PER_PAGE: usize = bm25_max_free_space() / size_of::<Pending>();
+// An append can overshoot the freeze threshold by one batch.
+const MUTABLE_ROWS: usize = SEGMENT_ROWS - PENDING_PER_PAGE;
 
-#[derive(Clone, Copy, Default)]
-#[repr(C)]
-struct Chain {
-    first: BlockNumber,
-    pages: u32,
-}
-
-// A single WAL-logged root publishes all the chains. Only the active head
-// accepts appends. Sealed work remains discoverable across a failed flush.
-#[derive(Clone, Copy, Default)]
-#[repr(C)]
-struct Root {
-    active: Chain,
-    waiting: Chain,
-    draining: Chain,
-    retry: Chain,
-    runs: [RunRef; RUN_SLOTS],
-}
-
-#[derive(Clone, Copy, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
 #[repr(C, packed)]
 struct Pending {
     ctid: u64,
     xmax: u64,         // zero for an already certified build/merge deletion
     snapshot_xid: u64, // top-level for DML, physical for a certified deletion
     cmax: CommandId,
+}
+
+impl From<Pending> for PgItem {
+    fn from(mut event: Pending) -> Self {
+        let size = size_of::<Pending>();
+        let ptr = unsafe { PgMemoryContexts::CurrentMemoryContext.copy_ptr_into(&mut event, size) };
+        Self(ptr.cast(), size)
+    }
+}
+
+impl From<PgItem> for Pending {
+    fn from(PgItem(ptr, size): PgItem) -> Self {
+        assert_eq!(size, size_of::<Self>());
+        pod_read_unaligned(unsafe { slice::from_raw_parts(ptr.cast(), size) })
+    }
 }
 
 impl Pending {
@@ -94,19 +95,18 @@ struct Committed {
     snapshot_xid: u64,
 }
 
+fn visibility_root(index: &PgSearchRelation) -> Option<BlockNumber> {
+    MetaPage::open(index).visibility_root()
+}
+
 pub fn enabled(index: &PgSearchRelation) -> bool {
-    MetaPage::open(index).visibility_root().is_some()
+    visibility_root(index).is_some()
 }
 
 /// Called once on a fresh index generation before admitting writers.
 pub fn enable(index: &PgSearchRelation) {
-    let mut meta = MetaPage::open(index);
-    let mut bman = BufferManager::new(index);
-    let mut root = bman.new_buffer();
-    *root.init_page().contents_mut::<Root>() = Root::default();
-    let block = root.number();
-    drop(root);
-    meta.set_visibility_root(block);
+    let segments = LinkedItemList::<SegmentMetaEntry>::create_with_fsm(index);
+    MetaPage::open(index).set_visibility_root(segments.get_header_blockno());
 }
 
 pub fn retire(index: &PgSearchRelation, ctid: u64, xid: FullTransactionId, cid: CommandId) {
@@ -138,53 +138,34 @@ fn append(index: &PgSearchRelation, mut entries: impl ExactSizeIterator<Item = P
     if entries.len() == 0 {
         return;
     }
-    let block = MetaPage::open(index)
-        .visibility_root()
-        .expect("missing delete directory");
-    let mut bman = BufferManager::new(index);
+    let block = visibility_root(index).expect("missing xmax catalog");
+    let mut metas = LinkedItemList::open(index, block);
     while entries.len() > 0 {
-        let root = bman.get_buffer(block);
-        let state = root.page().contents::<Root>();
-        let head = state.active.first;
-        if block_number_is_valid(head) {
-            let mut buffer = bman.get_buffer_mut(head);
-            let mut page = buffer.page_mut();
-            while entries.len() > 0 && page.can_fit(size_of::<Pending>()) {
-                assert!(page.append_bytes(bytes_of(&entries.next().unwrap())));
-            }
-            if entries.len() == 0 {
-                return;
-            }
-        }
-        drop(root);
-        // Back off during a large, still-open transaction instead of repeatedly
-        // rescanning its entire outstanding write set at every page boundary.
-        if state.active.pages as usize >= XLOG_FPI_BATCH_SIZE
-            && state.active.pages >= state.waiting.pages
+        let batch: Vec<_> = entries.by_ref().take(PENDING_PER_PAGE).collect();
+        let appended = unsafe { metas.append_mutable(index, &batch, MUTABLE_ROWS) };
+        if appended.frozen
             && !unsafe { pg_sys::IsInParallelMode() || pg_sys::ParallelWorkerNumber >= 0 }
         {
-            compact(index, true, None);
+            maintain(index, Flush::Foreground, None);
         }
-        let mut root = bman.get_buffer_mut(block);
-        let state = root.page().contents::<Root>();
-        if state.active.first != head {
-            continue;
-        }
-        let mut new = bman.new_buffer();
-        new.init_page()
-            .special_mut::<BM25PageSpecialData>()
-            .next_blockno = head;
-        let first = new.number();
-        drop(new);
-        let pages = state.active.pages + 1;
-        root.page_mut().contents_mut::<Root>().active = Chain { first, pages };
-        drop(root);
     }
+}
+
+fn events(index: &PgSearchRelation, entry: &SegmentMetaEntry) -> Vec<Pending> {
+    let SegmentMetaEntryContent::Mutable(log) = entry.content else {
+        unreachable!()
+    };
+    let list = LinkedItemList::open(index, log.header_block);
+    let count = entry.max_doc() as usize;
+    let events = unsafe { list.list(Some(count)) };
+    assert_eq!(events.len(), count, "truncated xmax log");
+    events
 }
 
 struct Directory<'a> {
     index: &'a PgSearchRelation,
-    state: Root,
+    entries: Vec<SegmentMetaEntry>,
+    committed: OnceCell<XmaxIndex>,
     _guard: CleanupAdmission,
 }
 
@@ -193,35 +174,35 @@ impl<'a> Directory<'a> {
         let meta = MetaPage::open(index);
         let block = meta.visibility_root()?;
         let guard = meta.page_lock(block, pg_sys::AccessShareLock as _, false)?;
-        let state = BufferManager::new(index)
-            .get_buffer(block)
-            .page()
-            .contents::<Root>();
+        let entries = unsafe { LinkedItemList::open(index, block).list(None) };
         Some(Self {
             index,
-            state,
+            entries,
+            committed: OnceCell::new(),
             _guard: guard,
         })
     }
 
     fn pending(&self) -> impl Iterator<Item = Pending> + '_ {
-        let Root {
-            active,
-            waiting,
-            draining,
-            retry,
-            ..
-        } = self.state;
-        [active, waiting, draining, retry]
-            .into_iter()
-            .flat_map(|chain| records::<Pending>(self.index, chain.first))
+        self.entries
+            .iter()
+            .filter(|e| e.is_mutable())
+            .flat_map(|e| events(self.index, e))
+    }
+
+    fn segments(&self) -> impl Iterator<Item = &SegmentMetaEntry> {
+        self.entries.iter().filter(|e| !e.is_mutable())
+    }
+
+    fn load(&self, entry: &SegmentMetaEntry) -> DeleteSegment {
+        self.committed
+            .get_or_init(|| XmaxIndex::open(self.index, &self.entries).expect("opening xmax index"))
+            .read(entry)
+            .expect("reading xmax segment")
     }
 
     fn runs(&self) -> impl Iterator<Item = impl Iterator<Item = Committed>> + '_ {
-        self.state
-            .segments(self.index)
-            .into_iter()
-            .map(|run| run.read(self.index))
+        self.segments().map(|entry| self.load(entry).into_rows())
     }
 }
 
@@ -251,46 +232,24 @@ pub fn dead_ctids(index: &PgSearchRelation, is_dead: impl Fn(u64) -> bool) -> Op
     Some(dead)
 }
 
+enum Flush<'a> {
+    Foreground,
+    Idle(&'a HashMap<SegmentId, usize>),
+    All,
+}
+
+pub fn sweep(index: &PgSearchRelation, idle: &HashMap<SegmentId, usize>) {
+    maintain(index, Flush::Idle(idle), None);
+}
+
 pub fn flush(index: &PgSearchRelation) {
-    compact(index, false, None);
+    maintain(index, Flush::All, None);
 }
 
 /// After publishing permanent masks and draining readers, remove all retired
 /// TIDs, including ones outside a partial index, before the heap reuses them.
 pub fn vacuum(index: &PgSearchRelation, mut is_dead: impl FnMut(u64) -> bool) {
-    compact(index, false, Some(&mut is_dead));
-}
-
-fn pages(index: &PgSearchRelation, mut block: BlockNumber) -> impl Iterator<Item = Buffer> + use<> {
-    let bman = BufferManager::new(index);
-    iter::from_fn(move || {
-        if !block_number_is_valid(block) {
-            return None;
-        }
-        check_for_interrupts();
-        let buffer = bman.get_buffer(block);
-        block = buffer.page().next_blockno();
-        Some(buffer)
-    })
-}
-
-fn records<T: Pod>(
-    index: &PgSearchRelation,
-    block: BlockNumber,
-) -> impl Iterator<Item = T> + use<T> {
-    let mut pages = pages(index, block);
-    let mut page = Vec::with_capacity(bm25_max_free_space() / size_of::<T>());
-    let mut offset = 0;
-    iter::from_fn(move || {
-        while offset == page.len() {
-            let buffer = pages.next()?;
-            page.clear();
-            page.extend_from_slice(cast_slice(buffer.page().as_slice()));
-            offset = 0;
-        }
-        offset += 1;
-        Some(page[offset - 1])
-    })
+    maintain(index, Flush::All, Some(&mut is_dead));
 }
 
 fn merge<I: Iterator<Item = Committed>>(
@@ -300,161 +259,139 @@ fn merge<I: Iterator<Item = Committed>>(
     merge_sorted(inputs).filter(move |entry| last.replace(entry.ctid) != Some(entry.ctid))
 }
 
-struct Compaction<'a> {
-    index: &'a PgSearchRelation,
-    meta: MetaPage,
-    block: BlockNumber,
-    bman: BufferManager,
-    state: Root,
-    _writer: CleanupAdmission,
-}
-
-fn compact(
+fn maintain(
     index: &PgSearchRelation,
-    opportunistic: bool,
+    mode: Flush<'_>,
     mut dead: Option<&mut dyn FnMut(u64) -> bool>,
 ) {
-    let Some(mut job) = Compaction::acquire(index, opportunistic) else {
+    let meta = MetaPage::open(index);
+    let Some(block) = meta.visibility_root() else {
         return;
     };
-
-    // Resume any interrupted batch before taking a new cut of the append list.
-    let mut captured = false;
-    loop {
-        if job.state.draining.pages == 0 && job.state.retry.pages == 0 {
-            if captured || !job.seal() {
-                break;
+    let Some(_writer) = meta.page_lock(
+        METAPAGE,
+        pg_sys::ExclusiveLock as _,
+        !matches!(mode, Flush::All),
+    ) else {
+        return;
+    };
+    let mut metas = LinkedItemList::<SegmentMetaEntry>::open(index, block);
+    let frozen = unsafe {
+        metas.freeze_mutable_segments_matching(|entry| match mode {
+            Flush::Foreground => {
+                matches!(entry.content, SegmentMetaEntryContent::Mutable(m) if m.frozen)
             }
-            captured = true;
-        }
-        job.flush_batch(&mut dead);
-        if opportunistic {
-            return;
-        }
-    }
-    if let Some(dead) = dead {
-        job.prune_runs(dead);
-    }
-}
-
-impl<'a> Compaction<'a> {
-    fn acquire(index: &'a PgSearchRelation, conditional: bool) -> Option<Self> {
-        let meta = MetaPage::open(index);
-        let block = meta.visibility_root()?;
-        // Separate writer and publication locks so we never upgrade behind another writer.
-        let writer = meta.page_lock(METAPAGE, pg_sys::ExclusiveLock as _, conditional)?;
-        let bman = BufferManager::new(index);
-        let state = bman.get_buffer(block).page().contents::<Root>();
-        Some(Self {
-            index,
-            meta,
-            block,
-            bman,
-            state,
-            _writer: writer,
+            Flush::Idle(idle) => idle.get(&entry.segment_id()) == Some(&entry.num_docs()),
+            Flush::All => true,
         })
-    }
-
-    fn seal(&mut self) -> bool {
-        let mut root = self.bman.get_buffer_mut(self.block);
-        let mut state = root.page().contents::<Root>();
-        if state.active.pages == 0 && state.waiting.pages == 0 {
-            return false;
-        }
-        state.draining = std::mem::take(&mut state.active);
-        state.retry = std::mem::take(&mut state.waiting);
-        *root.page_mut().contents_mut::<Root>() = state;
-        self.state = state;
-        true
-    }
-
-    fn flush_batch(&mut self, dead: &mut Option<&mut dyn FnMut(u64) -> bool>) {
-        let mut pending = Vec::new();
-        let mut recycled = Vec::new();
-        for chain in [&mut self.state.draining, &mut self.state.retry] {
-            while chain.pages > 0 && recycled.len() < XLOG_FPI_BATCH_SIZE {
-                let buffer = self.bman.get_buffer(chain.first);
-                let page = buffer.page();
-                recycled.push(chain.first);
-                pending.extend_from_slice(cast_slice::<u8, Pending>(page.as_slice()));
-                chain.first = page.next_blockno();
-                chain.pages -= 1;
-            }
-        }
+    };
+    // A long transaction can fill many segments. Bound work on the writing backend.
+    let limit = if matches!(mode, Flush::Foreground) {
+        1
+    } else {
+        frozen.len()
+    };
+    for entry in frozen.into_iter().take(limit) {
+        check_for_interrupts();
         let mut outcomes = HashMap::default();
+        let mut pending = events(index, &entry);
         let mut committed = Vec::new();
         pending.retain(|event| {
-            let Pending {
-                ctid, snapshot_xid, ..
-            } = *event;
-            if dead.as_mut().is_some_and(|is_dead| is_dead(ctid)) {
+            if dead.as_mut().is_some_and(|test| test(event.ctid)) {
                 return false;
             }
             match event.resolve(&mut outcomes) {
                 Outcome::InProgress | Outcome::Unknown => true,
                 Outcome::Aborted => false,
                 Outcome::Committed => {
-                    committed.push(Committed { ctid, snapshot_xid });
+                    committed.push(Committed {
+                        ctid: event.ctid,
+                        snapshot_xid: event.snapshot_xid,
+                    });
                     false
                 }
             }
         });
-        for batch in pending.chunks(PENDING_PER_PAGE) {
-            let mut buffer = self.bman.new_buffer();
-            let mut page = buffer.init_page();
-            page.special_mut::<BM25PageSpecialData>().next_blockno = self.state.waiting.first;
-            assert!(page.append_bytes(cast_slice(batch)));
-            self.state.waiting.first = buffer.number();
-            self.state.waiting.pages += 1;
+        if pending.len() == entry.max_doc() as usize {
+            continue;
         }
-        let mut replaced = Vec::new();
+
+        let mut removed = vec![entry.segment_id()];
+        let mut created = Vec::new();
         if !committed.is_empty() {
-            replaced = self
-                .state
-                .insert(self.index, &committed)
-                .expect("merging xmax segments");
+            let catalog = unsafe { metas.list(None) };
+            let xmax = XmaxIndex::open(index, &catalog).expect("opening xmax index");
+            created.push(
+                xmax.insert(&committed, &mut removed)
+                    .expect("writing xmax segment"),
+            );
         }
-        self.publish(replaced);
-        self.bman.fsm().extend(&mut self.bman, recycled.into_iter());
+        if !pending.is_empty() {
+            created.push(unsafe { SegmentMetaEntry::from_items(index, &pending, true) });
+        }
+        publish(index, &mut metas, &removed, &created);
     }
+    if let Some(dead) = dead {
+        let entries = unsafe { metas.list(None) };
+        for entry in entries.iter().filter(|e| !e.is_mutable()) {
+            check_for_interrupts();
+            let output = XmaxIndex::open(index, slice::from_ref(entry))
+                .expect("opening xmax segment")
+                .prune(entry, dead)
+                .expect("vacuuming xmax segment");
+            if output.is_none_or(|new| new.segment_id() != entry.segment_id()) {
+                publish(index, &mut metas, &[entry.segment_id()], output.as_slice());
+            }
+        }
+    }
+}
 
-    fn prune_runs(&mut self, dead: &mut dyn FnMut(u64) -> bool) {
-        let replaced = self
-            .state
-            .prune(self.index, dead)
-            .expect("pruning xmax segments");
-        if !replaced.is_empty() {
-            self.publish(replaced);
-        }
-    }
-
-    fn publish(&mut self, replaced: Vec<BlockNumber>) {
-        // New pages reach WAL before their root pointer. Drain only readers copying
-        // data. Query execution already owns the bytes when we recycle the old pages.
-        {
-            let _publish = self
-                .meta
-                .page_lock(self.block, pg_sys::AccessExclusiveLock as _, false)
-                .unwrap();
-            let mut root = self.bman.get_buffer_mut(self.block);
-            self.state.active = root.page().contents::<Root>().active;
-            *root.page_mut().contents_mut::<Root>() = self.state;
-        }
-        for run in replaced {
-            unsafe { LinkedBytesList::open(self.index, run).return_to_fsm() };
-        }
-    }
+// A reader copies the segment data before releasing its admission. Replace only
+// frozen inputs, preserving any segments appended since selection.
+fn publish(
+    index: &PgSearchRelation,
+    metas: &mut LinkedItemList<SegmentMetaEntry>,
+    removed: &[SegmentId],
+    created: &[SegmentMetaEntry],
+) {
+    let next = unsafe { pg_sys::ReadNextFullTransactionId() };
+    let retired = unsafe {
+        let _guard = MetaPage::open(index)
+            .page_lock(
+                metas.get_header_blockno(),
+                pg_sys::AccessExclusiveLock as _,
+                false,
+            )
+            .unwrap();
+        let mut edit = metas.atomically();
+        let old = edit.retain(next, |_, entry| {
+            if removed.contains(&entry.segment_id()) {
+                RetainItem::Remove(entry)
+            } else {
+                RetainItem::Retain
+            }
+        });
+        assert_eq!(old.len(), removed.len());
+        edit.add_items(created, None);
+        edit.commit();
+        old
+    };
+    free_entries(index, retired, next);
 }
 
 #[cfg(any(test, feature = "pg_test"))]
 #[pgrx::pg_schema]
 mod tests {
     use super::{
-        Compaction, Directory, LinkedBytesList, Outcome, PENDING_PER_PAGE, Visibility,
-        XLOG_FPI_BATCH_SIZE, dead_ctids, enable, enabled, flush, outcome, retire, retire_committed,
-        vacuum, visibility::full_xid,
+        Directory, Outcome, PENDING_PER_PAGE, Visibility, dead_ctids, enable, enabled, flush,
+        outcome, retire, retire_committed, vacuum, visibility::full_xid,
     };
+    use super::{Pending, sweep};
+    use crate::api::HashMap;
     use crate::postgres::rel::PgSearchRelation;
+    use crate::postgres::storage::block::SegmentMetaEntryContent;
+    use crate::postgres::storage::metadata::MetaPage;
+    use crate::postgres::storage::{LinkedItemList, XLOG_FPI_BATCH_SIZE};
     use pgrx::{Spi, pg_sys, pg_test, spi};
     use std::sync::Arc;
 
@@ -519,6 +456,7 @@ mod tests {
     unsafe fn directory_merges_interleaved_deletes() -> spi::Result<()> {
         Spi::run(
             "CREATE TABLE mvcc_merge (id bigint PRIMARY KEY, body text) USING heap;
+             INSERT INTO mvcc_merge VALUES (1, 'apple');
              CREATE INDEX mvcc_merge_idx ON mvcc_merge USING paradedb (id, body)",
         )?;
         let oid = Spi::get_one::<pg_sys::Oid>("SELECT 'mvcc_merge_idx'::regclass::oid")?.unwrap();
@@ -536,16 +474,20 @@ mod tests {
             flush(&index);
         }
         let dir = Directory::read(&index).unwrap();
-        let catalog = dir.state.segments(&index);
-        assert_eq!(catalog.len(), 1);
-        let mut copy = dir.state;
-        let spilled = vec![catalog[0]; copy.runs.len() + 1];
-        assert!(copy.replace(&index, &spilled, vec![]).unwrap().is_empty());
-        assert_eq!(copy.segments(&index), spilled);
-        let replaced = copy.replace(&index, &catalog, vec![]).unwrap();
-        assert_eq!(replaced.len(), 1);
-        assert_eq!(copy.segments(&index), catalog);
-        LinkedBytesList::open(&index, replaced[0]).return_to_fsm();
+        assert_eq!(dir.segments().count(), 1);
+        let auxiliary = super::XmaxIndex::open(&index, &dir.entries).unwrap();
+        let metas = auxiliary.index.searchable_segment_metas().unwrap();
+        assert_eq!(metas.len(), 1);
+        assert_eq!(metas[0].max_doc(), (ROWS * BATCHES) as u32);
+        let search = MetaPage::open(&index).segment_metas().list(None);
+        assert_eq!(search.len(), 1);
+        assert_eq!(search[0].max_doc(), 1);
+        assert!(
+            search
+                .iter()
+                .all(|entry| entry.segment_id() != metas[0].id())
+        );
+        drop(auxiliary);
         assert!(
             dir.runs()
                 .flatten()
@@ -585,8 +527,10 @@ mod tests {
         }
 
         retire_committed(&index, &[(3, 0)]);
-        // Simulate a cancelled flush between sealing the old chains and publishing its output.
-        assert!(Compaction::acquire(&index, false).unwrap().seal());
+        // Simulate a cancelled flush after freezing, before publication.
+        let block = MetaPage::open(&index).visibility_root().unwrap();
+        let mut metas = LinkedItemList::open(&index, block);
+        assert!(!metas.freeze_mutable_segments_matching(|_| true).is_empty());
         retire_committed(&index, &[(4, 0)]);
         let before = Visibility::load(&index, &mut command).unwrap();
         assert!(before.deleted_ctids().eq(1..=4));
@@ -598,6 +542,52 @@ mod tests {
         let latest = Visibility::load(&index, &mut command).unwrap();
         assert!(latest.deleted_ctids().eq([1, 4]));
         assert!(before.deleted_ctids().eq(1..=4));
+        Ok(())
+    }
+
+    #[pg_test]
+    unsafe fn directory_sweep_respects_published_prefix() -> spi::Result<()> {
+        Spi::run(
+            "CREATE TABLE mvcc_idle (id int PRIMARY KEY, body text) USING heap;
+             CREATE INDEX mvcc_idle_idx ON mvcc_idle USING paradedb (id, body)",
+        )?;
+        let oid = Spi::get_one::<pg_sys::Oid>("SELECT 'mvcc_idle_idx'::regclass::oid")?.unwrap();
+        let index = PgSearchRelation::with_lock(oid, pg_sys::RowExclusiveLock as _);
+        enable(&index);
+        retire_committed(&index, &[(1, 0)]);
+        let metas = MetaPage::open(&index).xmax_segment_metas().unwrap();
+        let entry = metas.list(None)[0];
+        let SegmentMetaEntryContent::Mutable(log) = entry.content else {
+            panic!("missing pending log")
+        };
+        let mut idle = HashMap::default();
+        idle.insert(entry.segment_id(), entry.num_docs());
+
+        // An interrupted append wrote the item but never published its new bound.
+        LinkedItemList::open(&index, log.header_block).add_items(
+            &[Pending {
+                ctid: 99,
+                xmax: 0,
+                snapshot_xid: 0,
+                cmax: 0,
+            }],
+            None,
+        );
+        let old = Directory::read(&index).unwrap();
+        retire_committed(&index, &[(2, 0)]);
+        assert!(old.pending().map(|e| e.ctid).eq([1]));
+        drop(old);
+        sweep(&index, &idle);
+        let latest = Directory::read(&index).unwrap();
+        assert!(latest.pending().map(|e| e.ctid).eq([1, 2]));
+        assert_eq!(latest.segments().count(), 0);
+        drop(latest);
+
+        idle.insert(entry.segment_id(), 2);
+        sweep(&index, &idle);
+        let latest = Directory::read(&index).unwrap();
+        assert_eq!(latest.pending().count(), 0);
+        assert!(latest.runs().flatten().map(|e| e.ctid).eq([1, 2]));
         Ok(())
     }
 

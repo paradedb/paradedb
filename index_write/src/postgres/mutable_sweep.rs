@@ -29,8 +29,9 @@ use crate::postgres::merge::{
     warn_unsupported_vector_merge,
 };
 use crate::postgres::ps_status::{MERGING, set_ps_display_suffix};
-use crate::postgres::storage::block::MVCCEntry;
+use crate::postgres::storage::block::{MVCCEntry, SegmentMetaEntry};
 use crate::postgres::storage::metadata::MetaPage;
+use crate::postgres::storage::{LinkedItemList, mvcc};
 use common::dst;
 use pgrx::bgworkers::{BackgroundWorker, BackgroundWorkerBuilder, SignalWakeFlags};
 use pgrx::{
@@ -248,36 +249,53 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                             if !(*index.rd_rel).relam.is_paradedb_am() || !index.is_valid() {
                                 return None;
                             }
-                            let mut idle_mutable_segments = HashMap::default();
-                            let mut visible_segment_count = 0;
-                            MetaPage::open(&index).segment_metas().for_each(|_, entry| {
-                                if entry.visible() {
-                                    visible_segment_count += 1;
-                                }
-                                if entry.is_mutable()
-                                    && entry.xmax() == pg_sys::InvalidTransactionId
-                                {
-                                    let key = (index.oid(), entry.segment_id());
-                                    let count = entry.num_docs();
-                                    current_counts.insert(key, count);
-                                    if previous_counts.get(&key) == Some(&count) {
-                                        idle_mutable_segments.insert(entry.segment_id(), count);
+                            let metadata = MetaPage::open(&index);
+                            let mut observe = |mut metas: LinkedItemList<SegmentMetaEntry>| {
+                                let mut idle = HashMap::default();
+                                let mut visible_segment_count = 0;
+                                metas.for_each(|_, entry| {
+                                    if entry.visible() {
+                                        visible_segment_count += 1;
                                     }
-                                }
-                            });
+                                    if entry.is_mutable()
+                                        && entry.xmax() == pg_sys::InvalidTransactionId
+                                    {
+                                        let key = (index.oid(), entry.segment_id());
+                                        let count = entry.num_docs();
+                                        current_counts.insert(key, count);
+                                        if previous_counts.get(&key) == Some(&count) {
+                                            idle.insert(entry.segment_id(), count);
+                                        }
+                                    }
+                                });
+                                (visible_segment_count, idle)
+                            };
+                            let (visible_segment_count, idle_mutable_segments) =
+                                observe(metadata.segment_metas());
+                            let (_, idle_xmax) = metadata
+                                .xmax_segment_metas()
+                                .map(observe)
+                                .unwrap_or_default();
                             let needs_merge = visible_segment_count
                                 > SWEEP_MERGE_MULTIPLIER * index.target_segment_count()
                                 && !index.options().background_layer_sizes().is_empty()
                                 && !merge_retry_after.contains_key(&index.oid());
-                            (!idle_mutable_segments.is_empty() || needs_merge)
-                                .then_some((index.oid(), idle_mutable_segments))
+                            (!idle_mutable_segments.is_empty()
+                                || !idle_xmax.is_empty()
+                                || needs_merge)
+                                .then_some((
+                                    index.oid(),
+                                    idle_mutable_segments,
+                                    idle_xmax,
+                                    needs_merge,
+                                ))
                         })
                         .collect::<Vec<_>>();
                     Some((indexes, current_counts))
                 });
                 let (indexes, current_counts) = indexes?;
                 pg_sys::pgstat_report_appname(c"pg_search mutable sweep".as_ptr());
-                for (index, idle_mutable_segments) in indexes {
+                for (index, idle_mutable_segments, idle_xmax, needs_merge) in indexes {
                     reload();
                     if INTERVAL_MS.get() == 0 {
                         break;
@@ -292,7 +310,13 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                                 return;
                             }
                             PgTryBuilder::new(AssertUnwindSafe(|| {
+                                if !idle_xmax.is_empty() {
+                                    mvcc::sweep(&index, &idle_xmax);
+                                }
                                 if idle_mutable_segments.is_empty() {
+                                    if !needs_merge {
+                                        return;
+                                    }
                                     no_candidates = do_merge(&index, MergeStyle::Background)
                                         .expect("should be able to schedule a background merge");
                                     return;

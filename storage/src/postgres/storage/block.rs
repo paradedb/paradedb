@@ -28,6 +28,7 @@ use std::sync::atomic::AtomicBool;
 use crate::api::HashSet;
 use crate::postgres::PgSearchRelation;
 use crate::postgres::storage::buffer::{Buffer, BufferManager, BufferMut, Item};
+use crate::postgres::storage::fsm::FreeSpaceManager;
 use crate::postgres::storage::{LinkedBytesList, LinkedItemList};
 
 use pgrx::*;
@@ -309,6 +310,12 @@ impl SegmentMetaEntryMutable {
     }
 
     pub fn create(indexrel: &PgSearchRelation) -> (Self, LinkedItemList<MutableSegmentEntry>) {
+        Self::create_log(indexrel)
+    }
+
+    fn create_log<T: From<PgItem> + Into<PgItem> + Debug + Clone>(
+        indexrel: &PgSearchRelation,
+    ) -> (Self, LinkedItemList<T>) {
         let items = LinkedItemList::create_with_fsm(indexrel);
         let self_ = Self {
             header_block: items.get_header_blockno(),
@@ -470,7 +477,117 @@ pub struct SegmentMetaEntry {
     pub content: SegmentMetaEntryContent,
 }
 
+pub struct MutableAppend {
+    pub created: bool,
+    pub frozen: bool,
+}
+
+impl LinkedItemList<SegmentMetaEntry> {
+    pub unsafe fn append_mutable<T: From<PgItem> + Into<PgItem> + Debug + Clone>(
+        &mut self,
+        index: &PgSearchRelation,
+        items: &[T],
+        limit: usize,
+    ) -> MutableAppend {
+        let mut frozen = false;
+        let updated = self.update_item(
+            |entry| matches!(entry.content, SegmentMetaEntryContent::Mutable(m) if !m.frozen && !entry.is_deleted()),
+            |entry| {
+                entry.mutable_add_items(index, items, limit).expect("mutable segment locked for append");
+                frozen = entry.max_doc() as usize >= limit;
+            },
+        );
+        if updated.is_ok() {
+            return MutableAppend {
+                created: false,
+                frozen,
+            };
+        }
+        let entry = SegmentMetaEntry::from_items(index, items, false);
+        self.add_items(&[entry], None);
+        MutableAppend {
+            created: true,
+            frozen: false,
+        }
+    }
+
+    pub(crate) unsafe fn freeze_mutable_segments_matching(
+        &mut self,
+        eligible: impl Fn(&SegmentMetaEntry) -> bool,
+    ) -> Vec<SegmentMetaEntry> {
+        let eligible = |entry: &SegmentMetaEntry| {
+            entry.is_mutable() && entry.xmax() == pg_sys::InvalidTransactionId && eligible(entry)
+        };
+        let entries: Vec<_> = self.list(None).into_iter().filter(&eligible).collect();
+        if entries
+            .iter()
+            .all(|e| matches!(e.content, SegmentMetaEntryContent::Mutable(m) if m.frozen))
+        {
+            return entries;
+        }
+
+        let mut frozen = self.atomically();
+        let mut entries = frozen
+            .list(None)
+            .into_iter()
+            .filter(&eligible)
+            .collect::<Vec<_>>();
+        for entry in &mut entries {
+            frozen
+                .update_item(
+                    |candidate| candidate.segment_id() == entry.segment_id(),
+                    |candidate| {
+                        let SegmentMetaEntryContent::Mutable(content) = &mut candidate.content
+                        else {
+                            unreachable!();
+                        };
+                        content.frozen = true;
+                    },
+                )
+                .expect("mutable segment should exist while freezing");
+            let SegmentMetaEntryContent::Mutable(content) = &mut entry.content else {
+                unreachable!();
+            };
+            content.frozen = true;
+        }
+        frozen.commit();
+        entries
+    }
+}
+
+/// Chase down all the files in a segment and return them to the FSM.
+pub fn free_entries(
+    indexrel: &PgSearchRelation,
+    freeable_entries: Vec<SegmentMetaEntry>,
+    current_xid: pg_sys::FullTransactionId,
+) {
+    let mut bman = BufferManager::new(indexrel);
+    bman.fsm().extend_with_when_recyclable(
+        &mut bman,
+        current_xid,
+        freeable_entries
+            .iter()
+            .flat_map(move |entry| entry.freeable_blocks(indexrel)),
+    );
+}
+
 impl SegmentMetaEntry {
+    pub(crate) unsafe fn from_items<T: From<PgItem> + Into<PgItem> + Debug + Clone>(
+        index: &PgSearchRelation,
+        items: &[T],
+        frozen: bool,
+    ) -> Self {
+        let (mut content, mut log) = SegmentMetaEntryMutable::create_log(index);
+        content.frozen = frozen;
+        log.add_items(items, None);
+        Self::new_mutable(
+            SegmentId::generate_random(),
+            items.len().try_into().unwrap(),
+            pg_sys::InvalidTransactionId,
+            content,
+        )
+    }
+
     pub fn new_mutable(
         segment_id: SegmentId,
         max_doc: u32,
@@ -519,11 +636,12 @@ impl SegmentMetaEntry {
 
     /// If this is a mutable segment which is not frozen, add the given items; otherwise, return an
     /// error.
-    pub fn mutable_add_items(
+    fn mutable_add_items<T: From<PgItem> + Into<PgItem> + Debug + Clone>(
         &mut self,
         indexrel: &PgSearchRelation,
-        items: &[MutableSegmentEntry],
-    ) -> Result<(), &str> {
+        items: &[T],
+        row_limit: usize,
+    ) -> Result<(), &'static str> {
         let items_len: u32 = items.len().try_into().unwrap();
         let new_max_doc = self.header.max_doc + items_len;
         match &mut self.content {
@@ -533,16 +651,12 @@ impl SegmentMetaEntry {
                 // entry appended after those would fall outside that prefix and be lost, so drop
                 // them first. We hold the metadata page's exclusive lock, so no other writer can
                 // be mid-append, and readers never look beyond their own prefix.
-                let mut log = content.open(indexrel);
+                let mut log = LinkedItemList::open(indexrel, content.header_block);
                 let valid_entries =
                     self.header.max_doc as usize + content.num_deleted_docs as usize;
                 unsafe {
                     log.truncate_and_add_items(valid_entries, items);
                 }
-                let row_limit = indexrel
-                    .mutable_segment_rows()
-                    .map(|v| v.get())
-                    .unwrap_or(0);
                 if new_max_doc as usize >= row_limit {
                     content.frozen = true;
                 }
@@ -1222,7 +1336,7 @@ mod tests {
         assert_eq!(entry.mutable_snapshot(&indexrel).unwrap(), vec![1]);
 
         entry
-            .mutable_add_items(&indexrel, &[MutableSegmentEntry::Add(2)])
+            .mutable_add_items(&indexrel, &[MutableSegmentEntry::Add(2)], usize::MAX)
             .unwrap();
         assert_eq!(entry.mutable_snapshot(&indexrel).unwrap(), vec![1, 2]);
     }

@@ -26,7 +26,7 @@ use super::join_targetlist::{
     extract_aggregate_targetlist,
 };
 use super::privdat::{DataFusionTopK, TopKSortTarget};
-use crate::api::{FieldName, OrderByFeature, SortDirection, VectorDistinctKey};
+use crate::api::{FieldName, OrderByFeature, QueryVector, SortDirection, VectorDistinctKey};
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::joinscan::build::RelNode;
 use crate::postgres::customscan::pullup::SourceContext;
@@ -185,12 +185,14 @@ fn only_joins_on_key(plan: &RelNode, source_rti: pg_sys::Index, attno: pg_sys::A
 }
 
 /// Sets `key` as the distinct key of the vector ordering that the extracted `MIN(vec <op> query)`
-/// asks of its source.
+/// asks of its source. When the query vector comes from an InitPlan (which can evaluate to NULL at
+/// execution time) and filter elision modified the scan query, returns the pre-elision query so
+/// execution can restore the unelided filters if the vector is NULL.
 pub(super) fn attach_distinct_key(
     plan: &mut RelNode,
     extracted: &ExtractedDataFusionTarget,
     key: FieldName,
-) {
+) -> Option<Arc<SearchQueryInput>> {
     let SourceVectorOrdering {
         plan_position,
         order_by,
@@ -204,10 +206,24 @@ pub(super) fn attach_distinct_key(
         .find(|source| source.plan_position == *plan_position)
         .expect("the vector distance aggregate's source is in the plan");
     let mut order_by = order_by.clone();
-    if let OrderByFeature::VectorDistance { distinct_by, .. } = &mut order_by.feature {
+    let mut pre_elision_query = None;
+    if let OrderByFeature::VectorDistance {
+        query_vector,
+        distinct_by,
+        ..
+    } = &mut order_by.feature
+    {
         let mut exclude_null_keys = false;
+        let is_init_plan = matches!(query_vector, QueryVector::InitPlan(_));
         if let ScanMode::Standard { query } = &mut source.scan_info.mode {
-            Arc::make_mut(query).elide_vector_filters(&key, ann_null_tests, &mut exclude_null_keys);
+            let before = is_init_plan.then(|| Arc::clone(query));
+            if Arc::make_mut(query).elide_vector_filters(
+                &key,
+                ann_null_tests,
+                &mut exclude_null_keys,
+            ) {
+                pre_elision_query = before;
+            }
         }
         let nulls = if exclude_null_keys {
             Nulls::Exclude
@@ -217,6 +233,7 @@ pub(super) fn attach_distinct_key(
         *distinct_by = Some(VectorDistinctKey { field: key, nulls });
     }
     source.scan_info.vector_order_by = Some(order_by);
+    pre_elision_query
 }
 
 trait VectorDistinctQueryExt {

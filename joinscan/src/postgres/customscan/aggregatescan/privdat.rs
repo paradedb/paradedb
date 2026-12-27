@@ -344,7 +344,7 @@ pub enum PrivateData {
         /// The join tree (Scan/Join/Filter nodes).
         plan: RelNode,
         /// The aggregate target list (GROUP BY columns + aggregate functions).
-        targetlist: JoinAggregateTargetList,
+        targetlist: Box<JoinAggregateTargetList>,
         /// Optional TopK sort+limit pushed down from Postgres.
         topk: Option<DataFusionTopK>,
         /// Number of raw PG Expr pointers stored in custom_private after the
@@ -361,6 +361,11 @@ pub enum PrivateData {
         parallel_mode_ok: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vector_parallel_inputs: Option<Box<VectorParallelInputs>>,
+        /// Pre-elision scan query saved when an InitPlan vector distinct pushdown elided
+        /// `key IS NOT NULL` or `vec IS NOT NULL`, so execution can restore those filters if the
+        /// InitPlan evaluates to NULL.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vector_pre_elision_query: Option<Arc<SearchQueryInput>>,
     },
 }
 

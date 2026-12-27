@@ -32,6 +32,22 @@ Run `codex mcp list` to check that `paradedb` is listed.
 <Tab title="Cursor">
 Install the [ParadeDB plugin](https://cursor.com/marketplace/parade-db) to add the MCP server to Cursor.
 </Tab>
+<Tab title="Devin">
+From your project directory, run:
+
+```bash
+devin mcp add paradedb https://www.paradedb.com/mcp
+```
+
+</Tab>
+<Tab title="Gemini CLI">
+From your project directory, run:
+
+```bash
+gemini mcp add --transport http paradedb https://www.paradedb.com/mcp
+```
+
+</Tab>
 <Tab title="VS Code">
 Open the Command Palette and run **MCP: Add Server**. Choose **HTTP**, enter `https://www.paradedb.com/mcp` and name the server `paradedb`.
 </Tab>

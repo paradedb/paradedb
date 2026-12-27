@@ -35,7 +35,7 @@
                 ]
               },
               {
-                "group": "Building with ParadeDB",
+                "group": "Next Steps",
                 "pages": [
                   "start/schema-modeling",
                   "start/orm-migrations",

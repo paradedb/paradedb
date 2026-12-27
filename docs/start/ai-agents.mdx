@@ -6,27 +6,50 @@ canonical: https://www.paradedb.com/docs/start/ai-agents
 
 This step is optional. To continue without a coding agent, [configure your environment](/start/configure-your-environment).
 
-Connect your coding agent to the ParadeDB MCP server to search the public documentation and website for guides, SQL examples, and reference material.
-
 ## MCP Integration
 
-The ParadeDB [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) endpoint is `https://www.paradedb.com/mcp`. It uses Streamable HTTP and requires no credentials.
+The ParadeDB [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server lets your agent search the docs and website, read pages, and look up SQL examples. It doesn't connect to your database.
 
-### Claude Code
-
+<Tabs>
+<Tab title="Claude Code">
 From your project directory, run:
 
 ```bash
 claude mcp add --transport http paradedb https://www.paradedb.com/mcp
 ```
 
-In Claude Code, run `/mcp` to check the connection. Then ask: “Use the ParadeDB MCP server to show me how to create a ParadeDB index and query it.”
+Run `/mcp` in Claude Code to check the connection.
 
-For other MCP clients, add the endpoint as a Streamable HTTP server. You can also find ParadeDB in the [official MCP Registry](https://registry.modelcontextprotocol.io/?q=paradedb).
+</Tab>
+<Tab title="Codex">
+Run this command in your terminal:
 
-### Cursor Plugin
+```bash
+codex mcp add paradedb --url https://www.paradedb.com/mcp
+```
 
-Install the [official ParadeDB plugin](https://cursor.com/marketplace/parade-db) to add the MCP server to Cursor.
+Run `codex mcp list` to check that `paradedb` is listed.
+
+</Tab>
+<Tab title="Cursor">
+Install the [ParadeDB plugin](https://cursor.com/marketplace/parade-db) to add the MCP server to Cursor.
+</Tab>
+<Tab title="VS Code">
+Open the Command Palette and run **MCP: Add Server**. Choose **HTTP**, enter `https://www.paradedb.com/mcp` and name the server `paradedb`.
+</Tab>
+<Tab title="Other Clients">
+Add `https://www.paradedb.com/mcp` as a Streamable HTTP server. No credentials are required.
+
+If your client supports the [official MCP Registry](https://registry.modelcontextprotocol.io/?q=paradedb), search for `com.paradedb/mcp`.
+
+</Tab>
+</Tabs>
+
+To test the connection, ask your agent:
+
+> Use the ParadeDB MCP server to find the guide to creating an index. Show me the SQL and link to the guide.
+
+If you already use Context7, you can also look up the [ParadeDB docs](https://context7.com/paradedb/paradedb) with the library ID `/paradedb/paradedb`.
 
 ## Agent Skills
 

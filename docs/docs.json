@@ -33,13 +33,15 @@
                 ]
               },
               {
-                "group": "Next Steps",
+                "group": "Integrate ParadeDB",
                 "pages": [
                   "start/load-data",
-                  "start/ai-agents",
+                  "start/schema-modeling",
+                  "start/orm-migrations",
                   "start/go-to-production"
                 ]
-              }
+              },
+              "start/ai-agents"
             ]
           },
           {
@@ -64,9 +66,7 @@
                   },
                   "reference/indexing/32-plus-columns",
                   "reference/indexing/indexing-partial",
-                  "reference/indexing/partition-by",
-                  "reference/indexing/schema-modeling",
-                  "reference/indexing/orm-migrations"
+                  "reference/indexing/partition-by"
                 ]
               },
               {

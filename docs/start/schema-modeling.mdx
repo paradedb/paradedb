@@ -1,7 +1,7 @@
 ---
 title: Schema Modeling
 description: Choose between normalized tables and denormalized columns when indexing in ParadeDB
-canonical: https://www.paradedb.com/docs/reference/indexing/schema-modeling
+canonical: https://www.paradedb.com/docs/start/schema-modeling
 ---
 
 External search engines generally require flattening relational tables into a single wide document and syncing updates through an ETL pipeline. Because ParadeDB runs inside Postgres and supports [join pushdown](/reference/joins/overview), you can usually index your normalized tables directly and join them at query time.
@@ -89,3 +89,8 @@ As a result:
 - `1:1` tables with matching row counts produce the same scores as a single table. When every row in `users` has a corresponding row in `user_profiles`, both indexes have the same row count and the same per-field statistics. `pdb.score(u.id) + pdb.score(up.user_id)` yields the same BM25 score as indexing all of those fields on one table (aside from minor `float4` rounding or unvacuumed dead rows; see [Score Refresh](/reference/full-text/score#score-refresh)).
 - Optional `1:0..1` tables shift field averages on the sparser table. If `user_profiles` omits rows for users without a profile instead of storing `NULL` fields, `user_profiles` has a smaller total row count than `users`. On its fields, a smaller row count raises average field length and lowers IDF compared to a single table that stores `NULL` values.
 - `1:N` normalized tables score each entity against its own population. In a join between `posts` and `comments`, post fields use the row count of `posts` and comment fields use the row count of `comments`. Flattening `posts` onto every `comments` row in a single index would instead duplicate each post's tokens once per comment, skewing post document frequencies and average field lengths toward heavily commented posts.
+
+## Next Steps
+
+[Create an index with SQL](/reference/indexing/create-index) or use
+[ORM Migrations](/start/orm-migrations) to add it to your application.

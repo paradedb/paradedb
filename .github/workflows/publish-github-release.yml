@@ -31,6 +31,10 @@ on:
         type: boolean
         required: false
         default: false
+      website_benchmarks:
+        description: Run the website benchmarks after publishing and attach the results and patch
+        type: boolean
+        default: false
 
 concurrency:
   group: publish-github-release-${{ github.head_ref || github.ref }}
@@ -439,6 +443,18 @@ jobs:
           else
             echo "ℹ️ Stable branch ${STABLE_BRANCH} already exists."
           fi
+
+  benchmark-website:
+    name: Benchmark Website Release
+    if: inputs.website_benchmarks
+    needs: publish-github-release
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/refresh-website-benchmarks.yml
+    secrets: inherit
+    with:
+      commit: v${{ inputs.version }}
 
   prepare-main-sync:
     name: Prepare Main Sync Without Publishing Credentials

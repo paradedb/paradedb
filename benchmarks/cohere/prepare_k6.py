@@ -82,9 +82,14 @@ def selected_metrics(selected, measured, sweep, param, target):
     return metrics
 
 
-def operating_points(reports, dataset="cohere"):
+def operating_points(reports, dataset="cohere", workload=None):
     """Validate and export pdbench selections without choosing new probes."""
     # pylint: disable=too-many-locals
+    suite = SUITES[dataset]
+    if workload is not None:
+        if workload not in suite:
+            raise ValueError(f"Unknown {dataset} workload: {workload}")
+        suite = {workload: suite[workload]}
     points = []
     seen = set()
     config = None
@@ -95,10 +100,10 @@ def operating_points(reports, dataset="cohere"):
         engine = config.get("engine", "pg_search")
         _, backend, index_suffix = ENGINES[engine]
         for query, result in report["data"]["variants"].items():
-            if query not in SUITES[dataset] or query in seen:
+            if query not in suite or query in seen:
                 raise ValueError(f"Unexpected or duplicate query: {query}")
             seen.add(query)
-            neighbors = SUITES[dataset][query]
+            neighbors = suite[query]
             if not 0 < config["search"]["sweep"]["tolerance"] < 1 / (100 * neighbors):
                 raise ValueError("CI requires strict recall targets")
             if result["query"].count(qvec) != 1:
@@ -160,8 +165,8 @@ def operating_points(reports, dataset="cohere"):
                         "buffers": metrics["buffers"] if metrics else None,
                     }
                 )
-    if seen != set(SUITES[dataset]):
-        raise ValueError(f"Missing recall sweeps: {set(SUITES[dataset]) - seen}")
+    if seen != set(suite):
+        raise ValueError(f"Missing recall sweeps: {set(suite) - seen}")
     return sorted(points, key=lambda point: point["name"])
 
 
@@ -226,6 +231,9 @@ if __name__ == "__main__":
     parser.add_argument("--runs", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--dataset", choices=SUITES, default="cohere")
+    parser.add_argument(
+        "--query", help="Validate a single sweep instead of the whole suite"
+    )
     args = parser.parse_args()
     selected_points = operating_points(
         (
@@ -233,6 +241,7 @@ if __name__ == "__main__":
             for path in sorted(args.runs.rglob("*_search.json"))
         ),
         dataset=args.dataset,
+        workload=args.query,
     )
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "operating_points.json").write_text(

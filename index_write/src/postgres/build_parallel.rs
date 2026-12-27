@@ -498,9 +498,11 @@ impl<'a> BuildWorker<'a> {
                 pg_sys::UnregisterSnapshot(snapshot);
             }
             drained?;
-            build_state
-                .status
-                .record_share(reltuples as f64, build_state.nmerges);
+            build_state.status.record_share(
+                reltuples as f64,
+                build_state.nmerges,
+                (*index_info).ii_BrokenHotChain,
+            );
             Ok(())
         }
     }

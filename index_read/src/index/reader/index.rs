@@ -1243,6 +1243,14 @@ impl SearchIndexReader {
         needs_tokenizer_manager: bool,
         io_stats: Option<io_stats::Trace>,
     ) -> Result<IndexComponents> {
+        // Readers opened by index OID bypass lookup_paradedb_index().
+        if matches!(
+            mvcc_style,
+            MvccSatisfies::Snapshot | MvccSatisfies::LargestSegment
+        ) && index_relation.snapshot_too_old()
+        {
+            index_relation.report_snapshot_too_old();
+        }
         let _metadata = io_stats.as_ref().map(|stats| stats.external("Metadata"));
         #[cfg(any(test, feature = "pg_test"))]
         test_support::INDEX_COMPONENT_OPENS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

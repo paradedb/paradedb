@@ -347,6 +347,25 @@ impl PgSearchRelation {
         self.is_valid() && self.is_ready() && self.is_live()
     }
 
+    /// Match get_relation_info() for custom scans that find the index outside the planner.
+    pub fn snapshot_too_old(&self) -> bool {
+        unsafe {
+            if self.rd_index.is_null() || !(*self.rd_index).indcheckxmin {
+                return false;
+            }
+            let header = (*self.rd_indextuple).t_data;
+            let xmin = pg_sys::HeapTupleHeaderGetXmin!(header).get();
+            !pg_sys::TransactionIdPrecedes(xmin.into(), pg_sys::TransactionXmin)
+        }
+    }
+
+    pub fn report_snapshot_too_old(&self) -> ! {
+        pgrx::error!(
+            "index \"{}\" cannot be used with this transaction snapshot because the build skipped older row versions",
+            self.name()
+        )
+    }
+
     /// Returns true when Postgres is actively validating this index during
     /// `CREATE INDEX CONCURRENTLY` or `REINDEX INDEX CONCURRENTLY`.
     pub fn is_validating(&self) -> bool {

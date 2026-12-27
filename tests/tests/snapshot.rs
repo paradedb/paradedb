@@ -187,3 +187,37 @@ async fn snippet_after_vacuum(mut conn: PgConnection) {
     let ids: Vec<_> = rows.iter().map(|r| r.0).collect();
     assert_eq!(ids, [3, 5]);
 }
+
+#[rstest]
+#[case::serial("")]
+#[case::workers("WITH (partition_by = 'id', target_segment_count = 2)")]
+#[async_std::test]
+async fn index_build_skips_old_hot_versions(database: Db, #[case] options: &str) {
+    let mut writer = database.connection().await;
+    let mut reader = database.connection().await;
+    "CREATE EXTENSION IF NOT EXISTS pg_search;
+     CREATE TABLE people (id int PRIMARY KEY, name text);
+     INSERT INTO people VALUES (1, 'Alice'), (2, 'Cara'), (3, 'Dan'), (4, 'Eve');
+     SET parallel_leader_participation = off"
+        .execute(&mut writer);
+
+    // Keep the pre-update version visible until after the index is built.
+    "BEGIN ISOLATION LEVEL REPEATABLE READ".execute(&mut reader);
+    "SELECT * FROM people".execute(&mut reader);
+    "UPDATE people SET name = 'Bob' WHERE id = 1".execute(&mut writer);
+    format!("CREATE INDEX people_idx ON people USING paradedb (id, name) {options}")
+        .execute(&mut writer);
+
+    let (check_xmin,): (bool,) =
+        "SELECT indcheckxmin FROM pg_index WHERE indexrelid = 'people_idx'::regclass"
+            .fetch_one(&mut writer);
+    assert!(check_xmin);
+
+    let (name,): (String,) = "SELECT name FROM people WHERE id = 1".fetch_one(&mut reader);
+    assert_eq!(name, "Alice");
+    let err = "SELECT id FROM people WHERE name ||| 'Alice'"
+        .execute_result(&mut reader)
+        .unwrap_err();
+    assert!(db_error_message(&err).contains("cannot be used with this transaction snapshot"));
+    "ROLLBACK".execute(&mut reader);
+}

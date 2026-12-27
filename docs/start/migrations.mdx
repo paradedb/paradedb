@@ -1,0 +1,107 @@
+---
+title: Migrations
+description: Enable pg_search and create a ParadeDB index with your ORM
+canonical: https://www.paradedb.com/docs/start/migrations
+---
+
+[Install ParadeDB](/start/install) on the Postgres server first. In each database,
+enable `pg_search` before creating any table that uses a ParadeDB type or any
+index that uses `USING paradedb`.
+
+<Tabs>
+<Tab title="SQL">
+Run `CREATE EXTENSION IF NOT EXISTS pg_search;` before your first
+[ParadeDB index](/reference/indexing/create-index). To roll back the index,
+use `DROP INDEX`. Other tables and indexes may still depend on the extension.
+</Tab>
+
+<Tab title="Prisma">
+Register `@paradedb/prisma-paradedb/control` in your Prisma config and
+`@paradedb/prisma-paradedb/runtime` in your client. Declare `pg_search` in
+your Prisma 8 schema so that `prisma db init` and new migrations install it.
+
+In this example, `paradedb.Vector(8)` maps to `pdb.vector(8)` in Postgres.
+
+```prisma
+// use prisma-8
+
+capabilities {
+  +postgres15
+  +postgresDriver
+}
+
+namespace paradedb {
+  extension pg_search {}
+}
+
+model Product {
+  id Int @id
+  description String
+  embedding paradedb.Vector(8)
+
+  @@index(name: "products_search", type: "paradedb", expression: sql`id, description, embedding pdb.vector_cosine_ops`)
+}
+```
+
+For a new database, run `prisma contract emit`, `prisma db init`, then
+`prisma db verify`. Declaring the index in the contract lets you search it by
+name with `await db.orm.public.Product.using.products_search("shoes").all()`.
+
+If you already have migrations, check the first migration that uses ParadeDB.
+If it assumes the extension is installed, add
+`this.createExtension({ extension: "pg_search" })` before the first operation
+that needs it. Run `node migration.ts` in that migration's directory to
+regenerate its operations. A later migration would run too late when you
+replay the history on an empty database.
+</Tab>
+
+<Tab title="Drizzle">
+Create a custom migration with `npx drizzle-kit generate --custom` and put
+`CREATE EXTENSION IF NOT EXISTS pg_search;` in the generated SQL file.
+Then declare the index with `indexing.paradedbIndex` in your table definition.
+Run `npx drizzle-kit generate` to generate the index migration and
+`npx drizzle-kit migrate` to apply both migrations in order.
+</Tab>
+
+<Tab title="Django">
+Import `CreateExtension` from `django.contrib.postgres.operations`. Add
+`CreateExtension("pg_search")` to the migration's `operations` before the
+first `CreateModel` or `AddIndex` that uses ParadeDB.
+
+Declare a `ParadeDBIndex` in the model's `Meta.indexes`. Run
+`python manage.py makemigrations` and `python manage.py migrate`.
+Django only manages indexes on managed models. The tutorial maps an existing
+table with `managed = False`.
+</Tab>
+
+<Tab title="SQLAlchemy">
+Import `paradedb.sqlalchemy.alembic` in Alembic's `env.py` to register the
+ParadeDB migration operations. In `upgrade()`, call
+`op.execute("CREATE EXTENSION IF NOT EXISTS pg_search")` before creating
+the first ParadeDB objects.
+
+For an existing `products` table, use
+`op.create_paradedb_index("products_search", "products", ["id", "description"])`.
+In `downgrade()`, call `op.drop_paradedb_index("products_search")`.
+</Tab>
+
+<Tab title="Rails">
+In the migration's `up` method, call `enable_extension "pg_search"` before
+creating any ParadeDB columns or indexes. For an existing `products` table,
+call `add_paradedb_index :products, fields: { id: {}, description: {} }, name: :products_search`.
+
+In `down`, call `remove_paradedb_index :products, name: :products_search`.
+</Tab>
+
+<Tab title="EF Core">
+Configure Npgsql with `UseParadeDb()` when creating the context at design time
+and at runtime. The provider registers `pg_search` in the model. Declare the
+index with `HasParadeDbIndex` in `OnModelCreating`.
+
+Run `dotnet ef migrations add AddProductSearch`. Check that the migration
+enables `pg_search` before creating the index, then run `dotnet ef database update`.
+</Tab>
+</Tabs>
+
+Test the migrations against an empty database. An existing development
+database may already have `pg_search` enabled and hide a missing step.

@@ -36,6 +36,7 @@
                 "group": "Next Steps",
                 "pages": [
                   "start/load-data",
+                  "start/migrations",
                   "start/ai-agents",
                   "start/go-to-production"
                 ]

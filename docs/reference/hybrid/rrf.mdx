@@ -73,8 +73,7 @@ var text = items
   .where((f) => search.matchAny(f.description, "running shoes"))
   .orderBy("score", { direction: "desc" })
   .orderBy("id")
-  .limit(20)
-  .as("text");
+  .limit(20);
 
 var vector = items
   .select((f) => ({
@@ -84,33 +83,30 @@ var vector = items
   .where((f) => search.all(f.id))
   .orderBy("distance")
   .orderBy("id")
-  .limit(20)
-  .as("vector");
-
-var fused = items
-  .as("matched")
-  .innerJoin(text, (f, fn) => fn.eq(f.matched.id, f.text.id))
-  .outerFullJoin(vector, (f, fn) => fn.eq(f.text.id, f.vector.id))
-  .select((f, fn) => ({
-    id: fn.raw`coalesce(${f.text.id}, ${f.vector.id})`.returns("pg/int4@1"),
-    score: search.rrf([
-      { id: f.text.id, orderBy: f.text.score, direction: "desc" },
-      { id: f.vector.id, orderBy: f.vector.distance, weight: 0.7 },
-    ]),
-  }))
-  .as("fused");
+  .limit(20);
 
 await db.query(
-  items
-    .innerJoin(fused, (f, fn) => fn.eq(f.mock_items.id, f.fused.id))
-    .select((f) => ({
-      id: f.mock_items.id,
-      description: f.mock_items.description,
-      score: f.fused.score,
-    }))
-    .orderBy((f) => f.fused.score, { direction: "desc" })
-    .orderBy((f) => f.mock_items.id)
-    .limit(5)
+  db.raw.sql`
+    WITH text AS (${text}), vector AS (${vector}), fused AS (
+      SELECT id, sum(weight) AS score
+      FROM (
+        SELECT id, 1.0 / (60 + rank() OVER (ORDER BY score DESC, id)) AS weight FROM text
+        UNION ALL
+        SELECT id, 0.7 / (60 + rank() OVER (ORDER BY distance, id)) AS weight FROM vector
+      ) u
+      GROUP BY id
+    )
+    SELECT m.id, m.description, f.score::float8
+    FROM fused f
+    JOIN mock_items m USING (id)
+    ORDER BY f.score DESC, m.id
+    LIMIT 5
+  `
+    .returnsRow({
+      id: "pg/int4@1",
+      description: "pg/text@1",
+      score: "pg/float8@1",
+    })
     .build(),
 );
 ```

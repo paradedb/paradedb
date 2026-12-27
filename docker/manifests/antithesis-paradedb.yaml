@@ -405,6 +405,8 @@ spec:
       - pg_cron
     parameters:
       cron.database_name: postgres
+      # Leave room for reconnects while partitioned sessions are still open.
+      max_connections: "500"
       # Match session IDs across arrivals, departures, and connection-slot exhaustion.
       log_connections: "authorization"
       log_disconnections: "on"

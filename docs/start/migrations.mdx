@@ -53,14 +53,15 @@ If it assumes the extension is installed, add
 that needs it. Run `node migration.ts` in that migration's directory to
 regenerate its operations. A later migration would run too late when you
 replay the history on an empty database.
+
 </Tab>
 
 <Tab title="Drizzle">
-Create a custom migration with `npx drizzle-kit generate --custom` and put
-`CREATE EXTENSION IF NOT EXISTS pg_search;` in the generated SQL file.
-Then declare the index with `indexing.paradedbIndex` in your table definition.
-Run `npx drizzle-kit generate` to generate the index migration and
-`npx drizzle-kit migrate` to apply both migrations in order.
+  Create a custom migration with `npx drizzle-kit generate --custom` and put
+  `CREATE EXTENSION IF NOT EXISTS pg_search;` in the generated SQL file. Then
+  declare the index with `indexing.paradedbIndex` in your table definition. Run
+  `npx drizzle-kit generate` to generate the index migration and `npx
+  drizzle-kit migrate` to apply both migrations in order.
 </Tab>
 
 <Tab title="Django">
@@ -72,6 +73,7 @@ Declare a `ParadeDBIndex` in the model's `Meta.indexes`. Run
 `python manage.py makemigrations` and `python manage.py migrate`.
 Django only manages indexes on managed models. The tutorial maps an existing
 table with `managed = False`.
+
 </Tab>
 
 <Tab title="SQLAlchemy">
@@ -83,6 +85,7 @@ the first ParadeDB objects.
 For an existing `products` table, use
 `op.create_paradedb_index("products_search", "products", ["id", "description"])`.
 In `downgrade()`, call `op.drop_paradedb_index("products_search")`.
+
 </Tab>
 
 <Tab title="Rails">
@@ -91,6 +94,7 @@ creating any ParadeDB columns or indexes. For an existing `products` table,
 call `add_paradedb_index :products, fields: { id: {}, description: {} }, name: :products_search`.
 
 In `down`, call `remove_paradedb_index :products, name: :products_search`.
+
 </Tab>
 
 <Tab title="EF Core">
@@ -100,6 +104,7 @@ index with `HasParadeDbIndex` in `OnModelCreating`.
 
 Run `dotnet ef migrations add AddProductSearch`. Check that the migration
 enables `pg_search` before creating the index, then run `dotnet ef database update`.
+
 </Tab>
 </Tabs>
 

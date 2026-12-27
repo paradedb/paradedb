@@ -1,0 +1,63 @@
+name: Benchmark with k6
+description: Measure selected workloads with k6, then collect separate PostgreSQL profiles
+
+inputs:
+  dataset:
+    description: "Dataset name and size used for the profile artifact"
+    required: true
+  container:
+    description: "Database container to profile"
+    default: "paradedb"
+  script:
+    description: "k6 workload script relative to the workspace"
+    default: "benchmarks/cohere/k6/search.js"
+  operating-points:
+    description: "JSON manifest with the name and reached status of each workload"
+    default: "benchmark-artifacts/operating_points.json"
+  fail-on-query-error:
+    description: "Fail when query checks fail. Backfills can skip those workloads."
+    default: "true"
+  profile-warmup-seconds:
+    description: "Profile warmup duration per operating point"
+    default: "5"
+  profile-duration-seconds:
+    description: "Profile measurement duration per operating point, after warmup"
+    default: "10"
+
+runs:
+  using: composite
+  steps:
+    - name: Measure selected workloads with k6
+      shell: bash
+      env:
+        RESULTS_DATASET: ${{ inputs.dataset }}
+        K6_SCRIPT: ${{ inputs.script }}
+        OPERATING_POINTS: ${{ inputs.operating-points }}
+        PROFILE_CONTAINER: ${{ inputs.container }}
+        FAIL_ON_QUERY_ERROR: ${{ inputs.fail-on-query-error }}
+      run: bash .github/scripts/benchmark-k6.sh measure
+
+    - name: Install host perf
+      uses: paradedb/actions/apt-install@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
+      with:
+        packages: linux-perf
+
+    - name: Profile selected workloads with k6
+      shell: bash
+      env:
+        RESULTS_DATASET: ${{ inputs.dataset }}
+        K6_SCRIPT: ${{ inputs.script }}
+        OPERATING_POINTS: ${{ inputs.operating-points }}
+        PROFILE_CONTAINER: ${{ inputs.container }}
+        WARMUP_SECONDS: ${{ inputs.profile-warmup-seconds }}
+        DURATION_SECONDS: ${{ inputs.profile-duration-seconds }}
+      run: bash .github/scripts/benchmark-k6.sh profile
+
+    - name: Upload PostgreSQL profiles
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      with:
+        name: ${{ inputs.dataset }}-perf
+        path: benchmark-profiles/${{ inputs.container }}/${{ inputs.dataset }}/
+        retention-days: 7
+        if-no-files-found: warn

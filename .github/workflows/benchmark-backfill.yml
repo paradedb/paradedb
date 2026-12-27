@@ -64,7 +64,18 @@ jobs:
       - name: Reset data.js Files
         if: ${{ inputs.reset_data }}
         working-directory: benchmark-data
-        run: git rm --ignore-unmatch stressgres/data.js benchmarks/data.js
+        run: |
+          set -euo pipefail
+          git rm --ignore-unmatch stressgres/data.js
+          if [ -f benchmarker/data.js ]; then
+            {
+              printf 'window.BENCHMARK_DATA = '
+              sed '1s/^window.BENCHMARK_DATA = //' benchmarker/data.js |
+                jq '.entries |= with_entries(select(.key | test("^benchmarker stackoverflow-[^-]+-bm25-8cpu-32gb [(]") | not))'
+            } > benchmarker/data.js.tmp
+            mv benchmarker/data.js.tmp benchmarker/data.js
+            git add benchmarker/data.js
+          fi
 
       - name: Commit Benchmark Reset
         id: reset-commit
@@ -110,7 +121,7 @@ jobs:
               repo,
               workflow_id: wf,
               ref: 'main',
-              inputs: { commit: sha, fail_on_error: 'false' }
+              inputs: { commit: sha, fail_on_error: 'false', publish_baseline: 'true' }
             });
             core.info(`queued ${wf} for ${sha}`);
 

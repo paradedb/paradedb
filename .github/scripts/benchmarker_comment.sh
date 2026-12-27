@@ -24,7 +24,8 @@ OVERTIME="https://${GITHUB_REPOSITORY_OWNER}.github.io/${EVENT_REPOSITORY_NAME}/
 links=""
 for h in _ghpages_html/*.html; do
   nm="$(basename "$h" .html)"
-  links="${links}- [${nm}](${BASE}/${nm}.html)"$'\n'
+  report_url="$(jq -nr --arg file "${nm}.html" '$file | @uri')"
+  links="${links}- [${nm}](${BASE}/${report_url})"$'\n'
 done
 
 # One JSON line per results-table row: the Markdown row and whether its ratio is a regression.

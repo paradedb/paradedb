@@ -1,6 +1,6 @@
 [package]
 name = "benchmarks"
-description = "Benchmarking harness for pg_search"
+description = "Dataset and snapshot tools for pg_search benchmarks"
 version = { workspace = true }
 edition = { workspace = true }
 license = { workspace = true }
@@ -24,14 +24,5 @@ tokio = { version = "1.53.2", features = ["full"] }
 serde = { version = "1.0.228", features = ["derive"] }
 toml = "1.1.6"
 duckdb = { version = "1.20001.0", features = ["bundled"] }
-distrs = "0.2.3"
 regex = "1.13.1"
 sha2 = "0.11.0"
-
-[dev-dependencies]
-approx = "0.5.1"
-rstest = "0.29.0"
-
-[lib]
-name = "paradedb"
-path = "src/lib.rs"

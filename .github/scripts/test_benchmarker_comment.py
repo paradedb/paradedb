@@ -41,6 +41,7 @@ def comment(
     throughput=None,
     latency_baseline=None,
     dataset="cohere-1m",
+    report="search.html",
 ):
     """Runs the script on fixture files the way the publisher lays them out."""
     latency = LATENCY if latency is None else latency
@@ -71,7 +72,7 @@ def comment(
         context = "Context line.\n\n<details><summary>Operating points</summary>\n\n</details>\n"
         (root / "context.md").write_text(context)
         (root / "_ghpages_html").mkdir()
-        (root / "_ghpages_html" / "search.html").write_text("")
+        (root / "_ghpages_html" / report).write_text("")
         env = os.environ | {
             "DATASET": dataset,
             "COMMIT_SHA": "c" * 40,
@@ -113,6 +114,17 @@ class CommentTests(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
         self.assertTrue(text.endswith(order[-1]))
         self.assertEqual(text.count("<details>"), text.count("</details>"))
+
+    def test_stackoverflow_dirty_report_link_encodes_its_filename(self):
+        """Keep spaces and the heap visibility suffix usable in report links."""
+        text = comment(report="count - aggregate_scan (99.5% visible).html")
+        self.assertIn(
+            "[count - aggregate_scan (99.5% visible)]("
+            "https://paradedb.github.io/paradedb/benchmarker-runs/"
+            + "c" * 40
+            + "/cohere-1m/count%20-%20aggregate_scan%20%2899.5%25%20visible%29.html)",
+            text,
+        )
 
     def test_regressions_hold_only_rows_marked_above_the_threshold(self):
         """Only regressions appear in the visible historical comparison."""

@@ -41,11 +41,11 @@ See [benchmarks/stackoverflow/README.md](../../stackoverflow/README.md) for the 
 ## Recall Sweeps
 
 Vector benchmark jobs use pdbench to sweep `paradedb.vector_cluster_max_probe`
-for selected queries marked with `-- @recall <k>`. The job takes fresh latency
-samples at the selected probe for R90, R95, and R99 and publishes mean latency
-as `query@r90`, `query@r95`, and `query@r99`. Each row includes the achieved
-recall and probe. The job summary also lists any targets that could not be
-reached. The recall artifact contains the query plans and full reports.
+for selected queries marked with `-- @recall <k>`. The job rechecks recall at
+the selected probes, then k6 measures `query@r90`, `query@r95`, and `query@r99`
+with those settings. The benchmark report includes the validated recall and
+probe, and lists any targets that could not be reached. The diagnostics artifact
+contains the query plans and pdbench reports.
 
 Each sweep uses a published fixture under `ground-truth/<size>/` in the dataset's
 S3 prefix. The fixture manifest must match the restored heap backup and the query

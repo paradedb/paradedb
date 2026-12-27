@@ -1448,8 +1448,8 @@ impl CustomScan for JoinScan {
 
             // Register InitPlan query vector expressions in custom_exprs after baking and
             // snapshotting multi-table predicates so PostgreSQL's finalize_plan tracks their
-            // PARAM_EXEC dependencies for rescans and Gather.initParam without feeding them
-            // into translate_custom_exprs.
+            // PARAM_EXEC dependencies for rescans without feeding them into
+            // translate_custom_exprs.
             let mut custom_exprs_list = PgList::<pg_sys::Node>::from_pg(node.custom_exprs);
             for ob in &private_data.join_clause.order_by {
                 if let OrderByFeature::VectorDistance {

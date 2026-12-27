@@ -997,8 +997,7 @@ impl CustomScan for AggregateScan {
                         custom_exprs_list.push(node_ptr);
                     }
                     // Register any InitPlan query vector expression after the predicate clauses so
-                    // PostgreSQL's finalize_plan tracks its PARAM_EXEC dependencies for rescans
-                    // and Gather.initParam.
+                    // PostgreSQL's finalize_plan tracks its PARAM_EXEC dependencies for rescans.
                     if let Some(expr_ptr) = init_plan_vector_expr {
                         custom_exprs_list.push(expr_ptr);
                     }

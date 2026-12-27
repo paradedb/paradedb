@@ -409,6 +409,7 @@ spec:
       # Match session IDs across arrivals, departures, and connection-slot exhaustion.
       log_connections: "authorization"
       log_disconnections: "on"
+      # Store pg_cron job metadata in the postgres database.
       cron.database_name: postgres
 
   monitoring:

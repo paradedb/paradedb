@@ -1,7 +1,7 @@
 ---
-title: Migrations
+title: ORM Migrations
 description: Enable pg_search and create a ParadeDB index with your ORM
-canonical: https://www.paradedb.com/docs/start/migrations
+canonical: https://www.paradedb.com/docs/reference/indexing/orm-migrations
 ---
 
 [Install ParadeDB](/start/install) on the Postgres server first. In each database,
@@ -9,12 +9,6 @@ enable `pg_search` before creating any table that uses a ParadeDB type or any
 index that uses `USING paradedb`.
 
 <Tabs>
-<Tab title="SQL">
-Run `CREATE EXTENSION IF NOT EXISTS pg_search;` before your first
-[ParadeDB index](/reference/indexing/create-index). To roll back the index,
-use `DROP INDEX`. Other tables and indexes may still depend on the extension.
-</Tab>
-
 <Tab title="Prisma">
 Register `@paradedb/prisma-paradedb/control` in your Prisma config and
 `@paradedb/prisma-paradedb/runtime` in your client. Declare `pg_search` in
@@ -110,3 +104,6 @@ enables `pg_search` before creating the index, then run `dotnet ef database upda
 
 Test the migrations against an empty database. An existing development
 database may already have `pg_search` enabled and hide a missing step.
+
+To change the fields or tokenizers in an existing index, see
+[Reindexing](/operate/index-maintenance/reindexing#changing-the-schema).

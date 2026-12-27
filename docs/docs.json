@@ -36,7 +36,6 @@
                 "group": "Next Steps",
                 "pages": [
                   "start/load-data",
-                  "start/migrations",
                   "start/ai-agents",
                   "start/go-to-production"
                 ]
@@ -51,7 +50,6 @@
               {
                 "group": "Indexing",
                 "pages": [
-                  "reference/indexing/schema-modeling",
                   "reference/indexing/create-index",
                   {
                     "group": "Field Types",
@@ -66,7 +64,9 @@
                   },
                   "reference/indexing/32-plus-columns",
                   "reference/indexing/indexing-partial",
-                  "reference/indexing/partition-by"
+                  "reference/indexing/partition-by",
+                  "reference/indexing/schema-modeling",
+                  "reference/indexing/orm-migrations"
                 ]
               },
               {

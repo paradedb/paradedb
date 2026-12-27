@@ -483,7 +483,7 @@ FROM (VALUES (1, '[1,0,0]'::vector), (2, '[0,1,0]'::vector)) o(n, v)
 CROSS JOIN LATERAL (SELECT id FROM vsw ORDER BY vec <=> o.v LIMIT 1) s
 ORDER BY o.n;
 WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector depends on the current row, so PostgreSQL sorts every matching row (table: vsw)
-HINT:  Pass the query vector as a literal or a bind parameter. In a single-table query, a scalar subquery that does not reference the outer query also works. A search per outer row, as in a LATERAL join, is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+HINT:  Pass the query vector as a literal or a bind parameter. A scalar subquery that does not reference the outer query also works. A search per outer row, as in a LATERAL join, is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                             QUERY PLAN                            
 ------------------------------------------------------------------
  Sort
@@ -501,7 +501,7 @@ FROM (VALUES (1, '[1,0,0]'::vector), (2, '[0,1,0]'::vector)) o(n, v)
 CROSS JOIN LATERAL (SELECT id FROM vsw ORDER BY vec <=> o.v LIMIT 1) s
 ORDER BY o.n;
 WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector depends on the current row, so PostgreSQL sorts every matching row (table: vsw)
-HINT:  Pass the query vector as a literal or a bind parameter. In a single-table query, a scalar subquery that does not reference the outer query also works. A search per outer row, as in a LATERAL join, is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+HINT:  Pass the query vector as a literal or a bind parameter. A scalar subquery that does not reference the outer query also works. A search per outer row, as in a LATERAL join, is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
  n | id 
 ---+----
  1 |  1
@@ -868,21 +868,18 @@ HINT:  Use ORDER BY vec <=> <query vector>. If the expression is a similarity su
   2
 (3 rows)
 
--- QueryVectorSubquery
+-- QueryVectorFromRow (correlated subquery in a join)
 EXPLAIN (COSTS OFF)
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
-ORDER BY c.vec <=> (SELECT vec FROM vsw WHERE id = 1) LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector of a join is a subquery, so PostgreSQL sorts every matching row (tables: c, p)
-HINT:  In a join, pass the query vector as a literal or a bind parameter. A subquery query vector in a join is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+ORDER BY c.vec <=> (SELECT vec FROM vsw q WHERE q.id = p.id) LIMIT 3;
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector depends on the current row, so PostgreSQL sorts every matching row (tables: c, p)
+HINT:  Pass the query vector as a literal or a bind parameter. A scalar subquery that does not reference the outer query also works. A search per outer row, as in a LATERAL join, is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                         QUERY PLAN                                        
 ------------------------------------------------------------------------------------------
  Limit
-   InitPlan expr_1
-     ->  Seq Scan on vsw
-           Filter: (id = 1)
    ->  Sort
-         Sort Key: ((c.vec <=> (InitPlan expr_1).col1))
+         Sort Key: ((c.vec <=> (SubPlan expr_1)))
          ->  Nested Loop
                Join Filter: (c.a1 = p.id)
                ->  Custom Scan (ParadeDB Base Scan) on vsw c
@@ -900,13 +897,16 @@ HINT:  In a join, pass the query vector as a literal or a bind parameter. A subq
                            Scores: false
                            Full Index Scan: true
                            Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
+               SubPlan expr_1
+                 ->  Seq Scan on vsw q
+                       Filter: (id = p.id)
 (23 rows)
 
 SELECT c.id FROM vsw c JOIN vsw_parents p ON p.id = c.a1
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
-ORDER BY c.vec <=> (SELECT vec FROM vsw WHERE id = 1) LIMIT 3;
-WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector of a join is a subquery, so PostgreSQL sorts every matching row (tables: c, p)
-HINT:  In a join, pass the query vector as a literal or a bind parameter. A subquery query vector in a join is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+ORDER BY c.vec <=> (SELECT vec FROM vsw q WHERE q.id = p.id) LIMIT 3;
+WARNING:  ORDER BY on "vec" does not use the ParadeDB index because the query vector depends on the current row, so PostgreSQL sorts every matching row (tables: c, p)
+HINT:  Pass the query vector as a literal or a bind parameter. A scalar subquery that does not reference the outer query also works. A search per outer row, as in a LATERAL join, is not supported yet. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
  id 
 ----
   1

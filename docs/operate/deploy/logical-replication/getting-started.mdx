@@ -1,24 +1,18 @@
 ---
-title: Getting Started
-sidebarTitle: Getting Started
-description: Configure ParadeDB as a logical subscriber of an existing Postgres primary
+title: Set Up Logical Replication
+description: Configure logical replication from a Postgres primary to a ParadeDB subscriber
 canonical: https://www.paradedb.com/docs/operate/deploy/logical-replication/getting-started
 ---
 
-<Note>
-  In order for ParadeDB to run as a logical subscriber, ParadeDB must be using
-  Postgres 17+.
-</Note>
+Postgres logical replication streams row changes from one database (the
+**publisher**) to another (the **subscriber**). A publication on the publisher
+selects the tables and changes to replicate. A subscription on ParadeDB
+applies those changes to matching tables and updates their local indexes.
 
-Logical replication lets you deploy ParadeDB alongside your existing managed Postgres infrastructure. Your application continues writing to your primary database while ParadeDB receives those changes and serves search and analytics queries.
+With asynchronous replication, a write can commit on the publisher before
+it appears in search results on the subscriber.
 
-This deployment approach lets you:
-
-- **Add search without migrating.** Run ParadeDB alongside an existing Postgres service, such as AWS RDS, while your application continues writing to its current database.
-- **Start alongside your existing infrastructure and consolidate later.** Evaluate ParadeDB at scale before choosing to bring your transactional and search workloads together in a single Postgres cluster.
-- **Keep indexing off your OLTP write path.** With asynchronous logical replication, transactions commit without waiting for ParadeDB to index the changes. Search results are eventually consistent with your primary database.
-
-For self-hosted Postgres, we recommend [installing the extension directly](/operate/deploy/self-hosted/extension).
+<Note>A ParadeDB subscriber requires Postgres 17 or later.</Note>
 
 ## Configuring Logical Replication
 
@@ -29,7 +23,12 @@ For self-hosted Postgres, we recommend [installing the extension directly](/oper
   Changes](/operate/deploy/logical-replication/schema-changes).
 </Warning>
 
-Follow your provider's guide to enable logical replication, using your managed Postgres database as the **publisher** and ParadeDB as the **subscriber**:
+Before you create a publication and subscription, review the
+[replication settings](/operate/deploy/logical-replication/configuration)
+for both databases, including worker capacity and replica identity.
+
+If you use a managed Postgres service as the publisher, follow your
+provider's instructions to enable logical replication.
 
 - [AWS RDS/Aurora](https://aws.amazon.com/blogs/database/using-logical-replication-to-replicate-managed-amazon-rds-for-postgresql-and-amazon-aurora-to-self-managed-postgresql/)
 - [AlloyDB for PostgreSQL](https://docs.cloud.google.com/datastream/docs/configure-alloydb-psql#configure_alloydb_for_replication)
@@ -38,4 +37,5 @@ Follow your provider's guide to enable logical replication, using your managed P
 - [Supabase](https://supabase.com/docs/guides/database/postgres/setup-replication-external)
 - [Neon](https://neon.com/docs/guides/logical-replication-guide)
 
-After configuring replication, continue to [Initial Sync and Indexing](/operate/deploy/logical-replication/bootstrapping).
+Once you’ve created the publication on the source and the subscription on
+ParadeDB, continue to [Initial Sync and Indexing](/operate/deploy/logical-replication/bootstrapping).

@@ -347,23 +347,27 @@ impl PgSearchRelation {
         self.is_valid() && self.is_ready() && self.is_live()
     }
 
-    /// Match get_relation_info() for custom scans that find the index outside the planner.
+    /// An index that skipped HOT versions is safe once the query sees its build.
     pub fn snapshot_too_old(&self) -> bool {
         unsafe {
             if self.rd_index.is_null() || !(*self.rd_index).indcheckxmin {
                 return false;
             }
-            let header = (*self.rd_indextuple).t_data;
-            let xmin = pg_sys::HeapTupleHeaderGetXmin!(header).get();
-            !pg_sys::TransactionIdPrecedes(xmin.into(), pg_sys::TransactionXmin)
-        }
-    }
 
-    pub fn report_snapshot_too_old(&self) -> ! {
-        pgrx::error!(
-            "index \"{}\" cannot be used with this transaction snapshot because the build skipped older row versions",
-            self.name()
-        )
+            let header = (*self.rd_indextuple).t_data;
+            let xmin = pg_sys::HeapTupleHeaderGetXmin!(header).get().into();
+            if pg_sys::TransactionIdPrecedes(xmin, pg_sys::TransactionXmin) {
+                return false;
+            }
+
+            // An unrelated transaction can hold back TransactionXmin even for a fresh query.
+            if !pg_sys::ActiveSnapshotSet() || pg_sys::TransactionIdIsCurrentTransactionId(xmin) {
+                return true;
+            }
+            let snapshot = pg_sys::GetActiveSnapshot();
+            (*snapshot).snapshot_type != pg_sys::SnapshotType::SNAPSHOT_MVCC
+                || pg_sys::XidInMVCCSnapshot(xmin, snapshot)
+        }
     }
 
     /// Returns true when Postgres is actively validating this index during

@@ -95,7 +95,10 @@ impl ParadeDbIndexLookup {
             Self::Missing => pgrx::error!("{}", missing()),
             Self::HotStandby => crate::postgres::utils::report_hot_standby(),
             Self::BlockedAfterPromotion(index) => index.report_blocked_after_promotion(),
-            Self::SnapshotTooOld(index) => index.report_snapshot_too_old(),
+            Self::SnapshotTooOld(index) => pgrx::error!(
+                "index \"{}\" cannot be used with this transaction snapshot because the build skipped older row versions",
+                index.name()
+            ),
         }
     }
 }

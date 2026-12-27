@@ -1249,7 +1249,10 @@ impl SearchIndexReader {
             MvccSatisfies::Snapshot | MvccSatisfies::LargestSegment
         ) && index_relation.snapshot_too_old()
         {
-            index_relation.report_snapshot_too_old();
+            pgrx::error!(
+                "index \"{}\" cannot be used with this transaction snapshot because the build skipped older row versions",
+                index_relation.name()
+            );
         }
         let _metadata = io_stats.as_ref().map(|stats| stats.external("Metadata"));
         #[cfg(any(test, feature = "pg_test"))]

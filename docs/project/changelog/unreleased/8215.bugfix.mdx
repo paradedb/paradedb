@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Fixed a bug where a search in a long-running transaction could miss a row or match its newer value if a HOT update happened before the search index was built.

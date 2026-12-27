@@ -4,10 +4,11 @@ CREATE TABLE hot_people (id int PRIMARY KEY, name text);
 INSERT INTO hot_people VALUES (1, 'Alice'), (2, 'Cara'), (3, 'Dan'), (4, 'Eve');
 
 -- The serial build skips the version updated earlier in this transaction.
-BEGIN;
+BEGIN ISOLATION LEVEL READ COMMITTED;
 UPDATE hot_people SET name = 'Bob' WHERE id = 1;
 CREATE INDEX hot_people_idx ON hot_people USING paradedb (id, name);
 SELECT indcheckxmin FROM pg_index WHERE indexrelid = 'hot_people_idx'::regclass;
+SELECT id FROM hot_people WHERE name ||| 'Bob';
 ROLLBACK;
 
 -- Keep an old snapshot and an assigned XID so the next session's xmin stays low.

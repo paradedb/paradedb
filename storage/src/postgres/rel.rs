@@ -361,12 +361,26 @@ impl PgSearchRelation {
             }
 
             // An unrelated transaction can hold back TransactionXmin even for a fresh query.
-            if !pg_sys::ActiveSnapshotSet() || pg_sys::TransactionIdIsCurrentTransactionId(xmin) {
+            if !pg_sys::ActiveSnapshotSet() {
                 return true;
             }
             let snapshot = pg_sys::GetActiveSnapshot();
-            (*snapshot).snapshot_type != pg_sys::SnapshotType::SNAPSHOT_MVCC
-                || pg_sys::XidInMVCCSnapshot(xmin, snapshot)
+            if (*snapshot).snapshot_type != pg_sys::SnapshotType::SNAPSHOT_MVCC {
+                return true;
+            }
+            if pg_sys::TransactionIdIsCurrentTransactionId(xmin) {
+                // SPI can plan with the outer command's snapshot. For a table created
+                // here, no other transaction could have changed rows before the build.
+                if self
+                    .heap_relation()
+                    .is_some_and(|heap| heap.rd_createSubid != pg_sys::InvalidSubTransactionId)
+                {
+                    return false;
+                }
+                return pg_sys::XactIsoLevel >= pg_sys::XACT_REPEATABLE_READ as i32
+                    || pg_sys::HeapTupleHeaderGetCmin(header) >= (*snapshot).curcid;
+            }
+            pg_sys::XidInMVCCSnapshot(xmin, snapshot)
         }
     }
 

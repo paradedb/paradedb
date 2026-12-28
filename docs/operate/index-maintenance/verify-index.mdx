@@ -903,6 +903,17 @@ PrintResults(await dbContext.Database.Indexes().ToListAsync());
  app        | articles    | articles_idx  |      16448 |            2 |      10000
 ```
 
+## Inspecting Index Segments
+
+Use `pdb.index_info` to see the size and document count of each visible segment in an index:
+
+```sql
+SELECT segno, byte_size, num_docs, num_deleted
+FROM pdb.index_info('search_idx');
+```
+
+To track how much space the visible segments use over time, record the sum of `byte_size` at regular intervals.
+
 ## Inspecting Index Creation Time
 
 To see when the index was built:

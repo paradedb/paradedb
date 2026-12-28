@@ -11,7 +11,7 @@ This approach is ideal for quickly testing ParadeDB. See the [deployment guide](
 
 ## Creating a Dump
 
-Run `pg_dump` to create a copy of your database. Use the same major version of `pg_dump` as your source Postgres server or a newer one. You can check the version with `pg_dump --version`.
+Run `pg_dump` to create a copy of your database. The `pg_dump` major version needs to be greater than or equal to that of your Postgres database. You can check the version with `pg_dump --version`.
 
 Below, we use the "custom" format (`-Fc`) for both `pg_dump` and `pg_restore`. Please review the [Postgres `pg_dump` documentation](https://www.postgresql.org/docs/current/app-pgdump.html) for other options that may be more appropriate for your environment.
 

@@ -184,16 +184,11 @@ pub fn deparse_expr(
         let relid = rte.relid;
         let relname = rel.name();
 
-        if varno == 1 {
-            // Already at varno 1, deparse directly
-            return unsafe { deparse_with_single_relation(expr_to_deparse, relname, relid) };
-        }
-
         // Need to remap varno to 1 for deparsing
         // Clone the expression and remap varnos (note: may already be cloned for PARAM replacement)
         let expr_copy =
             unsafe { pg_sys::copyObjectImpl(expr_to_deparse.cast()) }.cast::<pg_sys::Node>();
-        remap_varnos(expr_copy, varno, 1);
+        remap_varnos(expr_copy, 1);
         return unsafe { deparse_with_single_relation(expr_copy, relname, relid) };
     }
 
@@ -296,16 +291,15 @@ fn replace_exec_params_with_placeholders(node: *mut pg_sys::Node) {
     });
 }
 
-/// Remap varnos in an expression tree from old_varno to new_varno
-fn remap_varnos(node: *mut pg_sys::Node, old_varno: pg_sys::Index, new_varno: pg_sys::Index) {
+/// Remap the varnos in an expression tree over one relation to new_varno
+fn remap_varnos(node: *mut pg_sys::Node, new_varno: pg_sys::Index) {
     node.visit(|node| unsafe {
         if let Some(var) = nodecast!(Var, node) {
-            if (*var).varno as pg_sys::Index == old_varno {
-                (*var).varno = new_varno as _;
-            }
-            if (*var).varnosyn as pg_sys::Index == old_varno {
-                (*var).varnosyn = new_varno as _;
-            }
+            (*var).varno = new_varno as _;
+            // Over an aliased join, `varnosyn` is the join. PostgreSQL recurses without end on a
+            // `varnosyn` that the deparse context doesn't have, and it ignores a zero.
+            (*var).varnosyn = 0;
+            (*var).varattnosyn = 0;
         }
     });
 }

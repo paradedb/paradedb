@@ -433,5 +433,5 @@ REINDEX INDEX search_idx;
 - A ParadeDB index can include only one vector column.
 - An index with a vector column is partitioned by that column, unless `partition_by = ''` turns partitioning off. Any other `partition_by` needs `paradedb.vector_allow_scalar_partition` on when the index is built: recall then holds for queries that filter to one partition (for example `tenant_id = 42`), and queries that span partitions lose recall.
 - The column must declare its dimensions, as in `pdb.vector(1536)`. Vectors can have 1 to 16,000 dimensions.
-- ParadeDB indexes rows with `NULL` vectors for their other columns. A vector index scan skips these rows, but Postgres can return them when it sorts by distance itself.
+- A row with a `NULL` vector is indexed for its other columns but is never returned by a ParadeDB vector index scan.
 - `pdb.vector` has distance and comparison operators and casts to and from `real[]`. It has no arithmetic, aggregate, or normalization functions.

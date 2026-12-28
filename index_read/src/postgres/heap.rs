@@ -264,9 +264,11 @@ pub struct VisibilityChecker {
     tid: pg_sys::ItemPointerData,
     owner: crate::postgres::resowner::ResourceOwnerStamp,
 
-    // we hold onto this b/c `scan` points to the relation this does
-    heaprel: PgSearchRelation,
-    bman: BufferManager,
+    // we hold onto this b/c `scan` points to the relation this does.
+    // `None` only in [`VisibilityChecker::disabled_no_heap`], where visibility checking is
+    // disabled and no heap relation or buffer manager is opened.
+    heaprel: Option<PgSearchRelation>,
+    bman: Option<BufferManager>,
 
     vm_block_no: Option<BlockNumber>,
     vmbuff: pg_sys::Buffer,
@@ -308,7 +310,10 @@ pub struct VisibilityChecker {
 // TODO: Use of clone results in new metrics in the clone. Should put them in `Rc<RefCell<usize>>`.
 impl Clone for VisibilityChecker {
     fn clone(&self) -> Self {
-        let mut checker = Self::for_scan(&self.heaprel, self.snapshot, self.rel_read_only);
+        let mut checker = match &self.heaprel {
+            Some(heaprel) => Self::for_scan(heaprel, self.snapshot, self.rel_read_only),
+            None => Self::disabled_no_heap(),
+        };
         checker.check_visibility = self.check_visibility;
         checker.ffhelper = self.ffhelper.clone();
         checker.visibility_stats = self.visibility_stats.clone();
@@ -321,7 +326,7 @@ struct VisibilityCheckerCleanupOnMainThread {
     vmbuff: pg_sys::Buffer,
     scan: usize,
     owner: crate::postgres::resowner::ResourceOwnerStamp,
-    _heaprel: PgSearchRelation,
+    _heaprel: Option<PgSearchRelation>,
 }
 
 crate::impl_safe_drop!(VisibilityCheckerCleanupOnMainThread, |self| {
@@ -344,6 +349,10 @@ impl Drop for VisibilityChecker {
     fn drop(&mut self) {
         let vmbuff = std::mem::replace(&mut self.vmbuff, pg_sys::InvalidBuffer as pg_sys::Buffer);
         let scan = std::mem::replace(&mut self.scan, std::ptr::null_mut()) as usize;
+        if vmbuff == pg_sys::InvalidBuffer as pg_sys::Buffer && scan == 0 && self.heaprel.is_none()
+        {
+            return;
+        }
         crate::postgres::customscan::mpp::drop_on_main_thread(
             VisibilityCheckerCleanupOnMainThread {
                 vmbuff,
@@ -455,6 +464,39 @@ impl VisibilityChecker {
         Self::for_scan(heaprel, snapshot, false)
     }
 
+    /// Construct a disabled [`VisibilityChecker`] without opening a heap relation or buffer
+    /// manager. Used on remote workers for segments proven all-visible on the coordinator (or
+    /// `visibility => 'raw'` scans), where no local heap access is permitted or needed.
+    pub fn disabled_no_heap() -> Self {
+        Self {
+            scan: std::ptr::null_mut(),
+            rel_read_only: true,
+            snapshot: std::ptr::null_mut(),
+            tid: pg_sys::ItemPointerData::default(),
+            owner: crate::postgres::resowner::ResourceOwnerStamp::current(),
+            heaprel: None,
+            bman: None,
+            vm_block_no: None,
+            vmbuff: pg_sys::InvalidBuffer as pg_sys::Buffer,
+            blockvis: (pg_sys::InvalidBlockNumber, false),
+            nblocks: 0,
+            cached_heap_block: pg_sys::InvalidBlockNumber,
+            cached_heap_pin: None,
+            prefetch_distance: 0,
+            heap_tuple_check_count: 0,
+            invisible_tuple_count: 0,
+            check_visibility: false,
+            ffhelper: None,
+            raw_ctids_scratch: Vec::new(),
+            dirty_blocks: HashMap::default(),
+            scanned_visibility: ScannedVisibilityProgress::default(),
+            segment_visibility: HashMap::default(),
+            segment_checks: HashMap::default(),
+            visibility_stats: None,
+            topk_retry_state: None,
+        }
+    }
+
     /// As [`Self::with_rel_and_snap`], for a scan node that knows whether its query modifies
     /// `heaprel`. See [`utils::table_index_fetch_begin`] for `rel_read_only`.
     pub fn for_scan(
@@ -472,8 +514,8 @@ impl VisibilityChecker {
                 snapshot,
                 tid: pg_sys::ItemPointerData::default(),
                 owner,
-                heaprel: Clone::clone(heaprel),
-                bman: BufferManager::new(heaprel),
+                heaprel: Some(Clone::clone(heaprel)),
+                bman: Some(BufferManager::new(heaprel)),
                 vm_block_no: None,
                 vmbuff: pg_sys::InvalidBuffer as pg_sys::Buffer,
                 blockvis: (pg_sys::InvalidBlockNumber, false),
@@ -608,7 +650,10 @@ impl VisibilityChecker {
             utils::u64_to_item_pointer(ctid, &mut tid);
 
             pg_sys::table_tuple_fetch_row_version(
-                self.heaprel.as_ptr(),
+                self.heaprel
+                    .as_ref()
+                    .expect("fetch_tuple_direct requires a local heap relation")
+                    .as_ptr(),
                 &mut tid,
                 self.snapshot,
                 slot,
@@ -624,6 +669,11 @@ impl VisibilityChecker {
         self.blockvis.0 = blockno;
 
         let vm_block_no = blockno / util::HEAPBLOCKS_PER_PAGE;
+        let heaprel_ptr = self
+            .heaprel
+            .as_ref()
+            .expect("is_block_all_visible requires a local heap relation")
+            .as_ptr();
         unsafe {
             let status = if Some(vm_block_no) == self.vm_block_no
                 && self.vmbuff != pg_sys::InvalidBuffer as pg_sys::Buffer
@@ -638,14 +688,14 @@ impl VisibilityChecker {
                 // and will NOT call `vm_readbuf`. That makes it safe to skip the pgrx
                 // `pg_guard` wrapper and avoid its per-call overhead.
                 // See `raw::visibilitymap_get_status` for the safety contract.
-                util::visibilitymap_get_status(self.heaprel.as_ptr(), blockno, &mut self.vmbuff)
+                util::visibilitymap_get_status(heaprel_ptr, blockno, &mut self.vmbuff)
             } else {
                 // Slow path: either we have no pinned VM page yet, or `blockno` crossed a
                 // VM-page boundary. The C function may release the old buffer and call
                 // `vm_readbuf` (which can `ereport`), so we MUST go through the guarded
                 // wrapper. This also (re)pins `vmbuff` to the correct mapBlock so the
                 // fast path can be taken on subsequent calls.
-                pg_sys::visibilitymap_get_status(self.heaprel.as_ptr(), blockno, &mut self.vmbuff)
+                pg_sys::visibilitymap_get_status(heaprel_ptr, blockno, &mut self.vmbuff)
             };
 
             self.vm_block_no = Some(vm_block_no);
@@ -673,6 +723,9 @@ impl VisibilityChecker {
     ///
     /// Results are cached per segment in `self.segment_visibility`.
     pub fn is_segment_all_visible(&mut self, segment_ord: SegmentOrdinal) -> tantivy::Result<bool> {
+        if !self.check_visibility && self.heaprel.is_none() {
+            return Ok(true);
+        }
         if let Some(&visible) = self.segment_visibility.get(&segment_ord) {
             return Ok(visible);
         }
@@ -795,8 +848,9 @@ impl VisibilityChecker {
             self.nblocks,
             num_segments,
             crate::gucs::visibility_map_warning_threshold(),
-        ) {
-            crate::postgres::planner_warnings::warn_stale_visibility_map(self.heaprel.name());
+        ) && let Some(heaprel) = &self.heaprel
+        {
+            crate::postgres::planner_warnings::warn_stale_visibility_map(heaprel.name());
         }
         let ranges: Arc<[Range<BlockNumber>]> = ranges.into();
         self.dirty_blocks.insert(segment_id, ranges.clone());
@@ -1355,8 +1409,12 @@ impl VisibilityChecker {
                 heap_blocks.push(blockno);
             }
         }
-        let heaprel = self.heaprel.as_ptr();
-        let forknum = self.heaprel.fork_number();
+        let heaprel_ref = self
+            .heaprel
+            .as_ref()
+            .expect("check_raw_ctids_impl requires a local heap relation");
+        let heaprel = heaprel_ref.as_ptr();
+        let forknum = heaprel_ref.fork_number();
         let distance = self.prefetch_distance;
         let mut prefetched = 0;
         let mut prefetch_ahead_of = |reading: usize| {
@@ -1391,7 +1449,12 @@ impl VisibilityChecker {
                 drop(current_buffer.take());
                 prefetch_ahead_of(next_read);
                 next_read += 1;
-                current_buffer = Some(self.bman.get_buffer(blockno));
+                current_buffer = Some(
+                    self.bman
+                        .as_mut()
+                        .expect("check_raw_ctids_impl requires a local buffer manager")
+                        .get_buffer(blockno),
+                );
                 current_block = blockno;
             }
             let locked_buffer = current_buffer
@@ -1435,7 +1498,12 @@ impl VisibilityChecker {
             None => {
                 if self.cached_heap_block != blockno {
                     drop(self.cached_heap_pin.take());
-                    self.cached_heap_pin = Some(self.bman.pinned_buffer(blockno));
+                    self.cached_heap_pin = Some(
+                        self.bman
+                            .as_mut()
+                            .expect("resolve_visible requires a local buffer manager")
+                            .pinned_buffer(blockno),
+                    );
                     self.cached_heap_block = blockno;
                 }
                 let pg_buffer = self.cached_heap_pin.as_ref().unwrap().pg_buffer();
@@ -1454,7 +1522,10 @@ impl VisibilityChecker {
 
             let found = pg_sys::heap_hot_search_buffer(
                 &mut self.tid,
-                self.heaprel.as_ptr(),
+                self.heaprel
+                    .as_ref()
+                    .expect("resolve_visible requires a local heap relation")
+                    .as_ptr(),
                 buffer,
                 self.snapshot,
                 &mut heap_tuple_data,

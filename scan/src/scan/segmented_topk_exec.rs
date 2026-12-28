@@ -64,13 +64,25 @@ use tantivy::SegmentOrdinal;
 
 use crate::api::{HashMap, HashSet};
 use crate::index::fast_fields_helper::FFHelper;
+use crate::index::mvcc::{SegmentView, SegmentViewEntry};
 use crate::scan::deferred_lookup::{
-    LookupRebuildContext, PhysicalDeferredField, rebuild_missing_ffhelpers,
+    LookupDecodeSource, LookupRebuildContext, PhysicalDeferredField, rebuild_missing_ffhelpers,
+    wire_views_for_fields,
 };
 use crate::scan::execution_plan::UnsafeSendStream;
 use crate::scan::segmented_topk::{SegmentedTopK, TopKConfig};
 use crate::scan::tantivy_decode_exec::decode_term_ordinals;
 use crate::scan::tantivy_fetch_exec::fetch_term_ordinals;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SegmentedTopKDispatchPayload {
+    sort_bytes: Vec<Vec<u8>>,
+    deferred_columns: Vec<PhysicalDeferredField>,
+    k: usize,
+    dynamic_filter_bytes: Vec<u8>,
+    #[serde(default)]
+    remote_views: Vec<(usize, Vec<SegmentViewEntry>)>,
+}
 
 pub struct SegmentedTopKExec {
     input: Arc<dyn ExecutionPlan>,
@@ -160,8 +172,13 @@ impl SegmentedTopKExec {
     /// deduplicating proto converter re-shares one instance with the same filter shipped
     /// by the scan below (see #5766), keeping the worker's top-k threshold wired to its
     /// scan's `PreFilter`.
+    pub fn deferred_columns(&self) -> &[PhysicalDeferredField] {
+        &self.deferred_columns
+    }
+
     pub fn encode_for_dispatch(
         &self,
+        remote_source_views: &[SegmentView],
         codec: &dyn datafusion_proto::physical_plan::PhysicalExtensionCodec,
         proto_converter: &dyn datafusion_proto::physical_plan::PhysicalProtoConverterExtension,
     ) -> Result<Vec<u8>> {
@@ -180,12 +197,14 @@ impl SegmentedTopKExec {
             let node = proto_converter.physical_expr_to_proto(&self.dynamic_filter, codec)?;
             prost::Message::encode_to_vec(&node)
         };
-        let payload = (
+        let remote_views = wire_views_for_fields(&self.deferred_columns, remote_source_views);
+        let payload = SegmentedTopKDispatchPayload {
             sort_bytes,
-            self.deferred_columns.clone(),
-            self.k,
+            deferred_columns: self.deferred_columns.clone(),
+            k: self.k,
             dynamic_filter_bytes,
-        );
+            remote_views,
+        };
         serde_json::to_vec(&payload).map_err(|e| {
             DataFusionError::Internal(format!("SegmentedTopKExec dispatch: serialize: {e}"))
         })
@@ -196,16 +215,17 @@ impl SegmentedTopKExec {
         input: Arc<dyn ExecutionPlan>,
         mut ffhelpers: HashMap<u32, Arc<FFHelper>>,
         ctx: &TaskContext,
-        parallel_state: Option<*mut crate::postgres::ParallelScanState>,
+        decode_source: LookupDecodeSource<'_>,
         codec: &dyn datafusion_proto::physical_plan::PhysicalExtensionCodec,
         proto_converter: &dyn datafusion_proto::physical_plan::PhysicalProtoConverterExtension,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let (sort_bytes, deferred_columns, k, dynamic_filter_bytes): (
-            Vec<Vec<u8>>,
-            Vec<PhysicalDeferredField>,
-            usize,
-            Vec<u8>,
-        ) = serde_json::from_slice(buf).map_err(|e| {
+        let SegmentedTopKDispatchPayload {
+            sort_bytes,
+            deferred_columns,
+            k,
+            dynamic_filter_bytes,
+            remote_views,
+        } = serde_json::from_slice(buf).map_err(|e| {
             DataFusionError::Internal(format!("SegmentedTopKExec dispatch: deserialize: {e}"))
         })?;
         // The deferred sort columns all resolve against one index (the sorted relation), and
@@ -214,7 +234,7 @@ impl SegmentedTopKExec {
         rebuild_missing_ffhelpers(
             &deferred_columns,
             &mut ffhelpers,
-            LookupRebuildContext { parallel_state },
+            LookupRebuildContext::from_decode_source(decode_source, &remote_views),
         )?;
         let ffhelper = match deferred_columns.first() {
             Some(first) => ffhelpers

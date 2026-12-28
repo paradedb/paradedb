@@ -428,7 +428,9 @@ pub unsafe fn load_metas(
     let mut exhausted_metas_lists = false;
 
     let replay_ids = match solve_mvcc {
-        MvccSatisfies::ParallelWorker(view) => view.source_ids(),
+        MvccSatisfies::ParallelWorker(view) | MvccSatisfies::RemoteWorker(view) => {
+            view.source_ids()
+        }
         _ => HashSet::default(),
     };
     let is_largest_only = &MvccSatisfies::LargestSegment == solve_mvcc;
@@ -440,8 +442,16 @@ pub unsafe fn load_metas(
         // Find all relevant segments in this list.
         segment_metas.for_each(|bman, mut entry| {
             // Skip unrelated segments before recycling checks touch their pin-test buffers.
-            if matches!(solve_mvcc, MvccSatisfies::ParallelWorker(_))
-                && !replay_ids.contains(&entry.segment_id())
+            if matches!(
+                solve_mvcc,
+                MvccSatisfies::ParallelWorker(_) | MvccSatisfies::RemoteWorker(_)
+            ) && !replay_ids.contains(&entry.segment_id())
+            {
+                return;
+            }
+
+            if matches!(solve_mvcc, MvccSatisfies::RemoteWorker(_))
+                && (entry.is_deleted() || entry.is_mutable())
             {
                 return;
             }
@@ -458,6 +468,11 @@ pub unsafe fn load_metas(
             let accept = !entry.recyclable(bman) && (
                 // parallel workers only see a specific set of segments.  This relies on the leader having kept a pin on them
                 matches!(solve_mvcc, MvccSatisfies::ParallelWorker(_) if replay_ids.contains(&entry.segment_id()))
+
+                    // remote workers only see live, immutable segments from their requested view
+                    || (matches!(solve_mvcc, MvccSatisfies::RemoteWorker(_) if replay_ids.contains(&entry.segment_id()))
+                        && !entry.is_deleted()
+                        && !entry.is_mutable())
 
                     // vacuum sees all non-retired segments
                     || (matches!(solve_mvcc, MvccSatisfies::Vacuum) && entry.xmax() == pg_sys::InvalidTransactionId)
@@ -537,6 +552,14 @@ pub unsafe fn load_metas(
         });
 
         match solve_mvcc {
+            MvccSatisfies::RemoteWorker(_) if alive_entries.len() != replay_ids.len() => {
+                let actual: HashSet<SegmentId> =
+                    alive_entries.iter().map(|s| s.segment_id()).collect();
+                let missing: Vec<SegmentId> = replay_ids.difference(&actual).cloned().collect();
+                return Err(tantivy::TantivyError::SystemError(format!(
+                    "load_metas: remote segment unavailable on worker (missing={missing:?})"
+                )));
+            }
             MvccSatisfies::ParallelWorker(_) if alive_entries.len() != replay_ids.len() => {
                 // If we haven't tried the `segment_metas_garbage` list, try that next.
                 if !exhausted_metas_lists

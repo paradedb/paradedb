@@ -191,7 +191,7 @@ const HTTP2_STREAM_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
 /// messages are sent and received in a single `DATA` frame without `16 KiB` chunking/reassembly.
 const HTTP2_MAX_FRAME_SIZE: u32 = 4 * 1024 * 1024;
 
-fn mpp_grpc_server_builder() -> Server {
+pub(crate) fn mpp_grpc_server_builder() -> Server {
     Server::builder()
         .initial_stream_window_size(HTTP2_STREAM_WINDOW_SIZE)
         .max_frame_size(HTTP2_MAX_FRAME_SIZE)
@@ -424,7 +424,7 @@ pub fn init_worker_base_session_state() {
 /// function registries plus `pg_search` UDFs/UDAFs with empty analyzer/optimizer rule lists so
 /// neither `Worker` creation nor per-task `coordinator_channel` setup rebuilds them, and applies
 /// current GUC settings (`apply_paradedb_session_config`) once per query.
-fn worker_base_session_state() -> SessionState {
+pub(crate) fn worker_base_session_state() -> SessionState {
     let mut cfg = WORKER_BASE_SESSION_STATE.config().clone();
     crate::postgres::customscan::joinscan::scan_state::apply_paradedb_session_config(&mut cfg);
     SessionStateBuilder::new_from_existing(WORKER_BASE_SESSION_STATE.clone())

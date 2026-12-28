@@ -337,6 +337,31 @@ impl SegmentView {
             .map(SegmentViewEntry::source_id)
             .collect()
     }
+
+    /// Returns the leading immutable-only prefix of this view.
+    ///
+    /// `MVCCDirectory::load_metas` sorts all immutable segments before mutable segments, so
+    /// retaining only the leading immutable prefix preserves canonical `SegmentOrdinal`s `0..k`
+    /// on remote workers that cannot materialize mutable segments from a remote heap.
+    pub fn immutable_prefix(&self) -> Self {
+        let mut seen_non_immutable = false;
+        let mut entries = Vec::new();
+        for entry in self.entries() {
+            if matches!(entry.docs, SegmentViewDocs::Immutable { .. }) {
+                debug_assert!(
+                    !seen_non_immutable,
+                    "SegmentView::immutable_prefix: immutable segment appeared after mutable segment"
+                );
+                if seen_non_immutable {
+                    break;
+                }
+                entries.push(entry.clone());
+            } else {
+                seen_non_immutable = true;
+            }
+        }
+        Self::new(entries)
+    }
 }
 
 /// Describes how a `MVCCDirectory` should resolve segment visibility.  Note that
@@ -348,6 +373,10 @@ pub enum MvccSatisfies {
     /// Replay exactly the given view; see [`SegmentView`]. The publisher must keep its cleanup
     /// lock until replay ends because a worker can open on the other lock.
     ParallelWorker(SegmentView),
+    /// Replay immutable segments from the given view on a remote worker without relying on
+    /// leader-side shared-buffer pins. Accepts only live, non-deleted, immutable segments and
+    /// returns an error instead of panicking if any segment is missing or retired.
+    RemoteWorker(SegmentView),
     /// Read only the largest segment visible to the active snapshot (preferring non-empty
     /// persisted segments over mutable segments), for estimates.
     ///
@@ -483,6 +512,10 @@ impl MVCCDirectory {
         Self::with_mvcc_style(index_relation, MvccSatisfies::ParallelWorker(view))
     }
 
+    pub fn remote_worker(index_relation: &PgSearchRelation, view: SegmentView) -> Self {
+        Self::with_mvcc_style(index_relation, MvccSatisfies::RemoteWorker(view))
+    }
+
     pub fn indexrel(&self) -> &PgSearchRelation {
         &self.indexrel
     }
@@ -519,6 +552,7 @@ impl MVCCDirectory {
     pub fn mvcc_style_name(&self) -> &'static str {
         match &*self.mvcc_style {
             MvccSatisfies::ParallelWorker(_) => "parallel-worker replay",
+            MvccSatisfies::RemoteWorker(_) => "remote-worker replay",
             MvccSatisfies::LargestSegment => "largest segment",
             MvccSatisfies::Snapshot => "snapshot",
             MvccSatisfies::Vacuum => "vacuum",
@@ -1373,10 +1407,10 @@ impl Directory for MVCCDirectory {
                         // the addresses in flight were packed against that order. Replay it: a
                         // doc-count sort would break ties in list order, and both the list order
                         // and the counts can have moved since the view was captured.
-                        MvccSatisfies::ParallelWorker(view) => {
+                        MvccSatisfies::ParallelWorker(view) | MvccSatisfies::RemoteWorker(view) => {
                             loaded.meta.segments.sort_unstable_by_key(|meta| {
                                 view.ordinal_of(&meta.id())
-                                    .expect("load_metas: segment not in the parallel view")
+                                    .expect("load_metas: segment not in the worker view")
                             });
                         }
                         // Sort the segments in ascending order by how long we think they'll
@@ -1844,5 +1878,49 @@ mod tests {
                 "page {block} is neither in the file nor free"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod remote_view_unit_tests {
+    use super::*;
+
+    #[test]
+    fn segment_view_immutable_prefix_preserves_ordinals() {
+        let s0 = SegmentId::from_bytes([1; 16]);
+        let s1 = SegmentId::from_bytes([2; 16]);
+        let s2 = SegmentId::from_bytes([3; 16]);
+        let full = SegmentView::new(vec![
+            SegmentViewEntry {
+                id: s0,
+                docs: SegmentViewDocs::Immutable {
+                    max_doc: 10,
+                    num_deleted_docs: 0,
+                },
+                mutable_generation: None,
+            },
+            SegmentViewEntry {
+                id: s1,
+                docs: SegmentViewDocs::Immutable {
+                    max_doc: 20,
+                    num_deleted_docs: 1,
+                },
+                mutable_generation: None,
+            },
+            SegmentViewEntry {
+                id: s2,
+                docs: SegmentViewDocs::MutableWhole(MutableSegmentVersion {
+                    max_doc: 5,
+                    num_deleted_docs: 0,
+                }),
+                mutable_generation: Some(42),
+            },
+        ]);
+
+        let prefix = full.immutable_prefix();
+        assert_eq!(prefix.len(), 2);
+        assert_eq!(prefix.ordinal_of(&s0), Some(0));
+        assert_eq!(prefix.ordinal_of(&s1), Some(1));
+        assert_eq!(prefix.ordinal_of(&s2), None);
     }
 }

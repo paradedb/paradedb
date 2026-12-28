@@ -1396,8 +1396,10 @@ mod tests {
         let decode = |bytes: &[u8], parallel_state| {
             PgSearchScanPlan::decode_for_dispatch(
                 bytes,
-                parallel_state,
-                None,
+                crate::scan::execution_plan::ScanDecodeMode::LocalDsm {
+                    parallel_state,
+                    expr_context: None,
+                },
                 &task_context,
                 &codec,
                 &proto_converter,

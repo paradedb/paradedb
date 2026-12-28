@@ -1135,6 +1135,9 @@ pub fn pg_search_extension_installed() -> bool {
 /// planner never opens one for a query that does not need it, and `RelationBufferAccess::open`
 /// refuses for the statements that do.
 pub fn in_hot_standby() -> bool {
+    if crate::gucs::distributed_allow_standby() {
+        return false;
+    }
     // `RecoveryInProgress` latches `LocalRecoveryInProgress` false on a primary without a lock.
     unsafe { pg_sys::RecoveryInProgress() }
 }

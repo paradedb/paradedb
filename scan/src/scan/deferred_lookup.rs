@@ -31,7 +31,7 @@ use crate::api::{HashMap, HashSet};
 use crate::index::fast_fields_helper::{
     CanonicalColumn, FFHelper, FFIndex, FieldCardinality, TermKind, WhichFastField,
 };
-use crate::index::mvcc::MvccSatisfies;
+use crate::index::mvcc::{MvccSatisfies, SegmentView, SegmentViewEntry};
 use crate::index::reader::index::SearchIndexReader;
 use crate::postgres::rel::PgSearchRelation;
 use crate::query::SearchQueryInput;
@@ -127,28 +127,141 @@ pub fn ffhelper_for<'a>(
     })
 }
 
-/// Which snapshot a rebuilt fast-field reader reads. Both decode paths reach the same segments
+/// How a rebuilt fast-field or scan relation is opened on the executing backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelationOpenMode {
+    /// Local backend or Postgres parallel worker that already holds a relation lock from the query.
+    LocalOpen,
+    /// Persistent remote worker in an independent transaction that must acquire `AccessShareLock`.
+    RemoteAccessShareLock,
+}
+
+impl RelationOpenMode {
+    pub fn open_relation(self, oid: pgrx::pg_sys::Oid) -> PgSearchRelation {
+        match self {
+            Self::LocalOpen => PgSearchRelation::open(oid),
+            Self::RemoteAccessShareLock => PgSearchRelation::with_lock(
+                oid,
+                pgrx::pg_sys::AccessShareLock as pgrx::pg_sys::LOCKMODE,
+            ),
+        }
+    }
+}
+
+/// Source of segment views passed from the physical plan codec into deferred lookup nodes on decode.
+#[derive(Clone, Copy)]
+pub enum LookupDecodeSource<'a> {
+    /// Local DSM parallel scan (or serial/standalone fallback when `None`).
+    LocalDsm(Option<*mut crate::postgres::ParallelScanState>),
+    /// Coordinator `worker-0` in remote TCP mode: opens locally with full segment views
+    /// (including mutable segments) via `MvccSatisfies::ParallelWorker`.
+    CoordinatorLocal(&'a [SegmentView]),
+    /// Remote TCP worker: opens with `AccessShareLock` and `MvccSatisfies::RemoteWorker`
+    /// using wire-carried immutable-only segment views from the node's dispatch payload.
+    RemoteWorker,
+}
+
+/// Collects the immutable-only wire segment views required by `fields` from `remote_source_views`.
+/// Returns an empty vector when `remote_source_views` is empty (local DSM MPP mode).
+pub fn wire_views_for_fields(
+    fields: &[PhysicalDeferredField],
+    remote_source_views: &[SegmentView],
+) -> Vec<(usize, Vec<SegmentViewEntry>)> {
+    if remote_source_views.is_empty() {
+        return Vec::new();
+    }
+    let mut seen = HashSet::default();
+    let mut views = Vec::new();
+    for field in fields {
+        let Some(source_idx) = field.rebuild.as_ref().and_then(|rb| rb.source_idx) else {
+            continue;
+        };
+        if seen.insert(source_idx) {
+            let view = &remote_source_views[source_idx % remote_source_views.len()];
+            views.push((source_idx, view.entries().to_vec()));
+        }
+    }
+    views
+}
+
+/// Which snapshot a rebuilt fast-field reader reads. All decode paths reach the same segments
 /// in the same order the addresses were packed against, they just resolve the set differently.
 #[derive(Clone, Copy)]
-pub struct LookupRebuildContext {
-    pub parallel_state: Option<*mut crate::postgres::ParallelScanState>,
+pub enum LookupRebuildContext<'a> {
+    LocalDsm {
+        parallel_state: Option<*mut crate::postgres::ParallelScanState>,
+    },
+    CoordinatorLocal {
+        source_views: &'a [SegmentView],
+    },
+    RemoteWorker {
+        wire_views: &'a [(usize, Vec<SegmentViewEntry>)],
+    },
+}
+
+impl<'a> LookupRebuildContext<'a> {
+    pub fn from_decode_source(
+        source: LookupDecodeSource<'a>,
+        wire_views: &'a [(usize, Vec<SegmentViewEntry>)],
+    ) -> Self {
+        match source {
+            LookupDecodeSource::LocalDsm(parallel_state) => Self::LocalDsm { parallel_state },
+            LookupDecodeSource::CoordinatorLocal(source_views) => {
+                Self::CoordinatorLocal { source_views }
+            }
+            LookupDecodeSource::RemoteWorker => Self::RemoteWorker { wire_views },
+        }
+    }
+
+    pub fn open_mode(self) -> RelationOpenMode {
+        match self {
+            Self::LocalDsm { .. } | Self::CoordinatorLocal { .. } => RelationOpenMode::LocalOpen,
+            Self::RemoteWorker { .. } => RelationOpenMode::RemoteAccessShareLock,
+        }
+    }
 }
 
 pub fn rebuild_mvcc(
-    context: LookupRebuildContext,
+    context: LookupRebuildContext<'_>,
     rebuild: &DeferredLookupRebuild,
 ) -> Result<MvccSatisfies> {
-    if let Some(source_idx) = rebuild.source_idx {
-        let ps = context.parallel_state.ok_or_else(|| {
-            DataFusionError::Internal(
-                "ffhelper rebuild: parallel scan requires a ParallelScanState".into(),
-            )
-        })?;
-        Ok(MvccSatisfies::ParallelWorker(unsafe {
-            (*ps).segment_view_for_source(source_idx)
-        }))
-    } else {
-        Ok(MvccSatisfies::Snapshot)
+    match (context, rebuild.source_idx) {
+        (LookupRebuildContext::LocalDsm { parallel_state }, Some(source_idx)) => {
+            let ps = parallel_state.ok_or_else(|| {
+                DataFusionError::Internal(
+                    "ffhelper rebuild: parallel scan requires a ParallelScanState".into(),
+                )
+            })?;
+            Ok(MvccSatisfies::ParallelWorker(unsafe {
+                (*ps).segment_view_for_source(source_idx)
+            }))
+        }
+        (LookupRebuildContext::CoordinatorLocal { source_views }, Some(source_idx)) => {
+            if source_views.is_empty() {
+                return Err(DataFusionError::Internal(
+                    "ffhelper rebuild: coordinator decode has no source segment views".into(),
+                ));
+            }
+            let view = &source_views[source_idx % source_views.len()];
+            Ok(MvccSatisfies::ParallelWorker(view.clone()))
+        }
+        (LookupRebuildContext::RemoteWorker { wire_views }, Some(source_idx)) => {
+            let (_, entries) = wire_views
+                .iter()
+                .find(|(idx, _)| *idx == source_idx)
+                .ok_or_else(|| {
+                    DataFusionError::Internal(format!(
+                        "ffhelper rebuild: remote dispatch payload missing segment view for source {source_idx}"
+                    ))
+                })?;
+            Ok(MvccSatisfies::RemoteWorker(SegmentView::new(
+                entries.clone(),
+            )))
+        }
+        (LookupRebuildContext::RemoteWorker { .. }, None) => Err(DataFusionError::Internal(
+            "ffhelper rebuild: remote worker requires an explicit source_idx segment view".into(),
+        )),
+        (_, None) => Ok(MvccSatisfies::Snapshot),
     }
 }
 
@@ -158,8 +271,9 @@ pub fn open_rebuilt_ffhelper(
     indexrelid: u32,
     entries: &[(usize, &DeferredLookupRebuild)],
     mvcc: MvccSatisfies,
+    open_mode: RelationOpenMode,
 ) -> Result<Arc<FFHelper>> {
-    let index_rel = PgSearchRelation::open(pgrx::pg_sys::Oid::from(indexrelid));
+    let index_rel = open_mode.open_relation(pgrx::pg_sys::Oid::from(indexrelid));
     let reader = SearchIndexReader::open_with_context(
         &index_rel,
         Arc::new(SearchQueryInput::All),
@@ -197,7 +311,7 @@ fn rebuilt_columns(entries: &[(usize, &DeferredLookupRebuild)]) -> Vec<(FFIndex,
 pub fn rebuild_missing_ffhelpers(
     deferred_fields: &[PhysicalDeferredField],
     ffhelpers: &mut HashMap<u32, Arc<FFHelper>>,
-    context: LookupRebuildContext,
+    context: LookupRebuildContext<'_>,
 ) -> Result<()> {
     // Ordinal-typed columns keep a scan's helper when one decoded in this fragment (its layout
     // lines up by construction); they rebuild on a worker whose fragment has that scan behind
@@ -242,7 +356,7 @@ pub fn rebuild_missing_ffhelpers(
             Some(existing) => Arc::new(existing.with_more_fields(&rebuilt_columns(&entries))),
             None => {
                 let mvcc = rebuild_mvcc(context, fields[0].rebuild.as_ref().unwrap())?;
-                open_rebuilt_ffhelper(indexrelid, &entries, mvcc)?
+                open_rebuilt_ffhelper(indexrelid, &entries, mvcc, context.open_mode())?
             }
         };
         ffhelpers.insert(indexrelid, helper);
@@ -402,7 +516,7 @@ mod tests {
         };
         let title = field(1, "title", FieldCardinality::Scalar);
         let tags = field(2, "tags", FieldCardinality::List);
-        let context = LookupRebuildContext {
+        let context = LookupRebuildContext::LocalDsm {
             parallel_state: None,
         };
 

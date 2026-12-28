@@ -1923,12 +1923,31 @@ impl CustomScan for JoinScan {
 
                 let mpp_metrics =
                     MppMetricsCollection::from_instrument(state.csstate.ss.ps.instrument);
+                let remote_candidate = mpp_budget.and_then(|base_budget| {
+                    let has_unsupported = plan_sources.iter().any(|s| {
+                        s.scan_info.mode.query().has_heap_filters()
+                            || s.scan_info.vector_order_by.is_some()
+                    });
+                    if has_unsupported {
+                        return None;
+                    }
+                    let target =
+                        crate::postgres::customscan::mpp::remote_transport::resolve_remote_workers_for_current_db()?;
+                    target.effective_budget(base_budget)
+                });
                 // Leader session context: on an MPP attempt, layer the distributed-planner
                 // knobs over the Join profile so the resulting physical plan is a
                 // `DistributedExec`, with the scan's participant ceiling as `target_partitions`.
                 // The channel resolver is an execute-time concern; the exec session below
                 // carries it once the workers are committed.
-                let plan_ctx = if let Some(budget) = mpp_budget {
+                let plan_ctx = if let Some((remote_budget, ref remote_urls)) = remote_candidate {
+                    crate::postgres::customscan::mpp::remote_worker::build_remote_mpp_plan_context(
+                        create_datafusion_session_context(),
+                        remote_budget,
+                        remote_urls,
+                        mpp_metrics,
+                    )
+                } else if let Some(budget) = mpp_budget {
                     Self::build_mpp_plan_context(budget, mpp_metrics)
                 } else {
                     create_serial_execution_context(mpp_metrics.is_enabled())
@@ -1937,62 +1956,161 @@ impl CustomScan for JoinScan {
                 let plan = build_plan(&plan_ctx);
                 launch_us.plan_us = t_plan.elapsed().as_micros() as u64;
 
-                // On a launch fallback (nothing to distribute, or too few attached workers) no
-                // workers remain and the `DistributedExec` shape has no mesh to read from, so
-                // replan serially.
-                let (ctx, plan) = if let Some(budget) = mpp_budget {
-                    match Self::launch_mpp(state, budget, &plan, &runtime) {
-                        Some(mut leader) => {
-                            let exec_ctx = build_mpp_exec_context(
+                // Try remote TCP MPP first when configured and the plan has at least one
+                // remote-eligible all-visible immutable scan; otherwise fall back cleanly to
+                // local DSM MPP (or serial when `< 2` producer tasks).
+                let remote_started = if let Some((remote_budget, remote_urls)) = remote_candidate {
+                    if !mpp_plan_has_data_parallelism(&plan) {
+                        Some(None)
+                    } else {
+                        let summary = crate::scan::execution_plan::prepare_remote_plan(&plan);
+                        if !summary.has_unsupported_remote_features
+                            && summary.has_remote_eligible_scan
+                        {
+                            let full_source_views: Vec<crate::index::mvcc::SegmentView> =
+                                source_manifests
+                                    .iter()
+                                    .map(|m| m.segment_view_for_parallel_workers())
+                                    .collect();
+                            match crate::postgres::customscan::mpp::remote_worker::start_remote_mpp_leader(
                                 create_datafusion_session_context(),
-                                &mut leader,
+                                remote_budget,
+                                remote_urls,
+                                full_source_views,
+                                Some(runtime_context),
+                                summary.mutable_source_indices,
                                 &runtime,
                                 Arc::clone(&state.custom_state().spilled),
                                 mpp_metrics,
-                            );
-                            launch_us.prepare_us = leader.timing.prepare_us;
-                            launch_us.attach_us = leader.timing.attach_us;
-                            launch_us.leader_setup_us = leader.timing.leader_setup_us;
-                            launch_us.workers = leader.timing.workers;
-                            state.custom_state_mut().mpp = MppLifecycle::active(leader);
-                            (exec_ctx, plan)
-                        }
-                        None => {
-                            // Short-launch decline: rebuild the logical plan with serial provider
-                            // metadata and mark `mpp` `Disabled` so later rescans stay serial
-                            // instead of retrying worker launch. Merely changing SessionContext
-                            // would replan the existing MPP-shaped logical providers without
-                            // rewriting their source fields.
-                            let serial_ctx =
-                                create_serial_execution_context(mpp_metrics.is_enabled());
-                            let fallback_bytes =
-                                Self::rebake_logical_plan(state, LogicalPlanMode::Serial);
-                            let logical_plan = deserialize_logical_plan_with_runtime(
-                                &fallback_bytes,
-                                &serial_ctx.task_ctx(),
-                                None,
-                                Some(runtime_context),
-                                source_manifests.clone(),
-                            )
-                            .expect("Failed to deserialize serial fallback logical plan");
-                            let logical_plan =
-                                bind_runtime_limit_offset(logical_plan, runtime_limit_offset);
-                            let plan = runtime
-                                .block_on(build_physical_plan(&serial_ctx, logical_plan))
-                                .expect("Failed to create execution plan from serial fallback");
-                            // Keep custom_state's logical_plan in sync: a later rescan reads it
-                            // (see maybe_solve_and_rebake / JoinScanState::reset), and it should
-                            // reflect the serial shape actually executed here, not the MPP-shaped
-                            // bytes this fallback declined to use.
-                            let custom_state = state.custom_state_mut();
-                            custom_state.mpp = MppLifecycle::Disabled;
-                            custom_state.logical_plan = Some(bytes::Bytes::from(fallback_bytes));
-                            custom_state.logical_plan_mode = LogicalPlanMode::Serial;
-                            (serial_ctx, plan)
+                            ) {
+                                Ok((exec_ctx, leader)) => {
+                                    launch_us.leader_setup_us = leader.timing.leader_setup_us;
+                                    launch_us.workers = leader.timing.workers;
+                                    launch_us.remote = true;
+                                    state.custom_state_mut().mpp =
+                                        MppLifecycle::remote_active(leader);
+                                    Some(Some((exec_ctx, plan.clone())))
+                                }
+                                Err(err) => {
+                                    pgrx::warning!(
+                                        "remote TCP MPP startup failed, falling back to local MPP: {err}"
+                                    );
+                                    None
+                                }
+                            }
+                        } else {
+                            None
                         }
                     }
                 } else {
-                    (plan_ctx, plan)
+                    None
+                };
+
+                // On a launch fallback (nothing to distribute, or too few attached workers) no
+                // workers remain and the `DistributedExec` shape has no mesh to read from, so
+                // replan serially.
+                let (ctx, plan) = match remote_started {
+                    Some(Some(remote_pair)) => remote_pair,
+                    Some(None) => {
+                        // Plan has `< 2` producer tasks: skip local DSM launch and replan serially.
+                        let serial_ctx = create_serial_execution_context(mpp_metrics.is_enabled());
+                        let fallback_bytes =
+                            Self::rebake_logical_plan(state, LogicalPlanMode::Serial);
+                        let logical_plan = deserialize_logical_plan_with_runtime(
+                            &fallback_bytes,
+                            &serial_ctx.task_ctx(),
+                            None,
+                            Some(runtime_context),
+                            source_manifests.clone(),
+                        )
+                        .expect("Failed to deserialize serial fallback logical plan");
+                        let logical_plan =
+                            bind_runtime_limit_offset(logical_plan, runtime_limit_offset);
+                        let plan = runtime
+                            .block_on(build_physical_plan(&serial_ctx, logical_plan))
+                            .expect("Failed to create execution plan from serial fallback");
+                        let custom_state = state.custom_state_mut();
+                        custom_state.mpp = MppLifecycle::Disabled;
+                        custom_state.logical_plan = Some(bytes::Bytes::from(fallback_bytes));
+                        custom_state.logical_plan_mode = LogicalPlanMode::Serial;
+                        (serial_ctx, plan)
+                    }
+                    None => {
+                        if let Some(budget) = mpp_budget {
+                            // If `plan` was built under `RemotePlanConfig` (with static
+                            // `AssignedSegments`) and declined remote execution, rebuild for
+                            // local DSM MPP before calling `launch_mpp`.
+                            let local_plan = if plan_ctx
+                                .state()
+                                .config()
+                                .get_extension::<crate::scan::execution_plan::RemotePlanConfig>()
+                                .is_some()
+                            {
+                                let local_plan_ctx =
+                                    Self::build_mpp_plan_context(budget, mpp_metrics);
+                                build_plan(&local_plan_ctx)
+                            } else {
+                                plan
+                            };
+                            match Self::launch_mpp(state, budget, &local_plan, &runtime) {
+                                Some(mut leader) => {
+                                    let exec_ctx = build_mpp_exec_context(
+                                        create_datafusion_session_context(),
+                                        &mut leader,
+                                        &runtime,
+                                        Arc::clone(&state.custom_state().spilled),
+                                        mpp_metrics,
+                                    );
+                                    launch_us.prepare_us = leader.timing.prepare_us;
+                                    launch_us.attach_us = leader.timing.attach_us;
+                                    launch_us.leader_setup_us = leader.timing.leader_setup_us;
+                                    launch_us.workers = leader.timing.workers;
+                                    state.custom_state_mut().mpp = MppLifecycle::active(leader);
+                                    (exec_ctx, local_plan)
+                                }
+                                None => {
+                                    // Short-launch decline: rebuild the logical plan with serial provider
+                                    // metadata and mark `mpp` `Disabled` so later rescans stay serial
+                                    // instead of retrying worker launch. Merely changing SessionContext
+                                    // would replan the existing MPP-shaped logical providers without
+                                    // rewriting their source fields.
+                                    let serial_ctx =
+                                        create_serial_execution_context(mpp_metrics.is_enabled());
+                                    let fallback_bytes =
+                                        Self::rebake_logical_plan(state, LogicalPlanMode::Serial);
+                                    let logical_plan = deserialize_logical_plan_with_runtime(
+                                        &fallback_bytes,
+                                        &serial_ctx.task_ctx(),
+                                        None,
+                                        Some(runtime_context),
+                                        source_manifests.clone(),
+                                    )
+                                    .expect("Failed to deserialize serial fallback logical plan");
+                                    let logical_plan = bind_runtime_limit_offset(
+                                        logical_plan,
+                                        runtime_limit_offset,
+                                    );
+                                    let plan = runtime
+                                        .block_on(build_physical_plan(&serial_ctx, logical_plan))
+                                        .expect(
+                                            "Failed to create execution plan from serial fallback",
+                                        );
+                                    // Keep custom_state's logical_plan in sync: a later rescan reads it
+                                    // (see maybe_solve_and_rebake / JoinScanState::reset), and it should
+                                    // reflect the serial shape actually executed here, not the MPP-shaped
+                                    // bytes this fallback declined to use.
+                                    let custom_state = state.custom_state_mut();
+                                    custom_state.mpp = MppLifecycle::Disabled;
+                                    custom_state.logical_plan =
+                                        Some(bytes::Bytes::from(fallback_bytes));
+                                    custom_state.logical_plan_mode = LogicalPlanMode::Serial;
+                                    (serial_ctx, plan)
+                                }
+                            }
+                        } else {
+                            (plan_ctx, plan)
+                        }
+                    }
                 };
 
                 for (plan_position, rel_state) in state.custom_state_mut().relations.iter_mut() {

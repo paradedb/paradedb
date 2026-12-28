@@ -132,9 +132,11 @@
 //!   main-thread FFI (`try_run_on_main_thread`) is caught and converted into a
 //!   `DataFusionError::Execution` over gRPC.
 
-pub use ::scan::postgres::customscan::mpp::{dsm_stream, interrupt, wakeup};
+pub use ::scan::postgres::customscan::mpp::{dsm_stream, interrupt, remote_registry, wakeup};
 pub mod glue;
 pub mod launch;
+pub mod remote_transport;
+pub mod remote_worker;
 pub mod worker;
 
 pub use interrupt::{

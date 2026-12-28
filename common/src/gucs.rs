@@ -315,6 +315,37 @@ static MPP_MIN_ROWS: GucSetting<i32> = GucSetting::<i32>::new(500_000);
 /// chunks, so the size bounds backpressure granularity and launch cost, not what a query can carry.
 static MPP_QUEUE_SIZE: GucSetting<i32> = GucSetting::<i32>::new(8 * 1024 * 1024);
 
+/// Arrow IPC compression used for cross-node distributed gRPC streams.
+#[derive(pgrx::PostgresGucEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DistributedCompression {
+    #[name = c"off"]
+    Off,
+    #[default]
+    #[name = c"lz4"]
+    Lz4,
+}
+
+/// Persistent per-database TCP gRPC worker count for distributed query execution.
+/// `-1` auto-sizes from `max_parallel_workers` and `max_worker_processes` (leaving headroom for
+/// sweep/merge/autovacuum workers); `0` disables spawning persistent TCP workers.
+static DISTRIBUTED_WORKER_COUNT: GucSetting<i32> = GucSetting::<i32>::new(-1);
+
+/// Base TCP listen port for persistent distributed workers. `0` binds an ephemeral loopback port
+/// (`127.0.0.1:0`) and registers it in shared memory; `> 0` binds `0.0.0.0:<port + worker_idx>`.
+static DISTRIBUTED_LISTEN_PORT: GucSetting<i32> = GucSetting::<i32>::new(0);
+
+/// Remote worker URLs for distributed execution: empty disables remote mode (uses local DSM MPP),
+/// `'local'` uses this node's own persistent TCP workers from shared memory ("local only remote"
+/// mode), or a comma-separated list of `http://host:port` URLs.
+static DISTRIBUTED_WORKER_URLS: GucSetting<Option<std::ffi::CString>> =
+    GucSetting::<Option<std::ffi::CString>>::new(Some(c"local"));
+
+static DISTRIBUTED_COMPRESSION: GucSetting<DistributedCompression> =
+    GucSetting::<DistributedCompression>::new(DistributedCompression::Lz4);
+
+/// Spike-only escape hatch allowing hot standbys to open ParadeDB indexes for multi-node tests.
+static DISTRIBUTED_ALLOW_STANDBY: GucSetting<bool> = GucSetting::<bool>::new(false);
+
 /// Controls which hash-join dynamic filter expressions ParadeDB pushes into Tantivy.
 #[derive(pgrx::PostgresGucEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum HashJoinFilterPushdown {
@@ -1298,6 +1329,60 @@ pub fn init() {
         GucFlags::UNIT_BYTE,
     );
 
+    GucRegistry::define_int_guc(
+        c"paradedb.distributed_worker_count",
+        c"Number of persistent per-database TCP gRPC worker processes",
+        c"Set to -1 (default) to auto-size from max_parallel_workers and max_worker_processes, \
+          0 to disable persistent distributed workers, or a positive integer up to 64.",
+        &DISTRIBUTED_WORKER_COUNT,
+        -1,
+        64,
+        GucContext::Sighup,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"paradedb.distributed_listen_port",
+        c"Base TCP port for persistent distributed workers (0 = ephemeral loopback)",
+        c"When 0 (default), each worker binds 127.0.0.1:0 and publishes its port to shared memory. \
+          When > 0, worker i binds 0.0.0.0:(port + i) for cross-node clusters.",
+        &DISTRIBUTED_LISTEN_PORT,
+        0,
+        65535,
+        GucContext::Sighup,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_string_guc(
+        c"paradedb.distributed_worker_urls",
+        c"Remote worker endpoints for distributed query execution",
+        c"Empty string disables remote TCP MPP (uses local DSM MPP). 'local' routes to this node's \
+          own persistent TCP workers via shared memory. Otherwise a comma-separated list of \
+          http://host:port URLs.",
+        &DISTRIBUTED_WORKER_URLS,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_enum_guc(
+        c"paradedb.distributed_compression",
+        c"Arrow IPC compression for distributed gRPC streams ('off', 'lz4')",
+        c"Controls wire compression for cross-node distributed DataFusion gRPC streams.",
+        &DISTRIBUTED_COMPRESSION,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_bool_guc(
+        c"paradedb.distributed_allow_standby",
+        c"Spike-only toggle allowing hot standbys to serve ParadeDB index reads",
+        c"Default false. When true, bypasses the hot-standby check for multi-node distributed \
+          query testing.",
+        &DISTRIBUTED_ALLOW_STANDBY,
+        GucContext::Sighup,
+        GucFlags::default(),
+    );
+
     GucRegistry::define_bool_guc(
         c"paradedb.enable_mutable_segment_cache",
         c"Enable caching read-time indexed mutable segments in PostgreSQL shared memory",
@@ -1665,6 +1750,48 @@ pub fn mpp_min_rows() -> i32 {
 
 pub fn mpp_queue_size() -> usize {
     MPP_QUEUE_SIZE.get() as usize
+}
+
+pub fn distributed_worker_count() -> i32 {
+    DISTRIBUTED_WORKER_COUNT.get()
+}
+
+/// Effective number of persistent per-database TCP workers to maintain.
+///
+/// When `paradedb.distributed_worker_count` is `-1` (auto), sizes to `max_parallel_workers`
+/// bounded by `max_worker_processes - 4` (leaving headroom for sweep/merge/launcher workers) and
+/// capped at `8`.
+pub fn effective_distributed_worker_count() -> u32 {
+    let configured = DISTRIBUTED_WORKER_COUNT.get();
+    if configured == 0 {
+        return 0;
+    }
+    let max_workers = unsafe { pg_sys::max_worker_processes }.max(0) as u32;
+    let headroom_cap = max_workers.saturating_sub(4);
+    if configured > 0 {
+        return (configured as u32).min(headroom_cap);
+    }
+    let max_parallel = unsafe { pg_sys::max_parallel_workers }.max(0) as u32;
+    max_parallel.min(headroom_cap).min(8)
+}
+
+pub fn distributed_listen_port() -> u16 {
+    DISTRIBUTED_LISTEN_PORT.get().clamp(0, u16::MAX as i32) as u16
+}
+
+pub fn distributed_worker_urls() -> String {
+    DISTRIBUTED_WORKER_URLS
+        .get()
+        .and_then(|c| c.into_string().ok())
+        .unwrap_or_default()
+}
+
+pub fn distributed_compression() -> DistributedCompression {
+    DISTRIBUTED_COMPRESSION.get()
+}
+
+pub fn distributed_allow_standby() -> bool {
+    DISTRIBUTED_ALLOW_STANDBY.get()
 }
 
 pub fn hash_join_filter_pushdown() -> HashJoinFilterPushdown {

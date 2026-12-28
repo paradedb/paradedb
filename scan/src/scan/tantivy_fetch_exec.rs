@@ -30,10 +30,11 @@ use std::sync::Arc;
 
 use crate::api::HashMap;
 use crate::index::fast_fields_helper::{FFHelper, FFType, FieldCardinality, for_each_segment};
+use crate::index::mvcc::{SegmentView, SegmentViewEntry};
 use crate::scan::deferred_encode::{DeferredColumn, DeferredValue};
 use crate::scan::deferred_lookup::{
-    LookupRebuildContext, PhysicalDeferredField, ffhelper_for, preserved_ordering,
-    rebuild_missing_ffhelpers,
+    LookupDecodeSource, LookupRebuildContext, PhysicalDeferredField, ffhelper_for,
+    preserved_ordering, rebuild_missing_ffhelpers, wire_views_for_fields,
 };
 use crate::scan::execution_plan::UnsafeSendStream;
 
@@ -58,6 +59,8 @@ use tantivy::{DocAddress, DocId, SegmentOrdinal};
 #[derive(serde::Serialize, serde::Deserialize)]
 struct FetchDispatchPayload {
     fetch_fields: Vec<PhysicalDeferredField>,
+    #[serde(default)]
+    remote_views: Vec<(usize, Vec<SegmentViewEntry>)>,
 }
 
 pub struct TantivyFetchExec {
@@ -150,8 +153,9 @@ impl TantivyFetchExec {
 
     /// Serialize for leader dispatch. The `ffhelpers` are live and don't travel; the worker
     /// pulls them from the scans in its decoded subtree, keyed by index relid.
-    pub fn encode_for_dispatch(&self) -> Result<Vec<u8>> {
+    pub fn encode_for_dispatch(&self, remote_source_views: &[SegmentView]) -> Result<Vec<u8>> {
         serde_json::to_vec(&FetchDispatchPayload {
+            remote_views: wire_views_for_fields(&self.fetch_fields, remote_source_views),
             fetch_fields: self.fetch_fields.clone(),
         })
         .map_err(|e| {
@@ -163,7 +167,7 @@ impl TantivyFetchExec {
         buf: &[u8],
         input: Arc<dyn ExecutionPlan>,
         mut ffhelpers: HashMap<u32, Arc<FFHelper>>,
-        parallel_state: Option<*mut crate::postgres::ParallelScanState>,
+        decode_source: LookupDecodeSource<'_>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
         let payload: FetchDispatchPayload = serde_json::from_slice(buf).map_err(|e| {
             DataFusionError::Internal(format!("TantivyFetchExec dispatch: deserialize: {e}"))
@@ -171,7 +175,7 @@ impl TantivyFetchExec {
         rebuild_missing_ffhelpers(
             &payload.fetch_fields,
             &mut ffhelpers,
-            LookupRebuildContext { parallel_state },
+            LookupRebuildContext::from_decode_source(decode_source, &payload.remote_views),
         )?;
         let exec = TantivyFetchExec::new(input, payload.fetch_fields, ffhelpers)?;
         Ok(Arc::new(exec))

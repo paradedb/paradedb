@@ -53,6 +53,7 @@ use crate::postgres::customscan::mpp::dsm_stream::{
 use crate::postgres::customscan::mpp::interrupt::{
     PgTokioRuntime, PgTokioRuntimeShutdownHandle, cancel_pending,
 };
+use crate::postgres::customscan::mpp::remote_worker::RemoteMppLeaderState;
 use crate::postgres::customscan::mpp::wakeup::{WakeupDispatcher, WakeupSlotReservation};
 use crate::postgres::customscan::mpp::worker::DsmGrpcChannelResolver;
 
@@ -184,6 +185,8 @@ pub enum MppLifecycle {
     Eligible,
     /// Active distributed execution holding the leader's DSM mesh and worker handles.
     Active(Box<MppLeaderState>),
+    /// Active remote TCP MPP execution holding the coordinator's ephemeral TCP server handle.
+    RemoteActive(Box<RemoteMppLeaderState>),
 }
 
 impl MppLifecycle {
@@ -199,25 +202,36 @@ impl MppLifecycle {
         Self::Active(Box::new(leader))
     }
 
+    pub fn remote_active(leader: RemoteMppLeaderState) -> Self {
+        Self::RemoteActive(Box::new(leader))
+    }
+
     pub fn is_eligible(&self) -> bool {
         matches!(self, Self::Eligible)
     }
 
     pub fn is_active(&self) -> bool {
-        matches!(self, Self::Active(_))
+        matches!(self, Self::Active(_) | Self::RemoteActive(_))
     }
 
     pub fn as_leader(&self) -> Option<&MppLeaderState> {
         match self {
             Self::Active(leader) => Some(leader),
-            Self::Disabled | Self::Eligible => None,
+            Self::RemoteActive(_) | Self::Disabled | Self::Eligible => None,
         }
     }
 
     pub fn as_leader_mut(&mut self) -> Option<&mut MppLeaderState> {
         match self {
             Self::Active(leader) => Some(leader),
-            Self::Disabled | Self::Eligible => None,
+            Self::RemoteActive(_) | Self::Disabled | Self::Eligible => None,
+        }
+    }
+
+    pub fn as_remote_leader(&self) -> Option<&RemoteMppLeaderState> {
+        match self {
+            Self::RemoteActive(leader) => Some(leader),
+            Self::Active(_) | Self::Disabled | Self::Eligible => None,
         }
     }
 }
@@ -603,6 +617,58 @@ fn warn_if_spilled(spilled: &AtomicBool) {
     }
 }
 
+/// Wait briefly for worker `TaskMetrics` to arrive over `coordinator_channel`, then shut down
+/// the coordinator's ephemeral TCP `Worker` server and quiesce the backend's `PgTokioRuntime`.
+pub fn finish_remote_leader_execution(
+    runtime: Option<&PgTokioRuntime>,
+    plan: Option<&Arc<dyn ExecutionPlan>>,
+    leader: &RemoteMppLeaderState,
+) {
+    if !leader.is_shutdown_signaled()
+        && let (Some(rt), Some(plan)) = (runtime, plan)
+        && let Some(dist) = plan.downcast_ref::<DistributedExec>()
+        && !cancel_pending()
+        && rt.is_running()
+    {
+        let _ = rt.block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_millis(250),
+                dist.wait_for_metrics(),
+            )
+            .await
+        });
+    }
+    leader.signal_shutdown();
+    let server_task = leader.take_server_task();
+    if let Some(rt) = runtime {
+        if cancel_pending() {
+            if let Some(task) = server_task {
+                task.abort();
+            }
+            rt.shutdown_workers();
+        } else {
+            if let Some(task) = server_task {
+                if rt.is_running() {
+                    let abort_handle = task.abort_handle();
+                    if rt
+                        .block_on(async {
+                            tokio::time::timeout(std::time::Duration::from_millis(250), task).await
+                        })
+                        .is_err()
+                    {
+                        abort_handle.abort();
+                    }
+                } else {
+                    task.abort();
+                }
+            }
+            rt.quiesce_tasks();
+        }
+    } else if let Some(task) = server_task {
+        task.abort();
+    }
+}
+
 /// Shared `ShutdownCustomScan` step for `JoinScan` and `AggregateScan`. Postgres also calls it at
 /// the end of every partial `ExecutePlan` (each `FETCH` of a cursor, each batch of a PL/pgSQL `FOR`
 /// loop) and then resumes the scan, so a serial scan keeps its `stream` until `EndCustomScan` or
@@ -621,6 +687,9 @@ pub fn shutdown_mpp_scan(
     if let Some(leader) = mpp.as_leader() {
         *stream = None;
         finish_leader_execution(runtime, physical_plan, leader);
+    } else if let Some(remote_leader) = mpp.as_remote_leader() {
+        *stream = None;
+        finish_remote_leader_execution(runtime, physical_plan, remote_leader);
     }
     // The backend must leave parallel mode before `ExecutorRun` returns. PostgreSQL applies a
     // configuration reload between protocol messages, and that fails in parallel mode.
@@ -653,13 +722,16 @@ pub fn teardown_mpp_scan(
     *stream = None;
     if let Some(leader) = mpp.as_leader() {
         finish_leader_execution(runtime.as_ref(), physical_plan.as_ref(), leader);
+    } else if let Some(remote_leader) = mpp.as_remote_leader() {
+        finish_remote_leader_execution(runtime.as_ref(), physical_plan.as_ref(), remote_leader);
     } else if let Some(rt) = runtime.as_ref() {
         rt.quiesce_tasks();
     }
     let next_state = match (&*mpp, teardown) {
-        (MppLifecycle::Active(_) | MppLifecycle::Eligible, MppTeardown::Rescan) => {
-            MppLifecycle::Eligible
-        }
+        (
+            MppLifecycle::Active(_) | MppLifecycle::RemoteActive(_) | MppLifecycle::Eligible,
+            MppTeardown::Rescan,
+        ) => MppLifecycle::Eligible,
         (MppLifecycle::Disabled, MppTeardown::Rescan) | (_, MppTeardown::EndScan) => {
             MppLifecycle::Disabled
         }
@@ -669,7 +741,7 @@ pub fn teardown_mpp_scan(
             .finish
             .take()
             .map(|finish| (finish, Arc::clone(&leader.session))),
-        MppLifecycle::Disabled | MppLifecycle::Eligible => None,
+        MppLifecycle::RemoteActive(_) | MppLifecycle::Disabled | MppLifecycle::Eligible => None,
     };
     // Drop order: the physical plan and session hold DSM stream references, so both must go before
     // the DSM is destroyed below, and the stream/plan must go before the runtime.

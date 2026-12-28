@@ -63,7 +63,7 @@ unsafe impl Sync for AnchorPtr {}
 
 #[cfg(not(test))]
 #[used]
-static _SUBCRATE_PGRX_ANCHORS: [AnchorPtr; 22] = [
+static _SUBCRATE_PGRX_ANCHORS: [AnchorPtr; 24] = [
     AnchorPtr(common::api::fieldname_in as *const ()),
     AnchorPtr(common::api::fieldname_out as *const ()),
     AnchorPtr(common::api::tokenizers::typmod::generic_typmod_in as *const ()),
@@ -112,6 +112,12 @@ static _SUBCRATE_PGRX_ANCHORS: [AnchorPtr; 22] = [
     AnchorPtr(
         planner::postgres::customscan::basescan::projections::snippet::paradedb_snippet_positions_from_relation
             as *const (),
+    ),
+    AnchorPtr(
+        joinscan::postgres::customscan::mpp::remote_worker::remote_worker_launcher as *const (),
+    ),
+    AnchorPtr(
+        joinscan::postgres::customscan::mpp::remote_worker::remote_worker_main as *const (),
     ),
 ];
 
@@ -189,6 +195,8 @@ pub unsafe extern "C-unwind" fn _PG_init() {
     gucs::init();
     postgres::mutable_sweep::init();
     postgres::customscan::mpp::wakeup::init_wakeup_pool();
+    common::postgres::customscan::mpp::remote_registry::init();
+    joinscan::postgres::customscan::mpp::remote_worker::init();
     postgres::customscan::joinscan::scan_state::init_base_session_state();
     postgres::customscan::mpp::worker::init_worker_base_session_state();
     // A term dictionary walk is one tantivy call that runs for seconds on a big segment, and

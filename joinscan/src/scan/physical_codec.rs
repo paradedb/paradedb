@@ -37,11 +37,14 @@ use crate::index::fast_fields_helper::FFHelper;
 use crate::index::mvcc::SegmentView;
 use crate::postgres::ParallelScanState;
 use crate::postgres::customscan::datafusion::udaf_by_name;
-use crate::postgres::customscan::joinscan::visibility_filter::VisibilityFilterExec;
+use crate::postgres::customscan::joinscan::visibility_filter::{
+    VisibilityDecodeMode, VisibilityFilterExec,
+};
 use crate::postgres::heap::TopKRetryState;
 use crate::scan::CtidResolver;
 use crate::scan::capped_counts_rule::CappedCountsExec;
-use crate::scan::execution_plan::PgSearchScanPlan;
+use crate::scan::deferred_lookup::LookupDecodeSource;
+use crate::scan::execution_plan::{PgSearchScanPlan, ScanDecodeMode};
 use crate::scan::rank_join_exec::RankJoinExec;
 use crate::scan::segmented_topk_exec::SegmentedTopKExec;
 use crate::scan::tantivy_decode_exec::TantivyDecodeExec;
@@ -61,20 +64,37 @@ const TAG_DISTINCT_KEY_LIMIT: u8 = 9;
 const TAG_CAPPED_COUNTS: u8 = 10;
 
 #[derive(Debug, Default)]
+enum CodecRole {
+    /// Local DSM MPP worker (or context-free local DSM leader encoder).
+    #[default]
+    LocalDsm,
+    /// Remote TCP MPP coordinator `worker-0` (decodes locally with full segment views, and
+    /// encodes immutable-only views for deferred lookup nodes dispatched to remote workers).
+    RemoteCoordinator,
+    /// Persistent remote TCP worker (decodes with `AccessShareLock` and wire-carried immutable
+    /// segment views; never accesses local DSM or heap).
+    RemoteWorker,
+}
+
+#[derive(Debug, Default)]
 struct WorkerDecodeContext {
-    /// Worker's `ParallelScanState`, used to resolve the scan's MVCC segment set and to claim
-    /// segments at runtime.
+    role: CodecRole,
+    /// Worker's `ParallelScanState`, used in `LocalDsm` mode to resolve the scan's MVCC segment
+    /// set and to claim segments at runtime.
     parallel_state: Option<*mut ParallelScanState>,
-    /// The leader's segment view of every join source, indexed by `plan_position`, for the
-    /// rebuilt ctid resolvers on decode.
+    /// The leader's full segment view of every join/aggregate source (including mutable segments),
+    /// indexed by `plan_position` / `source_idx`, used on local DSM workers and coordinator `worker-0`.
     index_segment_views: Vec<SegmentView>,
+    /// Leading immutable-only segment views per source, serialized by the coordinator into
+    /// deferred lookup payloads (`TantivyFetchExec`, `TantivyDecodeExec`, `SegmentedTopKExec`)
+    /// so remote workers can rebuild helpers above a network boundary without DSM.
+    remote_encode_views: Vec<SegmentView>,
     /// The `ExprContext` workers use to evaluate heap filters.
     expr_context: Option<*mut pgrx::pg_sys::ExprContext>,
 }
 
 /// [`PhysicalExtensionCodec`] for the `pg_search` custom execs, carrying the runtime context a
-/// worker needs to rebuild them. Encode is context-free (the leader serializes the recipe);
-/// decode injects the worker's own `ParallelScanState` and frozen per-source segment sets.
+/// worker needs to rebuild them.
 #[derive(Clone, Debug)]
 pub struct PgSearchPhysicalExtensionCodec {
     worker_ctx: Arc<crate::postgres::customscan::mpp::MainThread<WorkerDecodeContext>>,
@@ -91,7 +111,7 @@ impl Default for PgSearchPhysicalExtensionCodec {
 }
 
 impl PgSearchPhysicalExtensionCodec {
-    /// Construct a worker-side codec carrying the worker's `ParallelScanState`, frozen
+    /// Construct a local DSM worker-side codec carrying the worker's `ParallelScanState`, frozen
     /// `SegmentView`s, and `ExprContext` so `PgSearchScanPlan` and deferred lookup nodes rebuild
     /// their runtime state during `Worker::coordinator_channel` plan deserialization.
     pub fn new_worker(
@@ -102,9 +122,52 @@ impl PgSearchPhysicalExtensionCodec {
         Self {
             worker_ctx: Arc::new(crate::postgres::customscan::mpp::MainThread::new(
                 WorkerDecodeContext {
+                    role: CodecRole::LocalDsm,
                     parallel_state,
                     index_segment_views,
+                    remote_encode_views: Vec::new(),
                     expr_context,
+                },
+            )),
+        }
+    }
+
+    /// Construct a coordinator-side codec for remote TCP MPP. On encode, injects each source's
+    /// immutable-only segment view into deferred lookup payloads; on decode (for `worker-0`
+    /// `LocalWorkerContext` dynamic-filter roundtrips), decodes locally with the full source views
+    /// and local relation opens.
+    pub fn new_remote_coordinator(
+        full_source_views: Vec<SegmentView>,
+        expr_context: Option<*mut pgrx::pg_sys::ExprContext>,
+    ) -> Self {
+        let remote_encode_views = full_source_views
+            .iter()
+            .map(SegmentView::immutable_prefix)
+            .collect();
+        Self {
+            worker_ctx: Arc::new(crate::postgres::customscan::mpp::MainThread::new(
+                WorkerDecodeContext {
+                    role: CodecRole::RemoteCoordinator,
+                    parallel_state: None,
+                    index_segment_views: full_source_views,
+                    remote_encode_views,
+                    expr_context,
+                },
+            )),
+        }
+    }
+
+    /// Construct a stateless remote TCP worker codec: decodes scans and deferred lookups with
+    /// `AccessShareLock` and `MvccSatisfies::RemoteWorker` from wire-carried immutable views.
+    pub fn new_remote_worker() -> Self {
+        Self {
+            worker_ctx: Arc::new(crate::postgres::customscan::mpp::MainThread::new(
+                WorkerDecodeContext {
+                    role: CodecRole::RemoteWorker,
+                    parallel_state: None,
+                    index_segment_views: Vec::new(),
+                    remote_encode_views: Vec::new(),
+                    expr_context: None,
                 },
             )),
         }
@@ -126,11 +189,34 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
                     "PgSearchPhysicalExtensionCodec: empty buffer".into(),
                 ));
             };
+            let scan_decode_mode = match wctx.role {
+                CodecRole::LocalDsm => ScanDecodeMode::LocalDsm {
+                    parallel_state: wctx.parallel_state,
+                    expr_context: wctx.expr_context,
+                },
+                CodecRole::RemoteCoordinator => ScanDecodeMode::CoordinatorLocal {
+                    index_segment_views: &wctx.index_segment_views,
+                    expr_context: wctx.expr_context,
+                },
+                CodecRole::RemoteWorker => ScanDecodeMode::RemoteWorker,
+            };
+            let lookup_decode_source = match wctx.role {
+                CodecRole::LocalDsm => LookupDecodeSource::LocalDsm(wctx.parallel_state),
+                CodecRole::RemoteCoordinator => {
+                    LookupDecodeSource::CoordinatorLocal(&wctx.index_segment_views)
+                }
+                CodecRole::RemoteWorker => LookupDecodeSource::RemoteWorker,
+            };
+            let vis_decode_mode = match wctx.role {
+                CodecRole::LocalDsm | CodecRole::RemoteCoordinator => {
+                    VisibilityDecodeMode::Local(&wctx.index_segment_views)
+                }
+                CodecRole::RemoteWorker => VisibilityDecodeMode::RemoteWorker,
+            };
             match tag {
                 TAG_PG_SEARCH_SCAN => PgSearchScanPlan::decode_for_dispatch(
                     payload,
-                    wctx.parallel_state,
-                    wctx.expr_context,
+                    scan_decode_mode,
                     ctx,
                     self,
                     proto_converter,
@@ -147,7 +233,7 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
                         payload,
                         input,
                         resolvers,
-                        &wctx.index_segment_views,
+                        vis_decode_mode,
                     )
                 }
                 TAG_TANTIVY_FETCH => {
@@ -157,7 +243,7 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
                         payload,
                         input,
                         ffhelpers,
-                        wctx.parallel_state,
+                        lookup_decode_source,
                     )
                 }
                 TAG_TANTIVY_DECODE => {
@@ -167,7 +253,7 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
                         payload,
                         input,
                         ffhelpers,
-                        wctx.parallel_state,
+                        lookup_decode_source,
                     )
                 }
                 TAG_SEGMENTED_TOPK => {
@@ -178,7 +264,7 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
                         input,
                         ffhelpers,
                         ctx,
-                        wctx.parallel_state,
+                        lookup_decode_source,
                         self,
                         proto_converter,
                     )
@@ -213,7 +299,8 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
         buf: &mut Vec<u8>,
         proto_converter: &dyn PhysicalProtoConverterExtension,
     ) -> Result<()> {
-        crate::postgres::customscan::mpp::try_run_on_main_thread(|_| {
+        crate::postgres::customscan::mpp::try_run_on_main_thread(|token| {
+            let remote_encode_views = &self.worker_ctx.get(token).remote_encode_views;
             if let Some(scan) = node.downcast_ref::<PgSearchScanPlan>() {
                 buf.push(TAG_PG_SEARCH_SCAN);
                 buf.extend_from_slice(&scan.encode_for_dispatch(self, proto_converter)?);
@@ -226,17 +313,21 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
             }
             if let Some(fetch) = node.downcast_ref::<TantivyFetchExec>() {
                 buf.push(TAG_TANTIVY_FETCH);
-                buf.extend_from_slice(&fetch.encode_for_dispatch()?);
+                buf.extend_from_slice(&fetch.encode_for_dispatch(remote_encode_views)?);
                 return Ok(());
             }
             if let Some(decode) = node.downcast_ref::<TantivyDecodeExec>() {
                 buf.push(TAG_TANTIVY_DECODE);
-                buf.extend_from_slice(&decode.encode_for_dispatch()?);
+                buf.extend_from_slice(&decode.encode_for_dispatch(remote_encode_views)?);
                 return Ok(());
             }
             if let Some(topk) = node.downcast_ref::<SegmentedTopKExec>() {
                 buf.push(TAG_SEGMENTED_TOPK);
-                buf.extend_from_slice(&topk.encode_for_dispatch(self, proto_converter)?);
+                buf.extend_from_slice(&topk.encode_for_dispatch(
+                    remote_encode_views,
+                    self,
+                    proto_converter,
+                )?);
                 return Ok(());
             }
             if let Some(rank_join) = node.downcast_ref::<RankJoinExec>() {

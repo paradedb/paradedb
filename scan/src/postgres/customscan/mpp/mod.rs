@@ -295,21 +295,36 @@ pub mod glue {
         pub exec_us: u64,
         pub first_frame_us: u64,
         pub workers: u32,
+        pub remote: bool,
     }
 
     impl MppLaunchTiming {
         pub fn explain_text(&self) -> String {
-            format!(
-                "workers={} prepare={}us plan={}us attach={}us \
-                 leader_setup={}us exec={}us first_frame={}us",
-                self.workers,
-                self.prepare_us,
-                self.plan_us,
-                self.attach_us,
-                self.leader_setup_us,
-                self.exec_us,
-                self.first_frame_us,
-            )
+            if self.remote {
+                format!(
+                    "remote=true workers={} prepare={}us plan={}us attach={}us \
+                     leader_setup={}us exec={}us first_frame={}us",
+                    self.workers,
+                    self.prepare_us,
+                    self.plan_us,
+                    self.attach_us,
+                    self.leader_setup_us,
+                    self.exec_us,
+                    self.first_frame_us,
+                )
+            } else {
+                format!(
+                    "workers={} prepare={}us plan={}us attach={}us \
+                     leader_setup={}us exec={}us first_frame={}us",
+                    self.workers,
+                    self.prepare_us,
+                    self.plan_us,
+                    self.attach_us,
+                    self.leader_setup_us,
+                    self.exec_us,
+                    self.first_frame_us,
+                )
+            }
         }
     }
 }

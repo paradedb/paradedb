@@ -64,13 +64,14 @@ use datafusion_proto::physical_plan::{
 };
 use futures::Stream;
 use pgrx::pg_sys;
+use tantivy::index::SegmentId;
 use tantivy::vector::{Nulls, VectorFilterStrategy};
 use tantivy::{Score, SegmentOrdinal};
 
-use crate::api::{HashMap, OrderByFeature, OrderByInfo};
+use crate::api::{HashMap, HashSet, OrderByFeature, OrderByInfo};
 use crate::index::fast_fields_helper::FFHelper;
 use crate::index::fast_fields_helper::{FieldDelivery, WhichFastField};
-use crate::index::mvcc::MvccSatisfies;
+use crate::index::mvcc::{MvccSatisfies, SegmentView, SegmentViewEntry};
 use crate::index::reader::index::{SearchIndexReader, SegmentPruningEstimate, VectorRouting};
 use crate::index::stats::{PartitionSegments, segments_for_partition};
 use crate::postgres::ParallelScanState;
@@ -84,7 +85,7 @@ use crate::postgres::utils::ExprContextGuard;
 use crate::query::SearchQueryInput;
 use crate::scan::Scanner;
 use crate::scan::deferred_encode::is_deferred_field;
-use crate::scan::deferred_lookup::decoded_data_type;
+use crate::scan::deferred_lookup::{RelationOpenMode, decoded_data_type};
 use crate::scan::dynamic_segment_pruner::DynamicSegmentPruner;
 use crate::scan::filter_passthrough_exec::FilterPassthroughExec;
 use crate::scan::late_materialization::DeferredField;
@@ -137,6 +138,52 @@ pub struct ScanState {
 /// Under distributed execution, a task-specialized variant exposes one local partition.
 /// Its `assigned_partition` maps that local partition back to the global partition whose
 /// state and range bounds it must consume exactly once.
+/// `SessionConfig` extension enabling remote TCP MPP leaf specialization in
+/// [`pg_search_scan_scale_up_leaf_node`].
+#[derive(Clone, Debug, Default)]
+pub struct RemotePlanConfig {
+    /// Number of configured remote worker endpoints.
+    pub remote_worker_count: usize,
+}
+
+/// Placement decision for a `PgSearchScanPlan` task variant under remote TCP MPP.
+#[derive(Clone, Debug, Default)]
+pub enum RemotePlacement {
+    /// Local DSM MPP or serial scan (remote TCP mode inactive).
+    #[default]
+    Unset,
+    /// Task variant must run on the coordinator (`worker-0` via `LocalWorkerContext`).
+    CoordinatorOnly,
+    /// Task variant may run on any remote TCP worker without heap access (M0: all-visible
+    /// immutable segments only).
+    RemoteEligible {
+        /// Leading immutable-only prefix of the coordinator's `SegmentView`, preserving
+        /// canonical `SegmentOrdinal`s `0..k`.
+        segment_view: Vec<SegmentViewEntry>,
+        /// Skip heap/VM visibility checks on the remote worker (`VisibilityChecker::disabled_no_heap`).
+        skip_visibility: bool,
+    },
+}
+
+/// How [`PgSearchScanPlan::decode_for_dispatch`] opens relations and resolves MVCC views.
+#[derive(Clone, Copy)]
+pub enum ScanDecodeMode<'a> {
+    /// Local DSM parallel worker (or serial/standalone decode when `parallel_state` is `None`).
+    LocalDsm {
+        parallel_state: Option<*mut ParallelScanState>,
+        expr_context: Option<*mut pg_sys::ExprContext>,
+    },
+    /// Coordinator `worker-0` in remote TCP mode: opens locally with full segment views
+    /// (including mutable segments) and the coordinator's real heap/snapshot.
+    CoordinatorLocal {
+        index_segment_views: &'a [SegmentView],
+        expr_context: Option<*mut pg_sys::ExprContext>,
+    },
+    /// Persistent remote TCP worker: acquires `AccessShareLock` on the index relation, uses
+    /// `MvccSatisfies::RemoteWorker` over the wire-carried immutable view, and skips heap open.
+    RemoteWorker,
+}
+
 #[derive(Default, Clone)]
 pub enum ExecutionState {
     /// In Shared mode, we optionally load-balance via ParallelScanState.
@@ -152,6 +199,11 @@ pub enum ExecutionState {
     /// A task variant maps its sole local partition to one range before consuming the state.
     RangePartitioned {
         range_boundaries: RangePartitioning,
+        scan_state: Box<crate::postgres::customscan::mpp::MainThread<ScanState>>,
+    },
+    /// Static disjoint segment assignment for remote TCP MPP tasks (no DSM `ParallelScanState`).
+    AssignedSegments {
+        segments: Vec<SegmentId>,
         scan_state: Box<crate::postgres::customscan::mpp::MainThread<ScanState>>,
     },
     /// The state has been consumed by a call to execute().
@@ -220,6 +272,12 @@ pub struct PgSearchScanPlan {
     /// Optional iterative Top-K windowing configuration.
     lazy_sort: Option<LazySortConfig>,
     topk_retry_state: Option<TopKRetryState>,
+    /// Remote TCP MPP placement metadata populated by `pg_search_scan_scale_up_leaf_node`.
+    remote_placement: RemotePlacement,
+    /// Whether every segment in this scan is immutable and proven all-visible (for M0 remote bypass).
+    all_segments_remote_eligible: bool,
+    /// Whether this scan's segment view contains any mutable segments.
+    has_mutable_segments: bool,
     /// Fallback ExprContext guard created during dispatch decode when heap filters are present
     /// but no external ExprContext was supplied through the codec. Kept alive on the plan so
     /// the underlying ExprContext remains valid across execution.
@@ -252,6 +310,9 @@ impl Clone for PgSearchScanPlan {
             scan_mode: self.scan_mode.clone(),
             lazy_sort: self.lazy_sort.clone(),
             topk_retry_state: self.topk_retry_state.clone(),
+            remote_placement: self.remote_placement.clone(),
+            all_segments_remote_eligible: self.all_segments_remote_eligible,
+            has_mutable_segments: self.has_mutable_segments,
             _expr_context_guard: self._expr_context_guard.clone(),
         }
     }
@@ -382,6 +443,9 @@ impl PgSearchScanPlan {
             scan_mode,
             lazy_sort: None,
             topk_retry_state: None,
+            remote_placement: RemotePlacement::Unset,
+            all_segments_remote_eligible: false,
+            has_mutable_segments: false,
             _expr_context_guard: None,
         }
     }
@@ -404,7 +468,8 @@ impl PgSearchScanPlan {
                 let mut state = self.state.lock().unwrap();
                 let scan_state = match &mut *state {
                     ExecutionState::Shared { scan_state, .. }
-                    | ExecutionState::RangePartitioned { scan_state, .. } => {
+                    | ExecutionState::RangePartitioned { scan_state, .. }
+                    | ExecutionState::AssignedSegments { scan_state, .. } => {
                         scan_state.get_mut(token)
                     }
                     ExecutionState::Consumed | ExecutionState::Uninitialized => return,
@@ -485,11 +550,14 @@ impl PgSearchScanPlan {
             let new_state =
                 match std::mem::replace(&mut *state_guard, ExecutionState::Uninitialized) {
                     ExecutionState::RangePartitioned { scan_state, .. }
-                    | ExecutionState::Shared { scan_state, .. } => ExecutionState::Shared {
-                        is_parallel: false,
-                        parallel_state: None,
-                        scan_state,
-                    },
+                    | ExecutionState::Shared { scan_state, .. }
+                    | ExecutionState::AssignedSegments { scan_state, .. } => {
+                        ExecutionState::Shared {
+                            is_parallel: false,
+                            parallel_state: None,
+                            scan_state,
+                        }
+                    }
                     other => other,
                 };
             *state_guard = new_state;
@@ -548,6 +616,13 @@ impl PgSearchScanPlan {
                         scan_state: scan_state.clone(),
                     }
                 }
+                ExecutionState::AssignedSegments {
+                    segments,
+                    scan_state,
+                } => ExecutionState::AssignedSegments {
+                    segments: segments.clone(),
+                    scan_state: scan_state.clone(),
+                },
                 ExecutionState::Uninitialized => ExecutionState::Uninitialized,
                 ExecutionState::Consumed => {
                     return Err(DataFusionError::Internal(
@@ -602,6 +677,9 @@ impl PgSearchScanPlan {
             scan_mode: self.scan_mode.clone(),
             lazy_sort: self.lazy_sort.clone(),
             topk_retry_state: self.topk_retry_state.clone(),
+            remote_placement: self.remote_placement.clone(),
+            all_segments_remote_eligible: self.all_segments_remote_eligible,
+            has_mutable_segments: self.has_mutable_segments,
             _expr_context_guard: self._expr_context_guard.clone(),
         })
     }
@@ -672,6 +750,56 @@ impl PgSearchScanPlan {
         Ok(Arc::new(variant))
     }
 
+    /// Returns a task-specialized variant with a static disjoint segment list for remote TCP MPP.
+    fn with_assigned_segments(
+        &self,
+        assigned: usize,
+        segments: Vec<SegmentId>,
+        remote_placement: RemotePlacement,
+        all_segments_remote_eligible: bool,
+        has_mutable_segments: bool,
+    ) -> Arc<Self> {
+        assert!(
+            self.assigned_partition.is_none(),
+            "PgSearchScanPlan is already task-specialized"
+        );
+        let mut variant = self.clone();
+        variant.assigned_partition = Some(assigned);
+        variant.remote_placement = remote_placement;
+        variant.all_segments_remote_eligible = all_segments_remote_eligible;
+        variant.has_mutable_segments = has_mutable_segments;
+        let state = variant.state.get_mut().unwrap();
+        let scan_state = match std::mem::replace(state, ExecutionState::Uninitialized) {
+            ExecutionState::Shared { scan_state, .. }
+            | ExecutionState::AssignedSegments { scan_state, .. } => scan_state,
+            other => {
+                *state = other;
+                panic!("with_assigned_segments requires ExecutionState::Shared");
+            }
+        };
+        *state = ExecutionState::AssignedSegments {
+            segments,
+            scan_state,
+        };
+        variant.properties = Arc::new(
+            PlanProperties::clone(variant.properties.as_ref())
+                .with_partitioning(Partitioning::UnknownPartitioning(1)),
+        );
+        Arc::new(variant)
+    }
+
+    /// True when this scan variant must execute on the coordinator (`worker-0`).
+    pub fn requires_coordinator(&self) -> bool {
+        !matches!(
+            self.remote_placement,
+            RemotePlacement::RemoteEligible { .. }
+        )
+    }
+
+    pub fn remote_placement(&self) -> &RemotePlacement {
+        &self.remote_placement
+    }
+
     /// Late-bind the shared `ParallelScanState` into this scan's execution state (#5667).
     ///
     /// Under the plan-first MPP launch the leader builds its plan before the DSM exists, so
@@ -705,7 +833,8 @@ impl PgSearchScanPlan {
         run_on_main_thread(|token| {
             let scan_state = match &*state_guard {
                 ExecutionState::Shared { scan_state, .. }
-                | ExecutionState::RangePartitioned { scan_state, .. } => scan_state.get(token),
+                | ExecutionState::RangePartitioned { scan_state, .. }
+                | ExecutionState::AssignedSegments { scan_state, .. } => scan_state.get(token),
                 _ => return,
             };
             if let Some(routing) = &scan_state.reader.vector_routing_plan {
@@ -733,7 +862,8 @@ impl PgSearchScanPlan {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match &*state_guard {
             ExecutionState::Shared { scan_state, .. }
-            | ExecutionState::RangePartitioned { scan_state, .. } => {
+            | ExecutionState::RangePartitioned { scan_state, .. }
+            | ExecutionState::AssignedSegments { scan_state, .. } => {
                 crate::postgres::customscan::mpp::run_on_main_thread(|token| {
                     scan_state.get(token).source_idx
                 })
@@ -765,7 +895,8 @@ impl PgSearchScanPlan {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             match &*state_guard {
                 ExecutionState::Shared { scan_state, .. }
-                | ExecutionState::RangePartitioned { scan_state, .. } => {
+                | ExecutionState::RangePartitioned { scan_state, .. }
+                | ExecutionState::AssignedSegments { scan_state, .. } => {
                     crate::postgres::customscan::mpp::run_on_main_thread(|token| {
                         scan_state.get(token).reader.segment_pruning_estimate()
                     })
@@ -786,7 +917,8 @@ impl PgSearchScanPlan {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match &*state_guard {
             ExecutionState::Shared { scan_state, .. }
-            | ExecutionState::RangePartitioned { scan_state, .. } => {
+            | ExecutionState::RangePartitioned { scan_state, .. }
+            | ExecutionState::AssignedSegments { scan_state, .. } => {
                 crate::postgres::customscan::mpp::run_on_main_thread(|token| {
                     scan_state.get(token).reader.total_docs()
                 })
@@ -824,7 +956,8 @@ impl PgSearchScanPlan {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match &*state_guard {
             ExecutionState::Shared { scan_state, .. }
-            | ExecutionState::RangePartitioned { scan_state, .. } => {
+            | ExecutionState::RangePartitioned { scan_state, .. }
+            | ExecutionState::AssignedSegments { scan_state, .. } => {
                 let combined = crate::postgres::customscan::mpp::run_on_main_thread(|token| {
                     let reader = &scan_state.get(token).reader;
                     local_queries
@@ -897,7 +1030,8 @@ impl PgSearchScanPlan {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let is_pushdown = match &*state {
                 ExecutionState::Shared { scan_state, .. }
-                | ExecutionState::RangePartitioned { scan_state, .. } => {
+                | ExecutionState::RangePartitioned { scan_state, .. }
+                | ExecutionState::AssignedSegments { scan_state, .. } => {
                     crate::postgres::customscan::mpp::run_on_main_thread(|token| {
                         let schema = scan_state.get(token).reader.schema();
                         base_query
@@ -942,7 +1076,8 @@ impl PgSearchScanPlan {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let ExecutionState::Shared { scan_state, .. }
-        | ExecutionState::RangePartitioned { scan_state, .. } = &mut *state
+        | ExecutionState::RangePartitioned { scan_state, .. }
+        | ExecutionState::AssignedSegments { scan_state, .. } = &mut *state
         {
             crate::postgres::customscan::mpp::run_on_main_thread(|token| {
                 let ss = scan_state.get_mut(token);
@@ -997,7 +1132,8 @@ impl PgSearchScanPlan {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match &*state_guard {
             ExecutionState::Shared { scan_state, .. }
-            | ExecutionState::RangePartitioned { scan_state, .. } => {
+            | ExecutionState::RangePartitioned { scan_state, .. }
+            | ExecutionState::AssignedSegments { scan_state, .. } => {
                 crate::postgres::customscan::mpp::run_on_main_thread(|token| {
                     let ss = scan_state.get(token);
                     let Some(WhichFastField::Named {
@@ -1061,7 +1197,8 @@ impl PgSearchScanPlan {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         match &*state_guard {
             ExecutionState::Shared { scan_state, .. }
-            | ExecutionState::RangePartitioned { scan_state, .. } => {
+            | ExecutionState::RangePartitioned { scan_state, .. }
+            | ExecutionState::AssignedSegments { scan_state, .. } => {
                 crate::postgres::customscan::mpp::run_on_main_thread(|token| {
                     let ss = scan_state.get(token);
                     let Some(WhichFastField::Named {
@@ -1141,7 +1278,8 @@ impl PgSearchScanPlan {
 
         let mut state = plan.state.lock().unwrap();
         if let ExecutionState::Shared { scan_state, .. }
-        | ExecutionState::RangePartitioned { scan_state, .. } = &mut *state
+        | ExecutionState::RangePartitioned { scan_state, .. }
+        | ExecutionState::AssignedSegments { scan_state, .. } = &mut *state
         {
             crate::postgres::customscan::mpp::run_on_main_thread(|token| {
                 for wff in scan_state
@@ -1191,9 +1329,13 @@ impl PgSearchScanPlan {
             .state
             .lock()
             .map_err(|e| DataFusionError::Internal(format!("lock PgSearchScanPlan state: {e}")))?;
-        let state = match &*state_guard {
-            ExecutionState::Shared { scan_state, .. } => scan_state,
-            ExecutionState::RangePartitioned { scan_state, .. } => scan_state,
+        let (state, assigned_segments) = match &*state_guard {
+            ExecutionState::Shared { scan_state, .. } => (scan_state, None),
+            ExecutionState::RangePartitioned { scan_state, .. } => (scan_state, None),
+            ExecutionState::AssignedSegments {
+                segments,
+                scan_state,
+            } => (scan_state, Some(segments.clone())),
             _ => {
                 return Err(DataFusionError::Internal(
                     "PgSearchScan dispatch: partition already consumed or uninitialized".into(),
@@ -1272,6 +1414,16 @@ impl PgSearchScanPlan {
                 .transpose()
         })?;
 
+        let (remote_segment_view, remote_skip_visibility, requires_coordinator) =
+            match &self.remote_placement {
+                RemotePlacement::RemoteEligible {
+                    segment_view,
+                    skip_visibility,
+                } => (Some(segment_view.clone()), *skip_visibility, false),
+                RemotePlacement::CoordinatorOnly => (None, false, true),
+                RemotePlacement::Unset => (None, false, false),
+            };
+
         let descriptor = ScanDispatchDescriptor {
             schema_proto: prost::Message::encode_to_vec(&schema_proto),
             dynamic_filters,
@@ -1290,6 +1442,10 @@ impl PgSearchScanPlan {
             range_split_points: self.range_split_points.clone(),
             assigned_partition: self.assigned_partition,
             partition_segments: self.partition_segments.clone(),
+            assigned_segments,
+            remote_segment_view,
+            remote_skip_visibility,
+            requires_coordinator,
             scan_mode: scanner_config.scan_mode,
             lazy_sort,
             vector_routing_plan,
@@ -1306,15 +1462,15 @@ impl PgSearchScanPlan {
     /// Rebuild a scan from a dispatch descriptor, injecting the receiving worker's runtime
     /// state. Mirrors the tail of `PgSearchTableProvider::scan_inner`: open the index reader
     /// under the worker's MVCC view, build the fast-field helper + visibility checker, and wrap
-    /// a single lazy partition that claims segments at runtime from `parallel_state`.
+    /// a single lazy partition that claims segments at runtime from `parallel_state` (or runs
+    /// its static `assigned_segments` in remote TCP mode).
     ///
     /// Dynamic filters decode through `proto_converter` — the fragment-wide deduplicating
     /// deserializer — so the rebuilt instances share inner state with the copies decoded
     /// inside the operators that update them (hash-join bounds, aggregate group filters).
     pub fn decode_for_dispatch(
         buf: &[u8],
-        parallel_state: Option<*mut ParallelScanState>,
-        expr_context: Option<*mut pg_sys::ExprContext>,
+        decode_mode: ScanDecodeMode<'_>,
         ctx: &TaskContext,
         codec: &dyn PhysicalExtensionCodec,
         proto_converter: &dyn PhysicalProtoConverterExtension,
@@ -1322,6 +1478,23 @@ impl PgSearchScanPlan {
         let descriptor: ScanDispatchDescriptor = serde_json::from_slice(buf).map_err(|e| {
             DataFusionError::Internal(format!("PgSearchScan dispatch: deserialize: {e}"))
         })?;
+
+        let (parallel_state, expr_context) = match decode_mode {
+            ScanDecodeMode::LocalDsm {
+                parallel_state,
+                expr_context,
+            } => (parallel_state, expr_context),
+            ScanDecodeMode::CoordinatorLocal { expr_context, .. } => (None, expr_context),
+            ScanDecodeMode::RemoteWorker => {
+                if descriptor.requires_coordinator {
+                    return Err(DataFusionError::Internal(
+                        "PgSearchScan dispatch: coordinator-only scan was routed to a remote worker"
+                            .into(),
+                    ));
+                }
+                (None, None)
+            }
+        };
 
         if parallel_state.is_some()
             && descriptor.lazy_sort.as_ref().is_some_and(|sort| {
@@ -1365,27 +1538,60 @@ impl PgSearchScanPlan {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let index_rel = PgSearchRelation::open(pg_sys::Oid::from(descriptor.indexrelid));
-        let heap_rel = PgSearchRelation::open(pg_sys::Oid::from(descriptor.heap_relid));
-
-        // MVCC view: an MPP source (source_idx Some) reads its per-source frozen segment
-        // list from `ParallelScanState`; a standard parallel scan (source_idx None) reads
-        // the worker's full segment list. Mirrors the MVCC dispatch in `scan_inner`.
-        let mvcc = match (descriptor.source_idx, parallel_state) {
-            (None, Some(ps)) => MvccSatisfies::ParallelWorker(unsafe { segment_view(ps) }),
-            (Some(idx), Some(ps)) => {
-                let source_count = unsafe { (*ps).source_count() };
-                if idx >= source_count {
-                    return Err(DataFusionError::Internal(format!(
-                        "PgSearchScan dispatch: scan claims from segment pool {idx} but the DSM holds {source_count} pools"
-                    )));
-                }
-                MvccSatisfies::ParallelWorker(unsafe { (*ps).segment_view_for_source(idx) })
+        let index_open_mode = match decode_mode {
+            ScanDecodeMode::RemoteWorker => RelationOpenMode::RemoteAccessShareLock,
+            ScanDecodeMode::LocalDsm { .. } | ScanDecodeMode::CoordinatorLocal { .. } => {
+                RelationOpenMode::LocalOpen
             }
-            (_, None) => MvccSatisfies::Snapshot,
+        };
+        let index_rel = index_open_mode.open_relation(pg_sys::Oid::from(descriptor.indexrelid));
+
+        // MVCC view:
+        // - RemoteWorker: immutable wire-carried view (`MvccSatisfies::RemoteWorker`).
+        // - CoordinatorLocal: coordinator's full source views (`MvccSatisfies::ParallelWorker`).
+        // - LocalDsm: per-source or single-source frozen segment view from `ParallelScanState`.
+        let mvcc = match decode_mode {
+            ScanDecodeMode::RemoteWorker => {
+                let entries = descriptor.remote_segment_view.clone().ok_or_else(|| {
+                    DataFusionError::Internal(
+                        "PgSearchScan dispatch: remote worker scan missing wire segment view"
+                            .into(),
+                    )
+                })?;
+                MvccSatisfies::RemoteWorker(SegmentView::new(entries))
+            }
+            ScanDecodeMode::CoordinatorLocal {
+                index_segment_views,
+                ..
+            } => match descriptor.source_idx {
+                Some(idx) if !index_segment_views.is_empty() => MvccSatisfies::ParallelWorker(
+                    index_segment_views[idx % index_segment_views.len()].clone(),
+                ),
+                _ => MvccSatisfies::Snapshot,
+            },
+            ScanDecodeMode::LocalDsm { parallel_state, .. } => {
+                match (descriptor.source_idx, parallel_state) {
+                    (None, Some(ps)) => MvccSatisfies::ParallelWorker(unsafe { segment_view(ps) }),
+                    (Some(idx), Some(ps)) => {
+                        let source_count = unsafe { (*ps).source_count() };
+                        if idx >= source_count {
+                            return Err(DataFusionError::Internal(format!(
+                                "PgSearchScan dispatch: scan claims from segment pool {idx} but the DSM holds {source_count} pools"
+                            )));
+                        }
+                        MvccSatisfies::ParallelWorker(unsafe { (*ps).segment_view_for_source(idx) })
+                    }
+                    (_, None) => MvccSatisfies::Snapshot,
+                }
+            }
         };
 
         let query = descriptor.scan_mode.query();
+        if matches!(decode_mode, ScanDecodeMode::RemoteWorker) && query.has_heap_filters() {
+            return Err(DataFusionError::Internal(
+                "PgSearchScan dispatch: heap filters cannot execute on a remote worker".into(),
+            ));
+        }
         let needs_tokenizer = descriptor.scan_mode.needs_tokenizer();
         // If heap filters are present but no ExprContext was threaded through the codec
         // (e.g. during internal plan roundtrips or standalone deserialization), allocate a fallback
@@ -1447,10 +1653,24 @@ impl PgSearchScanPlan {
             &reader,
             &descriptor.which_fast_fields,
         ));
-        let snapshot = unsafe { pg_sys::GetActiveSnapshot() };
-        let visibility = VisibilityChecker::with_rel_and_snap(&heap_rel, snapshot)
-            .with_check_visibility(descriptor.check_visibility)
-            .with_ffhelper(Arc::clone(&ffhelper));
+        let visibility = match decode_mode {
+            ScanDecodeMode::RemoteWorker => {
+                if !descriptor.remote_skip_visibility && descriptor.check_visibility {
+                    return Err(DataFusionError::Internal(
+                        "PgSearchScan dispatch: remote worker scan requires remote_skip_visibility in M0"
+                            .into(),
+                    ));
+                }
+                VisibilityChecker::disabled_no_heap().with_ffhelper(Arc::clone(&ffhelper))
+            }
+            ScanDecodeMode::LocalDsm { .. } | ScanDecodeMode::CoordinatorLocal { .. } => {
+                let heap_rel = PgSearchRelation::open(pg_sys::Oid::from(descriptor.heap_relid));
+                let snapshot = unsafe { pg_sys::GetActiveSnapshot() };
+                VisibilityChecker::with_rel_and_snap(&heap_rel, snapshot)
+                    .with_check_visibility(descriptor.check_visibility)
+                    .with_ffhelper(Arc::clone(&ffhelper))
+            }
+        };
 
         let scanner_config = ScannerConfig {
             which_fast_fields: descriptor.which_fast_fields,
@@ -1548,10 +1768,27 @@ impl PgSearchScanPlan {
         }
         plan.dynamic_filters = dynamic_filters;
         plan.eager_fields = descriptor.eager_fields;
+        plan.remote_placement = match descriptor.remote_segment_view {
+            Some(segment_view) => RemotePlacement::RemoteEligible {
+                segment_view,
+                skip_visibility: descriptor.remote_skip_visibility,
+            },
+            None if descriptor.requires_coordinator => RemotePlacement::CoordinatorOnly,
+            None => RemotePlacement::Unset,
+        };
         plan._expr_context_guard = fallback_guard;
-        let final_plan = if let Some(assigned) = descriptor.assigned_partition {
+        let final_plan = if let Some(segments) = descriptor.assigned_segments {
+            let assigned = descriptor.assigned_partition.unwrap_or(0);
+            let placement = plan.remote_placement.clone();
+            plan.with_assigned_segments(assigned, segments, placement, false, false)
+        } else if let Some(assigned) = descriptor.assigned_partition {
+            let is_shared_view = parallel_state.is_some()
+                || matches!(
+                    decode_mode,
+                    ScanDecodeMode::CoordinatorLocal { .. } | ScanDecodeMode::RemoteWorker
+                );
             let classified = descriptor.partition_segments.map(|segments| {
-                if parallel_state.is_some() {
+                if is_shared_view {
                     ReceivedClassification::SharedView(segments)
                 } else {
                     ReceivedClassification::Snapshot(segments)
@@ -1609,6 +1846,19 @@ struct ScanDispatchDescriptor {
     /// The leader's segment classification for `assigned_partition`, so a reconstructed task
     /// neither reopens statistics nor classifies again. Absent for unassigned plans.
     partition_segments: Option<PartitionSegments>,
+    /// Static disjoint segment list assigned by the coordinator in remote TCP MPP mode.
+    #[serde(default)]
+    assigned_segments: Option<Vec<SegmentId>>,
+    /// Wire-carried immutable-only `SegmentView` entries for remote workers (no DSM).
+    #[serde(default)]
+    remote_segment_view: Option<Vec<SegmentViewEntry>>,
+    /// Skip heap/VM visibility checks on remote workers when every assigned segment is proven
+    /// all-visible on the coordinator (or `visibility => 'raw'`).
+    #[serde(default)]
+    remote_skip_visibility: bool,
+    /// Defensive guard indicating this task must only decode/execute on the coordinator.
+    #[serde(default)]
+    requires_coordinator: bool,
     scan_mode: crate::scan::ScanMode,
     lazy_sort: Option<LazySortConfigDescriptor>,
     vector_routing_plan: Option<String>,
@@ -2043,38 +2293,43 @@ impl PgSearchScanPlan {
         drop(state_guard);
 
         // Handle state transitions for execution.
-        let (scan_state, parallel_state, range_boundaries, is_parallel) = match state {
-            ExecutionState::Shared {
-                is_parallel,
-                parallel_state,
-                scan_state,
-            } => (scan_state, parallel_state, None, is_parallel),
-            ExecutionState::RangePartitioned {
-                range_boundaries,
-                scan_state,
-            } => {
-                // The plan never declares more partitions than its split points seat.
-                if target_partition > range_boundaries.split_points.len() {
+        let (scan_state, parallel_state, range_boundaries, assigned_segments, is_parallel) =
+            match state {
+                ExecutionState::Shared {
+                    is_parallel,
+                    parallel_state,
+                    scan_state,
+                } => (scan_state, parallel_state, None, None, is_parallel),
+                ExecutionState::RangePartitioned {
+                    range_boundaries,
+                    scan_state,
+                } => {
+                    // The plan never declares more partitions than its split points seat.
+                    if target_partition > range_boundaries.split_points.len() {
+                        return Err(DataFusionError::Internal(format!(
+                            "partition {target_partition} lies past the {} split points",
+                            range_boundaries.split_points.len()
+                        )));
+                    }
+
+                    (scan_state, None, Some(range_boundaries), None, true)
+                }
+                ExecutionState::AssignedSegments {
+                    segments,
+                    scan_state,
+                } => (scan_state, None, None, Some(segments), true),
+                ExecutionState::Consumed => {
                     return Err(DataFusionError::Internal(format!(
-                        "partition {target_partition} lies past the {} split points",
-                        range_boundaries.split_points.len()
+                        "PgSearchScanPlan partition {target_partition} executed more than once"
                     )));
                 }
-
-                (scan_state, None, Some(range_boundaries), true)
-            }
-            ExecutionState::Consumed => {
-                return Err(DataFusionError::Internal(format!(
-                    "PgSearchScanPlan partition {target_partition} executed more than once"
-                )));
-            }
-            ExecutionState::Uninitialized => {
-                let schema = self.properties.eq_properties.schema().clone();
-                return Ok(Box::pin(unsafe {
-                    UnsafeSendStream::new(futures::stream::empty(), schema)
-                }));
-            }
-        };
+                ExecutionState::Uninitialized => {
+                    let schema = self.properties.eq_properties.schema().clone();
+                    return Ok(Box::pin(unsafe {
+                        UnsafeSendStream::new(futures::stream::empty(), schema)
+                    }));
+                }
+            };
 
         let lazy_sort = self.lazy_sort.clone();
         if lazy_sort.is_none()
@@ -2149,6 +2404,7 @@ impl PgSearchScanPlan {
             parallel_state,
             range_boundaries,
             assigned_partition_segments,
+            assigned_segments,
             target_partition,
             schema,
             dynamic_filters,
@@ -2189,6 +2445,7 @@ pub(super) struct ScanStreamContext {
         Option<crate::postgres::customscan::mpp::MainThread<*mut ParallelScanState>>,
     pub(super) range_boundaries: Option<RangePartitioning>,
     pub(super) assigned_partition_segments: Option<PartitionSegments>,
+    pub(super) assigned_segments: Option<Vec<SegmentId>>,
     pub(super) target_partition: usize,
     pub(super) schema: SchemaRef,
     pub(super) dynamic_filters: Vec<Arc<dyn PhysicalExpr>>,
@@ -2411,6 +2668,7 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
         parallel_state,
         range_boundaries,
         assigned_partition_segments,
+        assigned_segments,
         target_partition,
         schema,
         mut dynamic_filters,
@@ -2461,6 +2719,8 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
                         &partition_segments,
                         &range_boundaries.partition_bounds(target_partition),
                     )
+                } else if let Some(segments) = assigned_segments {
+                    ss.reader.search_segments(segments.into_iter())
                 } else {
                     // Standard mode delegates to the parallel state if present
                     match parallel_state.as_ref().map(|ps| *ps.get(token)) {
@@ -2757,6 +3017,85 @@ pub fn pg_search_scan_desired_task_count(
     )))
 }
 
+/// Longest-Processing-Time-first (LPT) bin packing of weighted segments across `num_buckets`
+/// buckets. Sorts descending by `(weight, segment_id)` for deterministic tie-breaking, then
+/// places each segment into the bucket with the smallest current total weight.
+pub fn lpt_partition_segments(
+    segments: &[(SegmentId, u64)],
+    num_buckets: usize,
+) -> Vec<Vec<SegmentId>> {
+    if num_buckets == 0 {
+        return Vec::new();
+    }
+    let mut sorted = segments.to_vec();
+    sorted.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    let mut buckets: Vec<Vec<SegmentId>> = vec![Vec::new(); num_buckets];
+    let mut loads: Vec<u64> = vec![0; num_buckets];
+    for (seg_id, weight) in sorted {
+        let target = loads
+            .iter()
+            .enumerate()
+            .min_by_key(|&(idx, &load)| (load, idx))
+            .map(|(idx, _)| idx)
+            .unwrap_or(0);
+        buckets[target].push(seg_id);
+        loads[target] = loads[target].saturating_add(weight);
+    }
+    buckets
+}
+
+struct ScanRemoteClassification {
+    immutable_view: SegmentView,
+    immutable_ids: HashSet<SegmentId>,
+    has_mutable_segments: bool,
+    local_only: Vec<(SegmentId, u64)>,
+    remote_eligible: Vec<(SegmentId, u64)>,
+}
+
+fn classify_scan_segments_for_remote(scan: &PgSearchScanPlan) -> Option<ScanRemoteClassification> {
+    let force_local = scan.resolved_query().has_heap_filters() || scan.vector_order_by().is_some();
+    let mut state_guard = scan.state.lock().unwrap();
+    run_on_main_thread(|token| {
+        let scan_state = match &mut *state_guard {
+            ExecutionState::Shared { scan_state, .. }
+            | ExecutionState::RangePartitioned { scan_state, .. }
+            | ExecutionState::AssignedSegments { scan_state, .. } => scan_state.get_mut(token),
+            ExecutionState::Consumed | ExecutionState::Uninitialized => return None,
+        };
+        let full_view = scan_state.reader.segment_view();
+        let immutable_view = full_view.immutable_prefix();
+        let immutable_ids: HashSet<SegmentId> = immutable_view.ids().collect();
+        let has_mutable_segments = immutable_view.len() < full_view.len();
+        let checks_visibility = scan_state.visibility.checks_visibility();
+
+        let mut local_only = Vec::new();
+        let mut remote_eligible = Vec::new();
+        for (seg_ord, seg_reader) in scan_state.reader.segment_readers().iter().enumerate() {
+            let seg_id = seg_reader.segment_id();
+            let weight = u64::from(seg_reader.max_doc());
+            let is_remote_eligible = !force_local
+                && immutable_ids.contains(&seg_id)
+                && (!checks_visibility
+                    || scan_state
+                        .visibility
+                        .is_segment_all_visible(seg_ord as u32)
+                        .unwrap_or(false));
+            if is_remote_eligible {
+                remote_eligible.push((seg_id, weight));
+            } else {
+                local_only.push((seg_id, weight));
+            }
+        }
+        Some(ScanRemoteClassification {
+            immutable_view,
+            immutable_ids,
+            has_mutable_segments,
+            local_only,
+            remote_eligible,
+        })
+    })
+}
+
 /// Replaces a `PgSearchScanPlan` leaf with per-task variants once its stage's task
 /// count is final. One partition per task is the distributed contract: the plan is
 /// repartitioned so the counts match, and each variant consumes exactly its own
@@ -2777,17 +3116,262 @@ pub fn pg_search_scan_scale_up_leaf_node(
         // Downcast back because repartition returns `Arc<dyn ExecutionPlan>`
         let final_scan_plan = final_plan.downcast_ref::<PgSearchScanPlan>().unwrap();
 
-        // Assign each task its explicit execution partition to ensure it is the only one
-        // executing it.
-        let variants = (0..ev.task_count)
-            .map(|i| final_scan_plan.with_assigned_partition(i) as Arc<dyn ExecutionPlan>)
-            .collect::<Vec<_>>();
+        let is_remote_mode = ev
+            .session_config
+            .get_extension::<RemotePlanConfig>()
+            .is_some();
+        if !is_remote_mode {
+            // Assign each task its explicit execution partition to ensure it is the only one
+            // executing it.
+            let variants = (0..ev.task_count)
+                .map(|i| final_scan_plan.with_assigned_partition(i) as Arc<dyn ExecutionPlan>)
+                .collect::<Vec<_>>();
+
+            return Ok(ScaleUpLeafNodeEventResponse::new(Arc::new(
+                datafusion_distributed::DistributedLeafExec::try_new(final_plan, variants)?,
+            )));
+        }
+
+        let Some(class) = classify_scan_segments_for_remote(final_scan_plan) else {
+            let variants = (0..ev.task_count)
+                .map(|i| final_scan_plan.with_assigned_partition(i) as Arc<dyn ExecutionPlan>)
+                .collect::<Vec<_>>();
+            return Ok(ScaleUpLeafNodeEventResponse::new(Arc::new(
+                datafusion_distributed::DistributedLeafExec::try_new(final_plan, variants)?,
+            )));
+        };
+
+        let all_remote_eligible = class.local_only.is_empty();
+        let remote_eligible_ids: HashSet<SegmentId> =
+            class.remote_eligible.iter().map(|(id, _)| *id).collect();
+        let is_range_partitioned = matches!(
+            *final_scan_plan.state.lock().unwrap(),
+            ExecutionState::RangePartitioned { .. }
+        );
+
+        let variants: Vec<Arc<dyn ExecutionPlan>> = if is_range_partitioned {
+            (0..ev.task_count)
+                .map(|i| {
+                    let mut variant = (*final_scan_plan.with_assigned_partition(i)).clone();
+                    variant.all_segments_remote_eligible = all_remote_eligible;
+                    variant.has_mutable_segments = class.has_mutable_segments;
+                    let can_run_remote = variant.partition_segments.as_ref().is_some_and(|ps| {
+                        ps.included
+                            .iter()
+                            .chain(&ps.partially_included)
+                            .all(|id| remote_eligible_ids.contains(id))
+                    });
+                    if can_run_remote {
+                        if let Some(ps) = variant.partition_segments.as_mut() {
+                            ps.pruned.retain(|id| class.immutable_ids.contains(id));
+                        }
+                        variant.remote_placement = RemotePlacement::RemoteEligible {
+                            segment_view: class.immutable_view.entries().to_vec(),
+                            skip_visibility: true,
+                        };
+                    } else {
+                        variant.remote_placement = RemotePlacement::CoordinatorOnly;
+                    }
+                    Arc::new(variant) as Arc<dyn ExecutionPlan>
+                })
+                .collect()
+        } else if final_scan_plan
+            .lazy_sort
+            .as_ref()
+            .is_some_and(|ls| ls.parallel_mode == LazyParallelMode::Unpartitioned)
+        {
+            // Unpartitioned lazy-sort (e.g. RankJoin CollectLeft) runs all segments in one task.
+            let all_segments: Vec<SegmentId> = class
+                .local_only
+                .iter()
+                .chain(&class.remote_eligible)
+                .map(|(id, _)| *id)
+                .collect();
+            let placement = if all_remote_eligible && !all_segments.is_empty() {
+                RemotePlacement::RemoteEligible {
+                    segment_view: class.immutable_view.entries().to_vec(),
+                    skip_visibility: true,
+                }
+            } else {
+                RemotePlacement::CoordinatorOnly
+            };
+            (0..ev.task_count)
+                .map(|i| {
+                    let (segs, place) = if i == 0 {
+                        (all_segments.clone(), placement.clone())
+                    } else {
+                        (Vec::new(), RemotePlacement::CoordinatorOnly)
+                    };
+                    final_scan_plan.with_assigned_segments(
+                        i,
+                        segs,
+                        place,
+                        all_remote_eligible,
+                        class.has_mutable_segments,
+                    ) as Arc<dyn ExecutionPlan>
+                })
+                .collect()
+        } else if class.local_only.is_empty() {
+            let buckets = lpt_partition_segments(&class.remote_eligible, ev.task_count);
+            buckets
+                .into_iter()
+                .enumerate()
+                .map(|(i, segs)| {
+                    let placement = if segs.is_empty() {
+                        RemotePlacement::CoordinatorOnly
+                    } else {
+                        RemotePlacement::RemoteEligible {
+                            segment_view: class.immutable_view.entries().to_vec(),
+                            skip_visibility: true,
+                        }
+                    };
+                    final_scan_plan.with_assigned_segments(
+                        i,
+                        segs,
+                        placement,
+                        all_remote_eligible,
+                        class.has_mutable_segments,
+                    ) as Arc<dyn ExecutionPlan>
+                })
+                .collect()
+        } else if ev.task_count <= 1 {
+            let all_segments: Vec<SegmentId> = class
+                .local_only
+                .iter()
+                .chain(&class.remote_eligible)
+                .map(|(id, _)| *id)
+                .collect();
+            vec![final_scan_plan.with_assigned_segments(
+                0,
+                all_segments,
+                RemotePlacement::CoordinatorOnly,
+                all_remote_eligible,
+                class.has_mutable_segments,
+            ) as Arc<dyn ExecutionPlan>]
+        } else {
+            // Bucket 0 stays on the coordinator for mutable and non-all-visible segments;
+            // buckets 1..task_count receive LPT-packed all-visible immutable segments.
+            let local_segs: Vec<SegmentId> = class.local_only.iter().map(|(id, _)| *id).collect();
+            let remote_buckets = lpt_partition_segments(&class.remote_eligible, ev.task_count - 1);
+            let mut out = Vec::with_capacity(ev.task_count);
+            out.push(final_scan_plan.with_assigned_segments(
+                0,
+                local_segs,
+                RemotePlacement::CoordinatorOnly,
+                all_remote_eligible,
+                class.has_mutable_segments,
+            ) as Arc<dyn ExecutionPlan>);
+            for (idx, segs) in remote_buckets.into_iter().enumerate() {
+                let placement = if segs.is_empty() {
+                    RemotePlacement::CoordinatorOnly
+                } else {
+                    RemotePlacement::RemoteEligible {
+                        segment_view: class.immutable_view.entries().to_vec(),
+                        skip_visibility: true,
+                    }
+                };
+                out.push(final_scan_plan.with_assigned_segments(
+                    idx + 1,
+                    segs,
+                    placement,
+                    all_remote_eligible,
+                    class.has_mutable_segments,
+                ) as Arc<dyn ExecutionPlan>);
+            }
+            out
+        };
 
         Ok(ScaleUpLeafNodeEventResponse::new(Arc::new(
             datafusion_distributed::DistributedLeafExec::try_new(final_plan, variants)?,
         )))
     };
     Some(scale())
+}
+
+/// Summary of remote-execution eligibility computed across a distributed physical plan.
+#[derive(Clone, Debug, Default)]
+pub struct RemotePlanSummary {
+    /// Source indices whose segment views contain at least one mutable segment. Deferred lookup
+    /// nodes (`TantivyFetchExec`, `TantivyDecodeExec`, `SegmentedTopKExec`) referencing these
+    /// sources must run on the coordinator because remote workers only load the immutable prefix.
+    pub mutable_source_indices: HashSet<usize>,
+    /// True if at least one scan variant in the plan is eligible to offload to a remote worker.
+    pub has_remote_eligible_scan: bool,
+    /// True if any scan uses features not supported in remote TCP mode (heap filters or vector
+    /// distance ordering, which requires DSM `SharedVectorRouting`).
+    pub has_unsupported_remote_features: bool,
+}
+
+/// Inspects a distributed physical plan built under [`RemotePlanConfig`] and configures
+/// [`VisibilityFilterExec`] all-visible bypass flags for M0 remote execution.
+pub fn prepare_remote_plan(plan: &Arc<dyn ExecutionPlan>) -> RemotePlanSummary {
+    let mut summary = RemotePlanSummary::default();
+    let mut all_visible_by_plan_pos: HashMap<usize, bool> = HashMap::default();
+
+    visit_scan_nodes(plan, &mut |scan| {
+        if scan.resolved_query().has_heap_filters() || scan.vector_order_by().is_some() {
+            summary.has_unsupported_remote_features = true;
+        }
+        if matches!(
+            scan.remote_placement,
+            RemotePlacement::RemoteEligible { .. }
+        ) {
+            summary.has_remote_eligible_scan = true;
+        }
+
+        let (all_remote_eligible, has_mutable) =
+            if matches!(scan.remote_placement, RemotePlacement::Unset) {
+                match classify_scan_segments_for_remote(scan) {
+                    Some(class) => (class.local_only.is_empty(), class.has_mutable_segments),
+                    None => (false, true),
+                }
+            } else {
+                (scan.all_segments_remote_eligible, scan.has_mutable_segments)
+            };
+
+        if let Some(plan_pos) = scan.deferred_ctid_plan_position() {
+            all_visible_by_plan_pos
+                .entry(plan_pos)
+                .and_modify(|v| *v &= all_remote_eligible)
+                .or_insert(all_remote_eligible);
+        }
+        if has_mutable && let Some(source_idx) = scan.source_idx() {
+            summary.mutable_source_indices.insert(source_idx);
+        }
+    });
+
+    fn stamp_visibility_filters(
+        node: &Arc<dyn ExecutionPlan>,
+        all_visible_by_plan_pos: &HashMap<usize, bool>,
+    ) {
+        if let Some(vis) =
+            node.downcast_ref::<crate::postgres::customscan::joinscan::visibility_filter::VisibilityFilterExec>()
+        {
+            let can_bypass = !vis.plan_pos_oids().is_empty()
+                && vis
+                    .plan_pos_oids()
+                    .iter()
+                    .all(|(pos, _)| all_visible_by_plan_pos.get(pos) == Some(&true));
+            vis.set_remote_all_visible_bypass(can_bypass);
+        }
+        if let Some(leaf) = node.downcast_ref::<datafusion_distributed::DistributedLeafExec>() {
+            stamp_visibility_filters(leaf.original(), all_visible_by_plan_pos);
+            for variant in leaf.variants() {
+                stamp_visibility_filters(variant, all_visible_by_plan_pos);
+            }
+            return;
+        }
+        if let Some(fp) = node.downcast_ref::<FilterPassthroughExec>() {
+            stamp_visibility_filters(fp.inner(), all_visible_by_plan_pos);
+            return;
+        }
+        for child in node.children() {
+            stamp_visibility_filters(child, all_visible_by_plan_pos);
+        }
+    }
+
+    stamp_visibility_filters(plan, &all_visible_by_plan_pos);
+    summary
 }
 
 /// Stamp the leader's `ParallelScanState` pointer into every `PgSearchScanPlan` reachable from
@@ -2975,7 +3559,8 @@ pub fn prepare_vector_routing(plan: &Arc<dyn ExecutionPlan>) {
             let mut state = scan.state.lock().unwrap();
             let scan_state = match &mut *state {
                 ExecutionState::Shared { scan_state, .. }
-                | ExecutionState::RangePartitioned { scan_state, .. } => scan_state.get_mut(token),
+                | ExecutionState::RangePartitioned { scan_state, .. }
+                | ExecutionState::AssignedSegments { scan_state, .. } => scan_state.get_mut(token),
                 ExecutionState::Consumed | ExecutionState::Uninitialized => return,
             };
             let match_fraction = estimate_routing_match_fraction(scan, &scan_state.reader, name);
@@ -3238,5 +3823,57 @@ mod tests {
 
         assert_eq!(plan.lazy_sort().map(|ls| ls.initial_window), Some(25.0));
         assert_eq!(plan.properties().output_ordering(), ordering.as_ref());
+    }
+}
+
+#[cfg(test)]
+mod remote_unit_tests {
+    use super::*;
+
+    #[test]
+    fn lpt_partition_segments_covers_disjoint_balanced_and_edge_cases() {
+        let seg = |b: u8| SegmentId::from_bytes([b; 16]);
+        // Zero buckets returns empty.
+        assert!(lpt_partition_segments(&[(seg(1), 10)], 0).is_empty());
+
+        // Parameterized workloads: skewed, equal, fewer segments than buckets, empty.
+        let cases: &[(&[(u8, u64)], usize)] = &[
+            (&[], 4),
+            (&[(1, 100)], 3),
+            (&[(1, 100), (2, 100), (3, 100), (4, 100)], 2),
+            (&[(1, 10), (2, 90), (3, 40), (4, 50), (5, 30), (6, 20)], 3),
+            (&[(1, 1000), (2, 500), (3, 500), (4, 1), (5, 1)], 2),
+        ];
+
+        for &(spec, num_buckets) in cases {
+            let input: Vec<(SegmentId, u64)> = spec.iter().map(|&(b, w)| (seg(b), w)).collect();
+            let weights: HashMap<SegmentId, u64> = input.iter().copied().collect();
+            let buckets = lpt_partition_segments(&input, num_buckets);
+            assert_eq!(buckets.len(), num_buckets);
+
+            // Disjoint union equals input set exactly.
+            let mut seen = HashSet::default();
+            for bucket in &buckets {
+                for &id in bucket {
+                    assert!(seen.insert(id), "duplicate segment in LPT buckets");
+                }
+            }
+            assert_eq!(seen.len(), input.len());
+
+            // Deterministic across repeated calls.
+            assert_eq!(buckets, lpt_partition_segments(&input, num_buckets));
+
+            // For the classic 2-bucket [1000, 500, 500, 1, 1] case, max load <= 1002.
+            if spec.len() == 5 && num_buckets == 2 {
+                let loads: Vec<u64> = buckets
+                    .iter()
+                    .map(|b| b.iter().map(|id| weights[id]).sum())
+                    .collect();
+                assert!(
+                    loads.iter().all(|&l| (1000..=1002).contains(&l)),
+                    "{loads:?}"
+                );
+            }
+        }
     }
 }

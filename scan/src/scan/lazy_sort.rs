@@ -311,6 +311,8 @@ enum LazySegmentTarget {
     RangePartitioned {
         target: Box<(PartitionSegments, SearchQueryInput)>,
     },
+    /// Static disjoint segment assignment for remote TCP MPP tasks (no DSM `ParallelScanState`).
+    Assigned { segments: Vec<SegmentId> },
     Dynamic {
         parallel_state: Option<*mut ParallelScanState>,
         source_idx: Option<usize>,
@@ -325,6 +327,7 @@ impl LazySegmentTarget {
         reader: &SearchIndexReader,
         range_boundaries: Option<&RangePartitioning>,
         assigned_partition_segments: Option<PartitionSegments>,
+        assigned_segments: Option<Vec<SegmentId>>,
         target_partition: usize,
         parallel_state: Option<*mut ParallelScanState>,
         source_idx: Option<usize>,
@@ -336,6 +339,8 @@ impl LazySegmentTarget {
             Self::RangePartitioned {
                 target: Box::new((segments, bounds)),
             }
+        } else if let Some(segments) = assigned_segments {
+            Self::Assigned { segments }
         } else {
             Self::Dynamic {
                 parallel_state,
@@ -375,6 +380,11 @@ impl LazySegmentTarget {
                     .retain(|id| !rejected.contains(id));
                 rejected.len()
             }
+            Self::Assigned { segments } => {
+                let rejected = rejected_segments(reader, &pruner, segments.iter().copied());
+                segments.retain(|id| !rejected.contains(id));
+                rejected.len()
+            }
             Self::Dynamic {
                 parallel_state: None,
                 claimed_segments,
@@ -395,7 +405,7 @@ impl LazySegmentTarget {
     fn range_target(&self) -> Option<&(PartitionSegments, SearchQueryInput)> {
         match self {
             Self::RangePartitioned { target } => Some(target.as_ref()),
-            Self::Dynamic { .. } => None,
+            Self::Assigned { .. } | Self::Dynamic { .. } => None,
         }
     }
 
@@ -406,6 +416,7 @@ impl LazySegmentTarget {
                 claimed_segments,
                 ..
             } => Some(claimed_segments.borrow().len()),
+            Self::Assigned { segments } => Some(segments.len()),
             _ => None,
         }
     }
@@ -436,6 +447,62 @@ impl LazySegmentTarget {
                         bounds,
                         pull.window,
                     )
+                }
+            }
+            Self::Assigned { segments } => {
+                let aux_collector = if pull.is_first_pull {
+                    lazy_sort.telemetry.as_ref().and_then(|t| {
+                        crate::postgres::customscan::mpp::run_on_main_thread(|token| {
+                            t.lock()
+                                .unwrap()
+                                .get_mut(token)
+                                .first_pull_aux_collector
+                                .take()
+                        })
+                    })
+                } else {
+                    None
+                };
+                let seg_iter = segments
+                    .iter()
+                    .copied()
+                    .take_while(|_| !check_for_interrupts_or_cancel());
+                if let Some(ref orderby_info) = lazy_sort.orderby_info {
+                    reader.search_top_k_in_segments(
+                        seg_iter,
+                        orderby_info,
+                        pull.window.limit.0,
+                        pull.window.offset.0,
+                        aux_collector,
+                        None,
+                        routing,
+                    )
+                } else {
+                    let mut res = reader.search_top_k_unordered_in_segments(
+                        seg_iter,
+                        pull.window.limit.0,
+                        pull.window.offset.0,
+                    );
+                    if !check_for_interrupts_or_cancel()
+                        && let Some(aux) = aux_collector
+                    {
+                        let segs_for_agg = segments
+                            .iter()
+                            .copied()
+                            .take_while(|_| !check_for_interrupts_or_cancel());
+                        res.aggregation_results = Some(if let Some(vischeck) = aux.vischeck {
+                            reader.collect_segments(
+                                segs_for_agg,
+                                crate::aggregate::mvcc_collector::MVCCFilterCollector::new(
+                                    aux.aggregation_collector,
+                                    vischeck,
+                                ),
+                            )
+                        } else {
+                            reader.collect_segments(segs_for_agg, aux.aggregation_collector)
+                        });
+                    }
+                    res
                 }
             }
             Self::Dynamic {
@@ -828,6 +895,7 @@ impl LazySortStreamState {
             parallel_state,
             range_boundaries,
             assigned_partition_segments,
+            assigned_segments,
             target_partition,
             schema,
             mut dynamic_filters,
@@ -901,6 +969,7 @@ impl LazySortStreamState {
             &reader,
             range_boundaries.as_ref(),
             assigned_partition_segments,
+            assigned_segments,
             target_partition,
             parallel_state,
             source_idx,

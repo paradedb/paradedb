@@ -2409,7 +2409,34 @@ impl AggregateScan {
             let mpp_metrics = MppMetricsCollection::from_instrument(state.csstate.ss.ps.instrument);
             // EXPLAIN ANALYZE of a vector-ordered source reports its scan's vector search counters.
             let collect_vector_metrics = vector_ordered && mpp_metrics.is_enabled();
-            let plan_ctx = if let Some(budget) = mpp_budget {
+            let remote_candidate = mpp_budget.and_then(|base_budget| {
+                let sources = state
+                    .custom_state()
+                    .datafusion_state
+                    .as_ref()
+                    .expect("DataFusion state must be initialized")
+                    .plan
+                    .sources();
+                let has_unsupported = vector_ordered
+                    || sources.iter().any(|s| {
+                        s.scan_info.mode.query().has_heap_filters()
+                            || s.scan_info.vector_order_by.is_some()
+                    });
+                if has_unsupported {
+                    return None;
+                }
+                let target =
+                    crate::postgres::customscan::mpp::remote_transport::resolve_remote_workers_for_current_db()?;
+                target.effective_budget(base_budget)
+            });
+            let plan_ctx = if let Some((remote_budget, ref remote_urls)) = remote_candidate {
+                crate::postgres::customscan::mpp::remote_worker::build_remote_mpp_plan_context(
+                    create_aggregate_session_context(),
+                    remote_budget,
+                    remote_urls,
+                    mpp_metrics,
+                )
+            } else if let Some(budget) = mpp_budget {
                 Self::build_mpp_plan_context(budget, mpp_metrics)
             } else {
                 create_serial_execution_context(collect_vector_metrics)
@@ -2459,13 +2486,159 @@ impl AggregateScan {
             };
             let plan_us = t_plan.elapsed().as_micros() as u64;
 
-            // On a launch fallback (nothing to distribute, or too few attached workers) no workers
-            // remain and the `DistributedExec` shape has no mesh to read from, so replan serially
-            // below.
-            let leader = if let Some(budget) = mpp_budget {
-                Self::launch_mpp(state, budget, &physical_plan, &runtime)
+            let remote_started = if let Some((remote_budget, remote_urls)) = remote_candidate {
+                if !mpp_plan_has_data_parallelism(&physical_plan) {
+                    Some(None)
+                } else {
+                    let summary = crate::scan::execution_plan::prepare_remote_plan(&physical_plan);
+                    if !summary.has_unsupported_remote_features && summary.has_remote_eligible_scan
+                    {
+                        let full_source_views: Vec<crate::index::mvcc::SegmentView> = mpp_manifests
+                            .iter()
+                            .map(|m| m.segment_view_for_parallel_workers())
+                            .collect();
+                        let spilled = Arc::clone(
+                            &state
+                                .custom_state()
+                                .datafusion_state
+                                .as_ref()
+                                .expect("DataFusion state must be initialized")
+                                .spilled,
+                        );
+                        match crate::postgres::customscan::mpp::remote_worker::start_remote_mpp_leader(
+                            create_aggregate_session_context(),
+                            remote_budget,
+                            remote_urls,
+                            full_source_views,
+                            runtime_expr_context,
+                            summary.mutable_source_indices,
+                            &runtime,
+                            spilled,
+                            mpp_metrics,
+                        ) {
+                            Ok((exec_ctx, leader)) => Some(Some((exec_ctx, leader))),
+                            Err(err) => {
+                                pgrx::warning!(
+                                    "remote TCP MPP startup failed, falling back to local MPP: {err}"
+                                );
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                }
             } else {
                 None
+            };
+
+            let (ctx, physical_plan) = match remote_started {
+                Some(Some((exec_ctx, leader))) => {
+                    let df_state = state
+                        .custom_state_mut()
+                        .datafusion_state
+                        .as_mut()
+                        .expect("DataFusion state must be initialized");
+                    let mut timing = leader.timing;
+                    timing.plan_us = plan_us;
+                    df_state.launch_timing = Some(timing);
+                    df_state.mpp = MppLifecycle::remote_active(leader);
+                    (exec_ctx, physical_plan)
+                }
+                Some(None) => {
+                    let df_state = state
+                        .custom_state_mut()
+                        .datafusion_state
+                        .as_mut()
+                        .expect("DataFusion state must be initialized");
+                    df_state.mpp = MppLifecycle::Disabled;
+                    let serial_ctx = create_serial_execution_context(collect_vector_metrics);
+                    let plan = Self::build_agg_physical_plan(
+                        df_state,
+                        &runtime,
+                        &serial_ctx,
+                        None,
+                        runtime_expr_context,
+                        runtime_planstate,
+                    );
+                    (serial_ctx, plan)
+                }
+                None => {
+                    // If `physical_plan` was built under `RemotePlanConfig` and declined remote
+                    // execution, rebuild for local DSM MPP before calling `launch_mpp`.
+                    let local_physical_plan = if let Some(budget) = mpp_budget
+                        && plan_ctx
+                            .state()
+                            .config()
+                            .get_extension::<crate::scan::execution_plan::RemotePlanConfig>()
+                            .is_some()
+                    {
+                        let local_plan_ctx = Self::build_mpp_plan_context(budget, mpp_metrics);
+                        let df_state = state
+                            .custom_state_mut()
+                            .datafusion_state
+                            .as_mut()
+                            .expect("DataFusion state must be initialized");
+                        Self::build_agg_physical_plan(
+                            df_state,
+                            &runtime,
+                            &local_plan_ctx,
+                            Some(mpp_manifests.as_slice()),
+                            runtime_expr_context,
+                            runtime_planstate,
+                        )
+                    } else {
+                        physical_plan
+                    };
+                    // On a launch fallback (nothing to distribute, or too few attached workers) no
+                    // workers remain and the `DistributedExec` shape has no mesh to read from, so
+                    // replan serially below.
+                    let leader = if let Some(budget) = mpp_budget {
+                        Self::launch_mpp(state, budget, &local_physical_plan, &runtime)
+                    } else {
+                        None
+                    };
+
+                    let df_state = state
+                        .custom_state_mut()
+                        .datafusion_state
+                        .as_mut()
+                        .expect("DataFusion state must be initialized");
+                    if is_mpp {
+                        match leader {
+                            Some(mut leader) => {
+                                let exec_ctx = build_mpp_exec_context(
+                                    create_aggregate_session_context(),
+                                    &mut leader,
+                                    &runtime,
+                                    Arc::clone(&df_state.spilled),
+                                    mpp_metrics,
+                                );
+                                let mut timing = leader.timing;
+                                timing.plan_us = plan_us;
+                                df_state.launch_timing = Some(timing);
+                                df_state.mpp = MppLifecycle::active(leader);
+                                (exec_ctx, local_physical_plan)
+                            }
+                            None => {
+                                df_state.mpp = MppLifecycle::Disabled;
+                                let serial_ctx =
+                                    create_serial_execution_context(collect_vector_metrics);
+                                let plan = Self::build_agg_physical_plan(
+                                    df_state,
+                                    &runtime,
+                                    &serial_ctx,
+                                    None,
+                                    runtime_expr_context,
+                                    runtime_planstate,
+                                );
+                                (serial_ctx, plan)
+                            }
+                        }
+                    } else {
+                        (plan_ctx, local_physical_plan)
+                    }
+                }
             };
 
             let df_state = state
@@ -2473,39 +2646,6 @@ impl AggregateScan {
                 .datafusion_state
                 .as_mut()
                 .expect("DataFusion state must be initialized");
-            let (ctx, physical_plan) = if is_mpp {
-                match leader {
-                    Some(mut leader) => {
-                        let exec_ctx = build_mpp_exec_context(
-                            create_aggregate_session_context(),
-                            &mut leader,
-                            &runtime,
-                            Arc::clone(&df_state.spilled),
-                            mpp_metrics,
-                        );
-                        let mut timing = leader.timing;
-                        timing.plan_us = plan_us;
-                        df_state.launch_timing = Some(timing);
-                        df_state.mpp = MppLifecycle::active(leader);
-                        (exec_ctx, physical_plan)
-                    }
-                    None => {
-                        df_state.mpp = MppLifecycle::Disabled;
-                        let serial_ctx = create_serial_execution_context(collect_vector_metrics);
-                        let plan = Self::build_agg_physical_plan(
-                            df_state,
-                            &runtime,
-                            &serial_ctx,
-                            None,
-                            runtime_expr_context,
-                            runtime_planstate,
-                        );
-                        (serial_ctx, plan)
-                    }
-                }
-            } else {
-                (plan_ctx, physical_plan)
-            };
 
             let task_ctx = build_task_context(
                 &ctx,

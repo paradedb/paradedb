@@ -38,10 +38,11 @@ use std::sync::Arc;
 
 use crate::api::HashMap;
 use crate::index::fast_fields_helper::{FFHelper, FieldCardinality, for_each_segment};
+use crate::index::mvcc::{SegmentView, SegmentViewEntry};
 use crate::scan::deferred_encode::{DeferredColumn, DeferredValue};
 use crate::scan::deferred_lookup::{
-    DecodeTarget, LookupRebuildContext, PhysicalDeferredField, ffhelper_for, preserved_ordering,
-    rebuild_missing_ffhelpers,
+    DecodeTarget, LookupDecodeSource, LookupRebuildContext, PhysicalDeferredField, ffhelper_for,
+    preserved_ordering, rebuild_missing_ffhelpers, wire_views_for_fields,
 };
 use crate::scan::execution_plan::UnsafeSendStream;
 
@@ -128,8 +129,12 @@ impl TantivyDecodeExec {
 
     /// Serialize for leader dispatch. The `ffhelpers` are live and don't travel; the worker
     /// pulls them from the scans in its decoded subtree, keyed by index relid.
-    pub fn encode_for_dispatch(&self) -> Result<Vec<u8>> {
-        serde_json::to_vec(&self.deferred_fields).map_err(|e| {
+    pub fn encode_for_dispatch(&self, remote_source_views: &[SegmentView]) -> Result<Vec<u8>> {
+        let payload = DecodeDispatchPayload {
+            remote_views: wire_views_for_fields(&self.deferred_fields, remote_source_views),
+            deferred_fields: self.deferred_fields.clone(),
+        };
+        serde_json::to_vec(&payload).map_err(|e| {
             DataFusionError::Internal(format!("TantivyDecodeExec dispatch: serialize: {e}"))
         })
     }
@@ -138,23 +143,29 @@ impl TantivyDecodeExec {
         buf: &[u8],
         input: Arc<dyn ExecutionPlan>,
         mut ffhelpers: HashMap<u32, Arc<FFHelper>>,
-        parallel_state: Option<*mut crate::postgres::ParallelScanState>,
+        decode_source: LookupDecodeSource<'_>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let deferred_fields: Vec<PhysicalDeferredField> =
-            serde_json::from_slice(buf).map_err(|e| {
-                DataFusionError::Internal(format!("TantivyDecodeExec dispatch: deserialize: {e}"))
-            })?;
+        let payload: DecodeDispatchPayload = serde_json::from_slice(buf).map_err(|e| {
+            DataFusionError::Internal(format!("TantivyDecodeExec dispatch: deserialize: {e}"))
+        })?;
         rebuild_missing_ffhelpers(
-            &deferred_fields,
+            &payload.deferred_fields,
             &mut ffhelpers,
-            LookupRebuildContext { parallel_state },
+            LookupRebuildContext::from_decode_source(decode_source, &payload.remote_views),
         )?;
         Ok(Arc::new(TantivyDecodeExec::new(
             input,
-            deferred_fields,
+            payload.deferred_fields,
             ffhelpers,
         )?))
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DecodeDispatchPayload {
+    deferred_fields: Vec<PhysicalDeferredField>,
+    #[serde(default)]
+    remote_views: Vec<(usize, Vec<SegmentViewEntry>)>,
 }
 
 fn list_struct_fields(dt: &DataType) -> Option<(&FieldRef, &Fields)> {

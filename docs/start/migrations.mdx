@@ -63,6 +63,27 @@ Declaring your indexes in the contract lets you search them by name. For example
 4. Run `npx drizzle-kit generate` to generate a migration for your indexes.
 5. Run `npx drizzle-kit migrate` to apply both migrations in order.
 
+<Accordion title="Example Drizzle schema">
+
+In your schema file, include the index in the table definition.
+
+```ts
+import { integer, pgTable, text } from "drizzle-orm/pg-core";
+import { indexing } from "@paradedb/drizzle-paradedb";
+
+export const products = pgTable(
+  "products",
+  {
+    id: integer("id").primaryKey(),
+    description: text("description"),
+  },
+  (table) => [
+    indexing.paradedbIndex("products_search").on(table.id, table.description),
+  ],
+);
+```
+
+</Accordion>
 </Tab>
 
 <Tab title="Django">
@@ -73,23 +94,86 @@ Declaring your indexes in the contract lets you search them by name. For example
 4. Add `CreateExtension("pg_search")` to `operations` before the first `CreateModel` or `AddIndex` that uses ParadeDB.
 5. Run `python manage.py migrate`.
 
+<Accordion title="Example Django migration">
+
+This example assumes `shop.0001_initial` created the `Product` model.
+
+```python
+from django.contrib.postgres.operations import CreateExtension
+from django.db import migrations
+from paradedb.indexes import ParadeDBIndex
+
+
+class Migration(migrations.Migration):
+    dependencies = [("shop", "0001_initial")]
+
+    operations = [
+        CreateExtension("pg_search"),
+        migrations.AddIndex(
+            model_name="product",
+            index=ParadeDBIndex(
+                name="products_search",
+                fields={"id": {}, "description": {}},
+            ),
+        ),
+    ]
+```
+
+</Accordion>
 </Tab>
 
 <Tab title="SQLAlchemy">
 
 1. Import `paradedb.sqlalchemy.alembic` in Alembic's `env.py` to register the ParadeDB migration operations.
-2. In `upgrade()`, call `op.execute("CREATE EXTENSION IF NOT EXISTS pg_search")` before creating any ParadeDB objects.
-3. Once the table exists, create your indexes. For example, call `op.create_paradedb_index("products_search", "products", ["id", "description"])`.
-4. In `downgrade()`, call `op.drop_paradedb_index("products_search")`.
+2. In `upgrade()`, enable `pg_search` before creating your indexes with `op.create_paradedb_index`.
+3. In `downgrade()`, remove your indexes with `op.drop_paradedb_index`.
 
+<Accordion title="Example Alembic migration">
+
+In a new revision, keep the generated revision identifiers and update the functions to index the existing `products` table.
+
+```python
+from alembic import op
+
+
+def upgrade():
+    op.execute("CREATE EXTENSION IF NOT EXISTS pg_search")
+    op.create_paradedb_index("products_search", "products", ["id", "description"])
+
+
+def downgrade():
+    op.drop_paradedb_index("products_search")
+```
+
+</Accordion>
 </Tab>
 
 <Tab title="Rails">
 
 1. In the migration's `up` method, call `enable_extension "pg_search"` before creating any ParadeDB columns or indexes.
-2. Once the table exists, create your indexes. For example, call `add_paradedb_index :products, fields: { id: {}, description: {} }, name: :products_search`.
-3. In `down`, call `remove_paradedb_index :products, name: :products_search`.
+2. Create your indexes with `add_paradedb_index`.
+3. In `down`, remove your indexes with `remove_paradedb_index`.
 
+<Accordion title="Example Rails migration">
+
+This migration adds a search index to an existing `products` table.
+
+```ruby
+class AddProductSearch < ActiveRecord::Migration[8.1]
+  def up
+    enable_extension "pg_search"
+    add_paradedb_index :products,
+      fields: { id: {}, description: {} },
+      name: :products_search
+  end
+
+  def down
+    remove_paradedb_index :products, name: :products_search
+  end
+end
+```
+
+</Accordion>
 </Tab>
 
 <Tab title="EF Core">
@@ -100,6 +184,22 @@ Declaring your indexes in the contract lets you search them by name. For example
 4. Check that the migration enables `pg_search` before creating your indexes.
 5. Run `dotnet ef database update`.
 
+<Accordion title="Example EF Core model configuration">
+
+In your `DbContext`, import `ParadeDB.EntityFrameworkCore.Extensions` and configure the index on your `Product` entity.
+
+```cs
+protected override void OnModelCreating(ModelBuilder modelBuilder)
+{
+    base.OnModelCreating(modelBuilder);
+
+    modelBuilder.Entity<Product>()
+        .HasParadeDbIndex("products_search", p => p.Id)
+        .HasField(p => p.Description);
+}
+```
+
+</Accordion>
 </Tab>
 </Tabs>
 

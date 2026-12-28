@@ -1,6 +1,16 @@
 {
   "skips": [
     {
+      "reason": "ORM migration examples require project-specific schemas, migration history or a DbContext outside the tutorial query runner.",
+      "fences": [
+        ["start/migrations.mdx::fence-002", "facc96ec5cf74130bc24e0ecf2d46b834c39a47734f4d17f45096d0e8388dd97"],
+        ["start/migrations.mdx::fence-003", "387942c23b6f054b2acb05d4ff663bce4a2b3c142f03b683df3da603e856e57e"],
+        ["start/migrations.mdx::fence-004", "f563417c3a558906b74f73b733c84aee8fda0e79a9d01d1cf350e23960965826"],
+        ["start/migrations.mdx::fence-005", "6d0f8ff37e5c8fc278fd7d9b0ca3ec1898ca6db562c43aeee5cf50b9dfb4846b"],
+        ["start/migrations.mdx::fence-006", "4bbc8d1db285647da1a5225717d9f76d14b418abf48e9a049c1821139d1473be"]
+      ]
+    },
+    {
       "reason": "Operational example requires the deployment or administration environment described on this page.",
       "fences": [
         ["concepts/architecture.mdx::fence-001", "3ad111a976ba2bb4cbcca8bd66597520783e026fa1fd934d470cc5d781f739b5"],

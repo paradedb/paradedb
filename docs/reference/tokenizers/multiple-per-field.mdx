@@ -4,8 +4,7 @@ description: Apply different token configurations to the same field
 canonical: https://www.paradedb.com/docs/reference/tokenizers/multiple-per-field
 ---
 
-In many cases, a text field needs to be tokenized multiple ways. For instance, using the [unicode](/reference/tokenizers/available-tokenizers/unicode)
-tokenizer for search, and the [literal](/reference/tokenizers/available-tokenizers/literal) tokenizer for [Top K ordering](/reference/filtering-and-sorting/top-k).
+In many cases, a text field needs to be tokenized multiple ways. For instance, using the [unicode](/reference/tokenizers/available-tokenizers/unicode) tokenizer for search, and the [literal](/reference/tokenizers/available-tokenizers/literal) tokenizer for [Top K ordering](/reference/filtering-and-sorting/top-k).
 
 To tokenize a field in more than one way, append an `alias=<alias_name>` argument to the additional tokenizer configurations.
 The alias name can be any string you like. For instance, the following statement tokenizes `description` using both the simple and literal tokenizers.
@@ -19,8 +18,7 @@ USING paradedb (
 );
 ```
 
-Under the hood, two distinct fields are created in the index: a field called `description`, which uses the literal tokenizer,
-and an aliased field called `description_simple`, which uses the simple tokenizer.
+Under the hood, two distinct fields are created in the index: a field called `description`, which uses the literal tokenizer, and an aliased field called `description_simple`, which uses the simple tokenizer.
 
 To query against the aliased field, cast it to `pdb.alias('alias_name')`:
 

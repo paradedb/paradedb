@@ -152,6 +152,8 @@ See the [Tantivy documentation](https://docs.rs/tantivy/latest/tantivy/aggregati
 
 ## Cap a Count
 
+<Note>Capped counts are available in ParadeDB **`0.28.5+`**.</Note>
+
 To show a total such as "1000+ results", count rows with `{"count": {"up_to": N}}`. The count is tracked up to that number, and `relation` says whether it is exact:
 
 - `"eq"`: the number is the exact count.

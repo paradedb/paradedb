@@ -31,7 +31,7 @@
 //! Note: ORDER BY score pushdown is implemented via pathkeys on CustomPath at planning
 //! time. See `pathkey_uses_scores_from_source()` in planning.rs.
 
-use crate::api::{OrderByFeature, OrderByInfo};
+use crate::api::{OrderByFeature, OrderByInfo, QueryVector};
 use crate::index::fast_fields_helper::{FieldCardinality, WhichFastField};
 use crate::nodecast;
 use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
@@ -1500,8 +1500,9 @@ impl RelNode {
                     q.collect_expression_nodes_into(out);
                 }
                 if let Some(ref vec_ob) = source.scan_info.vector_order_by
-                    && let crate::api::OrderByFeature::VectorDistance {
-                        query_vector: crate::api::QueryVector::Expr(ref expr_str),
+                    && let OrderByFeature::VectorDistance {
+                        query_vector:
+                            QueryVector::Expr(ref expr_str) | QueryVector::InitPlan(ref expr_str),
                         ..
                     } = vec_ob.feature
                 {
@@ -1887,7 +1888,9 @@ impl RelNode {
 
     /// Returns true if `target_rti` is reachable through a branch of `Inner`, `Semi` (when in
     /// `left`), and `RightSemi` (when in `right`) equi-joins (plus optional `Filter` nodes), with
-    /// no `Unnest`, outer, anti, mark, or keyless joins along that branch.
+    /// no `Unnest`, outer, anti, mark, or keyless joins along that branch, and no keyless `Inner`
+    /// or outer join on a sibling branch of an enclosing `Inner` join that DataFusion's
+    /// `EliminateCrossJoin` / `EliminateOuterJoin` could flatten and lift above `target_rti`.
     pub fn supports_vector_order_by(&self, target_rti: pg_sys::Index) -> bool {
         match self {
             RelNode::Scan(s) => s.contains_rti(target_rti),
@@ -1901,8 +1904,10 @@ impl RelNode {
                     JoinType::Inner => {
                         if j.left.contains_rti(target_rti) {
                             j.left.supports_vector_order_by(target_rti)
+                                && !j.right.has_keyless_flattenable_join()
                         } else if j.right.contains_rti(target_rti) {
                             j.right.supports_vector_order_by(target_rti)
+                                && !j.left.has_keyless_flattenable_join()
                         } else {
                             false
                         }
@@ -1918,6 +1923,28 @@ impl RelNode {
                     _ => false,
                 }
             }
+        }
+    }
+
+    /// Returns true if any `Inner` or outer (`Left`, `Right`, `Full`) join reachable through
+    /// `Inner`, outer, or `Filter` nodes has no equi-join keys.
+    ///
+    /// DataFusion's `EliminateCrossJoin` flattens contiguous `Inner` joins (including outer joins
+    /// reduced to `Inner` by `EliminateOuterJoin`) and moves keyless joins above equi-joins,
+    /// which would place a `NestedLoopJoinExec` or `CrossJoinExec` above the vector-ordered scan.
+    fn has_keyless_flattenable_join(&self) -> bool {
+        match self {
+            RelNode::Scan(_) | RelNode::Unnest(_) => false,
+            RelNode::Filter(f) => f.input.has_keyless_flattenable_join(),
+            RelNode::Join(j) => match j.join_type {
+                JoinType::Inner | JoinType::Left | JoinType::Right | JoinType::Full => {
+                    j.equi_keys.is_empty()
+                        || j.left.has_keyless_flattenable_join()
+                        || j.right.has_keyless_flattenable_join()
+                }
+                // Semi, Anti, and Mark joins are never flattened into an enclosing `Inner` join.
+                _ => false,
+            },
         }
     }
 
@@ -2275,8 +2302,8 @@ impl JoinCSClause {
             }
         }
         for ob in &self.order_by {
-            if let crate::api::OrderByFeature::VectorDistance {
-                query_vector: crate::api::QueryVector::Expr(ref expr_str),
+            if let OrderByFeature::VectorDistance {
+                query_vector: QueryVector::Expr(ref expr_str) | QueryVector::InitPlan(ref expr_str),
                 ..
             } = ob.feature
             {
@@ -2296,8 +2323,8 @@ impl JoinCSClause {
         let mut found = self.order_by.iter().any(|ob| {
             matches!(
                 ob.feature,
-                crate::api::OrderByFeature::VectorDistance {
-                    query_vector: crate::api::QueryVector::Expr(_),
+                OrderByFeature::VectorDistance {
+                    query_vector: QueryVector::Expr(_) | QueryVector::InitPlan(_),
                     ..
                 }
             )

@@ -16,6 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+use crate::api::{OrderByFeature, QueryVector};
 use crate::customscan::aggregatescan::AggregateCSClause;
 use crate::customscan::aggregatescan::exec::AggregationResultsRow;
 use crate::index::reader::index::{SearchIndexManifest, SegmentPruningEstimate};
@@ -34,6 +35,7 @@ use crate::postgres::heap::VisibilityStats;
 use crate::query::SearchQueryInput;
 use crate::query::tid_bitmap_stream::BitmapCell;
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use datafusion::physical_plan::SendableRecordBatchStream;
@@ -88,16 +90,19 @@ pub struct DataFusionAggState {
     pub targetlist: JoinAggregateTargetList,
     /// Optional TopK sort+limit pushed down from Postgres.
     pub topk: Option<DataFusionTopK>,
-    /// Raw PG Expr pointers from custom_exprs (after setrefs transforms
-    /// Var nodes to INDEX_VAR references). Used to translate non-@@@
-    /// cross-table predicates at execution time.
-    pub custom_exprs: *mut pg_sys::List,
+    /// Leading multi-table predicate Expr pointers sliced from `CustomScan.custom_exprs`
+    /// (after setrefs transforms Var nodes to INDEX_VAR references). Trailing entries
+    /// appended for PostgreSQL `finalize_plan` InitPlan tracking are excluded here.
+    /// Used to translate non-@@@ cross-table predicates at execution time.
+    pub custom_exprs: Vec<*mut pg_sys::Node>,
     /// The custom_scan_tlist from the CustomScan node. Used to resolve
     /// INDEX_VAR references in custom_exprs back to original (rti, attno)
     /// pairs during DataFusion expression translation.
     pub custom_scan_tlist: *mut pg_sys::List,
     /// HAVING clause filter applied after aggregation.
     pub having_filter: Option<FilterExpr>,
+    /// Pre-elision scan query for an InitPlan vector distinct source, restored if NULL.
+    pub vector_pre_elision_query: Option<Arc<SearchQueryInput>>,
     /// Pristine pre-solve snapshot for rescans when runtime expressions or parameters exist.
     pub base: Option<DataFusionAggBase>,
     /// Dedicated context where this DataFusion aggregate solves runtime expressions and
@@ -173,22 +178,46 @@ impl DataFusionAggState {
     }
 
     pub fn has_postgres_expressions(&self) -> bool {
-        let mut found = false;
-        self.visit_queries(&mut |q| {
-            if q.has_postgres_expressions() {
-                found = true;
-            }
+        let mut found = self.plan.sources().into_iter().any(|s| {
+            s.scan_info.vector_order_by.as_ref().is_some_and(|ob| {
+                matches!(
+                    ob.feature,
+                    OrderByFeature::VectorDistance {
+                        query_vector: QueryVector::Expr(_) | QueryVector::InitPlan(_),
+                        ..
+                    }
+                )
+            })
         });
+        if !found {
+            self.visit_queries(&mut |q| {
+                if q.has_postgres_expressions() {
+                    found = true;
+                }
+            });
+        }
         found
     }
 
     pub fn has_parameters(&self) -> bool {
-        let mut found = false;
-        self.visit_queries(&mut |q| {
-            if q.has_parameters() {
-                found = true;
-            }
+        let mut found = self.plan.sources().into_iter().any(|s| {
+            s.scan_info.vector_order_by.as_ref().is_some_and(|ob| {
+                matches!(
+                    ob.feature,
+                    OrderByFeature::VectorDistance {
+                        query_vector: QueryVector::Param(_),
+                        ..
+                    }
+                )
+            })
         });
+        if !found {
+            self.visit_queries(&mut |q| {
+                if q.has_parameters() {
+                    found = true;
+                }
+            });
+        }
         found
     }
 }

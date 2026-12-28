@@ -33,9 +33,9 @@ Apply a PR label to run one engine:
 The label is removed when the run starts. Reapply it to rerun. For an on-demand
 runner, add `benchmark-nonspot` before the engine label. Remove it to use Spot.
 
-Daily runs benchmark all three engines with VectorChord prefilter off. Manual runs
-can also select `vectorchord-prefilter` to enable it; this variant has separate
-results. Both VectorChord modes use the same unfiltered MS MARCO queries.
+Scheduled runs benchmark only pg_search. Use a PR label or manual dispatch for
+pg_vectorsearch and VectorChord. Both VectorChord modes use the same unfiltered
+MS MARCO queries and publish separate results.
 
 Manual runs select one engine:
 

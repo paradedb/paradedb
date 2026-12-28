@@ -20,7 +20,7 @@ If a query does not meet the pushdown requirements, ParadeDB falls back to Postg
 
 ## Join Pushdown
 
-Join pushdown reduces query latency by answering as much of the query as possible using the index before fetching surviving table rows. This page focuses on row-returning Top K joins; for `GROUP BY`, SQL aggregates, and `pdb.agg` across joined tables (which do not require a `LIMIT`), see [Aggregates over Joins](/reference/aggregates/limitations#join-support). For guidance on when to join normalized tables versus denormalizing, see [Schema Modeling](/reference/indexing/schema-modeling).
+Join pushdown reduces query latency by answering as much of the query as possible using the index before fetching surviving table rows. This page focuses on row-returning Top K joins; for `GROUP BY`, SQL aggregates, and `pdb.agg` across joined tables (which do not require a `LIMIT`), see [Aggregates over Joins](/reference/aggregates/limitations#join-support). For guidance on when to join normalized tables versus denormalizing, see [Schema Modeling](/start/schema-modeling).
 
 <Note>
   To disable join pushdown for debugging, run `SET
@@ -74,6 +74,11 @@ SELECT * FROM orders ORDER BY order_id LIMIT 3;
 
 ## Supported Join Types
 
+<Note>
+  To verify join pushdown for any of the examples below, run `EXPLAIN` on the
+  query and look for `ParadeDB Join Scan` in the plan.
+</Note>
+
 ### Inner Join
 
 An inner join returns rows where a matching row exists in both tables according to the join condition.
@@ -97,9 +102,7 @@ LIMIT 5;
 (2 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                          QUERY PLAN
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.00 rows=5 width=44)
@@ -147,9 +150,7 @@ LIMIT 5;
 (5 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                  QUERY PLAN
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.00 rows=5 width=11)
@@ -197,9 +198,7 @@ LIMIT 5;
 (5 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                  QUERY PLAN
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.00 rows=5 width=11)
@@ -242,9 +241,7 @@ LIMIT 5;
 (2 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                           QUERY PLAN
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.00 rows=5 width=44)
@@ -290,9 +287,7 @@ LIMIT 5;
 (4 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                  QUERY PLAN
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.05 rows=5 width=44)
@@ -340,9 +335,7 @@ LIMIT 5;
 (5 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                                                                                               QUERY PLAN
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.00 rows=5 width=44)
@@ -385,7 +378,7 @@ ORDER BY score DESC, o.order_id
 LIMIT 5;
 ```
 
-Each `pdb.score(...)` call computes a BM25 score against that table's index, and `+` sums the per-table scores in the same way a single-table BM25 query sums its clauses (unmatched `OR` branches contribute `0.0`). See [How Schema Shape Affects BM25 Scoring](/reference/indexing/schema-modeling#how-schema-shape-affects-bm25-scoring) for how corpus statistics behave across tables.
+Each `pdb.score(...)` call computes a BM25 score against that table's index, and `+` sums the per-table scores in the same way a single-table BM25 query sums its clauses (unmatched `OR` branches contribute `0.0`). See [How Schema Shape Affects BM25 Scoring](/start/schema-modeling#how-schema-shape-affects-bm25-scoring) for how corpus statistics behave across tables.
 
 Inside `ParadeDB Join Scan`, ParadeDB chooses between two execution strategies for score-ordered Top K joins:
 

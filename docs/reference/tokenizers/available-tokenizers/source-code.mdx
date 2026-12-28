@@ -4,9 +4,7 @@ description: Tokenizes text that is actually code
 canonical: https://www.paradedb.com/docs/reference/tokenizers/available-tokenizers/source-code
 ---
 
-The source code tokenizer is intended for tokenizing code. In addition to splitting on whitespace,
-punctuation, and symbols, it also splits on common casing conventions like camel case and snake case. For instance, text like
-`my_variable` or `myVariable` would get split into `my` and `variable`.
+The source code tokenizer is intended for tokenizing code. In addition to splitting on whitespace, punctuation, and symbols, it also splits on common casing conventions like camel case and snake case. For instance, text like `my_variable` or `myVariable` would get split into `my` and `variable`.
 
 ```sql
 CREATE INDEX search_idx ON mock_items

@@ -238,7 +238,6 @@ pub unsafe fn analyze_sort_expression(
     node: *mut pg_sys::Node,
     context: VarContext,
     source: Option<&SourceContext>,
-    allow_init_plan: bool,
 ) -> Option<(SortExpressionType, *mut pg_sys::Var, Option<FieldName>)> {
     // Strip order-preserving wrappers (e.g. `id + 0`, RelabelType, CoerceToDomain)
     // so that the expression reaches the pattern-matching below in canonical form.
@@ -265,8 +264,7 @@ pub unsafe fn analyze_sort_expression(
     }
 
     if let Some(source_context) = source
-        && let Some((var, vector_sort)) =
-            extract_vector_distance(node, context, source_context, allow_init_plan)
+        && let Some((var, vector_sort)) = extract_vector_distance(node, context, source_context)
     {
         let field_name = source_context.get_attname((*var).varattno);
         return Some((vector_sort, var, field_name));
@@ -322,7 +320,6 @@ pub unsafe fn extract_vector_distance(
     node: *mut pg_sys::Node,
     context: VarContext,
     source: &SourceContext,
-    allow_init_plan: bool,
 ) -> Option<(*mut pg_sys::Var, SortExpressionType)> {
     let opexpr = nodecast!(OpExpr, node)?;
     let op_metric = VectorMetric::from_opoid((*opexpr).opno)?;
@@ -388,7 +385,7 @@ pub unsafe fn extract_vector_distance(
         let VarContext::Planner(root) = context else {
             return None;
         };
-        if !allow_init_plan || value_node.contains_correlated_param(root) {
+        if value_node.contains_correlated_param(root) {
             return None;
         }
         QueryVector::InitPlan(node_to_string_owned(value_node))
@@ -505,7 +502,6 @@ where
                 translated.cast(),
                 VarContext::from_planner(root),
                 Some(context),
-                true,
             ) {
                 match sort_type {
                     SortExpressionType::Score => {
@@ -642,7 +638,6 @@ where
                         member_sort_expr(member),
                         VarContext::from_planner(root),
                         context,
-                        true,
                     )
                 })?;
                 Some(if pathkey_styles.is_empty() {
@@ -809,7 +804,6 @@ pub fn validate_topk_compatibility(parse: *mut pg_sys::Query) -> bool {
                 expr,
                 VarContext::from_query(parse),
                 reads_heap.then_some(context),
-                false,
             )
         }) else {
             return false;

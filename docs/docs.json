@@ -27,16 +27,18 @@
                 "group": "Getting Started",
                 "pages": [
                   "start/install",
+                  "start/ai-agents",
                   "start/configure-your-environment",
                   "start/create-your-first-index",
-                  "start/run-queries"
+                  "start/run-queries",
+                  "start/load-data"
                 ]
               },
               {
                 "group": "Next Steps",
                 "pages": [
-                  "start/load-data",
-                  "start/ai-agents",
+                  "start/schema-modeling",
+                  "start/migrations",
                   "start/go-to-production"
                 ]
               }
@@ -50,7 +52,6 @@
               {
                 "group": "Indexing",
                 "pages": [
-                  "reference/indexing/schema-modeling",
                   "reference/indexing/create-index",
                   {
                     "group": "Field Types",

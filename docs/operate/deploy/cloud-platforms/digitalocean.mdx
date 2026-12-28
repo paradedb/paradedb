@@ -33,7 +33,7 @@ The `tag` query parameter pins the ParadeDB version. See the [Docker Hub page](h
 curl -fsSL "https://paradedb.com/install.sh?tag=0.28.4-pg18" | sh
 ```
 
-Once the install completes, note the password printed to the terminal. You will need it for the `psql` connection string below.
+Once the install completes, save the password the installer prints. Enter it when `psql` prompts you.
 
 To ensure the container restarts automatically if the Droplet reboots:
 
@@ -49,14 +49,14 @@ In the DigitalOcean console, navigate to **Networking → Firewalls** and create
 | ------ | -------- | ------ | ---------------------- |
 | Custom | TCP      | `5432` | `<YOUR_IP_ADDRESS>/32` |
 
-Replace `<YOUR_IP_ADDRESS>` with your local machine's public IPv4 address (not the Droplet IP). To allow access from any IP, use `0.0.0.0/0` instead. Apply the firewall to your Droplet.
+Replace `<YOUR_IP_ADDRESS>` with your local machine's public IPv4 address (not the Droplet IP). Apply the firewall to your Droplet.
 
 ## Connecting to ParadeDB
 
 From your local machine:
 
 ```bash
-psql postgres://myuser:mypassword@<DROPLET_IP>:5432/paradedb
+psql -h <DROPLET_IP> -U postgres -d paradedb
 ```
 
 Replace `<DROPLET_IP>` with the public IPv4 address of your Droplet, found on the DigitalOcean console.

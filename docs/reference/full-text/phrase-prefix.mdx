@@ -82,9 +82,7 @@ PrintResults(await dbContext
 
 ## Performance Considerations
 
-A short prefix like `sh` can match thousands of terms. Lowering `max_expansion`
-can speed up the search, but you may miss results.
+A short prefix like `sh` can match thousands of terms. Lowering `max_expansion` can speed up the search, but you may miss results.
 
 For example, `running sh` can match both "running shoes" and "running shorts".
-ParadeDB considers terms in alphabetical order, so with `max_expansion` set to
-`1`, you may see "running shoes" but miss "running shorts".
+ParadeDB considers terms in alphabetical order, so with `max_expansion` set to `1`, you may see "running shoes" but miss "running shorts".

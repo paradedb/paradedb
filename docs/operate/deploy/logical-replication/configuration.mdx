@@ -8,17 +8,12 @@ Configure your publisher and subscriber for the tables and subscriptions you pla
 
 ## Choosing Publication and Subscription Boundaries
 
-For large or high-churn production tables, use one publication and one
-subscription per large table, or group only small related tables together.
+For large or high-churn production tables, use one publication and one subscription per large table, or group only small related tables together.
 
 This gives each subscription its own apply worker and replication slot.
-In normal steady-state replication, Postgres does not parallelize ordinary
-change application across tables within a single subscription, so one hot table
-can delay other tables that share that apply worker. A publication per table
-alone does not provide that isolation unless it also has its own subscription.
+In normal steady-state replication, Postgres does not parallelize ordinary change application across tables within a single subscription, so one hot table can delay other tables that share that apply worker. A publication per table alone does not provide that isolation unless it also has its own subscription.
 
-If you split replication this way, allow enough slots and workers for all your
-subscriptions, including extra capacity during the initial copy.
+If you split replication this way, allow enough slots and workers for all your subscriptions, including extra capacity during the initial copy.
 
 **On the publisher:**
 
@@ -39,22 +34,13 @@ subscriptions, including extra capacity during the initial copy.
 
 ## Handling Tables Without Primary Keys
 
-Postgres needs a replica identity to replicate `UPDATE` and `DELETE`
-operations. A primary key is best. Another suitable unique index can also be
-used as the replica identity. If a table has no suitable key, you can use the
-per-table fallback:
+Postgres needs a replica identity to replicate `UPDATE` and `DELETE` operations. A primary key is best. Another suitable unique index can also be used as the replica identity. If a table has no suitable key, you can use the per-table fallback:
 
 ```sql
 ALTER TABLE public.events REPLICA IDENTITY FULL;
 ```
 
-Do not think of this as a server-wide setting. `REPLICA IDENTITY FULL` is set
-per published table and should be treated as a fallback rather than the default
-design.
+Do not think of this as a server-wide setting. `REPLICA IDENTITY FULL` is set per published table and should be treated as a fallback rather than the default design.
 
-Postgres explicitly warns that subscriber-side `UPDATE` and `DELETE` can
-become very inefficient under `FULL`, because the subscriber must locate the
-matching row using the entire old row image rather than a compact key.
-`FULL` also increases WAL volume and replication traffic on the publisher,
-since every `UPDATE` and `DELETE` writes the full before-image of the row
-into WAL instead of just the key columns.
+Postgres explicitly warns that subscriber-side `UPDATE` and `DELETE` can become very inefficient under `FULL`, because the subscriber must locate the matching row using the entire old row image rather than a compact key.
+`FULL` also increases WAL volume and replication traffic on the publisher, since every `UPDATE` and `DELETE` writes the full before-image of the row into WAL instead of just the key columns.

@@ -4,8 +4,7 @@ description: Allow for typos in the query string
 canonical: https://www.paradedb.com/docs/reference/full-text/fuzzy
 ---
 
-Fuzziness allows for tokens to be considered a match even if they are not identical, allowing for typos
-in the query string.
+Fuzziness allows for tokens to be considered a match even if they are not identical, allowing for typos in the query string.
 
 <Warning>
 While fuzzy matching will work for non-Latin characters (Chinese, Japanese, Korean, etc.), it may not
@@ -218,8 +217,7 @@ Edit distance is a measure of how many single-character operations are needed to
 - **Deletion** removes a character e.g. "runnning" → "running" (delete one "n") has an edit distance of `1`
 - **Substitution** replaces one character with another e.g., "shoos" → "shoes" (substitute "o" → "e") has an edit distance of `1`
 
-Swapping two adjacent characters — a **transposition** — is not a distinct operation by default. "shose" → "shoes" costs two
-substitutions, so it has an edit distance of `2`. This can be lowered to `1`, see [transposition cost](#transposition-cost).
+Swapping two adjacent characters — a **transposition** — is not a distinct operation by default. "shose" → "shoes" costs two substitutions, so it has an edit distance of `2`. This can be lowered to `1`, see [transposition cost](#transposition-cost).
 
 <Note>For performance reasons, the maximum allowed edit distance is `2`.</Note>
 
@@ -228,8 +226,7 @@ substitutions, so it has an edit distance of `2`. This can be lowered to `1`, se
 ## Fuzzy Prefix
 
 `fuzzy` also supports prefix matching.
-For instance, "runn" is a prefix of "running" because it matches the beginning of the token exactly. "rann" is a **fuzzy prefix** of "running" because it matches the
-beginning within an edit distance of `1`.
+For instance, "runn" is a prefix of "running" because it matches the beginning of the token exactly. "rann" is a **fuzzy prefix** of "running" because it matches the beginning within an edit distance of `1`.
 
 To treat the query string as a prefix, set the second argument of `fuzzy` to either `t` or `"true"`:
 
@@ -382,8 +379,7 @@ PrintResults(await dbContext
 
 ## Transposition Cost
 
-By default, the cost of a transposition (i.e. "shose" → "shoes") is `2`. Setting the third argument of `fuzzy` to `t` lowers the
-cost of a transposition to `1`:
+By default, the cost of a transposition (i.e. "shose" → "shoes") is `2`. Setting the third argument of `fuzzy` to `t` lowers the cost of a transposition to `1`:
 
 <CodeGroup>
 ```sql SQL

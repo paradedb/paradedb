@@ -9,8 +9,7 @@ canonical: https://www.paradedb.com/docs/reference/indexing/partition-by
   and internal planner behaviors may change in future releases.
 </Warning>
 
-By default, a ParadeDB index does not partition rows across segments. By using the `partition_by`
-option in `CREATE INDEX`, you can partition the index space along one or more columns:
+By default, a ParadeDB index does not partition rows across segments. By using the `partition_by` option in `CREATE INDEX`, you can partition the index space along one or more columns:
 
 The following example uses the demo table’s `rating` field as a partition key. In your application, use the tenant or organization identifier that appears in your filters.
 

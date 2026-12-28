@@ -1,37 +1,77 @@
 ---
-title: ParadeDB MCP Server and Agent Setup
-sidebarTitle: MCP Server and Agent Setup
+title: Set Up Your Coding Agent
 description: Connect your coding agent to the ParadeDB MCP server and install ParadeDB Agent Skills
 canonical: https://www.paradedb.com/docs/start/ai-agents
 ---
 
-Connect your coding agent to the ParadeDB MCP server to search the public documentation and website for guides, SQL examples, and reference material.
+## MCP Server
 
-## MCP Integration
+The ParadeDB [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server lets your agent search the docs and website, read pages, and look up SQL examples. It doesn't connect to your database.
 
-The ParadeDB [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) endpoint is `https://www.paradedb.com/mcp`. It uses Streamable HTTP and requires no credentials.
-
-### Claude Code
-
+<Tabs>
+<Tab title="Claude Code">
 From your project directory, run:
 
 ```bash
 claude mcp add --transport http paradedb https://www.paradedb.com/mcp
 ```
 
-In Claude Code, run `/mcp` to check the connection. Then ask: “Use the ParadeDB MCP server to show me how to create a ParadeDB index and query it.”
+Run `/mcp` in Claude Code to check the connection.
 
-For other MCP clients, add the endpoint as a Streamable HTTP server. You can also find ParadeDB in the [official MCP Registry](https://registry.modelcontextprotocol.io/?q=paradedb).
+</Tab>
+<Tab title="Codex">
+Run this command in your terminal:
 
-### Cursor Plugin
+```bash
+codex mcp add paradedb --url https://www.paradedb.com/mcp
+```
 
-Install the [official ParadeDB plugin](https://cursor.com/marketplace/parade-db) to add the MCP server to Cursor.
+Run `codex mcp list` to check that `paradedb` is listed.
+
+</Tab>
+<Tab title="Grok Build">
+Install the [ParadeDB plugin](https://cursor.com/marketplace/parade-db) to add the MCP server to the Grok Build desktop app (formerly Cursor).
+</Tab>
+<Tab title="Devin">
+From your project directory, run:
+
+```bash
+devin mcp add paradedb https://www.paradedb.com/mcp
+```
+
+</Tab>
+<Tab title="Antigravity">
+In the Antigravity app, open **Plugins → Installed**. Under **MCP Servers**, choose **Add MCP Server → + Custom**.
+
+Enter `https://www.paradedb.com/mcp` as the server URL and click **Continue**. Set the name to `paradedb` and click **Add**.
+
+If you use the Antigravity CLI (the successor to Gemini CLI), run:
+
+```bash
+agy mcp add --type http paradedb https://www.paradedb.com/mcp
+```
+
+</Tab>
+<Tab title="VS Code">
+Open the Command Palette and run **MCP: Add Server**. Choose **HTTP**, enter `https://www.paradedb.com/mcp` and name the server `paradedb`.
+</Tab>
+<Tab title="Other Clients">
+Add `https://www.paradedb.com/mcp` as a Streamable HTTP server. No credentials are required.
+
+If your client supports the [official MCP Registry](https://registry.modelcontextprotocol.io/?q=paradedb), search for `com.paradedb/mcp`.
+
+</Tab>
+</Tabs>
+
+To test the connection, ask your agent:
+
+> Use the ParadeDB MCP server to find the guide to creating an index. Show me the SQL and link to the guide.
+
+If you already use Context7, you can also look up the [ParadeDB docs](https://context7.com/paradedb/paradedb) with the library ID `/paradedb/paradedb`.
 
 ## Agent Skills
 
-Use ParadeDB Agent Skills to create ParadeDB indexes, write search queries,
-and troubleshoot slow queries. Your agent can also use the skills to look up
-guidance on deploying and operating ParadeDB, including on ParadeDB Cloud.
+The [ParadeDB Agent Skills](https://github.com/paradedb/agent-skills) teach your coding agent how to create indexes, write search queries, troubleshoot slow queries, and deploy and operate ParadeDB.
 
 From your project directory, run:
 
@@ -39,4 +79,6 @@ From your project directory, run:
 npx skills add paradedb/agent-skills
 ```
 
-This installs the `paradedb` skill in your coding agent. For more about the skill, see the [official ParadeDB agent-skills repository](https://github.com/paradedb/agent-skills).
+This installs the `paradedb` skill in your coding agent. For more about the skill, see the [official repository](https://github.com/paradedb/agent-skills).
+
+Next, let's [set up your environment](/start/configure-your-environment) so we can run a few queries.

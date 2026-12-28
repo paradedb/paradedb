@@ -259,8 +259,7 @@ await dbContext.Database.CreateParadeDbIndexAsync<ArrayDemo>(
 
 </CodeGroup>
 
-Under the hood, each element in the array is indexed as a separate entry. This means that an array is considered a
-match if **any** of its entries is a match.
+Under the hood, each element in the array is indexed as a separate entry. This means that an array is considered a match if **any** of its entries is a match.
 
 ```sql
 SELECT * FROM array_demo WHERE categories === 'food';

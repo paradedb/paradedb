@@ -5,10 +5,8 @@ description: Connect your preferred SQL client or ORM to ParadeDB
 canonical: https://www.paradedb.com/docs/start/configure-your-environment
 ---
 
-Choose your preferred SQL client or ORM below to connect to ParadeDB and
-populate the `mock_items` table with sample data. This table is used throughout
-the tutorial and the rest of the documentation. If you're using an ORM,
-there's no need to run migrations or open a separate SQL client.
+Choose your preferred SQL client or ORM below to connect to ParadeDB and populate the `mock_items` table with sample data. This table is used throughout the tutorial and the rest of the documentation. If you're using an ORM, you can follow the tutorial without running migrations or opening a separate SQL client.
+When you're ready to use ParadeDB in your own application, see [Manage Migrations](/start/migrations).
 
 The examples use the connection settings from the [Docker installation](/start/install).
 Replace `<PASSWORD>` with your database password. If you used a different host,
@@ -41,13 +39,13 @@ LIMIT 3;
 </Tab>
 
 <Tab title="Prisma">
-To get started, create a TypeScript project with [Prisma](https://www.prisma.io/) and [@paradedb/prisma-paradedb](https://www.npmjs.com/package/@paradedb/prisma-paradedb) installed. The ParadeDB integration for Prisma requires Prisma 8.0.0-rc.29 and Node.js 22.18+ (22.x), 24.11+ (24.x), or 26 or later.
+To get started, create a TypeScript project with [Prisma](https://www.prisma.io/) and [@paradedb/prisma-paradedb](https://www.npmjs.com/package/@paradedb/prisma-paradedb) installed. The ParadeDB integration for Prisma requires Prisma 8.0.1 and Node.js 22.18+ (22.x), 24.11+ (24.x), or 26 or later.
 
 ```bash
 npm init -y
 npm pkg set type=module
-npm install pg @prisma/orm-postgres@8.0.0-rc.29 @paradedb/prisma-paradedb@0.6.0
-npm install -D @prisma/orm-family-sql@8.0.0-rc.29 typescript@7.0.2 @types/node @types/pg
+npm install pg @prisma/orm-postgres@8.0.1 @paradedb/prisma-paradedb@0.7.0
+npm install -D @prisma/orm-family-sql@8.0.1 typescript@7.0.2 @types/node @types/pg
 ```
 
 Create `db.ts` to connect to ParadeDB and map `mock_items`. Since the tutorial creates the table outside Prisma, disable contract signature verification for this connection.

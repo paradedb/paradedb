@@ -116,12 +116,9 @@ PrintResults(await dbContext.Database.VerifyIndex(
 
 </CodeGroup>
 
-Like the `heapallindexed` option of Postgres' [amcheck](https://www.postgresql.org/docs/current/amcheck.html), this
-scans the table and checks that every row visible to the current snapshot has an index entry with its `ctid` (tuple
-identifier). This detects rows that are missing from the index, which would make searches silently miss them.
+Like the `heapallindexed` option of Postgres' [amcheck](https://www.postgresql.org/docs/current/amcheck.html), this scans the table and checks that every row visible to the current snapshot has an index entry with its `ctid` (tuple identifier). This detects rows that are missing from the index, which would make searches silently miss them.
 
-Index entries for deleted, updated, or aborted rows that `VACUUM` has not yet cleaned up are expected and are not
-reported.
+Index entries for deleted, updated, or aborted rows that `VACUUM` has not yet cleaned up are expected and are not reported.
 
 <Warning>
   The `heapallindexed` option can be slow on large tables as it must scan the
@@ -402,8 +399,7 @@ PrintResults(await dbContext.Database.VerifyIndex(
 ## Parallel Verification
 
 A single `verify_index` call processes segments sequentially within one Postgres backend.
-For very large indexes, you can distribute verification across multiple database connections
-by specifying which segments each connection should check using the `segment_ids` parameter.
+For very large indexes, you can distribute verification across multiple database connections by specifying which segments each connection should check using the `segment_ids` parameter.
 This allows you to utilize multiple CPU cores by running verification in parallel processes.
 
 <Note>
@@ -414,7 +410,7 @@ This allows you to utilize multiple CPU cores by running verification in paralle
 
 ### Listing Segments
 
-First, list all segments in the index:
+Use `pdb.index_segments` to list the segments in the index and their document counts:
 
 <CodeGroup>
 ```sql SQL
@@ -459,6 +455,8 @@ PrintResults(await dbContext.Database.IndexSegments("search_idx").ToListAsync())
  search_idx     |           2 | 9894b412   |    10000 |           0 |   10000
  search_idx     |           3 | 4d0168d6   |     5000 |           0 |    5000
 ```
+
+For storage details, run `SELECT * FROM pdb.index_info('search_idx');` in SQL. The `byte_size` column shows the size of each visible segment. The `segno` column corresponds to `segment_id` in the output above.
 
 ### Verifying Specific Segments
 

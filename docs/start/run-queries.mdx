@@ -318,8 +318,7 @@ PrintResults(await dbContext
   incremental index maintenance.
 </Note>
 
-The `mock_items` table also contains an `embedding` column. Let's execute the same query above, but order results by vector similarity
-instead of BM25 score:
+The `mock_items` table also contains an `embedding` column. Let's execute the same query above, but order results by vector similarity instead of BM25 score:
 
 <CodeGroup>
 ```sql SQL
@@ -648,8 +647,7 @@ PrintResults(await dbContext
 
 ## Facets
 
-[Facet queries](/reference/aggregates/facets) allow a single query to return both the Top K results and an aggregate value,
-which is more CPU-efficient than issuing two separate queries.
+[Facet queries](/reference/aggregates/facets) allow a single query to return both the Top K results and an aggregate value, which is more CPU-efficient than issuing two separate queries.
 
 For example, the following query returns the top 2 results as well as the total number of results matched.
 
@@ -757,4 +755,4 @@ PrintResults(await dbContext
 (2 rows)
 ```
 
-That's it! Next, let's [load your data](/start/load-data) to start running real queries.
+Next, let's [load a subset of your data](/start/load-data) to start running real queries.

@@ -1,0 +1,203 @@
+---
+title: Manage Migrations
+description: Enable pg_search and create ParadeDB indexes in a database migration
+canonical: https://www.paradedb.com/docs/start/migrations
+---
+
+You can create ParadeDB indexes in your database migrations just like standard Postgres indexes.
+
+First, [install ParadeDB](/start/install) on your Postgres server. Then, in each database, enable the `pg_search` extension before creating any ParadeDB indexes or using ParadeDB-specific types.
+
+<Tabs>
+<Tab title="SQL">
+
+1. Add `CREATE EXTENSION IF NOT EXISTS pg_search;` to the first migration that uses ParadeDB.
+2. Once the table exists, create your indexes with [`CREATE INDEX … USING paradedb`](/reference/indexing/create-index).
+
+</Tab>
+
+<Tab title="Prisma">
+
+1. Register `@paradedb/prisma-paradedb/control` in your Prisma config and `@paradedb/prisma-paradedb/runtime` in your client.
+2. Declare `pg_search` and your indexes in your Prisma 8 schema.
+3. Run `prisma contract emit` to generate the contract.
+
+If this is a new database, run `prisma db init`.
+
+<Accordion title="Example Prisma schema">
+
+```prisma
+// use prisma-8
+
+capabilities {
+  // Use the PostgreSQL 15 feature set for compatibility with PostgreSQL 15 and later.
+  +postgres15
+  +postgresDriver
+}
+
+namespace paradedb {
+  extension pg_search {}
+}
+
+model Product {
+  id Int @id
+  description String
+  embedding paradedb.Vector(8)
+
+  @@index(name: "products_search", type: "paradedb", expression: sql`id, description, embedding pdb.vector_cosine_ops`)
+}
+```
+
+Declaring your indexes in the contract lets you search them by name. For example, run `await db.orm.public.Product.using.products_search("shoes").all()`.
+
+</Accordion>
+</Tab>
+
+<Tab title="Drizzle">
+
+1. Run `npx drizzle-kit generate --custom` to create a migration.
+2. Add `CREATE EXTENSION IF NOT EXISTS pg_search;` to the generated SQL file.
+3. Declare your indexes with `indexing.paradedbIndex` in your table definition.
+4. Run `npx drizzle-kit generate` to generate a migration for your indexes.
+5. Run `npx drizzle-kit migrate` to apply both migrations in order.
+
+<Accordion title="Example Drizzle schema">
+
+In your schema file, include the index in the table definition.
+
+```ts
+import { integer, pgTable, text } from "drizzle-orm/pg-core";
+import { indexing } from "@paradedb/drizzle-paradedb";
+
+export const products = pgTable(
+  "products",
+  {
+    id: integer("id").primaryKey(),
+    description: text("description"),
+  },
+  (table) => [
+    indexing.paradedbIndex("products_search").on(table.id, table.description),
+  ],
+);
+```
+
+</Accordion>
+</Tab>
+
+<Tab title="Django">
+
+1. Declare your indexes with `ParadeDBIndex` in your model's `Meta.indexes`.
+2. Run `python manage.py makemigrations`.
+3. In the migration, import `CreateExtension` from `django.contrib.postgres.operations`.
+4. Add `CreateExtension("pg_search")` to `operations` before the first `CreateModel` or `AddIndex` that uses ParadeDB.
+5. Run `python manage.py migrate`.
+
+<Accordion title="Example Django migration">
+
+This example assumes `shop.0001_initial` created the `Product` model.
+
+```python
+from django.contrib.postgres.operations import CreateExtension
+from django.db import migrations
+from paradedb.indexes import ParadeDBIndex
+
+
+class Migration(migrations.Migration):
+    dependencies = [("shop", "0001_initial")]
+
+    operations = [
+        CreateExtension("pg_search"),
+        migrations.AddIndex(
+            model_name="product",
+            index=ParadeDBIndex(
+                name="products_search",
+                fields={"id": {}, "description": {}},
+            ),
+        ),
+    ]
+```
+
+</Accordion>
+</Tab>
+
+<Tab title="SQLAlchemy">
+
+1. Import `paradedb.sqlalchemy.alembic` in Alembic's `env.py` to register the ParadeDB migration operations.
+2. In `upgrade()`, enable `pg_search` before creating your indexes with `op.create_paradedb_index`.
+3. In `downgrade()`, remove your indexes with `op.drop_paradedb_index`.
+
+<Accordion title="Example Alembic migration">
+
+In a new revision, keep the generated revision identifiers and update the functions to index the existing `products` table.
+
+```python
+from alembic import op
+
+
+def upgrade():
+    op.execute("CREATE EXTENSION IF NOT EXISTS pg_search")
+    op.create_paradedb_index("products_search", "products", ["id", "description"])
+
+
+def downgrade():
+    op.drop_paradedb_index("products_search")
+```
+
+</Accordion>
+</Tab>
+
+<Tab title="Rails">
+
+1. In the migration's `up` method, call `enable_extension "pg_search"` before creating any ParadeDB columns or indexes.
+2. Create your indexes with `add_paradedb_index`.
+3. In `down`, remove your indexes with `remove_paradedb_index`.
+
+<Accordion title="Example Rails migration">
+
+This migration adds a search index to an existing `products` table.
+
+```ruby
+class AddProductSearch < ActiveRecord::Migration[8.1]
+  def up
+    enable_extension "pg_search"
+    add_paradedb_index :products,
+      fields: { id: {}, description: {} },
+      name: :products_search
+  end
+
+  def down
+    remove_paradedb_index :products, name: :products_search
+  end
+end
+```
+
+</Accordion>
+</Tab>
+
+<Tab title="EF Core">
+
+1. Configure Npgsql with `UseParadeDb()` at design time and at runtime. The provider registers `pg_search` in the model.
+2. Declare your indexes with `HasParadeDbIndex` in `OnModelCreating`.
+3. Run `dotnet ef migrations add AddProductSearch`.
+4. Run `dotnet ef database update`.
+
+<Accordion title="Example EF Core model configuration">
+
+In your `DbContext`, import `ParadeDB.EntityFrameworkCore.Extensions` and configure the index on your `Product` entity.
+
+```cs
+protected override void OnModelCreating(ModelBuilder modelBuilder)
+{
+    base.OnModelCreating(modelBuilder);
+
+    modelBuilder.Entity<Product>()
+        .HasParadeDbIndex("products_search", p => p.Id)
+        .HasField(p => p.Description);
+}
+```
+
+</Accordion>
+</Tab>
+</Tabs>
+
+To change the fields or tokenizers in existing indexes, see [Reindexing](/operate/index-maintenance/reindexing#changing-the-schema).

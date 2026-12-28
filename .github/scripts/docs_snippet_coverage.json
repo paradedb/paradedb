@@ -1,23 +1,34 @@
 {
   "skips": [
     {
+      "reason": "ORM migration examples require project-specific schemas, migration history or a DbContext outside the tutorial query runner.",
+      "fences": [
+        ["start/migrations.mdx::fence-002", "facc96ec5cf74130bc24e0ecf2d46b834c39a47734f4d17f45096d0e8388dd97"],
+        ["start/migrations.mdx::fence-003", "387942c23b6f054b2acb05d4ff663bce4a2b3c142f03b683df3da603e856e57e"],
+        ["start/migrations.mdx::fence-004", "f563417c3a558906b74f73b733c84aee8fda0e79a9d01d1cf350e23960965826"],
+        ["start/migrations.mdx::fence-005", "6d0f8ff37e5c8fc278fd7d9b0ca3ec1898ca6db562c43aeee5cf50b9dfb4846b"],
+        ["start/migrations.mdx::fence-006", "4bbc8d1db285647da1a5225717d9f76d14b418abf48e9a049c1821139d1473be"]
+      ]
+    },
+    {
       "reason": "Operational example requires the deployment or administration environment described on this page.",
       "fences": [
         ["concepts/architecture.mdx::fence-001", "3ad111a976ba2bb4cbcca8bd66597520783e026fa1fd934d470cc5d781f739b5"],
         ["concepts/architecture.mdx::fence-002", "a93296d2eb0ded9f7cc246b424d6e4484b37e2c2eaa7ce3024471adad9376f5d"],
         ["concepts/architecture.mdx::fence-003", "7ebf59a945e5d8fe7b1d48c4de56b98d501c52a40412fb30c8fd6d37c2a790a9"],
-        ["operate/deploy/ci/github-actions.mdx::fence-001", "38e9714904653cf9c4d43232fee23dbaedce5b8ca0c2fc02e2b358cced2c1dc7"],
+        ["operate/deploy/ci/github-actions.mdx::fence-001", "be57e9a9bb3db1aacf7aaed17469d4bc2cdbdf6a8b4baafff8cb6df00a4de31b"],
         ["operate/deploy/ci/gitlab-pipelines.mdx::fence-001", "b5416898851d505c6a0027c06fa17cbc2acaae308cf6e5fd4c59529bf3b0420b"],
         ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-001", "b11861a9d1d54e2cabd2e008b1e4832780acd36850fcd15baf9d8581d2895740"],
         ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-002", "f42f8d4fa8e83aafb2cb3841eb208da40f39030666d1be7f2009250042d04dbd"],
         ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-003", "7685de7376020511c3e35da99436c554bdca8ae832e7541693f2fb090ddaa30c"],
-        ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-004", "7f5cfde567b9f7639e1a779f1133b3598b9590ff6e8921cd5eb6f3c2e79ba502"],
+        ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-004", "7e8b312c4eb6cf6a591480876051457f047500155175aeb3c43b0401c087b0b1"],
         ["operate/deploy/cloud-platforms/dokku.mdx::fence-001", "d780e6253d09925467e3fc88822a213c6600401dccf555c4b7329e0d801875ca"],
         ["operate/deploy/cloud-platforms/dokku.mdx::fence-002", "1025bb5f00c97476d37243e4f855e4fbc5f400825119f25371a44d18cffa5f0c"],
-        ["operate/deploy/cloud-platforms/dokku.mdx::fence-003", "f760a0ce5e2843dce14170d96e53f71537362fb370539a344df2c20945af86c9"],
-        ["operate/deploy/cloud-platforms/dokku.mdx::fence-004", "029899ba7d498c84d358605df6a296e1b15058f94aba66a99f18785a93bc7e30"],
+        ["operate/deploy/cloud-platforms/dokku.mdx::fence-003", "22f19ca0fe71d4f0d964b45c0ee8fd5145e8b64b155ee06fd2aadcc0ad0685b6"],
+        ["operate/deploy/cloud-platforms/dokku.mdx::fence-004", "0cff15ec6bacf41b00f74417a2fd26854fe85ad59b7966eadf670b3af0d32afe"],
         ["operate/deploy/cloud-platforms/dokku.mdx::fence-005", "8a44870cf539075e603d70c45ece96789efba5c9cda2f771850bee69518b8fea"],
-        ["operate/deploy/cloud-platforms/dokku.mdx::fence-006", "b57cdd1f4f91c037b0fba7694767d74090c2ec9be47a484569ba79cca21e1a0c"],
+        ["operate/deploy/cloud-platforms/dokku.mdx::fence-006", "8cafab3cc97a5539c72dbbdceecfb14753716deb16184e942e5c2bd622c5e599"],
+        ["operate/deploy/cloud-platforms/dokku.mdx::fence-007", "1a5bc25a0430e18fc5ce953cf41003639a956f88613eb715b171761a9c2211ec"],
         ["operate/deploy/cloud-platforms/fly.mdx::fence-001", "7ae9c0ab795d8d2423c1483d9a26c800a328a23e3383a724d4f779b0e38e3719"],
         ["operate/deploy/cloud-platforms/fly.mdx::fence-002", "40cd1d128ad0baa94e08203bb4d08b8d3855bba68c1ed57f5cb8f873a33d5b09"],
         ["operate/deploy/cloud-platforms/fly.mdx::fence-003", "e106e4f8cb6c30a56151e265356b905f1c4ece81359efed06fe053d303974d8f"],
@@ -101,14 +112,17 @@
         ["reference/indexing/field-types/vector.mdx::fence-021", "ee41a707745850847ae4901f2eb4416ced2e4dcf70b7ae9de579e1880d8fae39"],
         ["reference/sharding/citus.mdx::fence-001", "119d34cf8d929909300bb8d7ae7101e9d5a6bf62b1b3855068ad38091bd74838"],
         ["start/ai-agents.mdx::fence-001", "4c6859dd88190ed940c2b9076b0fa38daaaff72c85bf7add5844ac1793b73f16"],
-        ["start/ai-agents.mdx::fence-002", "a0930f4ee4bbbfd0ad4b4f001ddd60fe62f60e7eebae3b3656e7497c0183fcd5"],
+        ["start/ai-agents.mdx::fence-002", "54899a85fdbf57e9c23b6b523ea36d5871f2139a10f2dfaa9e0618613a194089"],
+        ["start/ai-agents.mdx::fence-003", "5e681d076847153a1274ee1ddc7cdc5e0afb4161a1a6a09a541a33b0a12b8658"],
+        ["start/ai-agents.mdx::fence-004", "c620d6fe6f166cec67e4548d31aab2d3ac588d7db2aeac01a135dc09dfbf0b1b"],
+        ["start/ai-agents.mdx::fence-005", "a0930f4ee4bbbfd0ad4b4f001ddd60fe62f60e7eebae3b3656e7497c0183fcd5"],
         ["start/install.mdx::fence-001", "b0793d393942d17e39dd486ac5cfa4b8fdd94a1fd90000d3841c25c159c67b12"],
         ["start/install.mdx::fence-002", "850848e7c1ab0cb3499732bba7aed9981153007a8dc3aeebf8bb915836035f15"],
         ["start/install.mdx::fence-003", "7e59ecbfe7fe278d1650202991162456a9d85874269a86681fb642408dc7d801"],
         ["start/install.mdx::fence-005", "a4f544522da5eee954cf8351dfb7a7f2ccd73cfdb78b112e7e8b8d12bddaea5e"],
         ["start/load-data.mdx::fence-001", "8a836858cfcfee6002c362533a8401a2582216b6bdae4db05d9890f9e4169c4e"],
         ["start/load-data.mdx::fence-002", "d56a14d5ba46069ed20c7a1f7079fd24b0971cdbc727e437384e7d1734525e19"],
-        ["start/load-data.mdx::fence-003", "8f7a822efcd4fcc48a03c71ad590d5ca518c23545d10924898bb65b9e2154500"]
+        ["start/load-data.mdx::fence-003", "3313b68f695d3822861b647e1159e1fecb57603e01838b257d76fe5c80931968"]
       ]
     },
     {
@@ -126,8 +140,8 @@
         ["reference/indexing/field-types/vector.mdx::fence-015", "320d4fa038f8511d9a05155fbab1b01533deb822d1bdc45fbdb5915172d1c8d5"],
         ["reference/indexing/partition-by.mdx::fence-008", "5b50fbf20784a60b3e3564089a64a7db33bbd128fd768a6e56ee0e9efb71a978"],
         ["reference/indexing/partition-by.mdx::fence-009", "b8d44dbb1dfe7d270e33d468d4ac10d5dbe4b9f76219ecd46fd199d426fd9e38"],
-        ["reference/indexing/schema-modeling.mdx::fence-001", "3b00634c0483bdb50c4b86362b7cadb3ca82676dfdab67532666b4acdf081a9f"],
-        ["reference/indexing/schema-modeling.mdx::fence-002", "1d5eb70ad24ba0c65f0b79bcdf57acf1eeee2b865dbe08a5f50f4b3c978bf979"],
+        ["start/schema-modeling.mdx::fence-001", "3b00634c0483bdb50c4b86362b7cadb3ca82676dfdab67532666b4acdf081a9f"],
+        ["start/schema-modeling.mdx::fence-002", "1d5eb70ad24ba0c65f0b79bcdf57acf1eeee2b865dbe08a5f50f4b3c978bf979"],
         ["reference/operators-and-functions.mdx::fence-003", "6b3bce2d2ad18f9650347cfb6df27cbf733114415fdfe97c7f88c872e42fe136"],
         ["reference/operators-and-functions.mdx::fence-004", "7412a943e4dc0470f4db372af70f6e55cdf573aeb54e7f19168940bb093d8ee7"],
         ["reference/operators-and-functions.mdx::fence-005", "a9f5f162b51beb30438bb7a326a6f7ff56903ba898f844a58fee2d4533f6ab28"],

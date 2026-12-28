@@ -1880,20 +1880,25 @@ impl MarkJoinKind {
         !matches!(self, Self::LeftNonUnique | Self::LeftProjectInner)
     }
 
-    /// Builds `(from_clause, where_clause)` for this mark-join shape using `table_wheres`.
+    /// Builds `(from_clause, where_clause, has_inner_orders)` for this mark-join shape using
+    /// `table_wheres`. When a 3rd table (`orders`) is present on `LeftUnique` / `OrExistsUnique`,
+    /// `chain_second_mark` selects between chaining a second mark join (`true`) or attaching
+    /// `orders` as a sibling `INNER JOIN` (`false`).
     fn to_from_where(
         self,
         op: &str,
         table_wheres: &[WhereExpr],
         outer_arm: MarkOuterArm,
         empty_inner: bool,
-    ) -> (String, String) {
+        chain_second_mark: bool,
+    ) -> (String, String, bool) {
         let p_pred = if empty_inner {
             format!("products.name {op} '__nonexistent_mark_term__'")
         } else {
             table_wheres[1].to_sql(op)
         };
         let o_pred = table_wheres.get(2).map(|w| w.to_sql(op));
+        let mut inner_and: Option<String> = None;
         let (from_clause, or_arms) = match self {
             Self::RightUnique => (
                 "FROM products RIGHT JOIN users ON products.id = users.quantity".to_string(),
@@ -1911,8 +1916,13 @@ impl MarkJoinKind {
                 if self == Self::LeftUnique
                     && let Some(opred) = o_pred
                 {
-                    from.push_str(" LEFT JOIN orders ON orders.id = users.age");
-                    arms.push(format!("({opred})"));
+                    if chain_second_mark {
+                        from.push_str(" LEFT JOIN orders ON orders.id = users.age");
+                        arms.push(format!("({opred})"));
+                    } else {
+                        from.push_str(" INNER JOIN orders ON orders.id = users.age");
+                        inner_and = Some(opred);
+                    }
                 }
                 (from, arms)
             }
@@ -1922,15 +1932,21 @@ impl MarkJoinKind {
                 } else {
                     "age"
                 };
+                let mut from = "FROM users".to_string();
                 let mut arms = vec![format!(
                     "EXISTS (SELECT 1 FROM products WHERE products.{key} = users.quantity AND ({p_pred}))"
                 )];
                 if let Some(opred) = o_pred {
-                    arms.push(format!(
-                        "EXISTS (SELECT 1 FROM orders WHERE orders.{key} = users.age AND ({opred}))"
-                    ));
+                    if self == Self::OrExistsUnique && !chain_second_mark {
+                        from.push_str(" INNER JOIN orders ON orders.id = users.age");
+                        inner_and = Some(opred);
+                    } else {
+                        arms.push(format!(
+                            "EXISTS (SELECT 1 FROM orders WHERE orders.{key} = users.age AND ({opred}))"
+                        ));
+                    }
                 }
-                ("FROM users".to_string(), arms)
+                (from, arms)
             }
             Self::OrIn => (
                 "FROM users".to_string(),
@@ -1948,10 +1964,17 @@ impl MarkJoinKind {
         match effective_outer {
             MarkOuterArm::Search => all_arms.push(format!("({})", table_wheres[0].to_sql(op))),
             MarkOuterArm::NullKey => all_arms.push("users.quantity IS NULL".to_string()),
+            MarkOuterArm::NumericCmp(cmp) => all_arms.push(format!("users.age {cmp} 50")),
+            MarkOuterArm::TextColCmp(cmp) => all_arms.push(format!("users.name {cmp} users.color")),
             MarkOuterArm::None => {}
         }
         all_arms.extend(or_arms);
-        (from_clause, all_arms.join(" OR "))
+        let has_inner_orders = inner_and.is_some();
+        let where_clause = match inner_and {
+            Some(opred) => format!("({}) AND ({opred})", all_arms.join(" OR ")),
+            None => all_arms.join(" OR "),
+        };
+        (from_clause, where_clause, has_inner_orders)
     }
 }
 
@@ -1959,7 +1982,15 @@ impl MarkJoinKind {
 enum MarkOuterArm {
     Search,
     NullKey,
+    NumericCmp(&'static str),
+    TextColCmp(&'static str),
     None,
+}
+
+impl MarkOuterArm {
+    fn is_scan_pushable(self) -> bool {
+        !matches!(self, Self::TextColCmp(_))
+    }
 }
 
 /// Property test for `RankJoinExec` and `RightMark` / `LeftMark` join lowering: covers 2-way and
@@ -2043,8 +2074,10 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] part: u32) {
     ];
 
     let outer_arm_strategy = prop_oneof![
-        4 => Just(MarkOuterArm::Search),
+        3 => Just(MarkOuterArm::Search),
         1 => Just(MarkOuterArm::NullKey),
+        1 => prop_oneof![Just(MarkOuterArm::NumericCmp(">=")), Just(MarkOuterArm::NumericCmp("<"))],
+        1 => prop_oneof![Just(MarkOuterArm::TextColCmp("=")), Just(MarkOuterArm::TextColCmp("<"))],
         1 => Just(MarkOuterArm::None),
     ];
 
@@ -2114,17 +2147,26 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] part: u32) {
             semi_join_col,
             mut order_parts,
             use_disjunctive,
+            has_inner_orders,
         ) = if let Some(mk) = mark_kind {
-            let (bm25_from, bm25_w) = mk.to_from_where("@@@", &table_wheres, outer_arm, empty_inner);
-            let (_, pg_w) = mk.to_from_where(" = ", &table_wheres, outer_arm, empty_inner);
+            let (bm25_from, bm25_w, has_inner_orders) =
+                mk.to_from_where("@@@", &table_wheres, outer_arm, empty_inner, disjunctive);
+            let (_, pg_w, _) =
+                mk.to_from_where(" = ", &table_wheres, outer_arm, empty_inner, disjunctive);
+            let visible = if has_inner_orders {
+                vec!["users", "orders"]
+            } else {
+                vec!["users"]
+            };
             (
                 bm25_from,
                 bm25_w,
                 Some(pg_w),
-                &used_tables[..1],
+                visible,
                 None,
                 vec!["users.id ASC".to_string()],
                 true,
+                has_inner_orders,
             )
         } else if let Some(((outer, inner, join_col), use_exists)) =
             join.as_equi_pair().zip(semi_exists)
@@ -2144,9 +2186,10 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] part: u32) {
                 format!("FROM {outer}"),
                 format!("({outer_where}) AND {subq}"),
                 None,
-                &used_tables[..1],
+                vec![outer],
                 Some(join_col),
                 vec![format!("{outer}.id")],
+                false,
                 false,
             )
         } else {
@@ -2160,10 +2203,11 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] part: u32) {
                 join_clause.clone(),
                 where_clauses,
                 None,
-                &used_tables[..],
+                used_tables.clone(),
                 None,
                 order_parts,
                 disjunctive,
+                false,
             )
         };
 
@@ -2182,15 +2226,12 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] part: u32) {
         // Non-equi / keyless steps decline flat vector distance ORDER BY in JoinScan; fall
         // back to FastField ordering on keyless join shapes so every flat vector-ordered
         // case exercises JoinScan. Grouped vector-distinct keeps keyless shapes to exercise
-        // safe fallback to ordinary aggregation. Mark variants only use single-sided
-        // FastField or VectorDistance orderings.
+        // safe fallback to ordinary aggregation.
         let effective_order = match order_kind {
             RankJoinOrderKind::VectorDistance { .. } if !is_mark_variant && join.has_keyless_step() => {
                 RankJoinOrderKind::FastField
             }
-            RankJoinOrderKind::Score(_) | RankJoinOrderKind::VectorDistinct { .. }
-                if is_mark_variant =>
-            {
+            RankJoinOrderKind::VectorDistinct { .. } if is_mark_variant => {
                 RankJoinOrderKind::FastField
             }
             other => other,
@@ -2202,7 +2243,9 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] part: u32) {
             RankJoinOrderKind::FastField if is_mark_variant || !use_disjunctive => 0,
             RankJoinOrderKind::FastField => visible_tables.len(),
             RankJoinOrderKind::Score(n) => {
-                if use_disjunctive {
+                if is_mark_variant {
+                    n.min(visible_tables.len())
+                } else if use_disjunctive {
                     visible_tables.len()
                 } else {
                     n.min(visible_tables.len())
@@ -2406,32 +2449,50 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] part: u32) {
             let bm25_query = make_query(&where_bm25);
 
             if let Some(ref where_pg) = where_pg {
-                let pg_query = make_query(where_pg);
-                let hj_vs_pg = Sides {
-                    baseline: pg_native_baseline.clone(),
-                    candidate: sides.baseline.clone(),
-                };
-                qgen_oracle!(
-                    "qgen: generated_rank_join - mark HashJoinExec matches PostgreSQL",
-                    compare_outcome_retrying_on(
-                        &hj_vs_pg,
-                        &pg_query,
-                        &bm25_query,
-                        &pool,
-                        &setup_sql,
-                        |query, _, conn| query.fetch_result::<(i64, String)>(conn),
-                    )
-                )?;
-                if is_mark_eligible {
-                    let ls_vs_pg = Sides {
-                        baseline: pg_native_baseline,
+                if n_scored == 0 {
+                    let pg_query = make_query(where_pg);
+                    let hj_vs_pg = Sides {
+                        baseline: pg_native_baseline.clone(),
+                        candidate: sides.baseline.clone(),
+                    };
+                    qgen_oracle!(
+                        "qgen: generated_rank_join - mark HashJoinExec matches PostgreSQL",
+                        compare_outcome_retrying_on(
+                            &hj_vs_pg,
+                            &pg_query,
+                            &bm25_query,
+                            &pool,
+                            &setup_sql,
+                            |query, _, conn| query.fetch_result::<(i64, String)>(conn),
+                        )
+                    )?;
+                    if is_mark_eligible {
+                        let ls_vs_pg = Sides {
+                            baseline: pg_native_baseline,
+                            candidate: lazy_sort_gucs.clone(),
+                        };
+                        qgen_oracle!(
+                            "qgen: generated_rank_join - mark lazy_sort matches PostgreSQL",
+                            compare_outcome_retrying_on(
+                                &ls_vs_pg,
+                                &pg_query,
+                                &bm25_query,
+                                &pool,
+                                &setup_sql,
+                                |query, _, conn| query.fetch_result::<(i64, String)>(conn),
+                            )
+                        )?;
+                    }
+                } else if is_mark_eligible {
+                    let ls_vs_hj = Sides {
+                        baseline: sides.baseline.clone(),
                         candidate: lazy_sort_gucs.clone(),
                     };
                     qgen_oracle!(
-                        "qgen: generated_rank_join - mark lazy_sort matches PostgreSQL",
+                        "qgen: generated_rank_join - mark score lazy_sort matches HashJoinExec",
                         compare_outcome_retrying_on(
-                            &ls_vs_pg,
-                            &pg_query,
+                            &ls_vs_hj,
+                            &bm25_query,
                             &bm25_query,
                             &pool,
                             &setup_sql,
@@ -2523,8 +2584,22 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] part: u32) {
                 .as_ref()
                 .is_some_and(|base_w| base_w.requires_atom_on(&format!("{first_table}.quantity")));
 
-        let mark_plan_gate =
-            gucs.filter_pushdown && !is_vector_order && extra_base_where.is_none() && wheres_eligible;
+        let mark_outer_has_and_search = !base_where_is_pushdown_filter
+            && extra_base_where
+                .as_ref()
+                .is_some_and(WhereExpr::is_positive_indexed_search);
+        let mark_outer_is_tagged = outer_arm == MarkOuterArm::Search
+            || (outer_arm == MarkOuterArm::None && !has_inner_orders && table_wheres.len() < 3);
+        let mark_score_eligible = n_scored == 0
+            || (n_scored == 1 && descending && mark_outer_has_and_search && !mark_outer_is_tagged);
+        let mark_plan_gate = gucs.filter_pushdown
+            && !is_vector_order
+            && wheres_eligible
+            && if n_scored == 0 {
+                extra_base_where.is_none()
+            } else {
+                mark_score_eligible
+            };
         let rank_join_plan_eligible = if is_mark_variant {
             mark_plan_gate && is_mark_eligible
         } else {
@@ -2562,7 +2637,13 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] part: u32) {
                 )
             )?;
 
-            if (is_mark_variant && empty_inner) || (!is_mark_variant && (is_vector_order || is_vector_distinct)) {
+            if (is_mark_variant
+                && empty_inner
+                && n_scored == 0
+                && !has_inner_orders
+                && outer_arm.is_scan_pushable())
+                || (!is_mark_variant && (is_vector_order || is_vector_distinct))
+            {
                 let ls_plan_sides = Sides {
                     baseline: sides.candidate.clone(),
                     candidate: if is_mark_variant {

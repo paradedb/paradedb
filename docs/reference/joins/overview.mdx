@@ -1106,11 +1106,7 @@ Inside `ParadeDB Join Scan`, ParadeDB chooses between two execution strategies f
 - `HashJoinExec` + `SortExec`: Used on smaller inputs (below [`paradedb.rank_join_min_rows`](/reference/configuration#query-planning), `10000` estimated matching rows by default) or when scanning and joining in one pass is cheaper, such as two-sided conjunctive (`AND`) joins.
 - `RankJoinExec`: Pulls top-scoring rows incrementally and probes the other side on demand so the join can stop once the Top K scores are established, without scoring every matching row.
 
-`RankJoinExec` applies when all of the following hold:
-
-- The join is an `INNER JOIN` (or a `SEMI JOIN`, an unprojected unique-key `LEFT`/`RIGHT JOIN` with a cross-table `OR`, or an `OR EXISTS` / `OR IN` query ordered by the outer table's score).
-- `ORDER BY` sorts descending on `pdb.score(...)` or a weighted sum of scores built from `+` and positive constant multipliers (`*`). For two-sided `INNER JOIN` cross-table `OR` predicates, the score expression must include a positive additive term for every `OR` branch.
-- `LIMIT` is `1000` or less.
+`RankJoinExec` typically applies to Top K joins (with `LIMIT` of `1000` or less) that filter or combine rows across tables and sort by `pdb.score(...)`, a positive weighted sum of scores (`+` and `*`), or an indexed column on the primary table.
 
 <Note>
   On small test tables such as `orders` and `mock_items`, run `SET
@@ -1132,4 +1128,4 @@ See the [Partitioning Guide](/reference/indexing/partition-by) for setup and col
 
 ## Performance
 
-If your join query isn't as fast as you'd like, we invite you to [open a GitHub issue](https://github.com/paradedb/paradedb/issues).
+None of the current pushdown or `RankJoinExec` limitations are permanent: if your join query falls back to native Postgres execution, skips `RankJoinExec`, or isn't as fast as you'd like, please [open a GitHub issue](https://github.com/paradedb/paradedb/issues) with your query and `EXPLAIN` output.

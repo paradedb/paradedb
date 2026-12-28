@@ -815,6 +815,28 @@ WHERE (
 )
   AND c.upvotes >= 0;
 
+-- OR EXISTS with pdb.score() in SELECT and ORDER BY (planned at UPPERREL_FINAL)
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT c.id, (pdb.score(c.id) > 0) AS has_score
+FROM rj_comments c
+WHERE c.body @@@ 'helpful'
+  AND (
+    c.upvotes > 50
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'fast')
+  )
+ORDER BY pdb.score(c.id) DESC, c.id ASC
+LIMIT 5;
+
+SELECT c.id, (pdb.score(c.id) > 0) AS has_score
+FROM rj_comments c
+WHERE c.body @@@ 'helpful'
+  AND (
+    c.upvotes > 50
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'fast')
+  )
+ORDER BY pdb.score(c.id) DESC, c.id ASC
+LIMIT 5;
+
 -- 8e: Negative cases — projected inner column and non-unique right key must NOT lower to Mark
 SET paradedb.rank_join_min_rows = 0;
 RESET paradedb.rank_join_unscored_selectivity_threshold;
@@ -844,6 +866,101 @@ WHERE (u.bio @@@ 'rust' OR p.title @@@ 'fast')
   AND u.reputation >= 0
 ORDER BY u.reputation DESC NULLS LAST, u.id ASC
 LIMIT 10;
+
+-- Mark join nested under a two-sided scored join must decline RankJoinExec
+-- (cascading parent RA lookups are not supported for mark joins).
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id, c.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+JOIN rj_comments c ON c.post_id = p.id
+WHERE p.title @@@ 'bm25' AND c.body @@@ 'helpful'
+  AND (c.upvotes > 0 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) + pdb.score(c.id) DESC, p.id, c.id
+LIMIT 5;
+
+SELECT p.id, c.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+JOIN rj_comments c ON c.post_id = p.id
+WHERE p.title @@@ 'bm25' AND c.body @@@ 'helpful'
+  AND (c.upvotes > 0 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) + pdb.score(c.id) DESC, p.id, c.id
+LIMIT 5;
+
+-- Mark join nested under an inner join: child FilterExec batch size must be capped
+-- to LIMIT K (and unobserved mark column propagated for short_circuit / drop_unmatched).
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id
+FROM rj_posts p
+JOIN rj_comments c ON c.post_id = p.id
+WHERE (
+    p.title @@@ 'fast'
+    OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = p.user_id AND u.bio @@@ 'rust')
+)
+  AND c.body @@@ 'helpful'
+ORDER BY p.views DESC NULLS LAST, p.id ASC, c.id ASC
+LIMIT 5;
+
+SELECT p.id
+FROM rj_posts p
+JOIN rj_comments c ON c.post_id = p.id
+WHERE (
+    p.title @@@ 'fast'
+    OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = p.user_id AND u.bio @@@ 'rust')
+)
+  AND c.body @@@ 'helpful'
+ORDER BY p.views DESC NULLS LAST, p.id ASC, c.id ASC
+LIMIT 5;
+
+-- Mark join with tied BM25 scores and a secondary tie-breaker on the SA side:
+-- RankJoinStream must stream out in SA order without buffering the entire tie group.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE p.title @@@ 'fast'
+  AND (p.views > 100 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+
+SELECT p.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE p.title @@@ 'fast'
+  AND (p.views > 100 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+
+-- Volatile OR arm must NOT be placed in RankJoinExec short_circuit / drop_unmatched:
+-- a toggling volatile function evaluated twice would disagree and drop inner-matched rows.
+CREATE TEMP SEQUENCE rj_flip_seq;
+CREATE FUNCTION rj_flip(int) RETURNS boolean LANGUAGE plpgsql VOLATILE
+AS $$ BEGIN RETURN nextval('rj_flip_seq') % 2 = 1; END $$;
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id, p.user_id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE (rj_flip(p.views) OR u.bio @@@ 'rust') AND p.views >= 0
+ORDER BY p.views DESC NULLS LAST, p.id
+LIMIT 100;
+
+-- Every post with even user_id and views >= 0 matches u.bio @@@ 'rust' (38 rows),
+-- regardless of what rj_flip returns.
+SELECT COUNT(*)
+FROM (
+    SELECT p.id, p.user_id
+    FROM rj_posts p
+    LEFT JOIN rj_users u ON u.id = p.user_id
+    WHERE (rj_flip(p.views) OR u.bio @@@ 'rust') AND p.views >= 0
+    ORDER BY p.views DESC NULLS LAST, p.id
+    LIMIT 100
+) t
+WHERE t.user_id % 2 = 0;
+
+DROP FUNCTION rj_flip(int);
+DROP SEQUENCE rj_flip_seq;
 
 -- Verify exact results against vanilla PostgreSQL (custom scans OFF)
 SET paradedb.enable_join_custom_scan = off;
@@ -883,6 +1000,16 @@ WHERE (
 ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
 LIMIT 5;
 
+SELECT c.id, (pdb.score(c.id) > 0) AS has_score
+FROM rj_comments c
+WHERE c.body @@@ 'helpful'
+  AND (
+    c.upvotes > 50
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'fast')
+  )
+ORDER BY pdb.score(c.id) DESC, c.id ASC
+LIMIT 5;
+
 SELECT u.id, u.reputation
 FROM rj_users u
 LEFT JOIN rj_posts p ON p.user_id = u.id
@@ -891,7 +1018,75 @@ WHERE (u.bio @@@ 'rust' OR p.title @@@ 'fast')
 ORDER BY u.reputation DESC NULLS LAST, u.id ASC
 LIMIT 10;
 
+SELECT p.id, c.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+JOIN rj_comments c ON c.post_id = p.id
+WHERE p.title @@@ 'bm25' AND c.body @@@ 'helpful'
+  AND (c.upvotes > 0 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) + pdb.score(c.id) DESC, p.id, c.id
+LIMIT 5;
+
+SELECT p.id
+FROM rj_posts p
+JOIN rj_comments c ON c.post_id = p.id
+WHERE (
+    p.title @@@ 'fast'
+    OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = p.user_id AND u.bio @@@ 'rust')
+)
+  AND c.body @@@ 'helpful'
+ORDER BY p.views DESC NULLS LAST, p.id ASC, c.id ASC
+LIMIT 5;
+
+SELECT p.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE p.title @@@ 'fast'
+  AND (p.views > 100 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+
 RESET paradedb.enable_join_custom_scan;
 RESET paradedb.enable_aggregate_custom_scan;
 
+-- Signed-zero float8 pushdown in mark-join OR arms: -0.0 and +0.0 compare equal in SQL.
+DROP TABLE IF EXISTS rj_f0c CASCADE;
+DROP TABLE IF EXISTS rj_f0 CASCADE;
+CREATE TABLE rj_f0 (id INT PRIMARY KEY, c_id INT, f FLOAT8) WITH (autovacuum_enabled = false);
+CREATE TABLE rj_f0c (id INT PRIMARY KEY, body TEXT) WITH (autovacuum_enabled = false);
+INSERT INTO rj_f0
+SELECT i, i,
+       CASE i % 4
+           WHEN 0 THEN '-0'::float8
+           WHEN 1 THEN '0'::float8
+           WHEN 2 THEN 1.0
+           ELSE -1.0
+       END
+FROM generate_series(1, 40) i;
+INSERT INTO rj_f0c SELECT i, 'wine' FROM generate_series(1, 10) i;
+CREATE INDEX rj_f0_bm25 ON rj_f0 USING paradedb (id, c_id, f);
+CREATE INDEX rj_f0c_bm25 ON rj_f0c USING paradedb (id, body);
+
+-- Expected: >= 0 -> 30, > 0 -> 10, <= 0 -> 30, < 0 -> 10, = 0 -> 20, >= -0.0 -> 30
+SELECT
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f >= 0 OR c.body @@@ 'nosuchterm')) AS gte_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f > 0 OR c.body @@@ 'nosuchterm')) AS gt_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f <= 0 OR c.body @@@ 'nosuchterm')) AS lte_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f < 0 OR c.body @@@ 'nosuchterm')) AS lt_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f = 0 OR c.body @@@ 'nosuchterm')) AS eq_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f >= '-0'::float8 OR c.body @@@ 'nosuchterm')) AS gte_neg_zero;
+
+SET paradedb.enable_join_custom_scan = off;
+SET paradedb.enable_aggregate_custom_scan = off;
+SELECT
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f >= 0 OR c.body @@@ 'nosuchterm')) AS gte_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f > 0 OR c.body @@@ 'nosuchterm')) AS gt_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f <= 0 OR c.body @@@ 'nosuchterm')) AS lte_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f < 0 OR c.body @@@ 'nosuchterm')) AS lt_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f = 0 OR c.body @@@ 'nosuchterm')) AS eq_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f >= '-0'::float8 OR c.body @@@ 'nosuchterm')) AS gte_neg_zero;
+RESET paradedb.enable_join_custom_scan;
+RESET paradedb.enable_aggregate_custom_scan;
+
+DROP TABLE rj_f0c, rj_f0;
 DROP TABLE rj_comments, rj_posts, rj_users;

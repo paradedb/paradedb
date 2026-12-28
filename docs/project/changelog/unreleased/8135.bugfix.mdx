@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+Fixed several join and filter correctness issues: `IS NULL OR IN` queries double-skipping `OFFSET` (and failing with `pdb.score()`), `float4`/`float8` filters around `0` mishandling `-0.0`, volatile PostgreSQL functions in pushed-down join expressions being treated as immutable, and single-sided Top K joins exhausting `work_mem` on tied scores (#8135).

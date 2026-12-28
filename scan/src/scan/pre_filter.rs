@@ -24,46 +24,56 @@
 //! to push filters down into scan nodes so that rows failing the filter are pruned
 //! before column materialization.
 //!
-//! There are two distinct mechanisms for dynamic filter pushdown:
+//! There are two distinct mechanisms for dynamic filter pushdown, with an explicit boundary
+//! between operator-synthesized bare filters and user `OR` disjunctions:
 //!
-//! 1. **Query-Time Pushdown (Index):** Filters that are known before the scan begins
-//!    (such as `InList` and `HashTableLookupExpr` predicates from a completed HashJoin
-//!    build-side) are intercepted during the first `poll_next` of the scan stream. They
-//!    are converted into native Tantivy queries (`TermSetQuery` / `TermPredicateQuery`)
-//!    and `AND`ed into the main search query. This filters documents *while* executing
-//!    the search, leveraging inverted index postings or dictionary/columnar fast fields.
+//! 1. **Query-Time Pushdown (Index):** Filters known before the scan begins are intercepted
+//!    during the first `poll_next` of the scan stream and converted into native Tantivy queries
+//!    `AND`ed into the main search query:
+//!    - Bare `DynamicFilterPhysicalExpr`s from `HashJoinExec` (`InList` / `HashTableLookupExpr`)
+//!      become `TermSetQuery` or `TermPredicateQuery`.
+//!    - Compound `OR` disjunctions containing a `DynamicFilterPhysicalExpr` (rewritten from a
+//!      `FilterExec` above a `RightMark` `HashJoinExec`, whose non-dynamic-filter arms all satisfy
+//!      [`is_disjunct_arm_supported_by_scan`]) become `BooleanQuery::union` or `EmptyQuery`.
 //!
-//! 2. **Pre-Filter Pushdown (Fast Fields):** Evolving thresholds (such as the rolling
-//!    Top K threshold from `SortExec`) or filters that cannot be (or should not be on
-//!    standard unsorted scans, e.g. high-density `InList`s that would fall back to Tantivy
-//!    `LinearScan`; see [`InListLinearFallback`]) pushed into the Tantivy query are applied as
-//!    `PreFilter`s *after* the search but *before* heap visibility (`fetch_ctids`) and Arrow
-//!    column materialization. These evaluate directly against Tantivy fast fields (using
-//!    term-ordinal bounds/sets for strings or direct numeric comparisons).
+//!    Pushed-down expressions are replaced with `lit(true)` so they are not evaluated again.
+//!
+//! 2. **Pre-Filter Pushdown (Fast Fields):** Applies only to bare `DynamicFilterPhysicalExpr`s
+//!    (evolving Top K thresholds from `SortExec` / `SegmentedTopKExec`, multi-column numeric
+//!    `HashTableLookupExpr`s, or high-density numeric `InList`s kept off Tantivy `LinearScan` on
+//!    standard unsorted scans; see [`InListLinearFallback`]). `PreFilter`s run *after* the search
+//!    but *before* heap visibility (`fetch_ctids`) and Arrow column materialization, evaluating
+//!    directly against raw segment fast fields (where text, bytes, `uuid`, and deferred columns
+//!    are segment-local `UInt64` term ordinals rather than decoded values). Because of that
+//!    representation, `PreFilter` rewrites only `(Column, Literal)` and `Column IN (Literals)` on
+//!    string-like columns and never evaluates compound `RightMark` `OR` expressions: if query-time
+//!    index pushdown declines a `RightMark` disjunction, the outer `FilterExec` above
+//!    `HashJoinExec` evaluates it once over decoded Arrow columns.
 //!
 //! # Data Flow
 //!
 //! ```text
 //! HashJoinExec / SortExec(TopK)
-//!   creates DynamicFilterPhysicalExpr (e.g. "col IN (...)" or "val < current_threshold")
+//!   creates bare DynamicFilterPhysicalExpr (e.g. "col IN (...)" or "val < current_threshold")
+//!   or RightMark FilterExec rewrite ("local_arm OR DynamicFilter[...]")
 //!        │
 //!        │  FilterPushdown pass
 //!        ▼
-//! PgSearchScanPlan                   ← handle_child_pushdown_result stores
-//!   .dynamic_filters                   the DynamicFilterPhysicalExpr.
+//! PgSearchScanPlan                   ← handle_child_pushdown_filters stores bare dynamic
+//!   .dynamic_filters                   filters and scan-supported RightMark OR disjunctions.
 //!        │
 //!        │  at first poll_next
 //!        ▼
-//! try_dynamic_filter_pushdown()      ← Converts eligible InList and HashTableLookupExpr
-//!                                      filters into Tantivy Queries (TermSetQuery /
-//!                                      TermPredicateQuery) on the SearchIndexReader.
-//!                                      Rewrites pushed-down DataFusion exprs to lit(true).
+//! try_dynamic_filter_pushdown()      ← Converts eligible bare filters (TermSetQuery /
+//!                                      TermPredicateQuery) and RightMark OR disjunctions
+//!                                      (BooleanQuery::union / EmptyQuery) into Tantivy Queries
+//!                                      on the SearchIndexReader, rewriting pushed exprs to true.
 //!        │
 //!        │  on first batch or when DynamicFilterTracker::changed() fires
 //!        ▼
-//! build_filters()                    ← calls DynamicFilterPhysicalExpr::current()
-//!   → collect_filters()                to get the latest expression for remaining filters,
-//!   → Vec<PreFilter>                   skips lit(true), and decomposes into PreFilter(s).
+//! build_filters()                    ← calls DynamicFilterPhysicalExpr::current() on bare
+//!   → collect_filters()                dynamic filters only (skipping compound ORs and
+//!   → Vec<PreFilter>                   lit(true)), and decomposes into PreFilter(s).
 //!        │
 //!        ▼
 //! Scanner::next()                    ← applies PreFilters via apply_arrow()
@@ -124,7 +134,7 @@ use crate::index::fast_fields_helper::{FFHelper, FFType, NULL_TERM_ORDINAL};
 use crate::postgres::pdb_owned_value::{PdbOwnedValue, PdbOwnedValueScalarExt};
 use crate::postgres::types_arrow::datetime_to_pg_micros;
 use crate::query::pdb_query::pdb;
-use crate::query::{SearchQueryInput, value_to_term};
+use crate::query::{SearchQueryInput, canonicalize_f64_zero_bounds, value_to_term, value_to_terms};
 use crate::scan::deferred_encode::is_deferred_field;
 use crate::schema::{
     FastFieldNormalizerExt, SearchFieldType, UUID_BYTE_WIDTH, uuid_bytes_to_term,
@@ -472,7 +482,7 @@ pub fn try_convert_rank_lookup_to_query(
                 continue;
             }
             let owned_value = PdbOwnedValue::from_execution_scalar(scalar, &field_type)?;
-            let term = value_to_term(
+            let matched_terms = value_to_terms(
                 tantivy_field,
                 &owned_value,
                 tantivy_field_type,
@@ -480,9 +490,11 @@ pub fn try_convert_rank_lookup_to_query(
                 None,
                 index_created_by_version,
             )
-            .ok()
-            .flatten()?;
-            terms.push(term);
+            .ok()?;
+            if matched_terms.is_empty() {
+                return None;
+            }
+            terms.extend(matched_terms);
         }
         if terms.is_empty() {
             return None;
@@ -533,7 +545,7 @@ pub fn try_convert_rank_lookup_to_query(
                 break;
             }
             let owned_value = PdbOwnedValue::from_execution_scalar(scalar, field_type)?;
-            let term = value_to_term(
+            let matched_terms = value_to_terms(
                 *tantivy_field,
                 &owned_value,
                 tantivy_field_type,
@@ -541,12 +553,23 @@ pub fn try_convert_rank_lookup_to_query(
                 None,
                 index_created_by_version,
             )
-            .ok()
-            .flatten()?;
-            conj.push((
-                Occur::Must,
-                Box::new(TermQuery::new(term, IndexRecordOption::Basic)),
-            ));
+            .ok()?;
+            let key_query: Box<dyn Query> = match matched_terms.len() {
+                0 => return None,
+                1 => Box::new(TermQuery::new(
+                    matched_terms.into_iter().next().unwrap(),
+                    IndexRecordOption::Basic,
+                )),
+                _ => Box::new(BooleanQuery::union(
+                    matched_terms
+                        .into_iter()
+                        .map(|t| {
+                            Box::new(TermQuery::new(t, IndexRecordOption::Basic)) as Box<dyn Query>
+                        })
+                        .collect(),
+                )),
+            };
+            conj.push((Occur::Must, key_query));
         }
         if !any_null && !conj.is_empty() {
             tuple_queries.push((Occur::Should, Box::new(BooleanQuery::new(conj))));
@@ -917,6 +940,26 @@ fn check_column_index(col: &Column, schema: &Schema) -> datafusion::error::Resul
     }
 }
 
+/// Returns `true` if `expr` references any column whose schema field is loaded into `PreFilter`
+/// as segment-local `UInt64` dictionary ordinals (`is_string_like_field`).
+fn expr_references_string_like_column(
+    expr: &Arc<dyn PhysicalExpr>,
+    schema: &SchemaRef,
+) -> datafusion::error::Result<bool> {
+    let mut found = false;
+    expr.apply(|node| {
+        if let Some(col) = node.downcast_ref::<Column>() {
+            let idx = check_column_index(col, schema)?;
+            if is_string_like_field(schema.field(idx)) {
+                found = true;
+                return Ok(TreeNodeRecursion::Stop);
+            }
+        }
+        Ok(TreeNodeRecursion::Continue)
+    })?;
+    Ok(found)
+}
+
 /// Validates that an expression only contains nodes we can evaluate during pre-filtering.
 ///
 /// NOTE: When this function returns `TreeNodeRecursion::Stop`, it correctly halts *all*
@@ -936,14 +979,38 @@ fn is_supported(
         } else if let Some(binary) = node.downcast_ref::<BinaryExpr>() {
             // Only logical and simple comparison operators are allowed
             match binary.op() {
+                Operator::And | Operator::Or => {}
                 Operator::Eq
                 | Operator::NotEq
                 | Operator::Lt
                 | Operator::LtEq
                 | Operator::Gt
-                | Operator::GtEq
-                | Operator::And
-                | Operator::Or => {}
+                | Operator::GtEq => {
+                    // String, bytes, `uuid`, and deferred columns are loaded into `PreFilter` as
+                    // segment-local `UInt64` dictionary ordinals. Only `(Column, Literal)` /
+                    // `(Literal, Column)` comparisons with a byte-extractable literal are
+                    // rewritten by `try_rewrite_binary`; any other comparison (such as
+                    // `col_a = col_b`) would compare unrelated dictionary ordinals.
+                    if expr_references_string_like_column(binary.left(), schema)?
+                        || expr_references_string_like_column(binary.right(), schema)?
+                    {
+                        let is_rewritable = match (
+                            binary.left().downcast_ref::<Column>(),
+                            binary.right().downcast_ref::<Literal>(),
+                            binary.left().downcast_ref::<Literal>(),
+                            binary.right().downcast_ref::<Column>(),
+                        ) {
+                            (Some(_), Some(lit), _, _) | (_, _, Some(lit), Some(_)) => {
+                                extract_bytes_from_scalar(lit.value(), false).is_some()
+                            }
+                            _ => false,
+                        };
+                        if !is_rewritable {
+                            supported = false;
+                            return Ok(TreeNodeRecursion::Stop);
+                        }
+                    }
+                }
                 _ => {
                     supported = false;
                     return Ok(TreeNodeRecursion::Stop);
@@ -957,6 +1024,20 @@ fn is_supported(
             {
                 supported = false;
                 return Ok(TreeNodeRecursion::Stop);
+            }
+            if expr_references_string_like_column(in_list.expr(), schema)? {
+                // `try_rewrite_in_list` only rewrites a bare `Column` with byte-extractable
+                // literals into segment-local `UInt64` ordinals.
+                let all_extractable = in_list.expr().is::<Column>()
+                    && in_list.list().iter().all(|e| {
+                        e.downcast_ref::<Literal>().is_some_and(|lit| {
+                            extract_bytes_from_scalar(lit.value(), false).is_some()
+                        })
+                    });
+                if !all_extractable {
+                    supported = false;
+                    return Ok(TreeNodeRecursion::Stop);
+                }
             }
             // All items in `in_list.list()` are verified `Literal`s. Skip visiting
             // `InListExpr::children()`, which allocates a `Vec` of `1 + list.len()` refs.
@@ -1530,14 +1611,55 @@ fn extract_conjunct_term_bounds(
             else {
                 return;
             };
-            let Ok(Some(term)) = value_to_term(
-                self.tantivy_field,
-                &owned,
-                self.tantivy_field_type,
-                None,
-                None,
-                self.index_created_by_version,
-            ) else {
+            let (lower_val, upper_val) = match op {
+                Operator::GtEq => {
+                    canonicalize_f64_zero_bounds(Bound::Included(owned), Bound::Unbounded)
+                }
+                Operator::Gt => {
+                    canonicalize_f64_zero_bounds(Bound::Excluded(owned), Bound::Unbounded)
+                }
+                Operator::LtEq => {
+                    canonicalize_f64_zero_bounds(Bound::Unbounded, Bound::Included(owned))
+                }
+                Operator::Lt => {
+                    canonicalize_f64_zero_bounds(Bound::Unbounded, Bound::Excluded(owned))
+                }
+                Operator::Eq => canonicalize_f64_zero_bounds(
+                    Bound::Included(owned.clone()),
+                    Bound::Included(owned),
+                ),
+                _ => return,
+            };
+            let to_term_bound = |bound: Bound<PdbOwnedValue>| -> Option<Bound<Term>> {
+                match bound {
+                    Bound::Unbounded => Some(Bound::Unbounded),
+                    Bound::Included(v) => value_to_term(
+                        self.tantivy_field,
+                        &v,
+                        self.tantivy_field_type,
+                        None,
+                        None,
+                        self.index_created_by_version,
+                    )
+                    .ok()
+                    .flatten()
+                    .map(Bound::Included),
+                    Bound::Excluded(v) => value_to_term(
+                        self.tantivy_field,
+                        &v,
+                        self.tantivy_field_type,
+                        None,
+                        None,
+                        self.index_created_by_version,
+                    )
+                    .ok()
+                    .flatten()
+                    .map(Bound::Excluded),
+                }
+            };
+            let (Some(lower_term), Some(upper_term)) =
+                (to_term_bound(lower_val), to_term_bound(upper_val))
+            else {
                 return;
             };
 
@@ -1584,17 +1706,8 @@ fn extract_conjunct_term_bounds(
                 }
             };
 
-            match op {
-                Operator::GtEq => tighten_lo(&mut self.bounds.lower_bound, Bound::Included(term)),
-                Operator::Gt => tighten_lo(&mut self.bounds.lower_bound, Bound::Excluded(term)),
-                Operator::LtEq => tighten_hi(&mut self.bounds.upper_bound, Bound::Included(term)),
-                Operator::Lt => tighten_hi(&mut self.bounds.upper_bound, Bound::Excluded(term)),
-                Operator::Eq => {
-                    tighten_lo(&mut self.bounds.lower_bound, Bound::Included(term.clone()));
-                    tighten_hi(&mut self.bounds.upper_bound, Bound::Included(term));
-                }
-                _ => {}
-            }
+            tighten_lo(&mut self.bounds.lower_bound, lower_term);
+            tighten_hi(&mut self.bounds.upper_bound, upper_term);
         }
     }
 
@@ -2090,6 +2203,37 @@ pub fn is_disjunct_arm_supported_by_scan(
     false
 }
 
+/// Returns `true` when a non-bare compound dynamic filter (from a `RightMark` `FilterExec`
+/// rewrite) is a top-level `OR` disjunction with at least one bare [`DynamicFilterPhysicalExpr`]
+/// arm and whose non-dynamic-filter arms all satisfy [`is_disjunct_arm_supported_by_scan`].
+///
+/// Shared by `PgSearchScanPlan::handle_child_pushdown_filters` and
+/// `classify_single_dynamic_filter` so the scan only accepts compound `OR` dynamic filters that
+/// query-time index pushdown can compile into Tantivy queries.
+pub fn is_compound_dynamic_filter_supported_by_scan(
+    expr: &Arc<dyn PhysicalExpr>,
+    scan_mode: &crate::scan::ScanMode,
+    schema: &crate::schema::SearchIndexSchema,
+) -> bool {
+    let Some(bin) = expr.downcast_ref::<BinaryExpr>() else {
+        return false;
+    };
+    if !matches!(bin.op(), Operator::Or) || !contains_dynamic_filter(expr) {
+        return false;
+    }
+    let mut arms = Vec::new();
+    flatten_or_arms(expr, &mut arms);
+    let mut saw_df = false;
+    for arm in arms {
+        if arm.is::<DynamicFilterPhysicalExpr>() {
+            saw_df = true;
+        } else if !is_disjunct_arm_supported_by_scan(arm, scan_mode, schema) {
+            return false;
+        }
+    }
+    saw_df
+}
+
 fn classify_single_dynamic_filter(
     df: &Arc<dyn PhysicalExpr>,
     scan_mode: &crate::scan::ScanMode,
@@ -2417,32 +2561,35 @@ fn try_convert_in_list_to_query(
     };
     let tantivy_field_type = tantivy_schema.get_field_entry(tantivy_field).field_type();
 
-    let terms: Option<Vec<Term>> = in_list
-        .list()
-        .iter()
-        .filter(|expr| !extract_physical_scalar_value(expr).is_some_and(|s| s.is_null()))
-        .map(|expr| {
-            let scalar = extract_physical_scalar_value(expr)?;
-            // Join-derived InList members are Arrow execution values. For
-            // Numeric64 that means already-scaled Int64 — do not re-apply scale
-            // via from_scalar (see #6158).
-            let owned_value = PdbOwnedValue::from_execution_scalar(&scalar, &field_type)?;
-            value_to_term(
-                tantivy_field,
-                &owned_value,
-                tantivy_field_type,
-                None,
-                None,
-                index_created_by_version,
-            )
-            .ok()
-            .flatten()
-        })
-        .collect();
-
-    let Some(terms) = terms else {
-        return InListPushdown::FallbackToPredicate;
-    };
+    let mut terms = Vec::with_capacity(in_list.list().len());
+    for expr in in_list.list() {
+        let Some(scalar) = extract_physical_scalar_value(expr) else {
+            return InListPushdown::FallbackToPredicate;
+        };
+        if scalar.is_null() {
+            continue;
+        }
+        // Join-derived InList members are Arrow execution values. For
+        // Numeric64 that means already-scaled Int64 — do not re-apply scale
+        // via from_scalar (see #6158).
+        let Some(owned_value) = PdbOwnedValue::from_execution_scalar(&scalar, &field_type) else {
+            return InListPushdown::FallbackToPredicate;
+        };
+        let Ok(matched_terms) = value_to_terms(
+            tantivy_field,
+            &owned_value,
+            tantivy_field_type,
+            None,
+            None,
+            index_created_by_version,
+        ) else {
+            return InListPushdown::FallbackToPredicate;
+        };
+        if matched_terms.is_empty() {
+            return InListPushdown::FallbackToPredicate;
+        }
+        terms.extend(matched_terms);
+    }
     if terms.is_empty() {
         return InListPushdown::Keep;
     }
@@ -3224,6 +3371,62 @@ mod tests {
             )
             .is_err()
         );
+
+        // String / `uuid` columns carry segment-local dictionary ordinals in `PreFilter`:
+        // `(Column, Literal)` is supported, while `Column op Column` must be rejected (numeric
+        // `Column = Column` remains supported).
+        let mixed_schema = Arc::new(Schema::new(vec![
+            Field::new("id", DataType::Int64, true),
+            Field::new("other_id", DataType::Int64, true),
+            Field::new("a", DataType::Utf8View, true),
+            Field::new("b", DataType::Utf8View, true),
+            Field::new("u1", DataType::FixedSizeBinary(16), true),
+            Field::new("u2", DataType::FixedSizeBinary(16), true),
+        ]));
+        let c = |name, idx| Arc::new(Column::new(name, idx)) as Arc<dyn PhysicalExpr>;
+        let str_lit = |s: &str| lit(ScalarValue::Utf8(Some(s.to_string())));
+        let cases: [(&str, Arc<dyn PhysicalExpr>, bool); 6] = [
+            (
+                "int_col_eq_col",
+                bin(c("id", 0), Operator::Eq, c("other_id", 1)),
+                true,
+            ),
+            (
+                "str_col_eq_lit",
+                bin(c("a", 2), Operator::Eq, str_lit("x")),
+                true,
+            ),
+            (
+                "str_col_eq_col",
+                bin(c("a", 2), Operator::Eq, c("b", 3)),
+                false,
+            ),
+            (
+                "str_col_neq_col",
+                bin(c("a", 2), Operator::NotEq, c("b", 3)),
+                false,
+            ),
+            (
+                "str_col_gte_col",
+                bin(c("a", 2), Operator::GtEq, c("b", 3)),
+                false,
+            ),
+            (
+                "uuid_col_eq_col",
+                bin(c("u1", 4), Operator::Eq, c("u2", 5)),
+                false,
+            ),
+        ];
+        for (label, expr, expected_supported) in cases {
+            let mut out = Vec::new();
+            let mut thresh = None;
+            collect_filters(&expr, &mixed_schema, &mut out, None, &mut thresh).unwrap();
+            assert_eq!(
+                !out.is_empty(),
+                expected_supported,
+                "unexpected PreFilter support for {label}"
+            );
+        }
     }
 
     #[test]

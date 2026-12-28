@@ -37,28 +37,26 @@ FROM products_4531 p
 WHERE p.description ||| 'widget'
   AND (p.supplier_id IS NULL OR p.supplier_id IN (SELECT s.id FROM suppliers_4531 s))
 ORDER BY p.id DESC LIMIT 10;
-                                                                                                                              QUERY PLAN                                                                                                                               
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Limit
+                                                                                                                           QUERY PLAN                                                                                                                            
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
    Output: p.id
-   ->  Custom Scan (ParadeDB Join Scan)
-         Output: p.id
-         Relation Tree: p LEFTMARK s
-         Join Cond: p.supplier_id = s.id
-         Join Predicate: (mark = true OR col IS NULL)
-         Limit: 10
-         Order By: p.id desc
-         DataFusion Physical Plan: 
-           : ProjectionExec: expr=[id@1 as col_1, ctid_0@0 as ctid_0]
-           :   SortExec: TopK(fetch=10), expr=[id@1 DESC], preserve_partitioning=[false]
-           :     VisibilityFilterExec: tables=[p]
-           :       FilterExec: mark@3 OR supplier_id@1 IS NULL, projection=[ctid_0@0, id@2]
-           :         HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, supplier_id@1)]
-           :           CooperativeExec
-           :             PgSearchScan: table=s, segments=1, visibility=eager, query="all"
-           :           CooperativeExec
-           :             PgSearchScan: table=p, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"description","value":"widget","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-(19 rows)
+   Relation Tree: p LEFTMARK s
+   Join Cond: p.supplier_id = s.id
+   Join Predicate: (mark = true OR col IS NULL)
+   Limit: 10
+   Order By: p.id desc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@1 as col_1, ctid_0@0 as ctid_0]
+     :   SortExec: TopK(fetch=10), expr=[id@1 DESC], preserve_partitioning=[false]
+     :     VisibilityFilterExec: tables=[p]
+     :       FilterExec: mark@3 OR supplier_id@1 IS NULL, projection=[ctid_0@0, id@2]
+     :         HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, supplier_id@1)]
+     :           CooperativeExec
+     :             PgSearchScan: table=s, segments=1, visibility=eager, query="all"
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"description","value":"widget","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(17 rows)
 
 -- Actual query execution
 SELECT p.id
@@ -71,6 +69,17 @@ ORDER BY p.id DESC LIMIT 10;
   4
   1
 (2 rows)
+
+-- Verify OFFSET is applied once (not double-skipped between JoinScan and Postgres Limit)
+SELECT p.id
+FROM products_4531 p
+WHERE p.description ||| 'widget'
+  AND (p.supplier_id IS NULL OR p.supplier_id IN (SELECT s.id FROM suppliers_4531 s))
+ORDER BY p.id DESC LIMIT 10 OFFSET 1;
+ id 
+----
+  1
+(1 row)
 
 -- ============================================================
 -- Test 2: Without OR IS NULL — should use regular JoinScan (Semi)
@@ -160,28 +169,26 @@ FROM products_4531 p
 WHERE p.description ||| 'widget'
   AND (p.supplier_id IS NULL OR p.supplier_id IN (SELECT s.id FROM suppliers_4531 s))
 ORDER BY p.id DESC LIMIT 10;
-                                                                                                                              QUERY PLAN                                                                                                                               
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Limit
+                                                                                                                           QUERY PLAN                                                                                                                            
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
    Output: p.id
-   ->  Custom Scan (ParadeDB Join Scan)
-         Output: p.id
-         Relation Tree: p LEFTMARK s
-         Join Cond: p.supplier_id = s.id
-         Join Predicate: (mark = true OR col IS NULL)
-         Limit: 10
-         Order By: p.id desc
-         DataFusion Physical Plan: 
-           : ProjectionExec: expr=[id@1 as col_1, ctid_0@0 as ctid_0]
-           :   SortExec: TopK(fetch=10), expr=[id@1 DESC], preserve_partitioning=[false]
-           :     VisibilityFilterExec: tables=[p]
-           :       FilterExec: mark@3 OR supplier_id@1 IS NULL, projection=[ctid_0@0, id@2]
-           :         HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, supplier_id@1)]
-           :           CooperativeExec
-           :             PgSearchScan: table=s, segments=2, visibility=eager, query="all"
-           :           CooperativeExec
-           :             PgSearchScan: table=p, segments=2, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"description","value":"widget","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-(19 rows)
+   Relation Tree: p LEFTMARK s
+   Join Cond: p.supplier_id = s.id
+   Join Predicate: (mark = true OR col IS NULL)
+   Limit: 10
+   Order By: p.id desc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@1 as col_1, ctid_0@0 as ctid_0]
+     :   SortExec: TopK(fetch=10), expr=[id@1 DESC], preserve_partitioning=[false]
+     :     VisibilityFilterExec: tables=[p]
+     :       FilterExec: mark@3 OR supplier_id@1 IS NULL, projection=[ctid_0@0, id@2]
+     :         HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, supplier_id@1)]
+     :           CooperativeExec
+     :             PgSearchScan: table=s, segments=2, visibility=eager, query="all"
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=2, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"description","value":"widget","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(17 rows)
 
 SELECT p.id
 FROM products_4531 p
@@ -197,8 +204,8 @@ ORDER BY p.id DESC LIMIT 10;
 
 -- ============================================================
 -- Test 6: Window aggregates with a FILTER on this shape.
--- Postgres keeps its own WindowAgg above a base-relation path, so JoinScan
--- declines: it could neither apply the LIMIT nor compute the filters there.
+-- Planned at UPPERREL_FINAL, JoinScan absorbs the window aggregates with
+-- FILTER and applies LIMIT directly.
 -- ============================================================
 EXPLAIN (COSTS OFF)
 SELECT p.id,
@@ -208,24 +215,27 @@ FROM products_4531 p
 WHERE p.description ||| 'widget'
   AND (p.supplier_id IS NULL OR p.supplier_id IN (SELECT s.id FROM suppliers_4531 s))
 ORDER BY p.id DESC LIMIT 2;
-WARNING:  JoinScan not used: window functions are not supported with an OR-nested subquery (tables: p, s)
-                                                                                                      QUERY PLAN                                                                                                      
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Limit
-   ->  Sort
-         Sort Key: p.id DESC
-         ->  WindowAgg
-               Window: w1 AS ()
-               ->  Custom Scan (ParadeDB Base Scan) on products_4531 p
-                     Filter: ((supplier_id IS NULL) OR (ANY (supplier_id = (hashed SubPlan any_1).col1)))
-                     Table: products_4531
-                     Index: products_4531_id_name_description_supplier_id_idx
-                     Exec Method: NormalScanExecState
-                     Scores: false
-                     Tantivy Query: {"with_index":{"query":{"match":{"field":"description","value":"widget","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-                     SubPlan any_1
-                       ->  Seq Scan on suppliers_4531 s
-(14 rows)
+                                                                                                                                                                                                                         QUERY PLAN                                                                                                                                                                                                                         
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: p LEFTMARK s
+   Join Cond: p.supplier_id = s.id
+   Join Predicate: (mark = true OR col IS NULL)
+   Limit: 2
+   Order By: p.id desc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[get_field(__topk@0, c0) as col_1, window_agg_1@1 as col_2, window_agg_2@2 as col_3, get_field(__topk@0, c1) as ctid_0]
+     :   GlobalLimitExec: skip=0, fetch=2
+     :     UnnestExec
+     :       AggregateExec: mode=Single, gby=[], aggr=[topk_as_agg(p_0.id, p_0.ctid_0, 2, [1]) ORDER BY [p_0.id DESC NULLS FIRST] as __topk, count(1) FILTER (WHERE p_0.__p_0_tag_0) as window_agg_1, count(1) FILTER (WHERE p_0.supplier_id = Int64(1)) as window_agg_2]
+     :         VisibilityFilterExec: tables=[p]
+     :           FilterExec: mark@4 OR supplier_id@1 IS NULL, projection=[id@2, ctid_0@0, __p_0_tag_0@3, supplier_id@1]
+     :             HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, supplier_id@1)]
+     :               CooperativeExec
+     :                 PgSearchScan: table=s, segments=2, visibility=eager, query="all"
+     :               CooperativeExec
+     :                 PgSearchScan: table=p, segments=2, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"description","value":"widget","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, tag_0={"with_index":{"query":{"match":{"field":"description","value":"fine","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(18 rows)
 
 SELECT p.id,
        COUNT(*) FILTER (WHERE p.description ||| 'fine') OVER () AS fine,
@@ -234,7 +244,6 @@ FROM products_4531 p
 WHERE p.description ||| 'widget'
   AND (p.supplier_id IS NULL OR p.supplier_id IN (SELECT s.id FROM suppliers_4531 s))
 ORDER BY p.id DESC LIMIT 2;
-WARNING:  JoinScan not used: window functions are not supported with an OR-nested subquery (tables: p, s)
  id | fine | alpha 
 ----+------+-------
   6 |    1 |     1
@@ -256,6 +265,17 @@ ORDER BY p.id DESC LIMIT 10;
   4
   1
 (3 rows)
+
+SELECT p.id
+FROM products_4531 p
+WHERE p.description ||| 'widget'
+  AND (p.supplier_id IS NULL OR p.supplier_id IN (SELECT s.id FROM suppliers_4531 s))
+ORDER BY p.id DESC LIMIT 10 OFFSET 1;
+ id 
+----
+  4
+  1
+(2 rows)
 
 SET paradedb.enable_join_custom_scan = on;
 -- Cleanup

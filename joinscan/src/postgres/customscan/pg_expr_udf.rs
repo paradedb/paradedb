@@ -77,6 +77,26 @@ pub enum InputDecode {
     JsonDocument,
 }
 
+/// Volatility classification of a wrapped PostgreSQL expression, mapped 1-to-1
+/// onto DataFusion's [`Volatility`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum PgExprVolatility {
+    #[default]
+    Immutable,
+    Stable,
+    Volatile,
+}
+
+impl From<PgExprVolatility> for Volatility {
+    fn from(volatility: PgExprVolatility) -> Self {
+        match volatility {
+            PgExprVolatility::Immutable => Volatility::Immutable,
+            PgExprVolatility::Stable => Volatility::Stable,
+            PgExprVolatility::Volatile => Volatility::Volatile,
+        }
+    }
+}
+
 /// A DataFusion ScalarUDF that wraps PostgreSQL's ExecEvalExpr.
 #[derive(Serialize, Deserialize)]
 pub struct PgExprUdf {
@@ -89,6 +109,10 @@ pub struct PgExprUdf {
     input_decodes: Vec<InputDecode>,
     /// PostgreSQL result type OID
     result_type_oid: pg_sys::Oid,
+    /// PostgreSQL volatility classification (derived via `contain_volatile_functions`
+    /// / `contain_mutable_functions`), used to build DataFusion's [`Signature`].
+    #[serde(default)]
+    volatility: PgExprVolatility,
     /// Arrow return type for UDF OUTPUT (preserves PG expression result type)
     #[serde(skip, default = "PgExprUdf::default_return_type")]
     return_type: DataType,
@@ -106,6 +130,7 @@ impl std::fmt::Debug for PgExprUdf {
             .field("name", &self.name)
             .field("pg_expr_string", &self.pg_expr_string)
             .field("result_type_oid", &self.result_type_oid)
+            .field("volatility", &self.volatility)
             .finish()
     }
 }
@@ -115,6 +140,7 @@ impl PartialEq for PgExprUdf {
         self.name == other.name
             && self.pg_expr_string == other.pg_expr_string
             && self.result_type_oid == other.result_type_oid
+            && self.volatility == other.volatility
     }
 }
 
@@ -125,6 +151,7 @@ impl std::hash::Hash for PgExprUdf {
         self.name.hash(state);
         self.pg_expr_string.hash(state);
         self.result_type_oid.hash(state);
+        self.volatility.hash(state);
     }
 }
 
@@ -175,11 +202,15 @@ impl PgExprUdf {
     /// Inputs are decoded per-column in `populate_slot`, so accept any arg
     /// types. `Nullary` covers UDFs over only constants (no input Vars),
     /// which `VariadicAny` alone rejects.
-    fn default_signature() -> Signature {
+    fn signature_for(volatility: PgExprVolatility) -> Signature {
         Signature::one_of(
             vec![TypeSignature::VariadicAny, TypeSignature::Nullary],
-            Volatility::Immutable,
+            volatility.into(),
         )
+    }
+
+    fn default_signature() -> Signature {
+        Self::signature_for(PgExprVolatility::default())
     }
 
     /// Returns the Arrow `DataType` for a PG result type OID if `PgExprUdf`
@@ -189,13 +220,35 @@ impl PgExprUdf {
         udf_pg_type_to_arrow(oid)
     }
 
-    /// Hash the expression structure and constant values separately so UDF names
-    /// do not depend on how PostgreSQL prints Datum bytes on this platform.
+    /// Hash the expression structure, constant values, and dynamically assigned
+    /// catalog OIDs separately so UDF names are deterministic across platforms,
+    /// databases, and PostgreSQL versions.
+    ///
+    /// Built-in `pg_catalog` OIDs (`< FirstNormalObjectId`) are hashed via
+    /// `nodeToString` as-is; dynamically assigned OIDs (`>= FirstNormalObjectId`)
+    /// are resolved to their schema-qualified catalog names and zeroed on the
+    /// copy before `nodeToString`.
     ///
     /// # Safety
     /// `expr` must be a valid, non-null PostgreSQL expression tree.
     pub unsafe fn stable_name(tag: &str, expr: *mut pg_sys::Node) -> String {
         use std::hash::{Hash, Hasher};
+
+        use crate::postgres::catalog::{CatalogObjectKind, lookup_stable_catalog_name};
+
+        fn normalize_dynamic_oid(
+            oid: &mut pg_sys::Oid,
+            kind: CatalogObjectKind,
+            hasher: &mut rustc_hash::FxHasher,
+        ) {
+            if oid.to_u32() < pg_sys::FirstNormalObjectId {
+                return;
+            }
+            if let Some(name) = lookup_stable_catalog_name(kind, *oid) {
+                (kind.tag(), name).hash(hasher);
+                *oid = pg_sys::InvalidOid;
+            }
+        }
 
         let mut hasher = rustc_hash::FxHasher::default();
         let expr = pg_sys::copyObjectImpl(expr.cast()).cast::<pg_sys::Node>();
@@ -212,6 +265,164 @@ impl PgExprUdf {
                     .hash(&mut hasher);
                     constant.constisnull = true;
                 }
+                normalize_dynamic_oid(
+                    &mut constant.consttype,
+                    CatalogObjectKind::Type,
+                    &mut hasher,
+                );
+                normalize_dynamic_oid(
+                    &mut constant.constcollid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+            } else if let Some(var) = crate::nodecast!(Var, node) {
+                let var = &mut *var;
+                normalize_dynamic_oid(&mut var.vartype, CatalogObjectKind::Type, &mut hasher);
+                normalize_dynamic_oid(
+                    &mut var.varcollid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+            } else if let Some(func) = crate::nodecast!(FuncExpr, node) {
+                let func = &mut *func;
+                normalize_dynamic_oid(&mut func.funcid, CatalogObjectKind::Func, &mut hasher);
+                normalize_dynamic_oid(
+                    &mut func.funcresulttype,
+                    CatalogObjectKind::Type,
+                    &mut hasher,
+                );
+                normalize_dynamic_oid(
+                    &mut func.funccollid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+                normalize_dynamic_oid(
+                    &mut func.inputcollid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+            } else if let Some(op) = crate::nodecast!(OpExpr, node)
+                .or_else(|| crate::nodecast!(DistinctExpr, node))
+                .or_else(|| crate::nodecast!(NullIfExpr, node))
+            {
+                let op = &mut *op;
+                normalize_dynamic_oid(&mut op.opno, CatalogObjectKind::Operator, &mut hasher);
+                normalize_dynamic_oid(&mut op.opfuncid, CatalogObjectKind::Func, &mut hasher);
+                normalize_dynamic_oid(&mut op.opresulttype, CatalogObjectKind::Type, &mut hasher);
+                normalize_dynamic_oid(&mut op.opcollid, CatalogObjectKind::Collation, &mut hasher);
+                normalize_dynamic_oid(
+                    &mut op.inputcollid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+            } else if let Some(saop) = crate::nodecast!(ScalarArrayOpExpr, node) {
+                let saop = &mut *saop;
+                normalize_dynamic_oid(&mut saop.opno, CatalogObjectKind::Operator, &mut hasher);
+                normalize_dynamic_oid(&mut saop.opfuncid, CatalogObjectKind::Func, &mut hasher);
+                normalize_dynamic_oid(&mut saop.hashfuncid, CatalogObjectKind::Func, &mut hasher);
+                #[cfg(not(any(feature = "pg15", feature = "pg16")))]
+                normalize_dynamic_oid(&mut saop.negfuncid, CatalogObjectKind::Func, &mut hasher);
+                normalize_dynamic_oid(
+                    &mut saop.inputcollid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+            } else if let Some(relabel) = crate::nodecast!(RelabelType, node) {
+                let relabel = &mut *relabel;
+                normalize_dynamic_oid(
+                    &mut relabel.resulttype,
+                    CatalogObjectKind::Type,
+                    &mut hasher,
+                );
+                normalize_dynamic_oid(
+                    &mut relabel.resultcollid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+            } else if let Some(coerce) = crate::nodecast!(CoerceViaIO, node) {
+                let coerce = &mut *coerce;
+                normalize_dynamic_oid(&mut coerce.resulttype, CatalogObjectKind::Type, &mut hasher);
+                normalize_dynamic_oid(
+                    &mut coerce.resultcollid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+            } else if let Some(coerce) = crate::nodecast!(ArrayCoerceExpr, node) {
+                let coerce = &mut *coerce;
+                normalize_dynamic_oid(&mut coerce.resulttype, CatalogObjectKind::Type, &mut hasher);
+                normalize_dynamic_oid(
+                    &mut coerce.resultcollid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+            } else if let Some(coerce) = crate::nodecast!(CoerceToDomain, node) {
+                let coerce = &mut *coerce;
+                normalize_dynamic_oid(&mut coerce.resulttype, CatalogObjectKind::Type, &mut hasher);
+                normalize_dynamic_oid(
+                    &mut coerce.resultcollid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+            } else if let Some(collate) = crate::nodecast!(CollateExpr, node) {
+                let collate = &mut *collate;
+                normalize_dynamic_oid(
+                    &mut collate.collOid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+            } else if let Some(case_expr) = crate::nodecast!(CaseExpr, node) {
+                let case_expr = &mut *case_expr;
+                normalize_dynamic_oid(
+                    &mut case_expr.casetype,
+                    CatalogObjectKind::Type,
+                    &mut hasher,
+                );
+                normalize_dynamic_oid(
+                    &mut case_expr.casecollid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+            } else if let Some(coalesce) = crate::nodecast!(CoalesceExpr, node) {
+                let coalesce = &mut *coalesce;
+                normalize_dynamic_oid(
+                    &mut coalesce.coalescetype,
+                    CatalogObjectKind::Type,
+                    &mut hasher,
+                );
+                normalize_dynamic_oid(
+                    &mut coalesce.coalescecollid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+            } else if let Some(minmax) = crate::nodecast!(MinMaxExpr, node) {
+                let minmax = &mut *minmax;
+                normalize_dynamic_oid(&mut minmax.minmaxtype, CatalogObjectKind::Type, &mut hasher);
+                normalize_dynamic_oid(
+                    &mut minmax.minmaxcollid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+                normalize_dynamic_oid(
+                    &mut minmax.inputcollid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+            } else if let Some(arr) = crate::nodecast!(ArrayExpr, node) {
+                let arr = &mut *arr;
+                normalize_dynamic_oid(&mut arr.array_typeid, CatalogObjectKind::Type, &mut hasher);
+                normalize_dynamic_oid(
+                    &mut arr.element_typeid,
+                    CatalogObjectKind::Type,
+                    &mut hasher,
+                );
+                normalize_dynamic_oid(
+                    &mut arr.array_collid,
+                    CatalogObjectKind::Collation,
+                    &mut hasher,
+                );
+            } else if let Some(row) = crate::nodecast!(RowExpr, node) {
+                let row = &mut *row;
+                normalize_dynamic_oid(&mut row.row_typeid, CatalogObjectKind::Type, &mut hasher);
             }
         });
         crate::postgres::deparse::node_to_string_owned(expr).hash(&mut hasher);
@@ -223,6 +434,7 @@ impl PgExprUdf {
     pub fn fixup_after_deserialize(&mut self) {
         self.return_type = types_arrow::udf_pg_type_to_arrow(self.result_type_oid)
             .expect("should always be a valid type");
+        self.signature = Self::signature_for(self.volatility);
     }
 
     pub fn new(
@@ -231,10 +443,11 @@ impl PgExprUdf {
         input_vars: Vec<InputVarInfo>,
         input_decodes: Vec<InputDecode>,
         result_type_oid: pg_sys::Oid,
+        volatility: PgExprVolatility,
     ) -> Option<Self> {
         debug_assert_eq!(input_vars.len(), input_decodes.len());
         let return_type = types_arrow::udf_pg_type_to_arrow(result_type_oid)?;
-        let signature = Self::default_signature();
+        let signature = Self::signature_for(volatility);
 
         Some(Self {
             name,
@@ -242,6 +455,7 @@ impl PgExprUdf {
             input_vars,
             input_decodes,
             result_type_oid,
+            volatility,
             return_type,
             signature,
             initialized_state: OnceLock::new(),

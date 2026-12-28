@@ -41,9 +41,10 @@
 //!      and propagates the disjunction arms down the preserved spine so each [`RankJoinExec`] can
 //!      configure [`MarkEvalMode::Mark`] (`short_circuit` to skip `RA` probes when an earlier arm
 //!      already holds, and `drop_unmatched` on the outermost mark join to drop unmatched rows
-//!      before emission). Because `VisibilityFilterExec` above `FilterExec` prevents DataFusion's
-//!      `LimitPushdown` from pushing `fetch=K` into `FilterExec`, `cap_filter_batch_size` also
-//!      caps `FilterExec`'s output batch size to `K` above the root top-K join.
+//!      before emission). Because `VisibilityFilterExec` above `FilterExec` (or an enclosing
+//!      join above a child `FilterExec`) prevents DataFusion's `LimitPushdown` from pushing
+//!      `fetch=K` into `FilterExec`, `cap_filter_batch_size` caps `FilterExec`'s output batch
+//!      size to `K` along the pure-`SA` / probe spine.
 //!    - When the root `HashJoinExec` has a pure-`OR` cross-table search tag filter
 //!      (`ScanMode::Tagged`) and no mark joins, `try_elide_disjunctive_tags` attempts to strip the
 //!      boolean `__<alias>_tag_<idx>` columns and convert the leaves to `ScanMode::Disjunctive` for
@@ -168,6 +169,7 @@ use datafusion::physical_expr::expressions::{BinaryExpr, CastExpr, Column, Liter
 use datafusion::physical_expr::projection::ProjectionExpr;
 use datafusion::physical_expr::utils::collect_columns;
 use datafusion::physical_expr::{LexOrdering, PhysicalExpr, PhysicalSortExpr};
+use datafusion::physical_expr_common::physical_expr::is_volatile;
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
 use datafusion::physical_plan::coalesce_partitions::CoalescePartitionsExec;
 use datafusion::physical_plan::filter::FilterExec;
@@ -312,6 +314,10 @@ pub enum RankJoinDeclineReason {
     /// Cross-table `OR` join has a single-sided score `ORDER BY` that omits `pdb.score(...)`
     /// from one or more joined sides.
     DisjunctiveSingleSidedScoreSort,
+    /// `LeftMark`/`RightMark` join (`LEFT`/`RIGHT JOIN` with cross-table `OR`, or
+    /// `OR EXISTS`/`OR IN`) sorts by `pdb.score(...)` whose search predicate is an `OR` arm
+    /// (`ScanMode::Tagged`) rather than a required `AND` conjunct.
+    MarkJoinDisjunctiveScoreSort,
     /// Cross-table `OR` join has a score `ORDER BY` (e.g. a positive constant offset
     /// `s_l + s_r + 1`) that fails disjunctive positivity
     /// (`f(s_l, s_r) > 0 <=> s_l > 0 || s_r > 0`).
@@ -368,6 +374,10 @@ impl std::fmt::Display for RankJoinDeclineReason {
             Self::DisjunctiveSingleSidedScoreSort => write!(
                 f,
                 "ORDER BY scores only one side of a cross-table OR join; include pdb.score() from all OR branches"
+            ),
+            Self::MarkJoinDisjunctiveScoreSort => write!(
+                f,
+                "ORDER BY pdb.score() on a LEFT/RIGHT JOIN or OR EXISTS/IN disjunction requires the scored search predicate to be a required AND filter rather than an OR branch"
             ),
             Self::DisjunctiveCombinerNotPositive => write!(
                 f,
@@ -1245,7 +1255,7 @@ fn strip_disjunctive_tags_from_plan(
         if *join.join_type() != JoinType::Inner {
             return Err(RankJoinDeclineReason::UnsupportedJoinType(*join.join_type()).into());
         }
-        check_hash_join_eligible(join)?;
+        check_hash_join_eligible(join, &[])?;
         if elided_tags.is_none() {
             let tags = join
                 .filter()
@@ -1631,6 +1641,87 @@ fn map_unobserved_cols_through_node(
     HashSet::new()
 }
 
+/// Maps `unobserved_out` (column indices in `join.schema()` never observed above `join`)
+/// back to `(left_unobserved, right_unobserved)` in each child's schema, excluding columns
+/// read internally by `join.on()` or `join.filter()`.
+fn map_unobserved_cols_through_join(
+    join: &HashJoinExec,
+    unobserved_out: &HashSet<usize>,
+) -> (HashSet<usize>, HashSet<usize>) {
+    let left_raw_len = join.left().schema().fields().len();
+    let right_raw_len = join.right().schema().fields().len();
+    let observed_join_cols: HashSet<usize> = match &join.projection {
+        Some(proj) => proj
+            .iter()
+            .enumerate()
+            .filter_map(|(out_idx, &join_idx)| {
+                (!unobserved_out.contains(&out_idx)).then_some(join_idx)
+            })
+            .collect(),
+        None => (0..join.join_schema().fields().len())
+            .filter(|idx| !unobserved_out.contains(idx))
+            .collect(),
+    };
+
+    let mut observed_left = HashSet::new();
+    let mut observed_right = HashSet::new();
+    match *join.join_type() {
+        JoinType::Inner | JoinType::Left | JoinType::Right | JoinType::Full => {
+            for idx in observed_join_cols {
+                if idx < left_raw_len {
+                    observed_left.insert(idx);
+                } else if idx - left_raw_len < right_raw_len {
+                    observed_right.insert(idx - left_raw_len);
+                }
+            }
+        }
+        JoinType::LeftSemi | JoinType::LeftAnti | JoinType::LeftMark => {
+            for idx in observed_join_cols {
+                if idx < left_raw_len {
+                    observed_left.insert(idx);
+                }
+            }
+        }
+        JoinType::RightSemi | JoinType::RightAnti | JoinType::RightMark => {
+            for idx in observed_join_cols {
+                if idx < right_raw_len {
+                    observed_right.insert(idx);
+                }
+            }
+        }
+    }
+
+    for (l_expr, r_expr) in join.on() {
+        for col in collect_columns(l_expr) {
+            observed_left.insert(col.index());
+        }
+        for col in collect_columns(r_expr) {
+            observed_right.insert(col.index());
+        }
+    }
+    if let Some(filter) = join.filter() {
+        for ci in filter.column_indices() {
+            match ci.side {
+                JoinSide::Left => {
+                    observed_left.insert(ci.index);
+                }
+                JoinSide::Right => {
+                    observed_right.insert(ci.index);
+                }
+                JoinSide::None => {}
+            }
+        }
+    }
+
+    let left_unobserved = (0..left_raw_len)
+        .filter(|i| !observed_left.contains(i))
+        .collect();
+    let right_unobserved = (0..right_raw_len)
+        .filter(|i| !observed_right.contains(i))
+        .collect();
+    (left_unobserved, right_unobserved)
+}
+
 #[derive(Clone)]
 struct MarkDisjunctionState {
     /// Positive disjunctive arms of an enclosing `FilterExec` at the current node's schema.
@@ -1835,13 +1926,25 @@ impl MarkDisjunctionState {
         }
 
         let mark_is_unobserved = unproj_unobserved.contains(&mark_join_idx);
-        let short_circuit = if mark_is_unobserved && !other_arms.is_empty() {
-            Some(fold_or(other_arms.clone()))
+        // Volatile arms must not be evaluated in both `RankJoinStream::short_circuit`
+        // and the enclosing `FilterExec`: two evaluations can disagree and drop rows
+        // whose inner join matched (or run side effects twice). Only non-volatile
+        // arms may short-circuit `RA` lookups, and `drop_unmatched` is only sound
+        // when every other arm is covered by `short_circuit` (so `!short_circuit &&
+        // !matched` guarantees the full disjunction is false).
+        let pure_other_arms: Vec<Arc<dyn PhysicalExpr>> = other_arms
+            .iter()
+            .filter(|arm| !is_volatile(arm))
+            .cloned()
+            .collect();
+        let all_other_arms_pure = pure_other_arms.len() == other_arms.len();
+        let short_circuit = if mark_is_unobserved && !pure_other_arms.is_empty() {
+            Some(fold_or(pure_other_arms))
         } else {
             None
         };
-        let drop_unmatched =
-            self.is_outermost_mark_join && (other_arms.is_empty() || short_circuit.is_some());
+        let drop_unmatched = self.is_outermost_mark_join
+            && (other_arms.is_empty() || (all_other_arms_pure && short_circuit.is_some()));
 
         let preserved_join_side = match join_type {
             JoinType::LeftMark => JoinSide::Left,
@@ -1968,9 +2071,9 @@ struct ScoredBranchContext {
     field_sort_policy: FieldSortPolicy,
     selectivity_gate: SelectivityGate,
     level: BranchLevel,
-    /// Cap applied to `FilterExec::with_batch_size` above the root `RankJoinExec` so
+    /// Cap applied to `FilterExec::with_batch_size` along the pure-`SA` spine so
     /// `LimitedBatchCoalescer` emits after `K` rows instead of buffering 8,192 rows when
-    /// `VisibilityFilterExec` blocks `LimitPushdown`.
+    /// `VisibilityFilterExec` or an enclosing join blocks `LimitPushdown`.
     filter_batch_cap: Option<usize>,
     mark_disjunctions: Vec<MarkDisjunctionState>,
     /// Columns in the current node's output schema that are never observed above it (e.g.
@@ -2054,7 +2157,7 @@ fn try_rewrite_scored_branch(
     let join = node
         .downcast_ref::<HashJoinExec>()
         .ok_or_else(|| RankJoinDeclineReason::UnsupportedPlanNode(node.name().to_string()))?;
-    check_hash_join_eligible(join)?;
+    check_hash_join_eligible(join, parent_key_sets)?;
 
     let unprojected_ordering = unproject_join_ordering(join, required_ordering)?;
     let left_schema = join.left().schema();
@@ -2143,19 +2246,21 @@ fn try_rewrite_scored_branch(
     } else {
         FieldSortPolicy::Disallowed
     };
+    let (left_unobserved, right_unobserved) =
+        map_unobserved_cols_through_join(join, &ctx.outer_unobserved_cols);
     let left_child_ctx = ScoredBranchContext {
         min_rows: ctx.min_rows,
         join_mode: ctx.join_mode,
         field_sort_policy: child_field_sort_policy,
         selectivity_gate: ctx.selectivity_gate,
         level: BranchLevel::ChildBranch,
-        filter_batch_cap: None,
+        filter_batch_cap: ctx.filter_batch_cap,
         mark_disjunctions: if uses_left {
             child_mark_disjunctions.clone()
         } else {
             Vec::new()
         },
-        outer_unobserved_cols: HashSet::new(),
+        outer_unobserved_cols: left_unobserved,
     };
     let right_child_ctx = ScoredBranchContext {
         min_rows: ctx.min_rows,
@@ -2163,13 +2268,28 @@ fn try_rewrite_scored_branch(
         field_sort_policy: child_field_sort_policy,
         selectivity_gate: ctx.selectivity_gate,
         level: BranchLevel::ChildBranch,
-        filter_batch_cap: None,
+        filter_batch_cap: ctx.filter_batch_cap,
         mark_disjunctions: if uses_right {
             child_mark_disjunctions
         } else {
             Vec::new()
         },
-        outer_unobserved_cols: HashSet::new(),
+        outer_unobserved_cols: right_unobserved,
+    };
+
+    let remap_mark_score_decline = |err: RankJoinRewriteError| -> RankJoinRewriteError {
+        if is_mark_join
+            && matches!(
+                err,
+                RankJoinRewriteError::Declined(
+                    RankJoinDeclineReason::DisjunctiveSingleSidedScoreSort
+                )
+            )
+        {
+            RankJoinDeclineReason::MarkJoinDisjunctiveScoreSort.into()
+        } else {
+            err
+        }
     };
 
     let (new_left, left_stats) = if uses_left {
@@ -2194,7 +2314,8 @@ fn try_rewrite_scored_branch(
             &left_key_sets,
             left_child_ctx,
             eager_fields,
-        )?
+        )
+        .map_err(&remap_mark_score_decline)?
     } else {
         try_rewrite_unscored_branch(join.left(), &left_key_sets, ctx.join_mode)?
     };
@@ -2226,7 +2347,8 @@ fn try_rewrite_scored_branch(
             &right_key_sets,
             right_child_ctx,
             eager_fields,
-        )?
+        )
+        .map_err(&remap_mark_score_decline)?
     } else {
         try_rewrite_unscored_branch(join.right(), &right_key_sets, ctx.join_mode)?
     };
@@ -2525,10 +2647,7 @@ fn try_rewrite_unscored_branch(
         return Err(RankJoinDeclineReason::UnsupportedJoinKeys.into());
     }
     if let Some(join) = node.downcast_ref::<HashJoinExec>() {
-        check_hash_join_eligible(join)?;
-        if matches!(*join.join_type(), JoinType::LeftMark | JoinType::RightMark) {
-            return Err(RankJoinDeclineReason::UnsupportedJoinType(*join.join_type()).into());
-        }
+        check_hash_join_eligible(join, parent_key_sets)?;
         let (left_key_sets, right_key_sets) = route_join_key_sets(join, parent_key_sets, None)?
             .ok_or(RankJoinDeclineReason::UnsupportedJoinKeys)?;
 
@@ -3026,10 +3145,10 @@ fn try_rewrite_lazy_sort_probe_join(
         {
             return Ok(Some(new_child));
         }
-        let mut rebuilt = replace_children_if_necessary(Arc::clone(node), vec![new_child])?;
-        if ctx.level == BranchLevel::RootJoin {
-            rebuilt = cap_filter_batch_size(rebuilt, ctx.k)?;
-        }
+        let rebuilt = cap_filter_batch_size(
+            replace_children_if_necessary(Arc::clone(node), vec![new_child])?,
+            ctx.k,
+        )?;
         return Ok(Some(rebuilt));
     }
 
@@ -3122,7 +3241,7 @@ fn try_rewrite_lazy_sort_probe_join(
     let Some(join) = node.downcast_ref::<HashJoinExec>() else {
         return Ok(None);
     };
-    if check_hash_join_eligible(join).is_err() {
+    if check_hash_join_eligible(join, &[]).is_err() {
         return Ok(None);
     }
 
@@ -3366,18 +3485,26 @@ fn resolve_scan_sort_key_order_by(
 /// Validates that `join` has a join type (`Inner`, `LeftSemi`, `RightSemi`, `LeftMark`,
 /// or `RightMark`) and column equi-join keys (`NullEqualsNothing`, non-null-aware)
 /// supported by `RankJoinExec`.
-fn check_hash_join_eligible(join: &HashJoinExec) -> Result<(), RankJoinDeclineReason> {
+fn check_hash_join_eligible(
+    join: &HashJoinExec,
+    parent_key_sets: &[Vec<Arc<dyn PhysicalExpr>>],
+) -> Result<(), RankJoinDeclineReason> {
+    let join_type = *join.join_type();
     if !matches!(
-        *join.join_type(),
+        join_type,
         JoinType::Inner
             | JoinType::LeftSemi
             | JoinType::RightSemi
             | JoinType::LeftMark
             | JoinType::RightMark
     ) {
-        return Err(RankJoinDeclineReason::UnsupportedJoinType(
-            *join.join_type(),
-        ));
+        return Err(RankJoinDeclineReason::UnsupportedJoinType(join_type));
+    }
+    // Mark joins in `RankJoinExec` are `SA`-only: `RankJoinStream`'s cascading
+    // parent `RA` lookup path only constructs `CandidateRows::Pair`.
+    if matches!(join_type, JoinType::LeftMark | JoinType::RightMark) && !parent_key_sets.is_empty()
+    {
+        return Err(RankJoinDeclineReason::UnsupportedJoinType(join_type));
     }
     if join.null_aware
         || join.null_equality() != NullEquality::NullEqualsNothing

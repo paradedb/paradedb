@@ -1,0 +1,5 @@
+---
+header: performance
+---
+
+Improved Top K and aggregate performance for `LEFT`/`RIGHT JOIN` queries with cross-table `OR` filters, as well as `OR EXISTS` and `OR IN` search queries, by executing them as mark joins with index pushdown (#8085).

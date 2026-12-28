@@ -982,10 +982,7 @@ fn build_clause_df<'a>(
         // `JoinScan::exec_custom_scan` after `EState` becomes available.
         let df = if let Some(lo) = &join_clause.limit_offset {
             if let (Some(limit), Some(offset)) = (lo.static_limit(), lo.static_offset()) {
-                let (skip, fetch) = join_clause
-                    .limit_ownership
-                    .datafusion_skip_fetch(offset, limit);
-                df.limit(skip, Some(fetch))?
+                df.limit(offset, Some(limit))?
             } else {
                 df
             }

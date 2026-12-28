@@ -128,7 +128,7 @@ pub async fn build_join_aggregate_plan(
     targetlist: &JoinAggregateTargetList,
     topk: Option<&DataFusionTopK>,
     custom_exprs: &[*mut pg_sys::Node],
-    custom_scan_tlist: *mut pg_sys::List,
+    custom_scan_tlist_vars: &[Option<(pg_sys::Index, pg_sys::AttrNumber)>],
     having_filter: Option<&FilterExpr>,
     ctx: &SessionContext,
     expr_context: Option<*mut pg_sys::ExprContext>,
@@ -141,7 +141,7 @@ pub async fn build_join_aggregate_plan(
         plan,
         plan,
         custom_exprs,
-        custom_scan_tlist,
+        custom_scan_tlist_vars,
         expr_context,
         planstate.is_none(),
         mpp_manifests,
@@ -1153,7 +1153,7 @@ fn build_relnode_df<'a>(
     node: &'a RelNode,
     top_level_plan: &'a RelNode,
     custom_exprs: &'a [*mut pg_sys::Node],
-    custom_scan_tlist: *mut pg_sys::List,
+    custom_scan_tlist_vars: &'a [Option<(pg_sys::Index, pg_sys::AttrNumber)>],
     expr_context: Option<*mut pg_sys::ExprContext>,
     explain_only: bool,
     mpp_manifests: Option<&'a [SearchIndexManifest]>,
@@ -1182,7 +1182,7 @@ fn build_relnode_df<'a>(
                     &join.left,
                     top_level_plan,
                     custom_exprs,
-                    custom_scan_tlist,
+                    custom_scan_tlist_vars,
                     expr_context,
                     explain_only,
                     mpp_manifests,
@@ -1193,7 +1193,7 @@ fn build_relnode_df<'a>(
                     &join.right,
                     top_level_plan,
                     custom_exprs,
-                    custom_scan_tlist,
+                    custom_scan_tlist_vars,
                     expr_context,
                     explain_only,
                     mpp_manifests,
@@ -1210,7 +1210,7 @@ fn build_relnode_df<'a>(
                     &filter.input,
                     top_level_plan,
                     custom_exprs,
-                    custom_scan_tlist,
+                    custom_scan_tlist_vars,
                     expr_context,
                     explain_only,
                     mpp_manifests,
@@ -1222,15 +1222,16 @@ fn build_relnode_df<'a>(
                 // Translate custom_exprs (non-@@@ cross-table predicates) using
                 // PredicateTranslator, mirroring JoinScan's scan_state.rs:562-576.
                 // After setrefs, Vars in custom_exprs are INDEX_VAR references
-                // that index into custom_scan_tlist. We need a mapper to resolve
-                // them back to the correct DataFusion column names.
+                // that index into custom_scan_tlist. Resolve them via the
+                // pre-setrefs `(rti, attno)` snapshot so `rtoffset` in subqueries
+                // never breaks source matching.
                 let translated_exprs: Vec<_> = if custom_exprs.is_empty() {
                     Vec::new()
                 } else {
                     let lateral_unnests = filter.input.lateral_unnests();
                     let mapper = AggregateIndexVarMapper {
                         sources: &sources,
-                        custom_scan_tlist,
+                        custom_scan_tlist_vars,
                         lateral_unnests,
                     };
                     let translator =
@@ -1264,7 +1265,7 @@ fn build_relnode_df<'a>(
                     &unnest.input,
                     top_level_plan,
                     custom_exprs,
-                    custom_scan_tlist,
+                    custom_scan_tlist_vars,
                     expr_context,
                     explain_only,
                     mpp_manifests,
@@ -1277,36 +1278,25 @@ fn build_relnode_df<'a>(
     .boxed_local()
 }
 
-/// Maps INDEX_VAR references (from setrefs-transformed custom_exprs) back to
-/// DataFusion column names. In the aggregate scan, custom_scan_tlist mirrors
-/// the plan's targetlist (plus any Vars we added for predicates), and INDEX_VAR
-/// varattno indexes into it. We resolve each Var by looking up the original
-/// (rti, attno) from custom_scan_tlist and finding the corresponding source.
+/// Maps `INDEX_VAR` references (from setrefs-transformed `custom_exprs`) back to
+/// DataFusion column names using the pre-setrefs `(rti, attno)` snapshot captured
+/// in `plan_custom_path` (immune to `rtoffset` adjustments inside subqueries).
 struct AggregateIndexVarMapper<'a> {
     sources: &'a [&'a JoinSource],
-    custom_scan_tlist: *mut pg_sys::List,
+    custom_scan_tlist_vars: &'a [Option<(pg_sys::Index, pg_sys::AttrNumber)>],
     lateral_unnests: Vec<&'a LateralUnnestInfo>,
 }
 
 impl<'a> AggregateIndexVarMapper<'a> {
-    /// Resolve INDEX_VAR references to the Var's original `(rti, attno)`.
+    /// Resolve `INDEX_VAR` references to the Var's pre-setrefs `(rti, attno)`.
     fn original_var(
         &self,
         varno: pg_sys::Index,
         varattno: pg_sys::AttrNumber,
     ) -> Option<(pg_sys::Index, pg_sys::AttrNumber)> {
         if varno == pg_sys::INDEX_VAR as pg_sys::Index {
-            // INDEX_VAR: look up the original Var from custom_scan_tlist.
-            // varattno is 1-indexed into the target list.
-            let tlist =
-                unsafe { pgrx::PgList::<pg_sys::TargetEntry>::from_pg(self.custom_scan_tlist) };
             let idx = (varattno - 1) as usize;
-            let te = unsafe { &*tlist.get_ptr(idx)? };
-            if unsafe { (*te.expr).type_ } != pg_sys::NodeTag::T_Var {
-                return None;
-            }
-            let var = unsafe { &*(te.expr as *mut pg_sys::Var) };
-            Some((var.varno as pg_sys::Index, var.varattno))
+            *self.custom_scan_tlist_vars.get(idx)?
         } else {
             Some((varno, varattno))
         }

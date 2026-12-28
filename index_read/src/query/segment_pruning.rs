@@ -397,6 +397,13 @@ fn range_matches_all(
 
 /// False only when the observed bounds exclude the term.
 fn term_can_match(stats: Option<&EmpiricalStats>, term: &PdbOwnedValue) -> bool {
+    if matches!(term, PdbOwnedValue::F64(v) if *v == 0.0) {
+        return range_can_match(
+            stats,
+            &Bound::Included(PdbOwnedValue::F64(-0.0)),
+            &Bound::Included(PdbOwnedValue::F64(0.0)),
+        );
+    }
     stats.is_none_or(|stats| {
         !(pruning_comparable(term, &stats.min) && pruning_comparable(term, &stats.max))
             || (term.total_cmp(&stats.min) != Ordering::Less
@@ -406,6 +413,13 @@ fn term_can_match(stats: Option<&EmpiricalStats>, term: &PdbOwnedValue) -> bool 
 
 /// A term covers every document only when it equals both extrema and the field has no NULLs.
 fn term_matches_all(stats: Option<&EmpiricalStats>, term: &PdbOwnedValue) -> bool {
+    if matches!(term, PdbOwnedValue::F64(v) if *v == 0.0) {
+        return range_matches_all(
+            stats,
+            &Bound::Included(PdbOwnedValue::F64(-0.0)),
+            &Bound::Included(PdbOwnedValue::F64(0.0)),
+        );
+    }
     stats.is_some_and(|stats| {
         !stats.nullable
             && pruning_comparable(term, &stats.min)
@@ -629,6 +643,41 @@ mod unit_tests {
             term_truth(Some(&finite_stats), &PdbOwnedValue::F64(f64::NAN)),
             MAYBE
         );
+    }
+
+    #[rstest]
+    #[case::neg_zero_seg_eq_pos_zero(-0.0, -0.0, Some(0.0), None, ALWAYS)]
+    #[case::neg_zero_seg_eq_neg_zero(-0.0, -0.0, Some(-0.0), None, ALWAYS)]
+    #[case::both_zeros_seg_eq_zero(-0.0, 0.0, Some(0.0), None, ALWAYS)]
+    #[case::neg_zero_to_one_gte_zero(-0.0, 1.0, None, Some((Bound::Included(0.0), Bound::Unbounded)), ALWAYS)]
+    #[case::neg_zero_seg_lt_zero(-0.0, -0.0, None, Some((Bound::Unbounded, Bound::Excluded(0.0))), NEVER)]
+    #[case::pos_zero_seg_gt_neg_zero(0.0, 0.0, None, Some((Bound::Excluded(-0.0), Bound::Unbounded)), NEVER)]
+    #[case::pos_zero_seg_lte_neg_zero(0.0, 0.0, None, Some((Bound::Unbounded, Bound::Included(-0.0))), ALWAYS)]
+    fn signed_zero_term_and_range_truth(
+        #[case] min: f64,
+        #[case] max: f64,
+        #[case] term: Option<f64>,
+        #[case] range: Option<(Bound<f64>, Bound<f64>)>,
+        #[case] expected: Proof,
+    ) {
+        let stats = EmpiricalStats {
+            min: PdbOwnedValue::F64(min),
+            max: PdbOwnedValue::F64(max),
+            nullable: false,
+        };
+        if let Some(term) = term {
+            assert_eq!(
+                term_truth(Some(&stats), &PdbOwnedValue::F64(term)),
+                expected
+            );
+        }
+        if let Some((lower, upper)) = range {
+            let (lower, upper) = crate::query::canonicalize_f64_zero_bounds(
+                lower.map(PdbOwnedValue::F64),
+                upper.map(PdbOwnedValue::F64),
+            );
+            assert_eq!(range_truth(Some(&stats), &lower, &upper), expected);
+        }
     }
 
     #[rstest]

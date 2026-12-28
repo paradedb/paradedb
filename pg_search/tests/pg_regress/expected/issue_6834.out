@@ -509,8 +509,8 @@ ORDER BY i.id LIMIT 10;
   2
 (2 rows)
 
--- 2c. Cross-scale key from `IS NULL OR IN`, planned through
--- try_create_subplan_join_paths: JoinScan declines. Expected: ids 1, 2, 4.
+-- 2c. Cross-scale key from `IS NULL OR IN`, planned through single-table
+-- OR SubPlan lifting: JoinScan declines. Expected: ids 1, 2, 4.
 SELECT explain_redact_oid($$
 SELECT i.id FROM i6834_items i
 WHERE (i.amt IS NULL OR i.amt IN (SELECT amt FROM i6834_scale3)) AND i.txt @@@ 'match'
@@ -551,26 +551,25 @@ SELECT i.id FROM i6834_items i
 WHERE (i.amt IS NULL OR i.amt IN (SELECT amt FROM i6834_scale2)) AND i.txt @@@ 'match'
 ORDER BY i.id LIMIT 10
 $$);
-                                                                                               explain_redact_oid                                                                                                
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Limit
-   ->  Custom Scan (ParadeDB Join Scan)
-         Relation Tree: i LEFTMARK i6834_scale2
-         Join Cond: i.amt = i6834_scale2.amt
-         Join Predicate: (mark = true OR col IS NULL)
-         Limit: 10
-         Order By: i.id asc
-         DataFusion Physical Plan: 
-           : ProjectionExec: expr=[id@1 as col_1, ctid_0@0 as ctid_0]
-           :   SortExec: TopK(fetch=10), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
-           :     VisibilityFilterExec: tables=[i]
-           :       FilterExec: mark@3 OR amt@1 IS NULL, projection=[ctid_0@0, id@2]
-           :         HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(amt@0, amt@1)]
-           :           CooperativeExec
-           :             PgSearchScan: table=i6834_scale2, segments=1, visibility=eager, query="all"
-           :           CooperativeExec
-           :             PgSearchScan: table=i, segments=1, dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
-(17 rows)
+                                                                                            explain_redact_oid                                                                                             
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: i LEFTMARK i6834_scale2
+   Join Cond: i.amt = i6834_scale2.amt
+   Join Predicate: (mark = true OR col IS NULL)
+   Limit: 10
+   Order By: i.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@1 as col_1, ctid_0@0 as ctid_0]
+     :   SortExec: TopK(fetch=10), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
+     :     VisibilityFilterExec: tables=[i]
+     :       FilterExec: mark@3 OR amt@1 IS NULL, projection=[ctid_0@0, id@2]
+     :         HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(amt@0, amt@1)]
+     :           CooperativeExec
+     :             PgSearchScan: table=i6834_scale2, segments=1, visibility=eager, query="all"
+     :           CooperativeExec
+     :             PgSearchScan: table=i, segments=1, dynamic_filters=2, query={"with_index":{"query":{"parse_with_field":{"field":"txt","query_string":"match","lenient":null,"conjunction_mode":null}}}}
+(16 rows)
 
 SELECT i.id FROM i6834_items i
 WHERE (i.amt IS NULL OR i.amt IN (SELECT amt FROM i6834_scale2)) AND i.txt @@@ 'match'

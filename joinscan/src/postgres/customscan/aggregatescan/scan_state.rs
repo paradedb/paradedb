@@ -95,10 +95,11 @@ pub struct DataFusionAggState {
     /// appended for PostgreSQL `finalize_plan` InitPlan tracking are excluded here.
     /// Used to translate non-@@@ cross-table predicates at execution time.
     pub custom_exprs: Vec<*mut pg_sys::Node>,
-    /// The custom_scan_tlist from the CustomScan node. Used to resolve
-    /// INDEX_VAR references in custom_exprs back to original (rti, attno)
-    /// pairs during DataFusion expression translation.
-    pub custom_scan_tlist: *mut pg_sys::List,
+    /// Pre-setrefs `(rti, attno)` for each `custom_scan_tlist` entry, captured in
+    /// `plan_custom_path` before `set_customscan_references` applies `rtoffset`.
+    /// Used to resolve `INDEX_VAR` references in `custom_exprs` back to the
+    /// source's pre-offset `(rti, attno)` during DataFusion expression translation.
+    pub custom_scan_tlist_vars: Vec<Option<(pg_sys::Index, pg_sys::AttrNumber)>>,
     /// HAVING clause filter applied after aggregation.
     pub having_filter: Option<FilterExpr>,
     /// Pre-elision scan query for an InitPlan vector distinct source, restored if NULL.

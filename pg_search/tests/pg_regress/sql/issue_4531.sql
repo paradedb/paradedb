@@ -52,6 +52,13 @@ WHERE p.description ||| 'widget'
   AND (p.supplier_id IS NULL OR p.supplier_id IN (SELECT s.id FROM suppliers_4531 s))
 ORDER BY p.id DESC LIMIT 10;
 
+-- Verify OFFSET is applied once (not double-skipped between JoinScan and Postgres Limit)
+SELECT p.id
+FROM products_4531 p
+WHERE p.description ||| 'widget'
+  AND (p.supplier_id IS NULL OR p.supplier_id IN (SELECT s.id FROM suppliers_4531 s))
+ORDER BY p.id DESC LIMIT 10 OFFSET 1;
+
 -- ============================================================
 -- Test 2: Without OR IS NULL — should use regular JoinScan (Semi)
 -- (This already worked before)
@@ -124,8 +131,8 @@ ORDER BY p.id DESC LIMIT 10;
 
 -- ============================================================
 -- Test 6: Window aggregates with a FILTER on this shape.
--- Postgres keeps its own WindowAgg above a base-relation path, so JoinScan
--- declines: it could neither apply the LIMIT nor compute the filters there.
+-- Planned at UPPERREL_FINAL, JoinScan absorbs the window aggregates with
+-- FILTER and applies LIMIT directly.
 -- ============================================================
 EXPLAIN (COSTS OFF)
 SELECT p.id,
@@ -154,6 +161,12 @@ FROM products_4531 p
 WHERE p.description ||| 'widget'
   AND (p.supplier_id IS NULL OR p.supplier_id IN (SELECT s.id FROM suppliers_4531 s))
 ORDER BY p.id DESC LIMIT 10;
+
+SELECT p.id
+FROM products_4531 p
+WHERE p.description ||| 'widget'
+  AND (p.supplier_id IS NULL OR p.supplier_id IN (SELECT s.id FROM suppliers_4531 s))
+ORDER BY p.id DESC LIMIT 10 OFFSET 1;
 
 SET paradedb.enable_join_custom_scan = on;
 

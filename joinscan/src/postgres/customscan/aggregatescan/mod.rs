@@ -864,7 +864,10 @@ impl CustomScan for AggregateScan {
                             // OR-nested SubPlans (e.g. `j @@@ q_j OR EXISTS (...)`) are
                             // lowered to LeftMark joins on the DataFusion backend; Tantivy
                             // cannot evaluate SubPlans.
-                            || has_or_subplan_in_baserestrictinfo(builder.args().root, input_rel)
+                            || crate::postgres::customscan::joinscan::planning::has_or_subplan_in_baserestrictinfo(
+                                builder.args().root,
+                                input_rel,
+                            )
                     };
                 let use_datafusion = use_datafusion && (!has_paradedb_agg || pdb_route.is_some());
                 if use_datafusion {
@@ -975,12 +978,41 @@ impl CustomScan for AggregateScan {
                 let root = builder.args().root;
 
                 let mut init_plan_vector_expr = None;
+
+                // Build `custom_scan_tlist` and snapshot pre-setrefs `(varno, varattno)`
+                // entries before `builder.build()` serializes `PrivateData::DataFusion` and
+                // before PostgreSQL's `set_customscan_references` applies `rtoffset` to
+                // `Var.varno` (e.g. inside scalar subqueries / InitPlans).
+                let (scan_tlist, pre_setrefs_tlist_vars) = unsafe {
+                    let mut scan_tlist = copy_raw_scan_tlist(best_path, 2 + clause_count);
+                    let path_private_full =
+                        PgList::<pg_sys::Node>::from_pg((*best_path).custom_private);
+                    for node_ptr in path_private_full.iter_ptr().skip(2) {
+                        add_vars_to_tlist(node_ptr, &mut scan_tlist);
+                    }
+                    let tlist_vars: Vec<Option<(pg_sys::Index, pg_sys::AttrNumber)>> = scan_tlist
+                        .iter_ptr()
+                        .map(|te| {
+                            let expr = (*te).expr.cast::<pg_sys::Node>();
+                            if !expr.is_null() && (*expr).type_ == pg_sys::NodeTag::T_Var {
+                                let var = &*(expr as *mut pg_sys::Var);
+                                Some((var.varno as pg_sys::Index, var.varattno))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    (scan_tlist, tlist_vars)
+                };
+
                 if let PrivateData::DataFusion {
                     plan,
+                    custom_scan_tlist_vars,
                     vector_parallel_inputs,
                     ..
                 } = builder.custom_private_mut()
                 {
+                    *custom_scan_tlist_vars = pre_setrefs_tlist_vars;
                     if parallel_mode_ok
                         && plan.is_standalone_vector_distinct()
                         && let RelNode::Scan(source) = plan
@@ -1012,20 +1044,12 @@ impl CustomScan for AggregateScan {
                     }
                     let mut cscan = builder.build();
 
-                    // The plan target list keeps its Aggrefs: setrefs rewrites them
-                    // against the raw tuple described by custom_scan_tlist.
-                    let mut scan_tlist = copy_raw_scan_tlist(best_path, 2 + clause_count);
-                    let path_private_full =
-                        PgList::<pg_sys::Node>::from_pg((*best_path).custom_private);
-
                     // Move raw PG Expr pointers from custom_private to custom_exprs
                     // so setrefs transforms their Var nodes to INDEX_VAR references.
-                    // Before moving to custom_exprs, ensure all Vars referenced
-                    // in the predicate clauses are present in custom_scan_tlist.
-                    // setrefs needs them there to create INDEX_VAR references.
+                    let path_private_full =
+                        PgList::<pg_sys::Node>::from_pg((*best_path).custom_private);
                     let mut custom_exprs_list = PgList::<pg_sys::Node>::from_pg(cscan.custom_exprs);
                     for node_ptr in path_private_full.iter_ptr().skip(2) {
-                        add_vars_to_tlist(node_ptr, &mut scan_tlist);
                         custom_exprs_list.push(node_ptr);
                     }
                     // Register any InitPlan query vector expression after the predicate clauses so
@@ -1092,23 +1116,23 @@ impl CustomScan for AggregateScan {
                 multi_table_clause_count,
                 having_filter,
                 parallel_mode_ok,
+                custom_scan_tlist_vars,
                 vector_parallel_inputs,
                 vector_pre_elision_query,
             } => {
-                let (custom_exprs, custom_scan_tlist) = unsafe {
+                let custom_exprs = unsafe {
                     let cscan = builder.args().cscan;
-                    let custom_exprs = PgList::<pg_sys::Node>::from_pg((*cscan).custom_exprs)
+                    PgList::<pg_sys::Node>::from_pg((*cscan).custom_exprs)
                         .iter_ptr()
                         .take(multi_table_clause_count)
-                        .collect();
-                    (custom_exprs, (*cscan).custom_scan_tlist)
+                        .collect()
                 };
                 let mut df_state = scan_state::DataFusionAggState {
                     plan,
                     targetlist: *targetlist,
                     topk,
                     custom_exprs,
-                    custom_scan_tlist,
+                    custom_scan_tlist_vars,
                     having_filter,
                     vector_pre_elision_query,
                     base: None,
@@ -1569,14 +1593,13 @@ impl AggregateScan {
         runtime_expr_context: Option<*mut pg_sys::ExprContext>,
         runtime_planstate: Option<*mut pg_sys::PlanState>,
     ) -> Arc<dyn ExecutionPlan> {
-        let custom_scan_tlist = df_state.custom_scan_tlist;
         let built = runtime.block_on(async {
             let built = build_join_aggregate_plan(
                 &df_state.plan,
                 &df_state.targetlist,
                 df_state.topk.as_ref(),
                 &df_state.custom_exprs,
-                custom_scan_tlist,
+                &df_state.custom_scan_tlist_vars,
                 df_state.having_filter.as_ref(),
                 ctx,
                 runtime_expr_context,
@@ -1637,7 +1660,6 @@ impl AggregateScan {
             // Other heap filters still need a context to initialize their expression states.
             let expr_context = ExprContextGuard::new();
 
-            let custom_scan_tlist = df_state.custom_scan_tlist;
             let Ok(runtime) = PgTokioRuntime::new() else {
                 explainer.add_text("DataFusion Plan", "(tokio runtime unavailable)");
                 return;
@@ -1649,7 +1671,7 @@ impl AggregateScan {
                         &df_state.targetlist,
                         df_state.topk.as_ref(),
                         &df_state.custom_exprs,
-                        custom_scan_tlist,
+                        &df_state.custom_scan_tlist_vars,
                         df_state.having_filter.as_ref(),
                         ctx,
                         Some(expr_context.as_ptr()),
@@ -2222,6 +2244,7 @@ impl AggregateScan {
             multi_table_clause_count,
             having_filter,
             parallel_mode_ok,
+            custom_scan_tlist_vars: Vec::new(),
             vector_parallel_inputs: None,
             vector_pre_elision_query,
         });
@@ -3498,26 +3521,5 @@ unsafe fn clean_search_query_rhs(
             }
         }
         crate::postgres::node::MutateControl::Continue
-    })
-}
-
-/// Returns true if `input_rel`'s `baserestrictinfo` contains an `OR` expression
-/// with a `SubPlan` (such as `j @@@ q_j OR EXISTS (...)` or `col IS NULL OR col IN (...)`).
-/// Such single-table aggregates must route through the DataFusion backend so
-/// `wrap_with_mark_filter` can lower the subquery into a `LeftMark` join.
-unsafe fn has_or_subplan_in_baserestrictinfo(
-    root: *mut pg_sys::PlannerInfo,
-    input_rel: &pg_sys::RelOptInfo,
-) -> bool {
-    use crate::postgres::customscan::qual_inspect::is_subplan;
-
-    let bri = PgList::<pg_sys::RestrictInfo>::from_pg(input_rel.baserestrictinfo);
-    bri.iter_ptr().any(|ri| {
-        let clause = (*ri).clause.cast::<pg_sys::Node>();
-        if clause.is_null() || (*clause).type_ != pg_sys::NodeTag::T_BoolExpr {
-            return false;
-        }
-        let bexpr = clause as *mut pg_sys::BoolExpr;
-        (*bexpr).boolop == pg_sys::BoolExprType::OR_EXPR && is_subplan(clause, root)
     })
 }

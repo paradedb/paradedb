@@ -159,7 +159,7 @@ pub(super) unsafe fn collect_join_sources(
 /// Handles the extraction of search predicates and nested subqueries from a single base relation.
 /// Constructs the initial `RelNode::Scan` and wraps it in `Semi`/`Anti`/`LeftMark` joins if
 /// top-level or OR-nested `T_SubPlan` subqueries are present.
-pub(super) unsafe fn collect_join_sources_base_rel(
+unsafe fn collect_join_sources_base_rel(
     root: *mut pg_sys::PlannerInfo,
     rel: *mut pg_sys::RelOptInfo,
     rti: pg_sys::Index,
@@ -271,6 +271,27 @@ impl ClassifiedBaseRestrictInfo {
     }
 }
 
+/// Returns true if `rel`'s `baserestrictinfo` contains an `OR` expression
+/// with a `SubPlan` (such as `j @@@ q_j OR EXISTS (...)` or `col IS NULL OR col IN (...)`).
+/// Such single-table queries route through `JoinScan` / DataFusion `AggregateScan` at the
+/// upper planning stage so `wrap_with_mark_filter` can lower the subquery into a `LeftMark` join.
+pub(crate) unsafe fn has_or_subplan_in_baserestrictinfo(
+    root: *mut pg_sys::PlannerInfo,
+    rel: &pg_sys::RelOptInfo,
+) -> bool {
+    use crate::postgres::customscan::qual_inspect::is_subplan;
+
+    let bri = PgList::<pg_sys::RestrictInfo>::from_pg(rel.baserestrictinfo);
+    bri.iter_ptr().any(|ri| {
+        let clause = (*ri).clause.cast::<pg_sys::Node>();
+        if clause.is_null() || (*clause).type_ != pg_sys::NodeTag::T_BoolExpr {
+            return false;
+        }
+        let bexpr = clause as *mut pg_sys::BoolExpr;
+        (*bexpr).boolop == pg_sys::BoolExprType::OR_EXPR && is_subplan(clause, root)
+    })
+}
+
 /// Walk a relation's `baserestrictinfo` and split each clause into one of three
 /// buckets: search-extractable predicates, top-level SubPlans, or OR-nested
 /// SubPlans. Subplans are pulled out so the remaining `search_ri` can be passed
@@ -319,6 +340,70 @@ pub unsafe fn classify_base_restrictinfo(
     classified
 }
 
+/// Lift an uncorrelated `SubPlan` into its inner `RelNode` and extracted
+/// equi-join keys against `outer_node`.
+///
+/// Declines correlated SubPlans (`parParam` non-empty) because `HashJoinExec`
+/// builds the inner side once with no per-outer-row state (PG's `nodeSubplan`
+/// executes correlated SubPlans per outer row). Also validates that the inner
+/// query parse tree is liftable, its final rel is non-null/non-dummy, and all
+/// inner relations can be pushed without unattached multi-table clauses.
+unsafe fn lift_uncorrelated_subplan(
+    subplan: *mut pg_sys::SubPlan,
+    inner_root: *mut pg_sys::PlannerInfo,
+    outer_node: &RelNode,
+) -> Result<(RelNode, Vec<JoinKeyPair>), String> {
+    let plan_id = (*subplan).plan_id;
+
+    // See also `NodeExt::contains_correlated_param` for the expression-tree-walk
+    // variant of correlation detection used elsewhere in the codebase.
+    let par_param_len = PgList::<i32>::from_pg((*subplan).parParam).len();
+    if par_param_len > 0 {
+        pgrx::debug1!(
+            "agg-on-join: declining correlated SubPlan plan_id={} (parParam={})",
+            plan_id,
+            par_param_len
+        );
+        return Err("correlated subquery cannot be lifted into the scan".into());
+    }
+
+    if !inner_subquery_parse_is_liftable(inner_root) {
+        pgrx::debug1!(
+            "agg-on-join: SubPlan plan_id={plan_id} declined; \
+             inner subquery has unsupported clauses (LIMIT/OFFSET/GROUP BY/etc.)"
+        );
+        return Err("subquery cannot be pushed into the scan".into());
+    }
+
+    let inner_rel = find_final_rel(inner_root);
+    if inner_rel.is_null() || pg_sys::is_dummy_rel(inner_rel) {
+        pgrx::debug1!(
+            "agg-on-join: SubPlan plan_id={plan_id} declined; \
+             find_final_rel returned NULL or dummy rel"
+        );
+        return Err("subquery cannot be pushed into the scan".into());
+    }
+
+    let Some(inner_collected) = collect_join_sources(inner_root, inner_rel) else {
+        pgrx::debug1!(
+            "agg-on-join: SubPlan plan_id={plan_id} declined; \
+             inner relation cannot be pushed (no ParadeDB index, volatile, \
+             or un-pushdownable predicates)"
+        );
+        return Err("subquery cannot be pushed into the scan".into());
+    };
+    if !inner_collected.multi_table_clauses.is_empty() {
+        pgrx::debug1!(
+            "agg-on-join: SubPlan plan_id={plan_id} declined; \
+             inner join has unattached multi-table clauses"
+        );
+        return Err("subquery cannot be pushed into the scan".into());
+    }
+    let inner_node = inner_collected.plan;
+    let equi_keys = extract_equi_keys_from_subplan(subplan, inner_root, outer_node, &inner_node);
+    Ok((inner_node, equi_keys))
+}
+
 /// Wrap a base scan node with Semi/Anti joins, one per top-level extracted
 /// SubPlan.
 ///
@@ -340,63 +425,8 @@ pub unsafe fn wrap_with_semi_anti(
     } in top_level_subplans
     {
         let plan_id = (*subplan).plan_id;
-
-        // Decline correlated SubPlans (`parParam` non-empty). HashJoinExec
-        // builds the inner side once with no per-outer-row state, so the
-        // inner's correlation reference would fail to bind. PG's
-        // `nodeSubplan` executes correlated SubPlans correctly per outer
-        // row; declining here lets PG handle them.
-        //
-        // See also `NodeExt::contains_correlated_param` for the
-        // expression-tree-walk variant of correlation detection used
-        // elsewhere in the codebase.
-        let par_param_len = PgList::<i32>::from_pg((*subplan).parParam).len();
-        if par_param_len > 0 {
-            pgrx::debug1!(
-                "agg-on-join: declining correlated SubPlan plan_id={} (parParam={})",
-                plan_id,
-                par_param_len
-            );
-            return Err("correlated subquery cannot be lifted into the scan".into());
-        }
-
-        if !inner_subquery_parse_is_liftable(inner_root) {
-            pgrx::debug1!(
-                "agg-on-join: SubPlan plan_id={plan_id} declined; \
-                 inner subquery has unsupported clauses (LIMIT/OFFSET/GROUP BY/etc.)"
-            );
-            return Err("subquery cannot be pushed into the scan".into());
-        }
-
-        // Find the final rel for the inner subquery.
-        let inner_rel = find_final_rel(inner_root);
-        if inner_rel.is_null() || pg_sys::is_dummy_rel(inner_rel) {
-            pgrx::debug1!(
-                "agg-on-join: SubPlan plan_id={plan_id} declined; \
-                 find_final_rel returned NULL or dummy rel"
-            );
-            return Err("subquery cannot be pushed into the scan".into());
-        }
-
-        let Some(inner_collected) = collect_join_sources(inner_root, inner_rel) else {
-            pgrx::debug1!(
-                "agg-on-join: SubPlan plan_id={plan_id} declined; \
-                 inner relation cannot be pushed (no ParadeDB index, volatile, \
-                 or un-pushdownable predicates)"
-            );
-            return Err("subquery cannot be pushed into the scan".into());
-        };
-        if !inner_collected.multi_table_clauses.is_empty() {
-            pgrx::debug1!(
-                "agg-on-join: SubPlan plan_id={plan_id} declined; \
-                 inner join has unattached multi-table clauses"
-            );
-            return Err("subquery cannot be pushed into the scan".into());
-        }
-        let inner_node = inner_collected.plan;
-
-        let equi_keys =
-            extract_equi_keys_from_subplan(subplan, inner_root, &current_node, &inner_node);
+        let (inner_node, equi_keys) =
+            lift_uncorrelated_subplan(subplan, inner_root, &current_node)?;
 
         // `is_in_shaped` distinguishes IN-family sublinks (carry a per-row
         // comparison like `x = y`) from EXISTS-family sublinks (no
@@ -473,24 +503,8 @@ pub unsafe fn wrap_with_mark_filter(
                 null_test_varno,
                 null_test_attno,
             } => {
-                if !read_int_list((*subplan).parParam).is_empty()
-                    || !inner_subquery_parse_is_liftable(inner_root)
-                {
-                    return None;
-                }
-                let inner_rel = find_final_rel(inner_root);
-                if inner_rel.is_null() || pg_sys::is_dummy_rel(inner_rel) {
-                    return None;
-                }
-
-                let inner_collected = collect_join_sources(inner_root, inner_rel)?;
-                if !inner_collected.multi_table_clauses.is_empty() {
-                    return None;
-                }
-                let inner_node = inner_collected.plan;
-
-                let equi_keys =
-                    extract_equi_keys_from_subplan(subplan, inner_root, &current_node, &inner_node);
+                let (inner_node, equi_keys) =
+                    lift_uncorrelated_subplan(subplan, inner_root, &current_node).ok()?;
                 if equi_keys.is_empty() {
                     return None;
                 }
@@ -538,26 +552,9 @@ pub unsafe fn wrap_with_mark_filter(
                             inner_root,
                             plan_ids,
                         } => {
-                            if !read_int_list((*subplan).parParam).is_empty()
-                                || !inner_subquery_parse_is_liftable(inner_root)
-                            {
-                                return None;
-                            }
-                            let inner_rel = find_final_rel(inner_root);
-                            if inner_rel.is_null() || pg_sys::is_dummy_rel(inner_rel) {
-                                return None;
-                            }
-                            let inner_collected = collect_join_sources(inner_root, inner_rel)?;
-                            if !inner_collected.multi_table_clauses.is_empty() {
-                                return None;
-                            }
-                            let inner_node = inner_collected.plan;
-                            let equi_keys = extract_equi_keys_from_subplan(
-                                subplan,
-                                inner_root,
-                                &current_node,
-                                &inner_node,
-                            );
+                            let (inner_node, equi_keys) =
+                                lift_uncorrelated_subplan(subplan, inner_root, &current_node)
+                                    .ok()?;
                             if equi_keys.is_empty() {
                                 return None;
                             }

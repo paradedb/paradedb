@@ -2348,31 +2348,6 @@ impl Default for RelNode {
     }
 }
 
-/// Whether `JoinScan` replaces PostgreSQL's `Limit` node or sits beneath one.
-///
-/// Paths added at `UPPERREL_FINAL` replace PostgreSQL's `Limit` node and must apply
-/// both `OFFSET` and `LIMIT` inside DataFusion. Paths added at `RELOPT_BASEREL`
-/// (from `try_create_subplan_join_paths`) sit beneath PostgreSQL's `Limit` node, so
-/// DataFusion must emit `offset + limit` rows with `skip = 0` to avoid applying
-/// `OFFSET` twice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum LimitOwnership {
-    #[default]
-    OwnedByScan,
-    OuterLimitNode,
-}
-
-impl LimitOwnership {
-    /// Converts `(offset, limit)` into the `(skip, fetch)` pair that DataFusion's
-    /// `Limit` node should enforce.
-    pub fn datafusion_skip_fetch(self, offset: usize, limit: usize) -> (usize, usize) {
-        match self {
-            Self::OwnedByScan => (offset, limit),
-            Self::OuterLimitNode => (0, offset.saturating_add(limit)),
-        }
-    }
-}
-
 /// The clause information for a Join Custom Scan.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct JoinCSClause {
@@ -2382,8 +2357,6 @@ pub struct JoinCSClause {
     /// `LimitOffset` form so parameterized values are resolved at execution
     /// time rather than dropped at planning time.
     pub limit_offset: Option<LimitOffset>,
-    /// Whether this scan replaces PostgreSQL's `Limit` node or sits beneath it.
-    pub limit_ownership: LimitOwnership,
     /// ORDER BY clause to be applied to the DataFusion plan.
     pub order_by: Vec<OrderByInfo>,
     /// Projection of output columns for this join.
@@ -2401,7 +2374,6 @@ impl JoinCSClause {
         let mut clause = Self {
             plan,
             limit_offset: None,
-            limit_ownership: LimitOwnership::OwnedByScan,
             order_by: Vec::new(),
             output_projection: None,
             has_distinct: false,
@@ -2414,11 +2386,6 @@ impl JoinCSClause {
 
     pub fn with_limit_offset(mut self, lo: Option<LimitOffset>) -> Self {
         self.limit_offset = lo;
-        self
-    }
-
-    pub fn with_limit_ownership(mut self, ownership: LimitOwnership) -> Self {
-        self.limit_ownership = ownership;
         self
     }
 

@@ -154,13 +154,10 @@ pub mod scan_state;
 pub(crate) mod vector_explain;
 pub mod window_func;
 
-use self::build::{
-    FunctionRti, JoinCSClause, LimitOwnership, PlannerRootId, RelNode, RelationAlias,
-};
+use self::build::{FunctionRti, JoinCSClause, PlannerRootId, RelNode, RelationAlias};
 use self::planning::{
-    collect_join_sources_base_rel, collect_required_fields, ensure_score_bubbling, extract_orderby,
-    get_score_func_rti, pathkey_uses_scores_from_source, rewrite_and_validate_join_keys,
-    validate_order_by,
+    collect_required_fields, ensure_score_bubbling, extract_orderby, get_score_func_rti,
+    pathkey_uses_scores_from_source, rewrite_and_validate_join_keys, validate_order_by,
 };
 use self::privdat::{LogicalPlanMode, PrivateData};
 use self::window_func::{
@@ -501,124 +498,6 @@ unsafe fn is_limit_pushdown_safe(
 
     Ok(())
 }
-/// Try to create JoinScan `CustomPath`s for a single base relation that contains
-/// SubPlan-based join opportunities (e.g. `col IN (SELECT ...) OR col IS NULL`).
-///
-/// Called from `set_rel_pathlist_hook` after BaseScan has been considered.
-/// When PostgreSQL keeps a subquery as a SubPlan instead of flattening it into
-/// a join, standard join planning does not see it as a multi-relation join.
-/// This function gives JoinScan a chance to handle those patterns.
-pub unsafe fn try_create_subplan_join_paths(
-    root: *mut pg_sys::PlannerInfo,
-    rel: *mut pg_sys::RelOptInfo,
-    rti: pg_sys::Index,
-) -> Vec<pg_sys::CustomPath> {
-    use crate::postgres::customscan::range_table::bms_iter;
-
-    // Do not generate subplan join paths for relations proven empty (dummy rels).
-    if pg_sys::is_dummy_rel(rel) {
-        return Vec::new();
-    }
-
-    if !crate::gucs::enable_join_custom_scan() {
-        return Vec::new();
-    }
-
-    // Only consider base relations (single RTI).
-    let relids = (*rel).relids;
-    if relids.is_null() || pg_sys::bms_num_members(relids) != 1 {
-        return Vec::new();
-    }
-    let base_rti = match bms_iter(relids).next() {
-        Some(r) => r,
-        None => return Vec::new(),
-    };
-    if base_rti != rti {
-        return Vec::new();
-    }
-
-    // Quick pre-check: only proceed if baserestrictinfo contains an OR expression
-    // with a SubPlan inside. This avoids interfering with normal queries where
-    // joins are planned at UPPERREL_FINAL.
-    {
-        use crate::postgres::customscan::qual_inspect::is_subplan;
-        let bri = PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo);
-        let has_or_subplan = bri.iter_ptr().any(|ri| {
-            let clause = (*ri).clause.cast::<pg_sys::Node>();
-            if clause.is_null() {
-                return false;
-            }
-            // Check if the clause itself is an OR BoolExpr containing a SubPlan.
-            // Flattened subqueries are handled at UPPERREL_FINAL.
-            if (*clause).type_ == pg_sys::NodeTag::T_BoolExpr {
-                let bexpr = clause as *mut pg_sys::BoolExpr;
-                (*bexpr).boolop == pg_sys::BoolExprType::OR_EXPR && is_subplan(clause, root)
-            } else {
-                false
-            }
-        });
-        if !has_or_subplan {
-            return Vec::new();
-        }
-    }
-
-    // Try to extract SubPlan-based joins from baserestrictinfo.
-    let collected = match collect_join_sources_base_rel(root, rel, rti) {
-        Some(res) => res,
-        None => return Vec::new(),
-    };
-    let plan = collected.plan;
-
-    // Only proceed if the plan actually contains a join (from SubPlan extraction).
-    if !plan.has_semi_or_anti() {
-        return Vec::new();
-    }
-
-    let decline = |reason: JoinDeclineReason| {
-        let aliases: Vec<String> = plan
-            .sources()
-            .iter()
-            .map(|s| {
-                RelationAlias::new(s.scan_info.alias.as_deref())
-                    .warning_context(s.scan_info.heaprelid)
-            })
-            .collect();
-        reason.emit(&aliases);
-        Vec::new()
-    };
-
-    // Postgres keeps its own WindowAgg above a base-relation path, so the scan cannot own
-    // the window aggregates here: a pushed LIMIT would starve that node, and the columns it
-    // reads would come out NULL.
-    if (*(*root).parse).hasWindowFuncs {
-        return decline(JoinDeclineReason::new(
-            "JoinScan not used: window functions are not supported with an OR-nested subquery",
-        ));
-    }
-
-    // Phase 1: validate + build JoinCSClause.
-    // Because this path attaches to `RELOPT_BASEREL`, PostgreSQL keeps its own
-    // outer `Limit` node above us to apply `OFFSET`; mark ownership accordingly
-    // so DataFusion emits `offset + limit` rows with `skip = 0`.
-    let has_distinct = !(*(*root).parse).distinctClause.is_null();
-    let (join_clause, limit_offset) =
-        match JoinScan::validate_and_build_clause(root, plan.clone(), has_distinct) {
-            Ok((clause, lo)) => (
-                clause.with_limit_ownership(LimitOwnership::OuterLimitNode),
-                lo,
-            ),
-            Err(reason) => return decline(reason),
-        };
-
-    // No join-level predicate extraction needed for SubPlan-based paths.
-
-    // Phase 2: finalize into CustomPath.
-    match JoinScan::finalize_clause_into_path(root, rel, join_clause, &limit_offset) {
-        Some(path) => vec![path],
-        None => Vec::new(),
-    }
-}
-
 impl JoinScan {
     /// Phase 1: Validate a `RelNode` plan against JoinScan activation requirements
     /// and build a `JoinCSClause` with score bubbling and partitioning applied.
@@ -926,15 +805,7 @@ impl JoinScan {
                 pathtype: pg_sys::NodeTag::T_CustomScan,
                 parent: rel,
                 pathtarget,
-                param_info: if (*rel).reloptkind == pg_sys::RelOptKind::RELOPT_BASEREL {
-                    pg_sys::get_baserel_parampathinfo(
-                        root,
-                        rel,
-                        pg_sys::bms_copy((*rel).lateral_relids),
-                    )
-                } else {
-                    std::ptr::null_mut()
-                },
+                param_info: std::ptr::null_mut(),
                 rows: result_rows,
                 startup_cost,
                 total_cost,
@@ -1753,19 +1624,15 @@ impl CustomScan for JoinScan {
             // match EXPLAIN ANALYZE.
             let expr_context = crate::postgres::utils::ExprContextGuard::new();
             let runtime = PgTokioRuntime::new().expect("Failed to create tokio runtime");
-            let runtime_limit_offset =
-                join_clause
-                    .limit_offset
-                    .as_ref()
-                    .filter(|lo| lo.has_any_param())
-                    .and_then(|lo| {
-                        let mut resolved = lo.clone();
-                        resolved.resolve_mut(state.csstate.ss.ps.state)?;
-                        Some(join_clause.limit_ownership.datafusion_skip_fetch(
-                            resolved.static_offset()?,
-                            resolved.static_limit()?,
-                        ))
-                    });
+            let runtime_limit_offset = join_clause
+                .limit_offset
+                .as_ref()
+                .filter(|lo| lo.has_any_param())
+                .and_then(|lo| {
+                    let mut resolved = lo.clone();
+                    resolved.resolve_mut(state.csstate.ss.ps.state)?;
+                    Some((resolved.static_offset()?, resolved.static_limit()?))
+                });
             let build_with = |ctx: &datafusion::prelude::SessionContext, bytes: &[u8]| {
                 let logical_plan = deserialize_logical_plan_for_explain(
                     bytes,
@@ -1906,7 +1773,6 @@ impl CustomScan for JoinScan {
                 // pushed in `build_clause_df`.
                 let runtime_limit_offset = {
                     let estate = state.csstate.ss.ps.state;
-                    let ownership = join_clause.limit_ownership;
                     join_clause
                         .limit_offset
                         .as_mut()
@@ -1921,7 +1787,7 @@ impl CustomScan for JoinScan {
                             let offset = lo
                                 .static_offset()
                                 .expect("static_offset must succeed after resolve_mut");
-                            ownership.datafusion_skip_fetch(offset, limit)
+                            (offset, limit)
                         })
                 };
 
@@ -2661,7 +2527,8 @@ impl JoinScan {
             return Err(JoinPathDecline::Quiet);
         }
 
-        // Silent gates: check for lateral unnest or at least 2 sources.
+        // Silent gates: check for lateral unnest, single-table OR-nested SubPlan,
+        // or at least 2 sources.
         let has_lateral_unnest = sources.len() == 1
             && (1..(*root).simple_rel_array_size).any(|rti| {
                 crate::postgres::customscan::joinscan::build::try_extract_lateral_unnest(
@@ -2677,7 +2544,16 @@ impl JoinScan {
             .then(|| uuid_bytes_window_field(parse, sources[0].heaprel.oid()))
             .flatten();
 
-        if sources.len() < 2 && !has_lateral_unnest && uuid_window_field.is_none() {
+        let has_or_subplan = sources.len() == 1
+            && lower_rel.reloptkind == pg_sys::RelOptKind::RELOPT_BASEREL
+            && !pg_sys::is_dummy_rel(lower_rel as *const _ as *mut _)
+            && planning::has_or_subplan_in_baserestrictinfo(root, lower_rel);
+
+        if sources.len() < 2
+            && !has_lateral_unnest
+            && uuid_window_field.is_none()
+            && !has_or_subplan
+        {
             return Err(JoinPathDecline::Quiet);
         }
 
@@ -2691,7 +2567,7 @@ impl JoinScan {
             .map(|s| RelationAlias::new(s.alias.as_deref()).warning_context(s.heaprel.oid()))
             .collect();
 
-        let decline = |reason| {
+        let decline_with = |aliases: &[String], reason| {
             // No other scan computes the window, and PostgreSQL cannot.
             if let Some(field) = &uuid_window_field
                 && let Some(schema) = sources[0].schema()
@@ -2701,9 +2577,10 @@ impl JoinScan {
             }
             JoinPathDecline::Warn {
                 reason,
-                aliases: aliases.clone(),
+                aliases: aliases.to_vec(),
             }
         };
+        let decline = |reason| decline_with(&aliases, reason);
 
         // All tables in the join must have ParadeDB indexes.
         if !datafusion_build::all_have_paradedb_index(&sources) {
@@ -2728,9 +2605,32 @@ impl JoinScan {
         };
 
         // Extract join tree from parse
+        let only_or_subplan = has_or_subplan && !has_lateral_unnest && uuid_window_field.is_none();
         let (mut plan, multi_table_clauses) =
-            datafusion_build::extract_join_tree_from_parse(root, &sources, path_info)
-                .map_err(|e| decline(e.into()))?;
+            match datafusion_build::extract_join_tree_from_parse(root, &sources, path_info) {
+                Ok(res) => res,
+                Err(_) if only_or_subplan => return Err(JoinPathDecline::Quiet),
+                Err(e) => return Err(decline(e.into())),
+            };
+
+        if only_or_subplan && !plan.has_semi_or_anti() {
+            return Err(JoinPathDecline::Quiet);
+        }
+
+        // For single-table OR-nested SubPlan queries, include the lifted inner
+        // subquery relation aliases in subsequent warnings and success tracking.
+        let aliases = if has_or_subplan {
+            plan.sources()
+                .iter()
+                .map(|s| {
+                    RelationAlias::new(s.scan_info.alias.as_deref())
+                        .warning_context(s.scan_info.heaprelid)
+                })
+                .collect()
+        } else {
+            aliases
+        };
+        let decline = |reason| decline_with(&aliases, reason);
 
         // Lower unprojected unique-key LEFT/RIGHT joins with cross-table OR search arms
         // into LeftMark joins before activation/tagging checks.

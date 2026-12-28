@@ -42,39 +42,28 @@ AND p.seniority_slug IN ('manager', 'director')
 AND (p.company_id IS NULL OR p.company_id IN (SELECT c.id FROM companies AS c))
 ORDER BY id DESC
 LIMIT 26;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 3 is an expression; only plain columns are pushed down (table: p)
 WARNING:  Query on table "people" has predicate not covered by the index: (seniority_slug = ANY ('{manager,director}'::text[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
-                                                                                                                                                            QUERY PLAN                                                                                                                                                            
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Limit
+                                                                                                                                                QUERY PLAN                                                                                                                                                
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
    Output: p.id, p.full_name, ((p.full_name IS NULL)), p.linkedin_followers, ((p.linkedin_followers IS NULL)), p.seniority_slug, ((p.seniority_slug IS NULL))
-   ->  Sort
-         Output: p.id, p.full_name, ((p.full_name IS NULL)), p.linkedin_followers, ((p.linkedin_followers IS NULL)), p.seniority_slug, ((p.seniority_slug IS NULL))
-         Sort Key: p.id DESC
-         ->  HashAggregate
-               Output: p.id, p.full_name, ((p.full_name IS NULL)), p.linkedin_followers, ((p.linkedin_followers IS NULL)), p.seniority_slug, ((p.seniority_slug IS NULL))
-               Group Key: p.id, p.full_name, (p.full_name IS NULL), p.linkedin_followers, (p.linkedin_followers IS NULL), p.seniority_slug, (p.seniority_slug IS NULL)
-               ->  Result
-                     Output: p.id, p.full_name, (p.full_name IS NULL), p.linkedin_followers, (p.linkedin_followers IS NULL), p.seniority_slug, (p.seniority_slug IS NULL)
-                     ->  Custom Scan (ParadeDB Join Scan)
-                           Output: p.id, p.full_name, p.linkedin_followers, p.seniority_slug
-                           Relation Tree: p LEFTMARK c
-                           Join Cond: p.company_id = c.id
-                           Join Predicate: (mark = true OR col IS NULL)
-                           Limit: 26
-                           Distinct: true
-                           Order By: p.id desc, p.full_name asc, p.linkedin_followers asc, p.seniority_slug asc
-                           DataFusion Physical Plan: 
-                             : SortExec: TopK(fetch=26), expr=[col_1@0 DESC, col_2@1 ASC NULLS LAST, col_3@2 ASC NULLS LAST, col_4@3 ASC NULLS LAST], preserve_partitioning=[false]
-                             :   AggregateExec: mode=Single, gby=[id@1 as col_1, full_name@2 as col_2, linkedin_followers@3 as col_3, seniority_slug@4 as col_4], aggr=[min(p_0.ctid_0) as ctid_0]
-                             :     VisibilityFilterExec: tables=[p]
-                             :       FilterExec: mark@6 OR company_id@1 IS NULL, projection=[ctid_0@0, id@2, full_name@3, linkedin_followers@4, seniority_slug@5]
-                             :         HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, company_id@1)]
-                             :           CooperativeExec
-                             :             PgSearchScan: table=c, segments=1, visibility=eager, query="all"
-                             :           CooperativeExec
-                             :             PgSearchScan: table=p, segments=1, dynamic_filters=2, query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}}]}},"always_filters":[{"heap_filter":"(seniority_slug = ANY ('{manager,director}'::text[]))"}]}}]}}
-(28 rows)
+   Relation Tree: p LEFTMARK c
+   Join Cond: p.company_id = c.id
+   Join Predicate: (mark = true OR col IS NULL)
+   Limit: 26
+   Distinct: true
+   Order By: p.id desc, p.full_name asc, p.linkedin_followers asc, p.seniority_slug asc
+   DataFusion Physical Plan: 
+     : SortExec: TopK(fetch=26), expr=[col_1@0 DESC, col_2@1 ASC NULLS LAST, col_4@3 ASC NULLS LAST, col_6@5 ASC NULLS LAST], preserve_partitioning=[false]
+     :   AggregateExec: mode=Single, gby=[id@1 as col_1, full_name@2 as col_2, full_name@2 IS NULL as col_3, linkedin_followers@3 as col_4, linkedin_followers@3 IS NULL as col_5, seniority_slug@4 as col_6, seniority_slug@4 IS NULL as col_7], aggr=[min(p_0.ctid_0) as ctid_0]
+     :     VisibilityFilterExec: tables=[p]
+     :       FilterExec: mark@6 OR company_id@1 IS NULL, projection=[ctid_0@0, id@2, full_name@3, linkedin_followers@4, seniority_slug@5]
+     :         HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, company_id@1)]
+     :           CooperativeExec
+     :             PgSearchScan: table=c, segments=1, visibility=eager, query="all"
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=1, dynamic_filters=2, query={"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}}]}},"always_filters":[{"heap_filter":"(seniority_slug = ANY ('{manager,director}'::text[]))"}]}}]}}
+(18 rows)
 
 SELECT DISTINCT
     p.id AS id,
@@ -90,7 +79,6 @@ AND p.seniority_slug IN ('manager', 'director')
 AND (p.company_id IS NULL OR p.company_id IN (SELECT c.id FROM companies AS c))
 ORDER BY id DESC
 LIMIT 26;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 3 is an expression; only plain columns are pushed down (table: p)
 WARNING:  Query on table "people" has predicate not covered by the index: (seniority_slug = ANY ('{manager,director}'::text[])). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id |    nameSort    | nameIsNull | followersSort | followersIsNull | senioritySort | seniorityIsNull 
 ----+----------------+------------+---------------+-----------------+---------------+-----------------

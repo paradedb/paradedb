@@ -247,8 +247,8 @@ SELECT i.id FROM i6834_items i
 WHERE i.amt IN (SELECT amt FROM i6834_scale2) AND i.txt @@@ 'match'
 ORDER BY i.id LIMIT 10;
 
--- 2c. Cross-scale key from `IS NULL OR IN`, planned through
--- try_create_subplan_join_paths: JoinScan declines. Expected: ids 1, 2, 4.
+-- 2c. Cross-scale key from `IS NULL OR IN`, planned through single-table
+-- OR SubPlan lifting: JoinScan declines. Expected: ids 1, 2, 4.
 SELECT explain_redact_oid($$
 SELECT i.id FROM i6834_items i
 WHERE (i.amt IS NULL OR i.amt IN (SELECT amt FROM i6834_scale3)) AND i.txt @@@ 'match'

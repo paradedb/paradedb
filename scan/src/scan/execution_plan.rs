@@ -95,7 +95,7 @@ pub use crate::scan::lazy_sort::{
 use crate::scan::pre_filter::{
     DynamicFilterPushdownEligibility, DynamicFilterPushdownOutcome, DynamicFilterStrategySinks,
     InListLinearFallback, PreFilter, classify_dynamic_filter_pushdown, collect_filters,
-    contains_dynamic_filter, snapshot_dynamic_expr, try_dynamic_filter_pushdown,
+    contains_dynamic_filter, try_dynamic_filter_pushdown,
 };
 use crate::scan::range_partitioning::{
     RangePartitioning, RangeSplitPoints, RangeSplitPointsDataFusionExt,
@@ -1123,6 +1123,30 @@ impl PgSearchScanPlan {
         }
     }
 
+    /// Returns `true` when a non-bare compound dynamic filter (a `RightMark` `OR` disjunction)
+    /// has at least one bare `DynamicFilterPhysicalExpr` arm and every non-dynamic-filter arm can
+    /// be compiled into a Tantivy query by [`try_dynamic_filter_pushdown`].
+    pub fn supports_compound_dynamic_filter(&self, expr: &Arc<dyn PhysicalExpr>) -> bool {
+        let state_guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &*state_guard {
+            ExecutionState::Shared { scan_state, .. }
+            | ExecutionState::RangePartitioned { scan_state, .. } => {
+                crate::postgres::customscan::mpp::run_on_main_thread(|token| {
+                    let ss = scan_state.get(token);
+                    crate::scan::pre_filter::is_compound_dynamic_filter_supported_by_scan(
+                        expr,
+                        &self.scan_mode,
+                        ss.reader.schema(),
+                    )
+                })
+            }
+            ExecutionState::Uninitialized | ExecutionState::Consumed => false,
+        }
+    }
+
     /// Rebuilds this scan with deferred columns moved into it: the `fetch_at_scan` names
     /// leave as term ordinals, the `eager` names leave decoded. An eager column changes the
     /// scan's output type, so its schema and properties are rebuilt and the scanner reads the
@@ -2001,7 +2025,9 @@ impl ExecutionPlan for PgSearchScanPlan {
                     }
                 };
                 filters.push(PushedDown::Yes);
-            } else if contains_dynamic_filter(incoming) {
+            } else if contains_dynamic_filter(incoming)
+                && self.supports_compound_dynamic_filter(incoming)
+            {
                 saw_dynamic = true;
                 if !dynamic_filters.iter().any(|f| {
                     !f.is::<DynamicFilterPhysicalExpr>() && f.as_ref() == incoming.as_ref()
@@ -2689,6 +2715,12 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
 /// comparisons are retained. Anything else (unsupported types, non-comparison
 /// operators) is silently dropped — the parent operator is still responsible
 /// for enforcing the full predicate, so correctness is not affected.
+/// Build `PreFilter`s and score threshold from bare `DynamicFilterPhysicalExpr`s.
+///
+/// Compound `RightMark` `OR` disjunctions are accepted solely for query-time Tantivy index
+/// pushdown (`try_dynamic_filter_pushdown`); if index pushdown declines one, the outer
+/// `FilterExec` above `HashJoinExec` evaluates it over decoded Arrow columns rather than running a
+/// duplicate pre-filter over raw segment fast fields.
 pub(super) fn build_filters(
     dynamic_filters: &[Arc<dyn PhysicalExpr>],
     schema: &SchemaRef,
@@ -2697,7 +2729,10 @@ pub(super) fn build_filters(
     let mut filters = Vec::new();
     let mut score_threshold = None;
     for df in dynamic_filters {
-        let current_expr = snapshot_dynamic_expr(df)?;
+        let Some(dynamic) = df.downcast_ref::<DynamicFilterPhysicalExpr>() else {
+            continue;
+        };
+        let current_expr = dynamic.current()?;
         collect_filters(
             &current_expr,
             schema,

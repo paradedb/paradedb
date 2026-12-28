@@ -250,6 +250,78 @@ pub fn lookup_namespace_name(namespace_oid: pg_sys::Oid) -> Option<String> {
     }
 }
 
+/// Kind of PostgreSQL catalog object whose OID can be resolved to a stable
+/// schema-qualified name (e.g. for deterministic `EXPLAIN` output).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogObjectKind {
+    Func,
+    Operator,
+    Type,
+    Collation,
+}
+
+impl CatalogObjectKind {
+    /// Architecture-independent tag for hashing catalog object kinds.
+    pub const fn tag(self) -> &'static str {
+        match self {
+            Self::Func => "func",
+            Self::Operator => "op",
+            Self::Type => "type",
+            Self::Collation => "collation",
+        }
+    }
+}
+
+/// Resolve a catalog object OID to a stable schema-qualified name.
+///
+/// Session-specific temporary schemas (`pg_temp_<backend_id>`) are normalized
+/// to `pg_temp` so the result does not depend on backend slot assignment.
+pub fn lookup_stable_catalog_name(kind: CatalogObjectKind, oid: pg_sys::Oid) -> Option<String> {
+    if oid == pg_sys::InvalidOid {
+        return None;
+    }
+    let (cache, name_attr, ns_attr) = match kind {
+        CatalogObjectKind::Func => (
+            pg_sys::SysCacheIdentifier::PROCOID,
+            pg_sys::Anum_pg_proc_proname,
+            pg_sys::Anum_pg_proc_pronamespace,
+        ),
+        CatalogObjectKind::Operator => (
+            pg_sys::SysCacheIdentifier::OPEROID,
+            pg_sys::Anum_pg_operator_oprname,
+            pg_sys::Anum_pg_operator_oprnamespace,
+        ),
+        CatalogObjectKind::Type => (
+            pg_sys::SysCacheIdentifier::TYPEOID,
+            pg_sys::Anum_pg_type_typname,
+            pg_sys::Anum_pg_type_typnamespace,
+        ),
+        CatalogObjectKind::Collation => (
+            pg_sys::SysCacheIdentifier::COLLOID,
+            pg_sys::Anum_pg_collation_collname,
+            pg_sys::Anum_pg_collation_collnamespace,
+        ),
+    };
+    unsafe {
+        let entry = SysCacheEntry::search1(cache, oid.into_datum()?)?;
+        let name = entry
+            .attr::<&CStr>(name_attr)?
+            .to_string_lossy()
+            .into_owned();
+        let ns_oid = entry
+            .attr::<pg_sys::Oid>(ns_attr)
+            .unwrap_or(pg_sys::InvalidOid);
+        let ns = (ns_oid != pg_sys::InvalidOid)
+            .then(|| lookup_namespace_name(ns_oid))
+            .flatten();
+        match ns.as_deref() {
+            Some("pg_catalog") | None => Some(name),
+            Some(ns) if ns.starts_with("pg_temp_") => Some(format!("pg_temp.{name}")),
+            Some(ns) => Some(format!("{ns}.{name}")),
+        }
+    }
+}
+
 /// Helper function to lookup a function's fully qualified name (schema.name) by its OID
 pub fn lookup_fully_qualified_func_name(funcid: pg_sys::Oid) -> Option<String> {
     let name = lookup_func_name(funcid)?;

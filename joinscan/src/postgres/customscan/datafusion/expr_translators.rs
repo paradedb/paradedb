@@ -44,7 +44,9 @@ use crate::postgres::customscan::datafusion::translator::{
     PredicateTranslator, node_tag_debug, type_name,
 };
 use crate::postgres::customscan::expr_eval::InputVarInfo;
-use crate::postgres::customscan::pg_expr_udf::{InputDecode, PG_EXPR_UDF_PREFIX, PgExprUdf};
+use crate::postgres::customscan::pg_expr_udf::{
+    InputDecode, PG_EXPR_UDF_PREFIX, PgExprUdf, PgExprVolatility,
+};
 use crate::postgres::node::NodeExt;
 use crate::postgres::types_arrow::udf_pg_type_to_arrow;
 
@@ -670,6 +672,13 @@ impl<'a> PredicateTranslator<'a> {
         let pg_expr_string = CStr::from_ptr(node_str).to_string_lossy().into_owned();
         pg_sys::pfree(node_str.cast());
 
+        let volatility = if pg_sys::contain_volatile_functions(node) {
+            PgExprVolatility::Volatile
+        } else if pg_sys::contain_mutable_functions(node) {
+            PgExprVolatility::Stable
+        } else {
+            PgExprVolatility::Immutable
+        };
         let udf_name = PgExprUdf::stable_name(node_tag_label((*node).type_), node);
         let udf = PgExprUdf::new(
             udf_name,
@@ -677,6 +686,7 @@ impl<'a> PredicateTranslator<'a> {
             input_vars,
             input_decodes,
             result_type_oid,
+            volatility,
         )?;
 
         Some(Expr::ScalarFunction(ScalarFunction::new_udf(

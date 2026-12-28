@@ -337,6 +337,8 @@ ORDER BY embedding <=> (SELECT embedding FROM mock_items WHERE id = 3)
 LIMIT 5;
 ```
 
+<Note>Using a scalar subquery as the query vector in joins and chunked searches requires ParadeDB **`0.28.5+`**.</Note>
+
 ParadeDB can use the vector index for single-table searches, joins, and [chunked searches](/reference/vector/chunked-search) when the subquery can be evaluated once per scan and distance is the first sort key in ascending order with `NULLS LAST`. If the subquery returns `NULL` or finds no row, all distances tie and any tiebreaker columns determine the order.
 
 ## Returning the Distance

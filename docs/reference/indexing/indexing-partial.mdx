@@ -101,9 +101,10 @@ await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
 
 </CodeGroup>
 
-An important note: if the ParadeDB index has a `WHERE` condition, queries **must have the same `WHERE` condition** in order for the index to be used.
-A query that does not contain the `WHERE` condition will fall back to a sequential scan, which does not support all of
-ParadeDB's query types and has poor performance.
+Postgres can use a partial index when it can prove that the query's `WHERE` clause implies the index predicate.
+For instance, a query with `rating > 3` can use an index defined with `WHERE rating > 1`.
+
+Otherwise, Postgres may fall back to a sequential scan, which can be slow and does not support all ParadeDB query types.
 
 For example, the following query will not use the partial ParadeDB index defined above because it does not contain the
 `description IS NOT NULL` predicate:
@@ -113,7 +114,7 @@ SELECT * FROM mock_items
 WHERE description ||| 'running shoes';
 ```
 
-However, this query will use the ParadeDB index because it contains the predicate:
+Adding the predicate lets Postgres use the ParadeDB index:
 
 ```sql
 SELECT * FROM mock_items

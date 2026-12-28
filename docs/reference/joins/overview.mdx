@@ -74,6 +74,8 @@ SELECT * FROM orders ORDER BY order_id LIMIT 3;
 
 ## Supported Join Types
 
+To verify join pushdown for any of the examples below, run `EXPLAIN` on the query and look for `ParadeDB Join Scan` in the plan.
+
 ### Inner Join
 
 An inner join returns rows where a matching row exists in both tables according to the join condition.
@@ -97,9 +99,7 @@ LIMIT 5;
 (2 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                          QUERY PLAN
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.00 rows=5 width=44)
@@ -147,9 +147,7 @@ LIMIT 5;
 (5 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                  QUERY PLAN
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.00 rows=5 width=11)
@@ -197,9 +195,7 @@ LIMIT 5;
 (5 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                  QUERY PLAN
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.00 rows=5 width=11)
@@ -242,9 +238,7 @@ LIMIT 5;
 (2 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                           QUERY PLAN
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.00 rows=5 width=44)
@@ -290,9 +284,7 @@ LIMIT 5;
 (4 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                  QUERY PLAN
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.05 rows=5 width=44)
@@ -340,9 +332,7 @@ LIMIT 5;
 (5 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                                                                                               QUERY PLAN
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.00 rows=5 width=44)

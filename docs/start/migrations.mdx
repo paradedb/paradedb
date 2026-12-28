@@ -19,12 +19,12 @@ First, [install ParadeDB](/start/install) on your Postgres server. Then, in each
 <Tab title="Prisma">
 
 1. Register `@paradedb/prisma-paradedb/control` in your Prisma config and `@paradedb/prisma-paradedb/runtime` in your client.
-2. Declare `pg_search` and the index in your Prisma 8 schema.
+2. Declare `pg_search` and your indexes in your Prisma 8 schema.
 3. Run `prisma contract emit` to generate the contract.
 
-**New database:** Run `prisma db init`, then `prisma db verify`.
+If this is a new database, run `prisma db init && prisma db verify`.
 
-**Existing migrations:** If the first migration that uses ParadeDB assumes the extension is already installed, add `this.createExtension({ extension: "pg_search" })` before the first operation that needs it. Run `node migration.ts` in that migration's directory to regenerate its operations.
+If you already have migrations, check the first one that uses ParadeDB. If it assumes `pg_search` is already enabled, add `this.createExtension({ extension: "pg_search" })` before the first operation that needs it. Run `node migration.ts` in that migration's directory to regenerate its operations.
 
 <Accordion title="Example Prisma schema">
 

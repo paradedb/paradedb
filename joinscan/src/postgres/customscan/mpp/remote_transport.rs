@@ -18,24 +18,38 @@
 //! TCP gRPC transport, URL resolution, query header propagation, and coordinator-pinned
 //! `RouteTaskHandler` for distributed queries over persistent remote workers.
 
+use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::task::{Context, Poll, Waker};
 
 use async_trait::async_trait;
 use datafusion::common::{DataFusionError, Result};
 use datafusion::physical_plan::ExecutionPlan;
-use datafusion_distributed::grpc::DefaultChannelResolver;
+use datafusion_distributed::grpc::{BoxCloneSyncChannel, EndpointExt, create_worker_client};
 use datafusion_distributed::{
     ChannelResolver, NetworkBoundaryExt, RouteTaskEvent, RouteTaskEventResponse, RouteTaskHandler,
     WorkerChannel, WorkerResolver,
 };
+use futures::future::{BoxFuture, Shared};
+use futures::{FutureExt, Stream};
+use hyper_util::rt::TokioIo;
 use pgrx::pg_sys;
-use tonic::codegen::http::{HeaderMap, HeaderName, HeaderValue};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
+use tokio_stream::wrappers::TcpListenerStream;
+use tonic::codegen::http::{HeaderMap, HeaderName, HeaderValue, Uri};
+use tonic::transport::Endpoint;
+use tonic::transport::server::{Connected, TcpConnectInfo};
+use tower::ServiceExt;
 use url::Url;
 
-use crate::api::HashSet;
+use crate::api::{HashMap, HashSet};
 use crate::postgres::customscan::joinscan::visibility_filter::VisibilityFilterExec;
 use crate::postgres::customscan::mpp::glue::{BgWorkerCount, LeaderParticipation, MppBudget};
 use crate::postgres::customscan::mpp::remote_registry::{self, DatabaseOid};
+use crate::postgres::customscan::mpp::worker::HTTP2_STREAM_WINDOW_SIZE;
 use crate::scan::execution_plan::PgSearchScanPlan;
 use crate::scan::filter_passthrough_exec::FilterPassthroughExec;
 use crate::scan::segmented_topk_exec::SegmentedTopKExec;
@@ -259,26 +273,360 @@ impl WorkerResolver for StaticWorkerResolver {
     }
 }
 
-/// Cached HTTP/2 TCP `ChannelResolver` backed by `datafusion-distributed`'s
-/// [`DefaultChannelResolver`], with explicit `close_all()` so coordinator teardown drops all
-/// `tonic::transport::Channel`s and their HTTP/2 driver tasks before `PgTokioRuntime::quiesce_tasks()`.
-#[derive(Clone)]
-pub struct RemoteTcpChannelResolver {
-    inner: Arc<parking_lot::Mutex<Option<Arc<DefaultChannelResolver>>>>,
+/// Broadcast shutdown signal shared across every coordinator-owned TCP stream (both inbound
+/// connections accepted by the ephemeral coordinator server and outbound client connections to
+/// remote workers). Calling [`Self::close`] wakes every parked socket task and causes it to drop
+/// its `TcpStream` and return `ConnectionReset`, ensuring Tonic/hyper per-connection tasks exit
+/// immediately instead of stalling `PgTokioRuntime::quiesce_tasks()`.
+#[derive(Default)]
+pub struct TcpShutdownSignal {
+    closed: AtomicBool,
+    next_id: AtomicU64,
+    wakers: parking_lot::Mutex<HashMap<u64, Waker>>,
 }
 
-impl Default for RemoteTcpChannelResolver {
-    fn default() -> Self {
-        Self {
-            inner: Arc::new(parking_lot::Mutex::new(Some(Arc::new(
-                DefaultChannelResolver::default(),
-            )))),
+impl TcpShutdownSignal {
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Acquire)
+    }
+
+    fn alloc_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    fn register(&self, id: u64, waker: &Waker) {
+        let mut map = self.wakers.lock();
+        if self.closed.load(Ordering::Acquire) {
+            drop(map);
+            waker.wake_by_ref();
+            return;
+        }
+        match map.get_mut(&id) {
+            Some(existing) => existing.clone_from(waker),
+            None => {
+                map.insert(id, waker.clone());
+            }
+        }
+    }
+
+    fn unregister(&self, id: u64) {
+        self.wakers.lock().remove(&id);
+    }
+
+    /// Close all streams sharing this signal and wake every parked reader/writer task.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        let wakers: Vec<Waker> = self.wakers.lock().drain().map(|(_, w)| w).collect();
+        for waker in wakers {
+            waker.wake();
         }
     }
 }
 
+/// `TcpStream` wrapper that always enables `TCP_NODELAY` directly on the OS socket (Tonic's
+/// `Server::serve_with_incoming_shutdown` ignores `Server::tcp_nodelay`) and immediately tears
+/// down the socket when [`TcpShutdownSignal::close`] fires.
+pub struct ShutdownAwareTcpStream {
+    inner: Option<TcpStream>,
+    read_id: u64,
+    write_id: u64,
+    shutdown: Arc<TcpShutdownSignal>,
+    connect_info: TcpConnectInfo,
+}
+
+impl ShutdownAwareTcpStream {
+    pub fn new(stream: TcpStream, shutdown: Arc<TcpShutdownSignal>) -> Self {
+        let _ = stream.set_nodelay(true);
+        let connect_info = stream.connect_info();
+        let read_id = shutdown.alloc_id();
+        let write_id = shutdown.alloc_id();
+        let inner = (!shutdown.is_closed()).then_some(stream);
+        Self {
+            inner,
+            read_id,
+            write_id,
+            shutdown,
+            connect_info,
+        }
+    }
+
+    fn closed_err(&mut self) -> io::Error {
+        self.inner = None;
+        io::Error::new(
+            io::ErrorKind::ConnectionReset,
+            "remote mpp transport shut down",
+        )
+    }
+}
+
+// We intentionally do NOT use `impl_safe_drop!` here because this only unregisters pure-Rust
+// `Waker` slots from `TcpShutdownSignal` without touching Postgres FFI, and must run on unwind.
+impl Drop for ShutdownAwareTcpStream {
+    fn drop(&mut self) {
+        self.shutdown.unregister(self.read_id);
+        self.shutdown.unregister(self.write_id);
+    }
+}
+
+impl Connected for ShutdownAwareTcpStream {
+    type ConnectInfo = TcpConnectInfo;
+
+    fn connect_info(&self) -> Self::ConnectInfo {
+        self.connect_info.clone()
+    }
+}
+
+impl AsyncRead for ShutdownAwareTcpStream {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if this.shutdown.is_closed() {
+            return Poll::Ready(Err(this.closed_err()));
+        }
+        let Some(stream) = this.inner.as_mut() else {
+            return Poll::Ready(Err(this.closed_err()));
+        };
+        match Pin::new(stream).poll_read(cx, buf) {
+            Poll::Pending => {
+                this.shutdown.register(this.read_id, cx.waker());
+                if this.shutdown.is_closed() {
+                    return Poll::Ready(Err(this.closed_err()));
+                }
+                Poll::Pending
+            }
+            ready => ready,
+        }
+    }
+}
+
+impl AsyncWrite for ShutdownAwareTcpStream {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        if this.shutdown.is_closed() {
+            return Poll::Ready(Err(this.closed_err()));
+        }
+        let Some(stream) = this.inner.as_mut() else {
+            return Poll::Ready(Err(this.closed_err()));
+        };
+        match Pin::new(stream).poll_write(cx, buf) {
+            Poll::Pending => {
+                this.shutdown.register(this.write_id, cx.waker());
+                if this.shutdown.is_closed() {
+                    return Poll::Ready(Err(this.closed_err()));
+                }
+                Poll::Pending
+            }
+            ready => ready,
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if this.shutdown.is_closed() {
+            return Poll::Ready(Err(this.closed_err()));
+        }
+        let Some(stream) = this.inner.as_mut() else {
+            return Poll::Ready(Err(this.closed_err()));
+        };
+        match Pin::new(stream).poll_flush(cx) {
+            Poll::Pending => {
+                this.shutdown.register(this.write_id, cx.waker());
+                if this.shutdown.is_closed() {
+                    return Poll::Ready(Err(this.closed_err()));
+                }
+                Poll::Pending
+            }
+            ready => ready,
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if this.shutdown.is_closed() {
+            this.inner = None;
+            return Poll::Ready(Ok(()));
+        }
+        let Some(stream) = this.inner.as_mut() else {
+            return Poll::Ready(Ok(()));
+        };
+        match Pin::new(stream).poll_shutdown(cx) {
+            Poll::Pending => {
+                this.shutdown.register(this.write_id, cx.waker());
+                if this.shutdown.is_closed() {
+                    this.inner = None;
+                    return Poll::Ready(Ok(()));
+                }
+                Poll::Pending
+            }
+            ready => ready,
+        }
+    }
+}
+
+/// Incoming stream wrapping accepted `TcpStream`s in [`ShutdownAwareTcpStream`] so every
+/// coordinator server socket has `TCP_NODELAY = true` and tears down immediately on shutdown.
+pub struct ShutdownAwareTcpIncoming {
+    inner: TcpListenerStream,
+    shutdown: Arc<TcpShutdownSignal>,
+}
+
+impl ShutdownAwareTcpIncoming {
+    pub fn new(inner: TcpListenerStream, shutdown: Arc<TcpShutdownSignal>) -> Self {
+        Self { inner, shutdown }
+    }
+}
+
+impl Stream for ShutdownAwareTcpIncoming {
+    type Item = io::Result<ShutdownAwareTcpStream>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+        if this.shutdown.is_closed() {
+            return Poll::Ready(None);
+        }
+        match Pin::new(&mut this.inner).poll_next(cx) {
+            Poll::Ready(Some(Ok(stream))) => Poll::Ready(Some(Ok(ShutdownAwareTcpStream::new(
+                stream,
+                Arc::clone(&this.shutdown),
+            )))),
+            Poll::Ready(Some(Err(err))) => Poll::Ready(Some(Err(err))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+type SharedChannelFuture =
+    Shared<BoxFuture<'static, std::result::Result<BoxCloneSyncChannel, String>>>;
+
+/// Cached HTTP/2 TCP channel pool that always enables `TCP_NODELAY` and a `4 MiB` per-stream
+/// HTTP/2 window (`HTTP2_STREAM_WINDOW_SIZE`), and optionally binds every outbound socket to a
+/// [`TcpShutdownSignal`] for deterministic coordinator teardown.
+pub struct TcpChannelPool {
+    cache: parking_lot::Mutex<HashMap<Url, SharedChannelFuture>>,
+    shutdown: Option<Arc<TcpShutdownSignal>>,
+}
+
+impl Default for TcpChannelPool {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl TcpChannelPool {
+    pub fn new(shutdown: Option<Arc<TcpShutdownSignal>>) -> Self {
+        Self {
+            cache: parking_lot::Mutex::new(HashMap::default()),
+            shutdown,
+        }
+    }
+
+    pub async fn get_channel(&self, url: &Url) -> Result<BoxCloneSyncChannel> {
+        let fut = {
+            let mut cache = self.cache.lock();
+            if let Some(existing) = cache.get(url) {
+                existing.clone()
+            } else {
+                let url_str = url.to_string();
+                let shutdown = self.shutdown.clone();
+                let built: SharedChannelFuture = async move {
+                    let endpoint = Endpoint::from_shared(url_str.clone())
+                        .map_err(|err| format!("Invalid worker URL '{url_str}': {err}"))?
+                        .tcp_nodelay(true)
+                        .initial_stream_window_size(HTTP2_STREAM_WINDOW_SIZE)
+                        .with_distributed_datafusion_defaults();
+                    let mut channel = if let Some(sig) = shutdown {
+                        let connector = tower::service_fn(move |uri: Uri| {
+                            let sig = Arc::clone(&sig);
+                            async move {
+                                if sig.is_closed() {
+                                    return Err(io::Error::new(
+                                        io::ErrorKind::ConnectionReset,
+                                        "remote mpp coordinator shut down",
+                                    ));
+                                }
+                                let host = uri
+                                    .host()
+                                    .map(|h| h.trim_start_matches('[').trim_end_matches(']'))
+                                    .ok_or_else(|| {
+                                        io::Error::new(
+                                            io::ErrorKind::InvalidInput,
+                                            format!("worker URI missing host: {uri}"),
+                                        )
+                                    })?;
+                                let port = uri.port_u16().unwrap_or(80);
+                                let stream = TcpStream::connect((host, port)).await?;
+                                Ok(TokioIo::new(ShutdownAwareTcpStream::new(stream, sig)))
+                            }
+                        });
+                        endpoint
+                            .connect_with_connector(connector)
+                            .await
+                            .map_err(|err| {
+                                format!(
+                                    "Error connecting to Distributed DataFusion worker on '{url_str}': {err}"
+                                )
+                            })?
+                    } else {
+                        endpoint.connect().await.map_err(|err| {
+                            format!(
+                                "Error connecting to Distributed DataFusion worker on '{url_str}': {err}"
+                            )
+                        })?
+                    };
+                    channel.ready().await.map_err(|err| {
+                        format!(
+                            "Error waiting for Distributed DataFusion channel to be ready on '{url_str}': {err}"
+                        )
+                    })?;
+                    Ok(BoxCloneSyncChannel::new(channel))
+                }
+                .boxed()
+                .shared();
+                cache.insert(url.clone(), built.clone());
+                built
+            }
+        };
+
+        fut.await.map_err(|err| {
+            self.cache.lock().remove(url);
+            DataFusionError::Execution(err)
+        })
+    }
+}
+
+#[async_trait]
+impl ChannelResolver for TcpChannelPool {
+    async fn get_worker_client_for_url(&self, url: &Url) -> Result<Box<dyn WorkerChannel>> {
+        self.get_channel(url).await.map(create_worker_client)
+    }
+}
+
+/// Cached HTTP/2 TCP `ChannelResolver` backed by [`TcpChannelPool`], with explicit `close_all()`
+/// and a shared [`TcpShutdownSignal`] so coordinator teardown drops all channels and forcibly
+/// closes any lingering TCP sockets before `PgTokioRuntime::quiesce_tasks()`.
+#[derive(Clone)]
+pub struct RemoteTcpChannelResolver {
+    inner: Arc<parking_lot::Mutex<Option<Arc<TcpChannelPool>>>>,
+}
+
 impl RemoteTcpChannelResolver {
-    /// Drop the underlying `DefaultChannelResolver` and all cached HTTP/2 TCP channels.
+    pub fn new(shutdown: Arc<TcpShutdownSignal>) -> Self {
+        Self {
+            inner: Arc::new(parking_lot::Mutex::new(Some(Arc::new(
+                TcpChannelPool::new(Some(shutdown)),
+            )))),
+        }
+    }
+
+    /// Drop the underlying [`TcpChannelPool`] and all cached HTTP/2 TCP channels.
     pub fn close_all(&self) {
         self.inner.lock().take();
     }
@@ -294,24 +642,21 @@ impl ChannelResolver for RemoteTcpChannelResolver {
     }
 }
 
-/// Worker-side `ChannelResolver` that reuses persistent HTTP/2 channels for long-lived sibling
-/// workers while isolating ephemeral per-query coordinator URLs in a task-scoped resolver so
-/// closed coordinator ports are never cached across queries.
+/// Worker-side `ChannelResolver` that reuses persistent `TCP_NODELAY` HTTP/2 channels for
+/// long-lived sibling workers while isolating ephemeral per-query coordinator URLs in a
+/// task-scoped pool so closed coordinator ports are never cached across queries.
 pub struct WorkerPeerChannelResolver {
-    persistent_peers: Arc<DefaultChannelResolver>,
+    persistent_peers: Arc<TcpChannelPool>,
     coordinator_url: Option<Url>,
-    ephemeral_coordinator: DefaultChannelResolver,
+    ephemeral_coordinator: TcpChannelPool,
 }
 
 impl WorkerPeerChannelResolver {
-    pub fn new(
-        persistent_peers: Arc<DefaultChannelResolver>,
-        coordinator_url: Option<Url>,
-    ) -> Self {
+    pub fn new(persistent_peers: Arc<TcpChannelPool>, coordinator_url: Option<Url>) -> Self {
         Self {
             persistent_peers,
             coordinator_url,
-            ephemeral_coordinator: DefaultChannelResolver::default(),
+            ephemeral_coordinator: TcpChannelPool::default(),
         }
     }
 }
@@ -487,5 +832,54 @@ mod tests {
         assert!(!map.contains_key("x-datafusion-distributed-config-test"));
         let decoded = RemoteQueryHeader::from_header_map(&map).unwrap();
         assert_eq!(decoded, header);
+    }
+
+    #[test]
+    fn shutdown_aware_tcp_stream_enables_nodelay_and_aborts_blocked_reads() {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let shutdown = Arc::new(TcpShutdownSignal::default());
+
+            let accept_sig = Arc::clone(&shutdown);
+            let server = tokio::spawn(async move {
+                let (raw, _) = listener.accept().await.unwrap();
+                let mut wrapped = ShutdownAwareTcpStream::new(raw, accept_sig);
+                assert!(wrapped.inner.as_ref().unwrap().nodelay().unwrap());
+                let mut buf = [0u8; 16];
+                wrapped.read(&mut buf).await
+            });
+
+            let client_raw = TcpStream::connect(addr).await.unwrap();
+            let mut client = ShutdownAwareTcpStream::new(client_raw, Arc::clone(&shutdown));
+            assert!(client.inner.as_ref().unwrap().nodelay().unwrap());
+
+            // Give the server task time to park in `poll_read`.
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            let start = std::time::Instant::now();
+            shutdown.close();
+
+            let server_res = tokio::time::timeout(std::time::Duration::from_millis(200), server)
+                .await
+                .expect("server read must wake immediately on shutdown")
+                .unwrap();
+            assert_eq!(
+                server_res.unwrap_err().kind(),
+                io::ErrorKind::ConnectionReset
+            );
+            let mut buf = [0u8; 16];
+            let client_err = client.read(&mut buf).await.unwrap_err();
+            assert_eq!(client_err.kind(), io::ErrorKind::ConnectionReset);
+            assert!(start.elapsed() < std::time::Duration::from_millis(100));
+        });
     }
 }

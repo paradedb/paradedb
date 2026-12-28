@@ -408,6 +408,15 @@ impl Scanner {
         self.batch_size = size.clamp(1, MAX_BATCH_SIZE);
     }
 
+    /// Raise the batch size to at least `min_size` (clamped to `MAX_BATCH_SIZE`) without shrinking
+    /// scanners that already use a larger batch size (e.g. eager string scans).
+    pub fn ensure_min_batch_size(&mut self, min_size: usize) {
+        let clamped = min_size.clamp(1, MAX_BATCH_SIZE);
+        if self.batch_size < clamped {
+            self.batch_size = clamped;
+        }
+    }
+
     /// Returns whether score threshold pushdown into the underlying Tantivy segment scorer
     /// is supported.
     ///

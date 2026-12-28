@@ -657,30 +657,49 @@ pub fn finish_remote_leader_execution(
     let server_task = leader.take_server_task();
     if let Some(rt) = runtime {
         if cancel_pending() {
+            leader.force_close_sockets();
             if let Some(task) = server_task {
                 task.abort();
             }
             rt.shutdown_workers();
         } else {
-            if let Some(task) = server_task {
+            if let Some(mut task) = server_task {
                 if rt.is_running() {
                     let abort_handle = task.abort_handle();
-                    if rt
-                        .block_on(async {
-                            tokio::time::timeout(std::time::Duration::from_millis(250), task).await
-                        })
-                        .is_err()
-                    {
-                        abort_handle.abort();
+                    // Allow a brief graceful HTTP/2 GOAWAY window; if early-LIMIT workers still
+                    // hold open connections, forcibly close coordinator sockets so detached Tonic
+                    // `serve_connection` tasks unwind immediately instead of stalling
+                    // `quiesce_tasks()` until its 5s deadline.
+                    let graceful = rt.block_on(async {
+                        tokio::time::timeout(std::time::Duration::from_millis(25), &mut task).await
+                    });
+                    if graceful.is_err() {
+                        leader.force_close_sockets();
+                        if rt
+                            .block_on(async {
+                                tokio::time::timeout(std::time::Duration::from_millis(250), task)
+                                    .await
+                            })
+                            .is_err()
+                        {
+                            abort_handle.abort();
+                        }
                     }
                 } else {
+                    leader.force_close_sockets();
                     task.abort();
                 }
             }
+            // Also terminate any lingering outbound HTTP/2 client connection drivers before
+            // quiescing `PgTokioRuntime`.
+            leader.force_close_sockets();
             rt.quiesce_tasks();
         }
-    } else if let Some(task) = server_task {
-        task.abort();
+    } else {
+        leader.force_close_sockets();
+        if let Some(task) = server_task {
+            task.abort();
+        }
     }
     leader.release_listener_fd();
 }

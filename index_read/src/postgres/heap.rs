@@ -51,8 +51,8 @@ pub const BLOCKS_PER_DOC_FOR_LAZY_VISIBILITY: u64 = 256;
 pub const REMOTE_VISIBILITY_RPC_BATCH_SIZE: usize = 4096;
 
 /// Per-segment heap visibility map snapshot captured on the coordinator under the query's MVCC
-/// snapshot and shipped to remote workers for VM-only visibility pruning (`VmVisibilityCheck`).
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// snapshot before folding into a deduplicated table-level [`CoordinatorVisibilityMap`].
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SegmentVisibilityMap {
     /// Every heap block referenced by this segment was proven all-visible in Postgres's VM.
     AllVisible,
@@ -68,114 +68,479 @@ pub enum SegmentVisibilityMap {
     CheckAll,
 }
 
+impl SegmentVisibilityMap {
+    pub fn is_all_visible(&self) -> bool {
+        matches!(self, Self::AllVisible)
+    }
+}
+
+/// Per-segment visibility coverage inside a table-level [`CoordinatorVisibilityMap`].
+///
+/// PostgreSQL's visibility map is per heap relation, not per Tantivy segment, so dirty block
+/// intervals are stored once on [`CoordinatorVisibilityMap`] instead of duplicated across
+/// overlapping segments.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SegmentVmCoverage {
+    /// Every heap block referenced by this segment was proven all-visible in Postgres's VM.
+    AllVisible,
+    /// Blocks in `scanned` were scanned into the enclosing [`CoordinatorVisibilityMap`]'s
+    /// shared `dirty_ranges`; any block in `scanned` absent from `dirty_ranges` is all-visible.
+    TableVm { scanned: Range<BlockNumber> },
+    /// VM shortcuts could not be applied for this segment; every block must be checked via RPC.
+    CheckAll,
+}
+
 fn dirty_ranges_contain(dirty_ranges: &[(BlockNumber, BlockNumber)], blockno: BlockNumber) -> bool {
     let idx = dirty_ranges.partition_point(|&(_, end)| end <= blockno);
     idx < dirty_ranges.len() && dirty_ranges[idx].0 <= blockno
 }
 
-impl SegmentVisibilityMap {
-    pub fn is_all_visible(&self) -> bool {
-        matches!(self, Self::AllVisible)
+fn clip_dirty_ranges(
+    dirty_ranges: &[(BlockNumber, BlockNumber)],
+    range: Range<BlockNumber>,
+) -> Vec<Range<BlockNumber>> {
+    if range.is_empty() || dirty_ranges.is_empty() {
+        return Vec::new();
     }
+    let first = dirty_ranges.partition_point(|&(_, end)| end <= range.start);
+    let mut out = Vec::new();
+    for &(start, end) in &dirty_ranges[first..] {
+        if start >= range.end {
+            break;
+        }
+        let clipped_start = start.max(range.start);
+        let clipped_end = end.min(range.end);
+        if clipped_start < clipped_end {
+            out.push(clipped_start..clipped_end);
+        }
+    }
+    out
+}
 
-    /// True if `blockno` was proven all-visible in the coordinator's VM snapshot.
-    pub fn is_block_known_all_visible(&self, blockno: BlockNumber) -> bool {
-        match self {
-            Self::AllVisible => true,
-            Self::CheckAll => false,
-            Self::DirtyBlocks {
-                scanned_start,
-                scanned_end,
-                dirty_ranges,
-            } => {
-                blockno >= *scanned_start
-                    && blockno < *scanned_end
-                    && !dirty_ranges_contain(dirty_ranges, blockno)
+fn normalize_dirty_ranges(
+    mut ranges: Vec<(BlockNumber, BlockNumber)>,
+) -> Vec<(BlockNumber, BlockNumber)> {
+    ranges.retain(|&(s, e)| s < e);
+    if ranges.len() <= 1 {
+        return ranges;
+    }
+    ranges.sort_unstable_by_key(|&(s, e)| (s, e));
+    let mut merged: Vec<(BlockNumber, BlockNumber)> = Vec::with_capacity(ranges.len());
+    for (start, end) in ranges {
+        if let Some(last) = merged.last_mut()
+            && start <= last.1
+        {
+            if end > last.1 {
+                last.1 = end;
             }
+        } else {
+            merged.push((start, end));
+        }
+    }
+    merged
+}
+
+mod compact_dirty_ranges {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use pgrx::pg_sys::BlockNumber;
+    use serde::{Deserializer, Serializer, de};
+
+    const TAG_DELTA_VARINT: u8 = 1;
+    const TAG_BITSET: u8 = 2;
+    /// Cap dense bitset allocation at 128M blocks (16 MiB raw) to reject corrupt wire payloads.
+    const MAX_BITSET_BLOCKS: u64 = 128_000_000;
+
+    fn push_varint(out: &mut Vec<u8>, mut v: u64) {
+        loop {
+            let byte = (v & 0x7f) as u8;
+            v >>= 7;
+            if v == 0 {
+                out.push(byte);
+                break;
+            }
+            out.push(byte | 0x80);
         }
     }
 
-    /// Returns the dirty block ranges intersecting `range`, or `None` when VM pruning cannot be
-    /// applied across `range`.
-    pub fn dirty_ranges_intersecting(
-        &self,
-        range: Range<BlockNumber>,
-    ) -> Option<Vec<Range<BlockNumber>>> {
-        match self {
-            Self::AllVisible => Some(Vec::new()),
-            Self::CheckAll => None,
-            Self::DirtyBlocks {
-                scanned_start,
-                scanned_end,
-                dirty_ranges,
-            } => {
-                if range.start < *scanned_start || range.end > *scanned_end {
-                    return None;
-                }
-                let first = dirty_ranges.partition_point(|&(_, end)| end <= range.start);
-                let mut out = Vec::new();
-                for &(start, end) in &dirty_ranges[first..] {
-                    if start >= range.end {
-                        break;
-                    }
-                    let clipped_start = start.max(range.start);
-                    let clipped_end = end.min(range.end);
-                    if clipped_start < clipped_end {
-                        out.push(clipped_start..clipped_end);
-                    }
-                }
-                Some(out)
+    fn varint_len(mut v: u64) -> usize {
+        let mut n = 1;
+        while v >= 0x80 {
+            v >>= 7;
+            n += 1;
+        }
+        n
+    }
+
+    fn read_varint(bytes: &[u8], pos: &mut usize) -> Result<u64, String> {
+        let mut out = 0u64;
+        let mut shift = 0u32;
+        loop {
+            let &b = bytes
+                .get(*pos)
+                .ok_or_else(|| "truncated varint in CoordinatorVisibilityMap".to_string())?;
+            *pos += 1;
+            if shift >= 64 || (shift == 63 && (b & 0x7f) > 1) {
+                return Err("varint overflow in CoordinatorVisibilityMap".to_string());
             }
+            out |= u64::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return Ok(out);
+            }
+            shift += 7;
+        }
+    }
+
+    pub(super) fn encode(ranges: &[(BlockNumber, BlockNumber)]) -> Vec<u8> {
+        if ranges.is_empty() {
+            return Vec::new();
+        }
+        let mut delta = Vec::with_capacity(1 + ranges.len() * 3);
+        delta.push(TAG_DELTA_VARINT);
+        let mut prev_end: u32 = 0;
+        for &(start, end) in ranges {
+            debug_assert!(start >= prev_end && end > start);
+            let gap = start - prev_end;
+            let len = end - start;
+            if len == 1 {
+                push_varint(&mut delta, (u64::from(gap) << 1) | 1);
+            } else {
+                push_varint(&mut delta, u64::from(gap) << 1);
+                push_varint(&mut delta, u64::from(len - 2));
+            }
+            prev_end = end;
+        }
+
+        let base = ranges[0].0;
+        let max_end = ranges.last().unwrap().1;
+        let bit_len = u64::from(max_end) - u64::from(base);
+        if bit_len > 0 && bit_len <= MAX_BITSET_BLOCKS {
+            let byte_len = (bit_len as usize).div_ceil(8);
+            let bitset_total = 1 + varint_len(u64::from(base)) + varint_len(bit_len) + byte_len;
+            if bitset_total < delta.len() {
+                let mut bitset = Vec::with_capacity(bitset_total);
+                bitset.push(TAG_BITSET);
+                push_varint(&mut bitset, u64::from(base));
+                push_varint(&mut bitset, bit_len);
+                let header_len = bitset.len();
+                bitset.resize(header_len + byte_len, 0);
+                let bits = &mut bitset[header_len..];
+                for &(start, end) in ranges {
+                    let s = (start - base) as usize;
+                    let e = (end - base) as usize;
+                    for idx in s..e {
+                        bits[idx / 8] |= 1u8 << (idx % 8);
+                    }
+                }
+                return bitset;
+            }
+        }
+        delta
+    }
+
+    pub(super) fn decode(bytes: &[u8]) -> Result<Vec<(BlockNumber, BlockNumber)>, String> {
+        if bytes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tag = bytes[0];
+        let mut pos = 1usize;
+        match tag {
+            TAG_DELTA_VARINT => {
+                let mut out = Vec::new();
+                let mut prev_end: u64 = 0;
+                while pos < bytes.len() {
+                    let word = read_varint(bytes, &mut pos)?;
+                    let is_single = (word & 1) != 0;
+                    let gap = word >> 1;
+                    let start = prev_end
+                        .checked_add(gap)
+                        .ok_or_else(|| "dirty range start overflow".to_string())?;
+                    let len = if is_single {
+                        1u64
+                    } else {
+                        read_varint(bytes, &mut pos)?
+                            .checked_add(2)
+                            .ok_or_else(|| "dirty range len overflow".to_string())?
+                    };
+                    let end = start
+                        .checked_add(len)
+                        .ok_or_else(|| "dirty range end overflow".to_string())?;
+                    let start_u32 = BlockNumber::try_from(start)
+                        .map_err(|_| "dirty range start out of BlockNumber range".to_string())?;
+                    let end_u32 = BlockNumber::try_from(end)
+                        .map_err(|_| "dirty range end out of BlockNumber range".to_string())?;
+                    out.push((start_u32, end_u32));
+                    prev_end = end;
+                }
+                Ok(out)
+            }
+            TAG_BITSET => {
+                let base = read_varint(bytes, &mut pos)?;
+                let bit_len = read_varint(bytes, &mut pos)?;
+                if bit_len > MAX_BITSET_BLOCKS {
+                    return Err(format!("dirty bitset too large: {bit_len} blocks"));
+                }
+                let base_u32 = BlockNumber::try_from(base)
+                    .map_err(|_| "dirty bitset base out of BlockNumber range".to_string())?;
+                let max_end = base
+                    .checked_add(bit_len)
+                    .and_then(|v| BlockNumber::try_from(v).ok())
+                    .ok_or_else(|| "dirty bitset end overflow".to_string())?;
+                let expected_bytes = (bit_len as usize).div_ceil(8);
+                let data = &bytes[pos..];
+                if data.len() != expected_bytes {
+                    return Err(format!(
+                        "dirty bitset length mismatch: expected {expected_bytes} bytes, got {}",
+                        data.len()
+                    ));
+                }
+                let mut out: Vec<(BlockNumber, BlockNumber)> = Vec::new();
+                let mut run_start: Option<BlockNumber> = None;
+                let total_bits = bit_len as usize;
+                for (byte_idx, &byte) in data.iter().enumerate() {
+                    let base_bit = byte_idx * 8;
+                    let valid_bits = (total_bits - base_bit).min(8);
+                    let mask = if valid_bits == 8 {
+                        0xff
+                    } else {
+                        (1u8 << valid_bits) - 1
+                    };
+                    let masked = byte & mask;
+                    if masked == 0 {
+                        if let Some(s) = run_start.take() {
+                            out.push((s, base_u32 + base_bit as BlockNumber));
+                        }
+                        continue;
+                    }
+                    if masked == 0xff && valid_bits == 8 {
+                        if run_start.is_none() {
+                            run_start = Some(base_u32 + base_bit as BlockNumber);
+                        }
+                        continue;
+                    }
+                    for bit in 0..valid_bits {
+                        let is_set = (masked & (1u8 << bit)) != 0;
+                        let blk = base_u32 + (base_bit + bit) as BlockNumber;
+                        match (run_start, is_set) {
+                            (None, true) => run_start = Some(blk),
+                            (Some(s), false) => {
+                                out.push((s, blk));
+                                run_start = None;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if let Some(s) = run_start {
+                    out.push((s, max_end));
+                }
+                Ok(out)
+            }
+            other => Err(format!(
+                "unsupported CoordinatorVisibilityMap dirty_ranges format tag {other}"
+            )),
+        }
+    }
+
+    pub fn serialize<S>(
+        ranges: &[(BlockNumber, BlockNumber)],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let encoded = encode(ranges);
+        if serializer.is_human_readable() {
+            let b64 = STANDARD.encode(&encoded);
+            serializer.serialize_str(&b64)
+        } else {
+            serializer.serialize_bytes(&encoded)
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<(BlockNumber, BlockNumber)>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct DirtyRangesVisitor;
+
+        impl<'de> de::Visitor<'de> for DirtyRangesVisitor {
+            type Value = Vec<(BlockNumber, BlockNumber)>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(
+                    f,
+                    "base64 string or raw bytes of compact dirty block ranges"
+                )
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                if v.is_empty() {
+                    return Ok(Vec::new());
+                }
+                let bytes = STANDARD
+                    .decode(v)
+                    .map_err(|e| E::custom(format!("invalid base64 dirty_ranges: {e}")))?;
+                decode(&bytes).map_err(E::custom)
+            }
+
+            fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Self::Value, E> {
+                decode(v).map_err(E::custom)
+            }
+
+            fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut bytes = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                while let Some(b) = seq.next_element::<u8>()? {
+                    bytes.push(b);
+                }
+                decode(&bytes).map_err(de::Error::custom)
+            }
+        }
+
+        if deserializer.is_human_readable() {
+            deserializer.deserialize_str(DirtyRangesVisitor)
+        } else {
+            deserializer.deserialize_bytes(DirtyRangesVisitor)
         }
     }
 }
 
 /// Compact coordinator-side VM summary shipped to remote workers alongside immutable segment
-/// views. Carries the relation's block count (`nblocks`) and per-segment dirty-block intervals.
+/// views. Stores the table's dirty heap-block intervals once (compactly delta-varint or bitset
+/// encoded on the wire) alongside lightweight per-segment coverage metadata.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CoordinatorVisibilityMap {
     pub nblocks: BlockNumber,
-    pub segments: Vec<(SegmentId, SegmentVisibilityMap)>,
+    /// Deduplicated, sorted, disjoint half-open `[start, end)` dirty heap-block intervals across
+    /// all `TableVm`-covered segments of this relation.
+    #[serde(with = "compact_dirty_ranges")]
+    pub dirty_ranges: Vec<(BlockNumber, BlockNumber)>,
+    pub segments: Vec<(SegmentId, SegmentVmCoverage)>,
 }
 
-static CHECK_ALL_SEGMENT_MAP: SegmentVisibilityMap = SegmentVisibilityMap::CheckAll;
-
 impl CoordinatorVisibilityMap {
-    pub fn segment_map(&self, id: SegmentId) -> &SegmentVisibilityMap {
+    /// Fold per-segment coordinator captures into a single deduplicated table-level visibility map.
+    pub fn from_segments(
+        nblocks: BlockNumber,
+        seg_entries: Vec<(SegmentId, SegmentVisibilityMap)>,
+    ) -> Self {
+        let mut raw_dirty = Vec::new();
+        let mut segments = Vec::with_capacity(seg_entries.len());
+        for (seg_id, map) in seg_entries {
+            let cov = match map {
+                SegmentVisibilityMap::AllVisible => SegmentVmCoverage::AllVisible,
+                SegmentVisibilityMap::CheckAll => SegmentVmCoverage::CheckAll,
+                SegmentVisibilityMap::DirtyBlocks {
+                    scanned_start,
+                    scanned_end,
+                    dirty_ranges,
+                } => {
+                    raw_dirty.extend(dirty_ranges);
+                    SegmentVmCoverage::TableVm {
+                        scanned: scanned_start..scanned_end,
+                    }
+                }
+            };
+            segments.push((seg_id, cov));
+        }
+        Self {
+            nblocks,
+            dirty_ranges: normalize_dirty_ranges(raw_dirty),
+            segments,
+        }
+    }
+
+    pub fn segment_coverage(&self, id: SegmentId) -> SegmentVmCoverage {
         self.segments
             .iter()
-            .find_map(|(seg_id, map)| (*seg_id == id).then_some(map))
-            .unwrap_or(&CHECK_ALL_SEGMENT_MAP)
+            .find_map(|(seg_id, cov)| (*seg_id == id).then(|| cov.clone()))
+            .unwrap_or(SegmentVmCoverage::CheckAll)
+    }
+
+    pub fn is_segment_all_visible(&self, id: SegmentId) -> bool {
+        matches!(self.segment_coverage(id), SegmentVmCoverage::AllVisible)
     }
 
     pub fn is_all_visible(&self) -> bool {
-        !self.segments.is_empty() && self.segments.iter().all(|(_, map)| map.is_all_visible())
+        !self.segments.is_empty()
+            && self
+                .segments
+                .iter()
+                .all(|(_, cov)| matches!(cov, SegmentVmCoverage::AllVisible))
     }
 
+    /// True if `blockno` was proven all-visible in the coordinator's VM snapshot for `seg_id`.
     pub fn is_block_known_all_visible_in_segment(
         &self,
         seg_id: Option<SegmentId>,
         blockno: BlockNumber,
     ) -> bool {
-        if let Some(id) = seg_id {
-            return self.segment_map(id).is_block_known_all_visible(blockno);
+        let cov = if let Some(id) = seg_id {
+            self.segment_coverage(id)
+        } else if self.segments.len() == 1 {
+            self.segments[0].1.clone()
+        } else {
+            return false;
+        };
+        match cov {
+            SegmentVmCoverage::AllVisible => true,
+            SegmentVmCoverage::CheckAll => false,
+            SegmentVmCoverage::TableVm { scanned } => {
+                scanned.contains(&blockno) && !dirty_ranges_contain(&self.dirty_ranges, blockno)
+            }
         }
-        if self.segments.len() == 1 {
-            return self.segments[0].1.is_block_known_all_visible(blockno);
-        }
-        false
     }
 
-    /// Returns a filtered copy retaining only segment entries present in `allowed`.
+    /// Returns the dirty block ranges intersecting `range` for `id`, or `None` when VM pruning
+    /// cannot be applied across `range`.
+    pub fn dirty_ranges_intersecting_segment(
+        &self,
+        id: SegmentId,
+        range: Range<BlockNumber>,
+    ) -> Option<Vec<Range<BlockNumber>>> {
+        match self.segment_coverage(id) {
+            SegmentVmCoverage::AllVisible => Some(Vec::new()),
+            SegmentVmCoverage::CheckAll => None,
+            SegmentVmCoverage::TableVm { scanned } => {
+                if range.start < scanned.start || range.end > scanned.end {
+                    return None;
+                }
+                Some(clip_dirty_ranges(&self.dirty_ranges, range))
+            }
+        }
+    }
+
+    /// Returns a filtered copy retaining only segment entries present in `allowed`, clipping
+    /// `dirty_ranges` to the union span of the retained `TableVm` segments.
     pub fn filter_segments(&self, allowed: &HashSet<SegmentId>) -> Self {
+        let segments: Vec<(SegmentId, SegmentVmCoverage)> = self
+            .segments
+            .iter()
+            .filter(|(id, _)| allowed.contains(id))
+            .cloned()
+            .collect();
+        let mut union_start = BlockNumber::MAX;
+        let mut union_end = 0u32;
+        for (_, cov) in &segments {
+            if let SegmentVmCoverage::TableVm { scanned } = cov
+                && scanned.start < scanned.end
+            {
+                union_start = union_start.min(scanned.start);
+                union_end = union_end.max(scanned.end);
+            }
+        }
+        let dirty_ranges = if union_start < union_end {
+            clip_dirty_ranges(&self.dirty_ranges, union_start..union_end)
+                .into_iter()
+                .map(|r| (r.start, r.end))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             nblocks: self.nblocks,
-            segments: self
-                .segments
-                .iter()
-                .filter(|(id, _)| allowed.contains(id))
-                .cloned()
-                .collect(),
+            dirty_ranges,
+            segments,
         }
     }
 }
@@ -743,6 +1108,15 @@ impl VisibilityChecker {
         self.nblocks
     }
 
+    /// True when this checker runs on a remote worker against a coordinator VM that has at least
+    /// one non-all-visible segment (so dirty CTIDs may trigger `CoordinatorVisibilityService`
+    /// RPCs). Used by `build_standard_stream` to batch dirty eager scans more aggressively.
+    pub fn is_remote_with_dirty_blocks(&self) -> bool {
+        self.remote_state
+            .as_ref()
+            .is_some_and(|r| !r.coord_vm.is_all_visible())
+    }
+
     /// Snapshot of remote visibility RPC/cache counters (all zeroes for local checkers).
     pub fn remote_visibility_counters(&self) -> RemoteVisibilityCounters {
         self.remote_state
@@ -999,10 +1373,7 @@ impl VisibilityChecker {
         };
         if let Some(remote) = &self.remote_state {
             let visible = !self.check_visibility
-                || remote
-                    .coord_vm
-                    .segment_map(segment.segment_id())
-                    .is_all_visible();
+                || remote.coord_vm.is_segment_all_visible(segment.segment_id());
             if visible {
                 self.segment_checks
                     .entry(segment_ord)
@@ -1293,14 +1664,15 @@ impl VisibilityChecker {
                 let block_ranges: Arc<[Range<BlockNumber>]> = if let Some(remote) =
                     &self.remote_state
                 {
-                    let seg_map = remote.coord_vm.segment_map(segment.segment_id());
-                    if seg_map.is_all_visible() {
+                    if remote.coord_vm.is_segment_all_visible(segment.segment_id()) {
                         return Ok(Some(Vec::new()));
                     }
                     let Some(map) = BlockToDocIdMap::open(segment)? else {
                         return Ok(None);
                     };
-                    let Some(intersected) = seg_map.dirty_ranges_intersecting(map.block_range())
+                    let Some(intersected) = remote
+                        .coord_vm
+                        .dirty_ranges_intersecting_segment(segment.segment_id(), map.block_range())
                     else {
                         return Ok(None);
                     };
@@ -2254,31 +2626,37 @@ mod unit_tests {
             scanned_end: 30,
             dirty_ranges: vec![(12, 15), (20, 22)],
         };
-        assert!(dirty_map.is_block_known_all_visible(10));
-        assert!(dirty_map.is_block_known_all_visible(11));
-        assert!(!dirty_map.is_block_known_all_visible(12));
-        assert!(!dirty_map.is_block_known_all_visible(14));
-        assert!(dirty_map.is_block_known_all_visible(15));
-        assert!(!dirty_map.is_block_known_all_visible(20));
-        assert!(dirty_map.is_block_known_all_visible(22));
-        assert!(!dirty_map.is_block_known_all_visible(9));
-        assert!(!dirty_map.is_block_known_all_visible(30));
-        assert_eq!(
-            dirty_map.dirty_ranges_intersecting(11..21),
-            Some(vec![12..15, 20..21])
-        );
-        assert_eq!(dirty_map.dirty_ranges_intersecting(5..21), None);
-
-        let coord_vm = CoordinatorVisibilityMap {
-            nblocks: 25,
-            segments: vec![
+        let coord_vm = CoordinatorVisibilityMap::from_segments(
+            25,
+            vec![
                 (seg_clean, SegmentVisibilityMap::AllVisible),
                 (seg_dirty, dirty_map),
             ],
-        };
+        );
+        // Roundtrip through JSON (base64 compact encoding) and verify semantics.
+        let json = serde_json::to_vec(&coord_vm).unwrap();
+        let coord_vm: CoordinatorVisibilityMap = serde_json::from_slice(&json).unwrap();
+
         assert!(!coord_vm.is_all_visible());
         assert!(coord_vm.is_block_known_all_visible_in_segment(Some(seg_clean), 20));
         assert!(!coord_vm.is_block_known_all_visible_in_segment(Some(seg_missing), 20));
+        assert!(coord_vm.is_block_known_all_visible_in_segment(Some(seg_dirty), 10));
+        assert!(coord_vm.is_block_known_all_visible_in_segment(Some(seg_dirty), 11));
+        assert!(!coord_vm.is_block_known_all_visible_in_segment(Some(seg_dirty), 12));
+        assert!(!coord_vm.is_block_known_all_visible_in_segment(Some(seg_dirty), 14));
+        assert!(coord_vm.is_block_known_all_visible_in_segment(Some(seg_dirty), 15));
+        assert!(!coord_vm.is_block_known_all_visible_in_segment(Some(seg_dirty), 20));
+        assert!(coord_vm.is_block_known_all_visible_in_segment(Some(seg_dirty), 22));
+        assert!(!coord_vm.is_block_known_all_visible_in_segment(Some(seg_dirty), 9));
+        assert!(!coord_vm.is_block_known_all_visible_in_segment(Some(seg_dirty), 30));
+        assert_eq!(
+            coord_vm.dirty_ranges_intersecting_segment(seg_dirty, 11..21),
+            Some(vec![12..15, 20..21])
+        );
+        assert_eq!(
+            coord_vm.dirty_ranges_intersecting_segment(seg_dirty, 5..21),
+            None
+        );
 
         let cb = Arc::new(MockRemoteCallback {
             fail: AtomicBool::new(false),
@@ -2366,6 +2744,99 @@ mod unit_tests {
             Some("query cancelled")
         );
         assert!(checker.take_remote_error().is_none());
+    }
+
+    #[test]
+    fn test_coordinator_visibility_map_compact_encoding_and_dedup() {
+        // 1. Sparse 0.5% dirty blocks (1 per 200 blocks across 200,000 blocks) duplicated across
+        // 32 overlapping segments must deduplicate into one table-level delta-varint payload.
+        let sparse_dirty: Vec<(BlockNumber, BlockNumber)> =
+            (0..200_000u32).step_by(200).map(|b| (b, b + 1)).collect();
+        let segs: Vec<(SegmentId, SegmentVisibilityMap)> = (0..32u8)
+            .map(|i| {
+                (
+                    SegmentId::from_bytes([i + 1; 16]),
+                    SegmentVisibilityMap::DirtyBlocks {
+                        scanned_start: 0,
+                        scanned_end: 200_000,
+                        dirty_ranges: sparse_dirty.clone(),
+                    },
+                )
+            })
+            .collect();
+        let map = CoordinatorVisibilityMap::from_segments(200_000, segs);
+        assert_eq!(map.dirty_ranges, sparse_dirty);
+
+        let json = serde_json::to_vec(&map).unwrap();
+        // 1,000 dirty blocks * ~2.67 B base64 + 32 tiny segment entries << 8 KiB (vs ~576 KiB before).
+        assert!(
+            json.len() < 8 * 1024,
+            "sparse CoordinatorVisibilityMap JSON unexpectedly large: {} bytes",
+            json.len()
+        );
+        let decoded: CoordinatorVisibilityMap = serde_json::from_slice(&json).unwrap();
+        assert_eq!(decoded, map);
+
+        let bin = postcard::to_allocvec(&map).unwrap();
+        let decoded_bin: CoordinatorVisibilityMap = postcard::from_bytes(&bin).unwrap();
+        assert_eq!(decoded_bin, map);
+
+        // 2. Dense dirty blocks (every 2nd block dirty across 10,000 blocks) switches to bitset
+        // encoding and roundtrips identically across JSON and postcard.
+        let dense_dirty: Vec<(BlockNumber, BlockNumber)> =
+            (1_000..11_000u32).step_by(2).map(|b| (b, b + 1)).collect();
+        let dense_map = CoordinatorVisibilityMap::from_segments(
+            12_000,
+            vec![(
+                SegmentId::from_bytes([99; 16]),
+                SegmentVisibilityMap::DirtyBlocks {
+                    scanned_start: 1_000,
+                    scanned_end: 11_000,
+                    dirty_ranges: dense_dirty.clone(),
+                },
+            )],
+        );
+        let dense_encoded = compact_dirty_ranges::encode(&dense_map.dirty_ranges);
+        assert_eq!(dense_encoded[0], 2, "expected dense bitset format tag 2");
+        let dense_json = serde_json::to_vec(&dense_map).unwrap();
+        let dense_decoded: CoordinatorVisibilityMap = serde_json::from_slice(&dense_json).unwrap();
+        assert_eq!(dense_decoded, dense_map);
+
+        // 3. Multi-block ranges, empty ranges, and filter_segments clipping.
+        let seg_a = SegmentId::from_bytes([10; 16]);
+        let seg_b = SegmentId::from_bytes([11; 16]);
+        let seg_c = SegmentId::from_bytes([12; 16]);
+        let mixed = CoordinatorVisibilityMap::from_segments(
+            1000,
+            vec![
+                (seg_a, SegmentVisibilityMap::AllVisible),
+                (
+                    seg_b,
+                    SegmentVisibilityMap::DirtyBlocks {
+                        scanned_start: 100,
+                        scanned_end: 200,
+                        dirty_ranges: vec![(110, 115), (150, 151)],
+                    },
+                ),
+                (
+                    seg_c,
+                    SegmentVisibilityMap::DirtyBlocks {
+                        scanned_start: 150,
+                        scanned_end: 500,
+                        dirty_ranges: vec![(150, 152), (400, 410)],
+                    },
+                ),
+            ],
+        );
+        assert_eq!(mixed.dirty_ranges, vec![(110, 115), (150, 152), (400, 410)]);
+        let only_a: HashSet<SegmentId> = [seg_a].into_iter().collect();
+        let filtered_a = mixed.filter_segments(&only_a);
+        assert!(filtered_a.is_all_visible());
+        assert!(filtered_a.dirty_ranges.is_empty());
+
+        let only_b: HashSet<SegmentId> = [seg_b].into_iter().collect();
+        let filtered_b = mixed.filter_segments(&only_b);
+        assert_eq!(filtered_b.dirty_ranges, vec![(110, 115), (150, 152)]);
     }
 }
 

@@ -2869,6 +2869,16 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
                 let df_batch_size = crate::gucs::dynamic_filter_batch_size();
                 if df_batch_size > 0 {
                     new_scanner.set_batch_size(df_batch_size as usize);
+                } else if ss.visibility.is_remote_with_dirty_blocks()
+                    && ss.scanner_config.batch_size_hint.is_none()
+                    && unsafe { pg_sys::work_mem >= 4096 }
+                {
+                    // Amortize CoordinatorVisibilityService RPC roundtrips and coordinator buffer
+                    // locks on remote dirty eager scans (at 0.5% dirty, 8192-doc batches only
+                    // accumulate ~40-55 dirty CTIDs per RPC; 65536 raises that 8x while staying
+                    // under MAX_BATCH_SIZE).
+                    const REMOTE_DIRTY_SCAN_BATCH_SIZE: usize = 65_536;
+                    new_scanner.ensure_min_batch_size(REMOTE_DIRTY_SCAN_BATCH_SIZE);
                 }
                 if !scan_fetched_fields.is_empty() {
                     new_scanner.fetch_ordinals_in_scan(&scan_fetched_fields);
@@ -3274,10 +3284,7 @@ fn classify_scan_segments_for_remote(scan: &PgSearchScanPlan) -> Option<ScanRemo
             max_dirty_fraction,
             defer_visibility,
             checks_visibility,
-            coord_vm: CoordinatorVisibilityMap {
-                nblocks,
-                segments: vm_segments,
-            },
+            coord_vm: CoordinatorVisibilityMap::from_segments(nblocks, vm_segments),
             local_only,
             remote_eligible,
         })

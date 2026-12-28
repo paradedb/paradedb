@@ -185,7 +185,7 @@ impl DsmGrpcChannelResolver {
 /// window to the HTTP/2 maximum (`with_distributed_datafusion_defaults`), so that unread
 /// partitions cannot starve the one a query waits for. This window is therefore what bounds the
 /// transport's buffering: up to `4 MiB` per open partition stream, outside `work_mem`.
-const HTTP2_STREAM_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
+pub(crate) const HTTP2_STREAM_WINDOW_SIZE: u32 = 4 * 1024 * 1024;
 
 /// HTTP/2 maximum frame payload size (`4 MiB`, up from the `16 KiB` spec default) so `FlightData`
 /// messages are sent and received in a single `DATA` frame without `16 KiB` chunking/reassembly.
@@ -193,6 +193,7 @@ const HTTP2_MAX_FRAME_SIZE: u32 = 4 * 1024 * 1024;
 
 pub(crate) fn mpp_grpc_server_builder() -> Server {
     Server::builder()
+        .tcp_nodelay(true)
         .initial_stream_window_size(HTTP2_STREAM_WINDOW_SIZE)
         .max_frame_size(HTTP2_MAX_FRAME_SIZE)
         .with_distributed_datafusion_defaults()

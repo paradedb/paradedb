@@ -434,6 +434,9 @@ impl RemoteVisibilityClient {
                 let endpoint = tonic::transport::Endpoint::from_shared(coordinator_url.to_string())
                     .map_err(|e| format!("invalid coordinator visibility URL: {e}"))?
                     .connect_timeout(Duration::from_secs(5))
+                    .initial_stream_window_size(
+                        crate::postgres::customscan::mpp::worker::HTTP2_STREAM_WINDOW_SIZE,
+                    )
                     .tcp_nodelay(true);
                 endpoint.connect().await.map_err(|e| {
                     format!("failed to connect to coordinator visibility service: {e}")

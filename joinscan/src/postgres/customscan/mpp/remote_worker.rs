@@ -33,7 +33,6 @@ use datafusion::execution::memory_pool::{
 };
 use datafusion::physical_plan::metrics::{Count, Metric, MetricValue, MetricsSet};
 use datafusion::prelude::SessionContext;
-use datafusion_distributed::grpc::DefaultChannelResolver;
 use datafusion_distributed::{
     ChannelResolver, DistributedConfig, DistributedExt, SessionStateBuilderExt, TaskFinishedEvent,
     TaskFinishedEventResponse, Worker, WorkerPlanRewriteEvent, WorkerPlanRewriteEventResponse,
@@ -43,6 +42,7 @@ use pgrx::bgworkers::{BackgroundWorker, BackgroundWorkerBuilder, SignalWakeFlags
 use pgrx::{IntoDatum, check_for_interrupts, pg_guard, pg_sys};
 use tokio::sync::oneshot;
 use tokio_stream::wrappers::TcpListenerStream;
+use tonic::transport::server::TcpIncoming;
 use url::Url;
 
 use crate::api::HashSet;
@@ -56,7 +56,8 @@ use crate::postgres::customscan::mpp::remote_registry::{
     self, DatabaseOid, RegistrySlot, WorkerIndex, WorkerPid, WorkerPort,
 };
 use crate::postgres::customscan::mpp::remote_transport::{
-    PgSearchRouteTaskHandler, RemoteQueryHeader, RemoteTcpChannelResolver, StaticWorkerResolver,
+    PgSearchRouteTaskHandler, RemoteQueryHeader, RemoteTcpChannelResolver,
+    ShutdownAwareTcpIncoming, StaticWorkerResolver, TcpChannelPool, TcpShutdownSignal,
     WorkerPeerChannelResolver, configured_distributed_compression,
 };
 use crate::postgres::customscan::mpp::remote_visibility::{
@@ -614,7 +615,7 @@ pub unsafe extern "C-unwind" fn remote_worker_main(arg: pg_sys::Datum) {
     };
 
     let tx_manager = Arc::new(WorkerTxManager::new(Some(slot), runtime.handle().clone()));
-    let peer_resolver = Arc::new(DefaultChannelResolver::default());
+    let peer_resolver = Arc::new(TcpChannelPool::default());
     let rt_handle_for_builder = runtime.handle().clone();
     let expected_version = env!("CARGO_PKG_VERSION").to_string();
 
@@ -776,7 +777,9 @@ pub unsafe extern "C-unwind" fn remote_worker_main(arg: pg_sys::Datum) {
             }
         }
     };
-    let incoming = TcpListenerStream::new(tokio_listener);
+    // Tonic's `serve_with_incoming_shutdown` ignores `Server::tcp_nodelay`, so set `TCP_NODELAY`
+    // directly via `TcpIncoming` to prevent 40ms Linux Nagle + Delayed ACK stalls on loopback/LAN.
+    let incoming = TcpIncoming::from(tokio_listener).with_nodelay(Some(true));
 
     let tx_mgr_for_shutdown = Arc::clone(&tx_manager);
     let is_loopback = base_port == 0;
@@ -859,6 +862,7 @@ pub struct RemoteMppLeaderState {
     pub budget: MppBudget,
     pub timing: MppLaunchTiming,
     resolver: RemoteTcpChannelResolver,
+    tcp_shutdown: Arc<TcpShutdownSignal>,
     vis_state: Arc<CoordinatorVisibilityState>,
     shutdown_tx: parking_lot::Mutex<Option<oneshot::Sender<()>>>,
     server_task: parking_lot::Mutex<Option<CoordinatorServerTask>>,
@@ -874,6 +878,12 @@ impl RemoteMppLeaderState {
         if let Some(tx) = self.shutdown_tx.lock().take() {
             let _ = tx.send(());
         }
+    }
+
+    /// Forcibly close all coordinator-owned inbound and outbound TCP sockets so any detached
+    /// Tonic/hyper per-connection tasks unwind immediately before `PgTokioRuntime::quiesce_tasks`.
+    pub fn force_close_sockets(&self) {
+        self.tcp_shutdown.close();
     }
 
     pub fn is_shutdown_signaled(&self) -> bool {
@@ -894,11 +904,13 @@ impl RemoteMppLeaderState {
 
 // NOTE: We intentionally do NOT use `impl_safe_drop!` here because shutdown only updates atomics,
 // closes the visibility service state, drops Tokio HTTP/2 channels, sends on a oneshot channel,
-// aborts a Tokio task, and enqueues VFD release without calling Postgres FFI inline, and must run
-// on query or subtransaction error (mirroring `LeaderSession`).
+// wakes/closes pure-Rust socket wrappers, aborts a Tokio task, and enqueues VFD release without
+// calling Postgres FFI inline, and must run on query or subtransaction error (mirroring
+// `LeaderSession`).
 impl Drop for RemoteMppLeaderState {
     fn drop(&mut self) {
         self.signal_shutdown();
+        self.force_close_sockets();
         if let Some(task) = self.server_task.get_mut().take() {
             task.abort();
         }
@@ -1021,9 +1033,13 @@ pub(crate) fn start_remote_mpp_leader(
             ))
         })?
     };
-    let incoming = TcpListenerStream::new(tokio_listener);
+    let tcp_shutdown = Arc::new(TcpShutdownSignal::default());
+    let incoming = ShutdownAwareTcpIncoming::new(
+        TcpListenerStream::new(tokio_listener),
+        Arc::clone(&tcp_shutdown),
+    );
 
-    let channel_resolver = RemoteTcpChannelResolver::default();
+    let channel_resolver = RemoteTcpChannelResolver::new(Arc::clone(&tcp_shutdown));
     let coord_codec =
         PgSearchPhysicalExtensionCodec::new_remote_coordinator(full_source_views, expr_context);
     let work_mem_bytes = unsafe { (pg_sys::work_mem as usize).saturating_mul(1024) };
@@ -1137,6 +1153,7 @@ pub(crate) fn start_remote_mpp_leader(
         budget,
         timing,
         resolver: leader_resolver,
+        tcp_shutdown,
         vis_state,
         shutdown_tx: parking_lot::Mutex::new(Some(shutdown_tx)),
         server_task: parking_lot::Mutex::new(Some(server_task)),

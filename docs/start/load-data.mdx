@@ -5,9 +5,6 @@ description: Dump data from an existing Postgres and load into ParadeDB
 canonical: https://www.paradedb.com/docs/start/load-data
 ---
 
-If your data is already in a Postgres database with ParadeDB installed, skip
-this step and go to [Model Your Schema](/start/schema-modeling).
-
 The easiest way to copy data from another Postgres into ParadeDB is with the `pg_dump` and `pg_restore` utilities. These are
 installed by default when you install `psql`.
 
@@ -59,4 +56,4 @@ pg_restore --verbose --clean --no-acl --no-owner \
     old_db.dump
 ```
 
-Next, [choose which tables and columns to index](/start/schema-modeling).
+That's it! You've completed the tutorial. To start building with ParadeDB, [choose which tables and columns to index](/start/schema-modeling).

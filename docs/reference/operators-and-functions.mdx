@@ -67,13 +67,13 @@ See [Querying Vectors](/reference/vector/querying) for examples and [Tuning Reca
 
 These casts modify a search input or a group of search predicates.
 
-| Modifier       | Used with                     | Reference                                                                  |
-| -------------- | ----------------------------- | -------------------------------------------------------------------------- |
-| `::pdb.fuzzy`  | match, term                   | [Fuzzy](/reference/full-text/fuzzy)                                        |
-| `::pdb.boost`  | match, term, phrase, builders | [Relevance Tuning](/reference/full-text/relevance-tuning)                  |
-| `::pdb.dismax` | group of searches with `OR`   | [Disjunction Max](/reference/full-text/relevance-tuning#disjunction-max)   |
-| `::pdb.const`  | `@@@` and query builders      | [Relevance Tuning](/reference/full-text/relevance-tuning#constant-scoring) |
-| `::pdb.slop`   | `###`                         | [Phrase](/reference/full-text/phrase#adding-slop)                          |
+| Modifier       | Used with                     | Reference                                                 |
+| -------------- | ----------------------------- | --------------------------------------------------------- |
+| `::pdb.fuzzy`  | match, term                   | [Fuzzy](/reference/full-text/fuzzy)                       |
+| `::pdb.boost`  | match, term, phrase, builders | [Boosting](/reference/full-text/boosting)                 |
+| `::pdb.dismax` | group of searches with `OR`   | [Disjunction Max](/reference/full-text/disjunction-max)   |
+| `::pdb.const`  | `@@@` and query builders      | [Constant Scoring](/reference/full-text/constant-scoring) |
+| `::pdb.slop`   | `###`                         | [Phrase](/reference/full-text/phrase#adding-slop)         |
 
 ## Choosing Operators or Functions
 

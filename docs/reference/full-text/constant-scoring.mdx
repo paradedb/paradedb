@@ -1,0 +1,102 @@
+---
+title: Constant Scoring
+description: Assign a fixed score to every match
+canonical: https://www.paradedb.com/docs/reference/full-text/constant-scoring
+---
+
+Use `::pdb.const` to assign the same score to every document that matches a query.
+The following query gives every item that matches `shoes` a score of `1`.
+
+<CodeGroup>
+```sql SQL
+SELECT id, pdb.score(id), description, category
+FROM mock_items
+WHERE description ||| 'shoes'::pdb.const(1)
+ORDER BY score DESC
+LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      score: search.score(f.id),
+      description: f.description,
+      category: f.category,
+    }))
+    .where((f) => search.matchAny(f.description, search.constant("shoes", 1)))
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+await db
+  .select({
+    id: mockItems.id,
+    score: search.score(mockItems.id),
+    description: mockItems.description,
+    category: mockItems.category,
+  })
+  .from(mockItems)
+  .where(search.matchAny(mockItems.description, search.constant("shoes", 1)))
+  .orderBy(desc(search.score(mockItems.id)))
+  .limit(5);
+```
+
+```python Django
+from paradedb import Const, MatchAny, ParadeDB, Score
+
+MockItem.objects.filter(
+    description=ParadeDB(MatchAny(Const('shoes', 1)))
+).annotate(
+    score=Score()
+).values('id', 'score', 'description', 'category').order_by('-score')[:5]
+```
+
+```python SQLAlchemy
+from sqlalchemy import desc, select
+from paradedb.sqlalchemy import pdb, search
+
+stmt = (
+    select(
+        MockItem.id,
+        pdb.score(MockItem.id).label("score"),
+        MockItem.description,
+        MockItem.category,
+    )
+    .where(search.match_any(MockItem.description, search.constant("shoes", 1.0)))
+    .order_by(desc("score"))
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .match_any(ParadeDB.constant("shoes", 1))
+        .select(:id, :description, :category)
+        .with_score
+        .order(search_score: :desc)
+        .limit(5)
+```
+
+```cs EF Core
+PrintResults(await dbContext
+    .MockItems.Where(item => EF.Functions.MatchAny(item.Description, Pdb.Const("shoes", 1)))
+    .Select(item => new
+    {
+        item.Id,
+        Score = EF.Functions.Score(item.Id),
+        item.Description,
+        item.Category
+    })
+    .OrderByDescending(item => item.Score)
+    .Take(5)
+    .ToListAsync());
+```
+
+</CodeGroup>

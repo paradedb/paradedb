@@ -1,0 +1,42 @@
+---
+title: Disjunction Max
+description: Rank results by the strongest match and optionally give weight to other matches
+canonical: https://www.paradedb.com/docs/reference/full-text/disjunction-max
+---
+
+Cast a parenthesized group of search predicates joined by `OR` to `pdb.dismax` to rank each row
+by its strongest match.
+
+In this example, if an item matches both the description and the category, `pdb.score(id)`
+returns only the higher of the two scores.
+
+```sql
+SELECT id, pdb.score(id), description, category
+FROM mock_items
+WHERE (description ||| 'shoes' OR category ||| 'Footwear')::pdb.dismax
+ORDER BY score DESC, id
+LIMIT 5;
+```
+
+All predicates in the group must search the same table alias. Put ordinary SQL filters outside the group.
+You can use parameters for the search text. Volatile expressions are unsupported.
+[Boosts](/reference/full-text/boosting) and [constant scores](/reference/full-text/constant-scoring) must be nonnegative.
+
+## Tie Breaker
+
+To give additional matches some weight, pass a tie breaker to `pdb.dismax`. The following query
+adds 10% of the lower score to the higher score when both predicates match.
+
+```sql
+SELECT id, pdb.score(id), description, category
+FROM mock_items
+WHERE (description ||| 'shoes' OR category ||| 'Footwear')::pdb.dismax(0.1)
+ORDER BY score DESC, id
+LIMIT 5;
+```
+
+For example, if the two scores are 10 and 4, the result is `10 + 0.1 * 4 = 10.4`.
+With more than two matches, the tie breaker applies to the sum of all scores except the highest.
+
+The tie breaker must be a constant from `0` through `1`. The default is `0`. A value of `1`
+gives the same sum as ordinary `OR`.

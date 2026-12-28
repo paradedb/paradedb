@@ -14,6 +14,6 @@ To go to production, you’ll need to choose a deployment option, configure inde
 4. [Create an index](/reference/indexing/create-index) or [add it in a migration](/start/migrations), then [tune](/operate/performance-tuning/overview) your indexes for production scale.
 5. Confirm queries use ParadeDB with [`EXPLAIN`](/concepts/architecture#custom-scan).
 6. Review the [upgrade](/operate/deploy/upgrading) and maintenance guides.
-7. Set up [monitoring](/operate/index-maintenance/verify-index) for query performance and index growth.
+7. Track query performance with [`pg_stat_statements`](https://www.postgresql.org/docs/current/pgstatstatements.html) and monitor index growth with [`pg_relation_size`](https://www.postgresql.org/docs/current/functions-admin.html#FUNCTIONS-ADMIN-DBSIZE).
 
 When something does not look right, compare the query plan with the relevant query reference page and the [Read Throughput](/operate/performance-tuning/reads) notes.

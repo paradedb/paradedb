@@ -92,6 +92,8 @@ await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
 
 ## UUID Values
 
+<Note>16-byte UUID storage is available in ParadeDB **`0.28.5+`**.</Note>
+
 By default, `CREATE INDEX` and `REINDEX` store each `uuid` in 16 bytes.
 Existing indexes keep the text layout until `REINDEX`.
 In a query string, use a complete `uuid` for each range bound.

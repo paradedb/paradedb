@@ -84,19 +84,28 @@ PrintResults(await dbContext
 </CodeGroup>
 
 ```ini Expected Response
- id |     description      | rating | category
-----+----------------------+--------+----------
-  3 | Sleek running shoes  |      5 | Footwear
-  4 | White jogging shoes  |      3 | Footwear
-  5 | Generic shoes        |      4 | Footwear
- 13 | Sturdy hiking boots  |      4 | Footwear
- 23 | Comfortable slippers |      3 | Footwear
- 33 | Winter woolen socks  |      5 | Footwear
-(6 rows)
+ id |         description         | rating |  category
+----+-----------------------------+--------+-------------
+  3 | Sleek running shoes         |      5 | Footwear
+  4 | White jogging shoes         |      3 | Footwear
+  5 | Generic shoes               |      4 | Footwear
+  6 | Compact digital camera      |      5 | Photography
+ 11 | Soft cotton shirt           |      5 | Apparel
+ 12 | Innovative wireless earbuds |      5 | Electronics
+ 13 | Sturdy hiking boots         |      4 | Footwear
+ 18 | Freshly ground coffee beans |      5 | Groceries
+ 21 | Slim-fit denim jeans        |      5 | Apparel
+ 23 | Comfortable slippers        |      3 | Footwear
+ 24 | Classic leather sofa        |      5 | Furniture
+ 28 | Organic breakfast cereal    |      5 | Groceries
+ 29 | Designer wall paintings     |      5 | Home Decor
+ 33 | Winter woolen socks         |      5 | Footwear
+ 36 | Lightweight camera bag      |      5 | Photography
+ 39 | Handcrafted wooden frame    |      5 | Home Decor
+(16 rows)
 ```
 
-In the output above, notice that documents matching any of the indexed fields, `description`, `rating`, and `category`, were returned.
-This is because, by default, all fields present in the index are considered for matching.
+By default, More Like This considers all supported fields in the index. For example, the compact digital camera matches the running shoes because both have a `rating` of 5, even though their descriptions and categories differ.
 
 <Note>
   The only exception is JSON fields, which are not yet supported and are ignored

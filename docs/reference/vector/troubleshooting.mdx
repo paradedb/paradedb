@@ -76,7 +76,7 @@ First [measure recall](/reference/vector/tuning#measuring-recall) with the same 
 
 A query ordered by distance can return fewer rows than its `LIMIT` for these reasons:
 
-- A ParadeDB vector index scan skips rows with a `NULL` vector. If Postgres sorts the rows itself, it can return them. Use `WHERE embedding IS NOT NULL` to exclude them in either case.
+- A ParadeDB vector index scan skips rows with a `NULL` vector.
 - The filter matches fewer rows than the `LIMIT`.
 - A filter in an outer query removed rows after the nearest neighbors were chosen.
 

@@ -179,8 +179,7 @@ end
 1. Configure Npgsql with `UseParadeDb()` at design time and at runtime. The provider registers `pg_search` in the model.
 2. Declare your indexes with `HasParadeDbIndex` in `OnModelCreating`.
 3. Run `dotnet ef migrations add AddProductSearch`.
-4. Check that the migration enables `pg_search` before creating your indexes.
-5. Run `dotnet ef database update`.
+4. Run `dotnet ef database update`.
 
 <Accordion title="Example EF Core model configuration">
 

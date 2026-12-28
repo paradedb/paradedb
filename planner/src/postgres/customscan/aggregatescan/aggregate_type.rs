@@ -31,8 +31,10 @@ use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
 use crate::postgres::customscan::qual_inspect::{
     PlannerContext, QualExtractState, expr_is_securely_promotable, extract_quals,
 };
+use crate::postgres::index::is_partitioned_index;
 use crate::postgres::node::NodeExt;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
+use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::types::{ConstNode, TantivyValue};
 use crate::postgres::var::{VarContext, fieldname_from_var, find_one_fieldname};
 use crate::query::{QueryError, SearchQueryInput};
@@ -846,7 +848,28 @@ pub struct ParsedAggregateField {
 impl ParsedAggregateField {
     pub unsafe fn from_query(expr: *mut pg_sys::Node, context: VarContext) -> anyhow::Result<Self> {
         let expression = AggregateFieldExpression::from_node(expr)?;
-        let field_name = expression.field_name(context)?;
+        let field_name = if let Some(var) = nodecast!(Var, expression.field_expression())
+            && (*var).varlevelsup == 0
+            && let (relid, attno) = context.var_relation(var)
+            && attno > 0
+            && let Some((heap, index)) = rel_get_paradedb_index(relid)
+            && !is_partitioned_index(index.oid())
+        {
+            // Even when varno refers to a subquery, the Attno lookup uses
+            // the same varno for the synthetic Var and the index expression.
+            let source = SourceContext::new((*var).varno as pg_sys::Index, heap, Some(index), None);
+            source
+                .resolve_fast_field(ResTarget::Attno(attno), Access::Scalar)
+                .map(|ff| FieldName::from(ff.field.name()))
+                .or_else(|| {
+                    // Let the scan report the missing columnar storage and its remedy.
+                    let hf = source.non_columnar_field(ResTarget::Attno(attno))?;
+                    (!hf.data.is_array).then(|| hf.field.field_name().clone())
+                })
+                .context("no scalar field for the window aggregate")?
+        } else {
+            expression.field_name(context)?
+        };
 
         Ok(Self {
             expression,
@@ -880,12 +903,20 @@ impl ParsedAggregateField {
         &self.field_name
     }
 
+    pub(crate) unsafe fn count_has_default(expr: *mut pg_sys::Node) -> anyhow::Result<bool> {
+        if nodecast!(CoalesceExpr, expr).is_none() {
+            return Ok(false);
+        }
+        let arg = AggregateFieldExpression::from_node(expr)?;
+        Ok(nodecast!(Var, arg.field_expression()).is_some() && Self::missing(&arg)?.is_some())
+    }
+
     /// Returns the Tantivy `missing` value for `COALESCE(field, default)` aggregates.
     /// Tantivy substitutes this value when a document has no value for the field, preserving the
     /// SQL `COALESCE` behavior during aggregate pushdown. Direct fields and `COALESCE(..., NULL)`
     /// do not need a substitution and return `None`.
-    pub unsafe fn missing(&self) -> anyhow::Result<Option<f64>> {
-        let AggregateFieldExpression::Coalesce { default, .. } = &self.expression else {
+    unsafe fn missing(expression: &AggregateFieldExpression) -> anyhow::Result<Option<f64>> {
+        let AggregateFieldExpression::Coalesce { default, .. } = expression else {
             return Ok(None);
         };
         let const_node = ConstNode::unwrap_from_expr(*default as *mut pg_sys::Expr)
@@ -919,7 +950,7 @@ impl ParsedAggregateField {
         aggfnoid: u32,
         schema: impl FnOnce() -> Option<SearchIndexSchema>,
     ) -> anyhow::Result<Option<f64>> {
-        let missing = self.missing()?;
+        let missing = Self::missing(&self.expression)?;
         // `from_oid` turns a `COUNT` with a default into `CountAny`, which never reads the column.
         if aggfnoid == F_COUNT_ANY {
             return Ok(missing);

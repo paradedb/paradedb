@@ -2115,6 +2115,33 @@ GROUP BY in_stock
 ORDER BY in_stock
 FETCH FIRST 1 ROWS WITH TIES;
 
+-- #8169: count non-NULL values of k across all matches, including those beyond LIMIT.
+CREATE TABLE alias_count (id int PRIMARY KEY, k bigint, n bigint, body text);
+INSERT INTO alias_count VALUES (1,NULL,7,'red'), (2,10,NULL,'red'), (3,20,NULL,'red'), (4,30,50,'blue');
+CREATE INDEX alias_count_idx ON alias_count USING paradedb (id, (k::pdb.alias('kk')), body);
+ANALYZE alias_count;
+\pset format unaligned
+SELECT id, count(k) OVER () FROM alias_count WHERE body @@@ 'red' ORDER BY id LIMIT 2;
+
+-- n is not indexed. Only a non-NULL default makes every match count.
+SELECT id, count(COALESCE(n, 0)) OVER (), count(COALESCE(k, NULL)) OVER (),
+       pdb.agg('{"value_count":{"field":"id"}}') OVER () AS hits
+FROM alias_count WHERE body @@@ 'red' ORDER BY id LIMIT 1;
+
+-- Now the field named k holds n. The subquery swaps the two columns.
+DROP INDEX alias_count_idx;
+CREATE INDEX alias_count_idx ON alias_count USING paradedb (id, (k::pdb.alias('kk')), (n::pdb.alias('k')), body);
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id, count(k) OVER (), count(n) OVER () FROM (SELECT id, n, k, body FROM alias_count) s
+WHERE body @@@ 'red' ORDER BY id LIMIT 2;
+SELECT id, count(k) OVER (), count(n) OVER () FROM (SELECT id, n, k, body FROM alias_count) s
+WHERE body @@@ 'red' ORDER BY id LIMIT 2;
+SELECT id, sum(k) OVER (), avg(k) OVER (), min(k) OVER (), max(k) OVER (),
+       sum(COALESCE(k, 1)) OVER ()
+FROM alias_count WHERE body @@@ 'red' ORDER BY id LIMIT 2;
+\pset format aligned
+DROP TABLE alias_count;
+
 -- Cleanup
 DROP TABLE product_reviews CASCADE;
 DROP TABLE product_categories CASCADE;

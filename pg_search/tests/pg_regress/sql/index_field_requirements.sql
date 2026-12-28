@@ -43,6 +43,12 @@ SELECT id, pdb.agg('{"terms":{"field":"metadata.color"}}') OVER ()
 FROM field_requirements WHERE description ||| 'shoes'
 ORDER BY pdb.score(id) DESC LIMIT 1;
 
+-- Keep the columnar error and HINT for COUNT, including alongside pdb.agg().
+SELECT id, count(description) OVER ()
+FROM field_requirements WHERE description ||| 'shoes' ORDER BY id LIMIT 1;
+SELECT id, count(description) OVER (), pdb.agg('{"value_count":{"field":"id"}}') OVER ()
+FROM field_requirements WHERE description ||| 'shoes' ORDER BY id LIMIT 1;
+
 -- An unrelated collection failure must retain the underlying error.
 \set VERBOSITY terse
 SELECT pdb.agg('{"histogram":{"field":"id","interval":0}}')

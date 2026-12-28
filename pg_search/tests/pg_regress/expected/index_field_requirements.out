@@ -61,6 +61,15 @@ FROM field_requirements WHERE description ||| 'shoes'
 ORDER BY pdb.score(id) DESC LIMIT 1;
 ERROR:  field "metadata.color" is not columnar in index "field_requirements_idx". Enable columnar storage as shown in the HINT.
 HINT:  Recreate index "field_requirements_idx" and replace metadata with (metadata::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+-- Keep the columnar error and HINT for COUNT, including alongside pdb.agg().
+SELECT id, count(description) OVER ()
+FROM field_requirements WHERE description ||| 'shoes' ORDER BY id LIMIT 1;
+ERROR:  field "description" is not columnar in index "field_requirements_idx". Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "field_requirements_idx" and replace description with (description::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+SELECT id, count(description) OVER (), pdb.agg('{"value_count":{"field":"id"}}') OVER ()
+FROM field_requirements WHERE description ||| 'shoes' ORDER BY id LIMIT 1;
+ERROR:  field "description" is not columnar in index "field_requirements_idx". Enable columnar storage as shown in the HINT.
+HINT:  Recreate index "field_requirements_idx" and replace description with (description::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
 -- An unrelated collection failure must retain the underlying error.
 \set VERBOSITY terse
 SELECT pdb.agg('{"histogram":{"field":"id","interval":0}}')

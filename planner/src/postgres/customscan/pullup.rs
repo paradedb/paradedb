@@ -243,12 +243,17 @@ impl SourceContext {
     /// [`Self::not_columnar`] for a target that [`Self::resolve_fast_field`] turns down, when
     /// columnar storage is all that the target lacks.
     pub fn lacks_columnar(&self, what: String, target: ResTarget) -> Option<UnreadableField> {
+        let hf = self.non_columnar_field(target)?;
+        Some(self.not_columnar(what, hf.field.field_name()))
+    }
+
+    /// Returns the field if adding columnar storage would make it readable.
+    pub(super) fn non_columnar_field(&self, target: ResTarget) -> Option<ResolvedHeapField> {
         let is_subfield =
             matches!(target, ResTarget::Field(name) if FieldName::from(name).root() != name);
         let hf = self.resolve_heap_field(target)?;
         let readable = is_subfield || field_type_supported_for_pullup(Some(&hf.field.field_type()));
-        (readable && hf.attno.is_some() && !hf.field.is_fast())
-            .then(|| self.not_columnar(what, hf.field.field_name()))
+        (readable && hf.attno.is_some() && !hf.field.is_fast()).then_some(hf)
     }
 
     /// Look up a 1-based attribute number by column name in a tuple descriptor.

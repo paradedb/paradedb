@@ -336,8 +336,11 @@ unsafe fn convert_window_func_to_aggregate_type(
         });
     }
 
-    // Handle COUNT(*) special case - same logic as aggregatescan
-    if aggfnoid == F_COUNT_ && args.is_empty() {
+    // A non-null default makes every row count, even if the column isn't indexed.
+    if (aggfnoid == F_COUNT_ && args.is_empty())
+        || (aggfnoid == F_COUNT_ANY
+            && ParsedAggregateField::count_has_default(args.get_ptr(0)?).ok()?)
+    {
         return Some(AggregateType::CountAny {
             filter,
             indexrelid: pg_sys::InvalidOid, // Will be filled in during planning

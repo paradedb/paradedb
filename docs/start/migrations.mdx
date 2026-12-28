@@ -4,9 +4,9 @@ description: Enable pg_search and create your first ParadeDB index in a database
 canonical: https://www.paradedb.com/docs/start/migrations
 ---
 
-[Install ParadeDB](/start/install) on the Postgres server first. In each database,
-enable `pg_search` before creating any table that uses a ParadeDB type or any
-index that uses `USING paradedb`.
+You can create ParadeDB indexes in your database migrations just like standard Postgres indexes.
+
+First, [install ParadeDB](/start/install) on your Postgres server. Then, in each database, enable the `pg_search` extension before creating any ParadeDB indexes or using ParadeDB-specific types.
 
 <Tabs>
 <Tab title="SQL">

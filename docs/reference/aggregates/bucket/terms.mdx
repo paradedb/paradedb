@@ -192,7 +192,8 @@ PrintResults(await dbContext
 
 To find the three most common ratings, order by `COUNT(*)` in descending order:
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT rating, COUNT(*)
 FROM mock_items
 WHERE id @@@ pdb.all()
@@ -201,7 +202,83 @@ ORDER BY COUNT(*) DESC
 LIMIT 3;
 ```
 
-ParadeDB can sort by `COUNT(*)` directly. If you order by the result of `pdb.agg` in the first example, Postgres sorts the groups instead.
+```ts Prisma
+await db.query(
+  items
+    .select((f, fn) => ({ rating: f.rating, count: fn.count() }))
+    .where((f) => search.all(f.id))
+    .groupBy("rating")
+    .orderBy("count", { direction: "desc" })
+    .limit(3)
+    .build(),
+);
+```
+
+```ts Drizzle
+await db
+  .select({ rating: mockItems.rating, count: count() })
+  .from(mockItems)
+  .where(search.all(mockItems.id))
+  .groupBy(mockItems.rating)
+  .orderBy(desc(count()))
+  .limit(3);
+```
+
+```python Django
+from django.db.models import Count
+from paradedb import All, ParadeDB
+
+MockItem.objects.filter(
+    id=ParadeDB(All())
+).values('rating').annotate(
+    count=Count('*')
+).order_by('-count')[:3]
+```
+
+```python SQLAlchemy
+from sqlalchemy import func, select
+from paradedb.sqlalchemy import search
+
+stmt = (
+    select(MockItem.rating, func.count().label("count"))
+    .where(search.all(MockItem.id))
+    .group_by(MockItem.rating)
+    .order_by(func.count().desc())
+    .limit(3)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:id)
+        .match_all
+        .group(:rating)
+        .order(Arel.sql("COUNT(*) DESC"))
+        .limit(3)
+        .count
+```
+
+```cs EF Core
+PrintResults(await dbContext
+    .MockItems.Where(item => EF.Functions.All(item.Id))
+    .GroupBy(item => item.Rating)
+    .Select(group => new
+    {
+        Rating = group.Key,
+        Count = group.Count()
+    })
+    .OrderByDescending(result => result.Count)
+    .Take(3)
+    .ToListAsync());
+```
+
+</CodeGroup>
+
+<Note>
+  ParadeDB doesn't yet support pushing down `ORDER BY` on the result of
+  `pdb.agg`.
+</Note>
 
 For performance reasons, we strongly recommend adding a `LIMIT` to the `GROUP BY`. Terms aggregations without a `LIMIT` consume more memory and are slower to execute. If a query does not have a limit and more than `65000` unique values are found in a field, an error will be returned.
 

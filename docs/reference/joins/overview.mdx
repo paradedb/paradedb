@@ -74,7 +74,10 @@ SELECT * FROM orders ORDER BY order_id LIMIT 3;
 
 ## Supported Join Types
 
-To verify join pushdown for any of the examples below, run `EXPLAIN` on the query and look for `ParadeDB Join Scan` in the plan.
+<Note>
+  To verify join pushdown for any of the examples below, run `EXPLAIN` on the
+  query and look for `ParadeDB Join Scan` in the plan.
+</Note>
 
 ### Inner Join
 

@@ -4,11 +4,9 @@ description: Count the number of occurrences over some interval
 canonical: https://www.paradedb.com/docs/reference/aggregates/bucket/histogram
 ---
 
-The histogram aggregation dynamically creates buckets for a given `interval` and counts the number of occurrences
-in each bucket.
+The histogram aggregation dynamically creates buckets for a given `interval` and counts the number of occurrences in each bucket.
 
-Each value is rounded down to its bucket. For instance, a rating of `18` with an interval of `5` rounds down to a bucket
-with key `15`.
+Each value is rounded down to its bucket. For instance, a rating of `18` with an interval of `5` rounds down to a bucket with key `15`.
 
 <CodeGroup>
 ```sql SQL
@@ -80,5 +78,4 @@ PrintResults(await dbContext
 (1 row)
 ```
 
-See the [Tantivy documentation](https://docs.rs/tantivy/latest/tantivy/aggregation/bucket/struct.HistogramAggregation.html)
-for all available options.
+See the [Tantivy documentation](https://docs.rs/tantivy/latest/tantivy/aggregation/bucket/struct.HistogramAggregation.html) for all available options.

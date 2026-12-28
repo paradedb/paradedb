@@ -105,8 +105,7 @@ An important note: if the ParadeDB index has a `WHERE` condition, queries **must
 A query that does not contain the `WHERE` condition will fall back to a sequential scan, which does not support all of
 ParadeDB's query types and has poor performance.
 
-For example, the following query will not use the partial ParadeDB index defined above because it does not contain the
-`description IS NOT NULL` predicate:
+For example, the following query will not use the partial ParadeDB index defined above because it does not contain the `description IS NOT NULL` predicate:
 
 ```sql
 SELECT * FROM mock_items

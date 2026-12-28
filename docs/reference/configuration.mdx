@@ -157,10 +157,7 @@ These settings affect segment layout, background merging and index builds.
 
 See [Index Cleanup](/operate/performance-tuning/reads#index-cleanup) for `paradedb.auto_set_vacuum_index_cleanup`.
 
-The mutable segment cache holds up to 256 segments, each using at least 256kB of
-arena space. Metadata uses additional shared memory. When an entry cannot fit,
-the query builds it in local memory. Disabling the cache bypasses it without
-changing the shared memory reserved at startup.
+The mutable segment cache holds up to 256 segments, each using at least 256kB of arena space. Metadata uses additional shared memory. When an entry cannot fit, the query builds it in local memory. Disabling the cache bypasses it without changing the shared memory reserved at startup.
 
 ## Per-Index Search Options
 

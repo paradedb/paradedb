@@ -172,8 +172,7 @@ PrintResults(await dbContext
 
 In addition to exact tokens, proximity queries can also match against regex expressions.
 
-The following query finds all documents where any token matching the regex query `sl.*` is at most `1` token away
-from the token `shoes`.
+The following query finds all documents where any token matching the regex query `sl.*` is at most `1` token away from the token `shoes`.
 
 <CodeGroup>
 ```sql SQL
@@ -329,8 +328,7 @@ PrintResults(await dbContext
 
 ## Proximity Array
 
-`pdb.prox_array` matches against an array of tokens instead of a single token. For example, the following query finds all
-documents where any of the tokens `sleek` or `white` is within `1` token of `shoes`.
+`pdb.prox_array` matches against an array of tokens instead of a single token. For example, the following query finds all documents where any of the tokens `sleek` or `white` is within `1` token of `shoes`.
 
 <CodeGroup>
 ```sql SQL

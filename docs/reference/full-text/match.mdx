@@ -102,8 +102,7 @@ This is why all results have either `running` or `shoes` tokens in `description`
 ### Examples
 
 Let's consider a few more hypothetical documents to see whether they would be returned by match disjunction.
-These examples assume that the index uses the default tokenizer and token filters, and that the query is
-`running shoes`.
+These examples assume that the index uses the default tokenizer and token filters, and that the query is `running shoes`.
 
 | Original Text       | Tokens                    | Match | Reason                                  | Related                                                           |
 | ------------------- | ------------------------- | ----- | --------------------------------------- | ----------------------------------------------------------------- |
@@ -196,14 +195,12 @@ Note that `White jogging shoes` and `Generic shoes` are no longer returned becau
 
 ### How It Works
 
-Match conjunction works exactly like match disjunction, except for one key distinction. Instead of finding documents containing
-at least one matching token from the query, it finds documents where **all tokens** from the query are a match.
+Match conjunction works exactly like match disjunction, except for one key distinction. Instead of finding documents containing at least one matching token from the query, it finds documents where **all tokens** from the query are a match.
 
 ### Examples
 
 Let’s consider a few more hypothetical documents to see whether they would be returned by match conjunction.
-These examples assume that the index uses the default tokenizer and token filters, and that the query is
-`running shoes`.
+These examples assume that the index uses the default tokenizer and token filters, and that the query is `running shoes`.
 
 | Original Text       | Tokens                    | Match | Reason                                       | Related                                                           |
 | ------------------- | ------------------------- | ----- | -------------------------------------------- | ----------------------------------------------------------------- |
@@ -316,8 +313,7 @@ PrintResults(await dbContext
 
 ## Using Pretokenized Text
 
-The match operators also accept text arrays. If a text array is provided, each element of the array is treated as an exact token,
-which means that no further processing is done.
+The match operators also accept text arrays. If a text array is provided, each element of the array is treated as an exact token, which means that no further processing is done.
 
 <CodeGroup>
 ```sql SQL

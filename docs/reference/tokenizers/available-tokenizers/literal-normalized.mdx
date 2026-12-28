@@ -18,8 +18,7 @@ canonical: https://www.paradedb.com/docs/reference/tokenizers/available-tokenize
 The literal normalized tokenizer is similar to the [literal](/reference/tokenizers/available-tokenizers/literal) tokenizer in that it does not split the source text.
 All text is treated as a single token, regardless of how many words are contained.
 
-However, unlike the literal tokenizer, this tokenizer allows [token filters](/reference/token-filters/overview) to be applied. By default, the literal normalized tokenizer
-also [lowercases](/reference/token-filters/lowercase) the text.
+However, unlike the literal tokenizer, this tokenizer allows [token filters](/reference/token-filters/overview) to be applied. By default, the literal normalized tokenizer also [lowercases](/reference/token-filters/lowercase) the text.
 
 ```sql
 CREATE INDEX search_idx ON mock_items

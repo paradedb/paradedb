@@ -5,8 +5,7 @@ canonical: https://www.paradedb.com/docs/reference/full-text/more-like-this
 ---
 
 The more like this (MLT) query finds documents that are "like" another document.
-To use this query, specify the field that identifies the reference document on the left-hand side of `@@@`
-and pass its value to `pdb.more_like_this`.
+To use this query, specify the field that identifies the reference document on the left-hand side of `@@@` and pass its value to `pdb.more_like_this`.
 
 <Note>
   Use a field with unique values to identify the reference document. If the
@@ -374,9 +373,7 @@ PrintResults(await dbContext
 
 ### Document Frequency
 
-`min_doc_frequency` excludes terms that appear in fewer than a certain number of documents across the entire index,
-while `max_doc_frequency` excludes terms that appear in more than that many documents. By default, no terms are excluded
-based on document frequency.
+`min_doc_frequency` excludes terms that appear in fewer than a certain number of documents across the entire index, while `max_doc_frequency` excludes terms that appear in more than that many documents. By default, no terms are excluded based on document frequency.
 
 <CodeGroup>
 ```sql SQL
@@ -450,9 +447,7 @@ PrintResults(await dbContext
 
 ### Max Query Terms
 
-By default, only the top 25 terms across all fields are considered for matching. Terms are scored using a combination of inverse document
-frequency and term frequency (TF-IDF) -- this means that terms that appear frequently in the input document and are rare across the index
-score the highest.
+By default, only the top 25 terms across all fields are considered for matching. Terms are scored using a combination of inverse document frequency and term frequency (TF-IDF) -- this means that terms that appear frequently in the input document and are rare across the index score the highest.
 
 This can be configured with `max_query_terms`:
 
@@ -528,8 +523,7 @@ PrintResults(await dbContext
 
 ### Term Length
 
-`min_word_length` and `max_word_length` can be used to exclude terms that are too short or too long, respectively. By default, no terms
-are excluded based on length.
+`min_word_length` and `max_word_length` can be used to exclude terms that are too short or too long, respectively. By default, no terms are excluded based on length.
 
 <CodeGroup>
 ```sql SQL

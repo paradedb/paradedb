@@ -4,9 +4,7 @@ description: Deploy ParadeDB on Railway
 canonical: https://www.paradedb.com/docs/operate/deploy/cloud-platforms/railway
 ---
 
-[Railway](https://railway.com) is a cloud platform for deploying and managing applications. The
-[ParadeDB Railway template](https://railway.com/deploy/paradedb) provides a one-click deployment
-that runs ParadeDB Community with persistent storage and a TCP proxy.
+[Railway](https://railway.com) is a cloud platform for deploying and managing applications. The [ParadeDB Railway template](https://railway.com/deploy/paradedb) provides a one-click deployment that runs ParadeDB Community with persistent storage and a TCP proxy.
 
 ## One-Click Deploy
 
@@ -16,8 +14,7 @@ Deploy ParadeDB to your Railway account using the button below. You can customiz
 
 ## Configuration
 
-Railway automatically provisions a Docker container running `paradedb/paradedb:latest` with the following
-environment variables:
+Railway automatically provisions a Docker container running `paradedb/paradedb:latest` with the following environment variables:
 
 | Variable              | Description               | Default        |
 | --------------------- | ------------------------- | -------------- |
@@ -30,8 +27,7 @@ environment variables:
 
 ## Connecting to ParadeDB
 
-Railway provides both private and public connection strings. You can find these in the **Variables** tab of your
-service in the Railway dashboard.
+Railway provides both private and public connection strings. You can find these in the **Variables** tab of your service in the Railway dashboard.
 
 To connect from other services on your Railway project, use the private `DATABASE_URL`:
 

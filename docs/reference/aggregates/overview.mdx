@@ -484,8 +484,7 @@ The estimate is made for the query as a whole, so a bucketed aggregation such as
 ## JSON Fields
 
 To aggregate on a JSON key, enable columnar storage for the JSON field in your index.
-For example, index `metadata` as `(metadata::pdb.unicode_words('columnar=true'))`
-and use `metadata.color` to aggregate on the `color` key.
+For example, index `metadata` as `(metadata::pdb.unicode_words('columnar=true'))` and use `metadata.color` to aggregate on the `color` key.
 
 <CodeGroup>
 ```sql SQL

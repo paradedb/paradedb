@@ -402,11 +402,9 @@ await dbContext.SaveChangesAsync();
 ## Tokenizers
 
 For correct results, it is important that the synonym index uses the same tokenizer as the field being searched against.
-This is because at query time, the query is tokenized using the field's tokenizer, and then those tokens are used to search
-the synonym index.
+This is because at query time, the query is tokenized using the field's tokenizer, and then those tokens are used to search the synonym index.
 
-For example, if the field `description` is configured to use `pdb.simple('stemmer=english')`, the synonym rule should be
-indexed using that same tokenizer.
+For example, if the field `description` is configured to use `pdb.simple('stemmer=english')`, the synonym rule should be indexed using that same tokenizer.
 
 ```sql
 CREATE INDEX shop_synonyms_en_idx ON shop_synonyms
@@ -417,8 +415,7 @@ If your queries require different tokenizers for different fields, create one sy
 
 ## Configuration
 
-Larger synonym sets are more expensive and slow down query performance. The following settings tune the tradeoff between
-synonym expansion and performance.
+Larger synonym sets are more expensive and slow down query performance. The following settings tune the tradeoff between synonym expansion and performance.
 
 <ParamField body="paradedb.synonyms_max_alternatives" default={32}>
   Caps the alternatives for each matching word or phrase, keeping the original

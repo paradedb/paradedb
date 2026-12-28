@@ -153,16 +153,12 @@ This operation takes an exclusive lock on the table, which blocks incoming write
 REINDEX INDEX CONCURRENTLY search_idx;
 ```
 
-The tradeoff is that `REINDEX CONCURRENTLY` is slower than a plain `REINDEX`. Generally speaking, `REINDEX CONCURRENTLY` is recommended for
-production systems that cannot tolerate temporarily blocked writes.
+The tradeoff is that `REINDEX CONCURRENTLY` is slower than a plain `REINDEX`. Generally speaking, `REINDEX CONCURRENTLY` is recommended for production systems that cannot tolerate temporarily blocked writes.
 
 ## Important Caveats
 
-Although `CREATE INDEX CONCURRENTLY` and `REINDEX CONCURRENTLY` run in the background, Postgres requires that the
-session that is executing the command remain open. If the session is closed,
-Postgres will cancel the operation. This is relevant if you are using a
-connection pooler like PgBouncer, which may terminate
-sessions after a certain idle timeout is reached.
+Although `CREATE INDEX CONCURRENTLY` and `REINDEX CONCURRENTLY` run in the background, Postgres requires that the session that is executing the command remain open. If the session is closed,
+Postgres will cancel the operation. This is relevant if you are using a connection pooler like PgBouncer, which may terminate sessions after a certain idle timeout is reached.
 
 If `REINDEX CONCURRENTLY` fails or is cancelled, an invalid transient index will be left behind that must be dropped manually.
 To check for invalid indexes in `psql`, run `\d <table_name>` and look for `INVALID` indexes.

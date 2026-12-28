@@ -8,9 +8,7 @@ canonical: https://www.paradedb.com/docs/reference/indexing/32-plus-columns
 
 Postgres allows a maximum of 32 columns in an index definition, but because ParadeDB benefits from pushing filters and ranking signals into the ParadeDB index this can become a limitation. Before indexing 32+ columns on one wide table, consider whether keeping related tables normalized makes more sense; see [Schema Modeling](/start/schema-modeling).
 
-To index more than 32 columns in a single ParadeDB index,
-wrap columns in a `ROW()` expression cast to a composite type. ParadeDB will unpack the composite type and index each
-field individually.
+To index more than 32 columns in a single ParadeDB index, wrap columns in a `ROW()` expression cast to a composite type. ParadeDB will unpack the composite type and index each field individually.
 
 ## Creating a Composite Type
 
@@ -27,8 +25,7 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (ROW(description, category, rating)::item_fields));
 ```
 
-Each field in the composite type is indexed as if it were a standalone column. Queries use the field names
-directly with the standard operators:
+Each field in the composite type is indexed as if it were a standalone column. Queries use the field names directly with the standard operators:
 
 ```sql
 SELECT description, category FROM mock_items
@@ -37,8 +34,7 @@ WHERE description &&& 'running shoes';
 
 ## Configuring Tokenizers
 
-Fields in the composite type can use [tokenizers](/reference/tokenizers/overview) and
-[token filters](/reference/token-filters/overview) by specifying them as the field type:
+Fields in the composite type can use [tokenizers](/reference/tokenizers/overview) and [token filters](/reference/token-filters/overview) by specifying them as the field type:
 
 ```sql
 CREATE TYPE item_fields AS (

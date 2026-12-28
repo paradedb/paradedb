@@ -4,11 +4,9 @@ description: Compute the top hits for each bucket in a terms aggregation
 canonical: https://www.paradedb.com/docs/reference/aggregates/metrics/tophits
 ---
 
-The top hits aggregation is meant to be used in conjunction with the [terms](/reference/aggregates/bucket/terms)
-aggregation. It returns the top documents for each bucket of a terms aggregation.
+The top hits aggregation is meant to be used in conjunction with the [terms](/reference/aggregates/bucket/terms) aggregation. It returns the top documents for each bucket of a terms aggregation.
 
-For example, the following query answers "what are top 3 results sorted by `created_at` for each
-`rating` category?"
+For example, the following query answers "what are top 3 results sorted by `created_at` for each `rating` category?"
 
 <CodeGroup>
 ```sql SQL
@@ -132,8 +130,7 @@ PrintResults(await dbContext
 The `sort` value returned by the aggregation is Tantivy's internal sort ID and should be ignored.
 To get the actual fields, pass a list of fields to `docvalue_fields`.
 
-If a text or JSON field is passed to `docvalue_fields`, it must be indexed with the [literal](/reference/tokenizers/available-tokenizers/literal)
-or [literal normalized](/reference/tokenizers/available-tokenizers/literal-normalized) tokenizer.
+If a text or JSON field is passed to `docvalue_fields`, it must be indexed with the [literal](/reference/tokenizers/available-tokenizers/literal) or [literal normalized](/reference/tokenizers/available-tokenizers/literal-normalized) tokenizer.
 
 To specify an offset, use `from`:
 

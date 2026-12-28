@@ -10,24 +10,23 @@ First, [install ParadeDB](/start/install) on your Postgres server. Then, in each
 
 <Tabs>
 <Tab title="SQL">
-Add the following statements to a migration after the table has been created.
-Replace `mock_items` and its columns with your own table and column names.
 
-```sql
-CREATE EXTENSION IF NOT EXISTS pg_search;
-
-CREATE INDEX search_idx ON mock_items
-USING paradedb (id, description, category);
-```
-
-If you already created `search_idx` in the tutorial, skip this example.
+1. Add `CREATE EXTENSION IF NOT EXISTS pg_search;` to the first migration that uses ParadeDB.
+2. Once the table exists, add a [`CREATE INDEX` statement](/reference/indexing/create-index) with `USING paradedb` for the columns you want to index.
 
 </Tab>
 
 <Tab title="Prisma">
-Register `@paradedb/prisma-paradedb/control` in your Prisma config and
-`@paradedb/prisma-paradedb/runtime` in your client. Declare `pg_search` in
-your Prisma 8 schema so that `prisma db init` and new migrations install it.
+
+1. Register `@paradedb/prisma-paradedb/control` in your Prisma config and `@paradedb/prisma-paradedb/runtime` in your client.
+2. Declare `pg_search` and the index in your Prisma 8 schema.
+3. Run `prisma contract emit` to generate the contract.
+
+**New database:** Run `prisma db init`, then `prisma db verify`.
+
+**Existing migrations:** If the first migration that uses ParadeDB assumes the extension is already installed, add `this.createExtension({ extension: "pg_search" })` before the first operation that needs it. Run `node migration.ts` in that migration's directory to regenerate its operations.
+
+<Accordion title="Example Prisma schema">
 
 ```prisma
 // use prisma-8
@@ -51,67 +50,57 @@ model Product {
 }
 ```
 
-For a new database, run `prisma contract emit`, `prisma db init`, then
-`prisma db verify`. Declaring the index in the contract lets you search it by
-name with `await db.orm.public.Product.using.products_search("shoes").all()`.
+Declaring the index in the contract lets you search it by name with `await db.orm.public.Product.using.products_search("shoes").all()`.
 
-If you already have migrations, check the first migration that uses ParadeDB.
-If it assumes the extension is installed, add
-`this.createExtension({ extension: "pg_search" })` before the first operation
-that needs it. Run `node migration.ts` in that migration's directory to
-regenerate its operations. A later migration would run too late when you
-replay the history on an empty database.
-
+</Accordion>
 </Tab>
 
 <Tab title="Drizzle">
-  Create a custom migration with `npx drizzle-kit generate --custom` and put
-  `CREATE EXTENSION IF NOT EXISTS pg_search;` in the generated SQL file. Then
-  declare the index with `indexing.paradedbIndex` in your table definition. Run
-  `npx drizzle-kit generate` to generate the index migration and `npx
-  drizzle-kit migrate` to apply both migrations in order.
+
+1. Run `npx drizzle-kit generate --custom` to create a migration.
+2. Add `CREATE EXTENSION IF NOT EXISTS pg_search;` to the generated SQL file.
+3. Declare the index with `indexing.paradedbIndex` in your table definition.
+4. Run `npx drizzle-kit generate` to generate the index migration.
+5. Run `npx drizzle-kit migrate` to apply both migrations in order.
+
 </Tab>
 
 <Tab title="Django">
-Import `CreateExtension` from `django.contrib.postgres.operations`. Add
-`CreateExtension("pg_search")` to the migration's `operations` before the
-first `CreateModel` or `AddIndex` that uses ParadeDB.
 
-Declare a `ParadeDBIndex` in the model's `Meta.indexes`. Run
-`python manage.py makemigrations` and `python manage.py migrate`.
-Django only manages indexes on managed models. The tutorial maps an existing
-table with `managed = False`.
+1. Declare a `ParadeDBIndex` in your model's `Meta.indexes`.
+2. Run `python manage.py makemigrations`.
+3. In the migration, import `CreateExtension` from `django.contrib.postgres.operations`.
+4. Add `CreateExtension("pg_search")` to `operations` before the first `CreateModel` or `AddIndex` that uses ParadeDB.
+5. Run `python manage.py migrate`.
+
+Django only manages indexes on managed models. The tutorial maps an existing table with `managed = False`.
 
 </Tab>
 
 <Tab title="SQLAlchemy">
-Import `paradedb.sqlalchemy.alembic` in Alembic's `env.py` to register the
-ParadeDB migration operations. In `upgrade()`, call
-`op.execute("CREATE EXTENSION IF NOT EXISTS pg_search")` before creating
-the first ParadeDB objects.
 
-For an existing `products` table, use
-`op.create_paradedb_index("products_search", "products", ["id", "description"])`.
-In `downgrade()`, call `op.drop_paradedb_index("products_search")`.
+1. Import `paradedb.sqlalchemy.alembic` in Alembic's `env.py` to register the ParadeDB migration operations.
+2. In `upgrade()`, call `op.execute("CREATE EXTENSION IF NOT EXISTS pg_search")` before creating any ParadeDB objects.
+3. Once the table exists, call `op.create_paradedb_index("products_search", "products", ["id", "description"])`.
+4. In `downgrade()`, call `op.drop_paradedb_index("products_search")`.
 
 </Tab>
 
 <Tab title="Rails">
-In the migration's `up` method, call `enable_extension "pg_search"` before
-creating any ParadeDB columns or indexes. For an existing `products` table,
-call `add_paradedb_index :products, fields: { id: {}, description: {} }, name: :products_search`.
 
-In `down`, call `remove_paradedb_index :products, name: :products_search`.
+1. In the migration's `up` method, call `enable_extension "pg_search"` before creating any ParadeDB columns or indexes.
+2. Once the table exists, call `add_paradedb_index :products, fields: { id: {}, description: {} }, name: :products_search`.
+3. In `down`, call `remove_paradedb_index :products, name: :products_search`.
 
 </Tab>
 
 <Tab title="EF Core">
-Configure Npgsql with `UseParadeDb()` when creating the context at design time
-and at runtime. The provider registers `pg_search` in the model. Declare the
-index with `HasParadeDbIndex` in `OnModelCreating`.
 
-Run `dotnet ef migrations add AddProductSearch`. Check that the migration
-enables `pg_search` before creating the index, then run `dotnet ef database update`.
+1. Configure Npgsql with `UseParadeDb()` at design time and at runtime. The provider registers `pg_search` in the model.
+2. Declare the index with `HasParadeDbIndex` in `OnModelCreating`.
+3. Run `dotnet ef migrations add AddProductSearch`.
+4. Check that the migration enables `pg_search` before creating the index.
+5. Run `dotnet ef database update`.
 
 </Tab>
 </Tabs>

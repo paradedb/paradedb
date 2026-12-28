@@ -40,7 +40,7 @@ use crate::postgres::customscan::datafusion::udaf_by_name;
 use crate::postgres::customscan::joinscan::visibility_filter::{
     VisibilityDecodeMode, VisibilityFilterExec,
 };
-use crate::postgres::heap::TopKRetryState;
+use crate::postgres::heap::{RemoteHeapVisibilityCallback, TopKRetryState};
 use crate::scan::CtidResolver;
 use crate::scan::capped_counts_rule::CappedCountsExec;
 use crate::scan::deferred_lookup::LookupDecodeSource;
@@ -91,6 +91,9 @@ struct WorkerDecodeContext {
     remote_encode_views: Vec<SegmentView>,
     /// The `ExprContext` workers use to evaluate heap filters.
     expr_context: Option<*mut pgrx::pg_sys::ExprContext>,
+    /// Remote worker RPC client implementing [`RemoteHeapVisibilityCallback`] for Mode B dirty-block
+    /// MVCC visibility checks against the coordinator.
+    remote_visibility_callback: Option<Arc<dyn RemoteHeapVisibilityCallback>>,
 }
 
 /// [`PhysicalExtensionCodec`] for the `pg_search` custom execs, carrying the runtime context a
@@ -127,6 +130,7 @@ impl PgSearchPhysicalExtensionCodec {
                     index_segment_views,
                     remote_encode_views: Vec::new(),
                     expr_context,
+                    remote_visibility_callback: None,
                 },
             )),
         }
@@ -152,14 +156,16 @@ impl PgSearchPhysicalExtensionCodec {
                     index_segment_views: full_source_views,
                     remote_encode_views,
                     expr_context,
+                    remote_visibility_callback: None,
                 },
             )),
         }
     }
 
-    /// Construct a stateless remote TCP worker codec: decodes scans and deferred lookups with
-    /// `AccessShareLock` and `MvccSatisfies::RemoteWorker` from wire-carried immutable views.
-    pub fn new_remote_worker() -> Self {
+    /// Construct a remote TCP worker codec: decodes scans and deferred lookups with
+    /// `AccessShareLock` and `MvccSatisfies::RemoteWorker` from wire-carried immutable views,
+    /// using `visibility_callback` for Mode B dirty-block heap visibility RPCs.
+    pub fn new_remote_worker(visibility_callback: Arc<dyn RemoteHeapVisibilityCallback>) -> Self {
         Self {
             worker_ctx: Arc::new(crate::postgres::customscan::mpp::MainThread::new(
                 WorkerDecodeContext {
@@ -168,6 +174,7 @@ impl PgSearchPhysicalExtensionCodec {
                     index_segment_views: Vec::new(),
                     remote_encode_views: Vec::new(),
                     expr_context: None,
+                    remote_visibility_callback: Some(visibility_callback),
                 },
             )),
         }
@@ -198,7 +205,17 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
                     index_segment_views: &wctx.index_segment_views,
                     expr_context: wctx.expr_context,
                 },
-                CodecRole::RemoteWorker => ScanDecodeMode::RemoteWorker,
+                CodecRole::RemoteWorker => ScanDecodeMode::RemoteWorker {
+                    visibility_callback: wctx
+                        .remote_visibility_callback
+                        .clone()
+                        .ok_or_else(|| {
+                            DataFusionError::Internal(
+                                "PgSearchPhysicalExtensionCodec: remote worker missing visibility callback"
+                                    .into(),
+                            )
+                        })?,
+                },
             };
             let lookup_decode_source = match wctx.role {
                 CodecRole::LocalDsm => LookupDecodeSource::LocalDsm(wctx.parallel_state),
@@ -211,7 +228,17 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
                 CodecRole::LocalDsm | CodecRole::RemoteCoordinator => {
                     VisibilityDecodeMode::Local(&wctx.index_segment_views)
                 }
-                CodecRole::RemoteWorker => VisibilityDecodeMode::RemoteWorker,
+                CodecRole::RemoteWorker => VisibilityDecodeMode::RemoteWorker {
+                    callback: wctx
+                        .remote_visibility_callback
+                        .clone()
+                        .ok_or_else(|| {
+                            DataFusionError::Internal(
+                                "PgSearchPhysicalExtensionCodec: remote worker missing visibility callback"
+                                    .into(),
+                            )
+                        })?,
+                },
             };
             match tag {
                 TAG_PG_SEARCH_SCAN => PgSearchScanPlan::decode_for_dispatch(
@@ -308,7 +335,7 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
             }
             if let Some(vis) = node.downcast_ref::<VisibilityFilterExec>() {
                 buf.push(TAG_VISIBILITY_FILTER);
-                buf.extend_from_slice(&vis.encode_for_dispatch()?);
+                buf.extend_from_slice(&vis.encode_for_dispatch(remote_encode_views)?);
                 return Ok(());
             }
             if let Some(fetch) = node.downcast_ref::<TantivyFetchExec>() {

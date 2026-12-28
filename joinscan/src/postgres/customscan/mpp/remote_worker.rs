@@ -19,6 +19,7 @@
 //! Persistent per-database TCP gRPC worker pool (`remote_worker_launcher`, `remote_worker_main`)
 //! and coordinator-side ephemeral TCP `Worker` server for remote distributed queries.
 
+use std::borrow::Cow;
 use std::ffi::CStr;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener as StdTcpListener, UdpSocket};
 use std::sync::Arc;
@@ -27,12 +28,16 @@ use std::time::Duration;
 
 use datafusion::common::{DataFusionError, Result};
 use datafusion::execution::SessionStateBuilder;
-use datafusion::execution::memory_pool::MemoryPool;
+use datafusion::execution::memory_pool::{
+    MemoryConsumer, MemoryLimit, MemoryPool, MemoryReservation,
+};
+use datafusion::physical_plan::metrics::{Count, Metric, MetricValue, MetricsSet};
 use datafusion::prelude::SessionContext;
 use datafusion_distributed::grpc::DefaultChannelResolver;
 use datafusion_distributed::{
-    ChannelResolver, DistributedConfig, DistributedExt, SessionStateBuilderExt, Worker,
-    WorkerPlanRewriteEvent, WorkerPlanRewriteEventResponse, WorkerQueryContext,
+    ChannelResolver, DistributedConfig, DistributedExt, SessionStateBuilderExt, TaskFinishedEvent,
+    TaskFinishedEventResponse, Worker, WorkerPlanRewriteEvent, WorkerPlanRewriteEventResponse,
+    WorkerQueryContext,
 };
 use pgrx::bgworkers::{BackgroundWorker, BackgroundWorkerBuilder, SignalWakeFlags};
 use pgrx::{IntoDatum, check_for_interrupts, pg_guard, pg_sys};
@@ -42,7 +47,9 @@ use url::Url;
 
 use crate::api::HashSet;
 use crate::index::mvcc::SegmentView;
-use crate::postgres::customscan::datafusion::memory::{WorkMemMemoryPool, build_runtime_env};
+use crate::postgres::customscan::datafusion::memory::{
+    WorkMemMemoryPool, build_runtime_env, build_runtime_env_with_spill,
+};
 use crate::postgres::customscan::mpp::glue::{MppBudget, MppLaunchTiming};
 use crate::postgres::customscan::mpp::interrupt::{HeldInterrupts, PgTokioRuntime};
 use crate::postgres::customscan::mpp::remote_registry::{
@@ -52,13 +59,73 @@ use crate::postgres::customscan::mpp::remote_transport::{
     PgSearchRouteTaskHandler, RemoteQueryHeader, RemoteTcpChannelResolver, StaticWorkerResolver,
     WorkerPeerChannelResolver, configured_distributed_compression,
 };
+use crate::postgres::customscan::mpp::remote_visibility::{
+    CoordinatorVisibilityServer, CoordinatorVisibilityState, RemoteVisibilityClient, next_query_id,
+};
 use crate::postgres::customscan::mpp::worker::{
     MppMetricsCollection, mpp_grpc_server_builder, worker_base_session_state,
 };
+use crate::postgres::heap::RemoteHeapVisibilityCallback;
 use crate::scan::execution_plan::{
     RemotePlanConfig, pg_search_scan_desired_task_count, pg_search_scan_scale_up_leaf_node,
 };
 use crate::scan::physical_codec::PgSearchPhysicalExtensionCodec;
+
+/// Task-level metric name emitted by remote workers via `TaskFinishedHandler` when any operator in
+/// the task spilled to disk.
+pub const PARADEDB_SPILLED_METRIC: &str = "paradedb_spilled";
+
+/// RAII wrapper around PostgreSQL's `AcquireExternalFD` / `ReleaseExternalFD` VFD accounting for
+/// TCP listening sockets owned by distributed workers and coordinators.
+struct ExternalFdGuard {
+    acquired: AtomicBool,
+}
+
+impl ExternalFdGuard {
+    fn acquire() -> Result<Self> {
+        let ok = crate::postgres::customscan::mpp::try_run_on_main_thread(|_| {
+            Ok(unsafe { pg_sys::AcquireExternalFD() })
+        })?;
+        if !ok {
+            return Err(DataFusionError::Execution(
+                "AcquireExternalFD failed: PostgreSQL external file descriptor limit reached"
+                    .into(),
+            ));
+        }
+        Ok(Self {
+            acquired: AtomicBool::new(true),
+        })
+    }
+
+    fn release(&self) {
+        if self.acquired.swap(false, Ordering::AcqRel) {
+            crate::postgres::customscan::mpp::drop_on_main_thread(ExternalFdRelease);
+        }
+    }
+}
+
+struct ExternalFdRelease;
+
+// NOTE: We intentionally do NOT use `impl_safe_drop!` here because `ReleaseExternalFD()` only
+// decrements PostgreSQL's process-global `numExternalFDs` counter (never elogs, independent of
+// `ResourceOwner`), and must run even on query abort/unwind so external VFD budget never leaks.
+impl Drop for ExternalFdRelease {
+    fn drop(&mut self) {
+        unsafe {
+            if !pg_sys::proc_exit_inprogress {
+                pg_sys::ReleaseExternalFD();
+            }
+        }
+    }
+}
+
+// NOTE: We intentionally do NOT use `impl_safe_drop!` here because this only toggles an atomic and
+// forwards `ExternalFdRelease` to `drop_on_main_thread` so aborted queries release their VFD slot.
+impl Drop for ExternalFdGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
 
 const LAUNCHER_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const LAUNCHER_WARMUP_POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -359,6 +426,62 @@ struct WorkerTxGuard {
     manager: Arc<WorkerTxManager>,
 }
 
+/// Wraps [`WorkMemMemoryPool`] with an `Arc<WorkerTxGuard>` so the remote worker's read-only
+/// PostgreSQL transaction stays open across the entire lifetime of `WorkerService::execute_task`
+/// response streams (`spawn_select_all` retains `task_ctx.runtime_env().memory_pool`) and every
+/// DataFusion `MemoryReservation` — even if `CoordinatorChannel` evicts `TaskData` first.
+#[derive(Debug)]
+struct TxGuardedMemoryPool {
+    inner: Arc<WorkMemMemoryPool>,
+    _tx_guard: Arc<WorkerTxGuard>,
+}
+
+impl std::fmt::Debug for WorkerTxGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WorkerTxGuard").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Display for TxGuardedMemoryPool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self.inner.as_ref(), f)
+    }
+}
+
+impl MemoryPool for TxGuardedMemoryPool {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn register(&self, consumer: &MemoryConsumer) {
+        self.inner.register(consumer);
+    }
+
+    fn unregister(&self, consumer: &MemoryConsumer) {
+        self.inner.unregister(consumer);
+    }
+
+    fn grow(&self, reservation: &MemoryReservation, additional: usize) {
+        self.inner.grow(reservation, additional);
+    }
+
+    fn shrink(&self, reservation: &MemoryReservation, shrink: usize) {
+        self.inner.shrink(reservation, shrink);
+    }
+
+    fn try_grow(&self, reservation: &MemoryReservation, additional: usize) -> Result<()> {
+        self.inner.try_grow(reservation, additional)
+    }
+
+    fn reserved(&self) -> usize {
+        self.inner.reserved()
+    }
+
+    fn memory_limit(&self) -> MemoryLimit {
+        self.inner.memory_limit()
+    }
+}
+
 // NOTE: We intentionally do NOT use `impl_safe_drop!` here because this only updates atomic
 // counters and spawns a Tokio task without calling into Postgres FFI directly, and must run even
 // when a task unwinds so `active_tasks` never leaks.
@@ -436,6 +559,18 @@ pub unsafe extern "C-unwind" fn remote_worker_main(arg: pg_sys::Datum) {
         SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0)
     };
 
+    let listener_fd_guard = match ExternalFdGuard::acquire() {
+        Ok(guard) => guard,
+        Err(e) => {
+            pgrx::warning!(
+                "pg_search distributed worker {} (db={}) failed to reserve VFD: {e}",
+                worker_idx.0,
+                db_oid.0
+            );
+            return;
+        }
+    };
+
     let std_listener = match StdTcpListener::bind(bind_addr) {
         Ok(l) => l,
         Err(e) => {
@@ -480,14 +615,14 @@ pub unsafe extern "C-unwind" fn remote_worker_main(arg: pg_sys::Datum) {
 
     let tx_manager = Arc::new(WorkerTxManager::new(Some(slot), runtime.handle().clone()));
     let peer_resolver = Arc::new(DefaultChannelResolver::default());
-    let worker_codec = PgSearchPhysicalExtensionCodec::new_remote_worker();
+    let rt_handle_for_builder = runtime.handle().clone();
     let expected_version = env!("CARGO_PKG_VERSION").to_string();
 
     let tx_mgr_for_builder = Arc::clone(&tx_manager);
     let worker = Worker::from_session_builder(move |mut ctx: WorkerQueryContext| {
         let tx_mgr = Arc::clone(&tx_mgr_for_builder);
         let persistent_peers = Arc::clone(&peer_resolver);
-        let codec = worker_codec.clone();
+        let rt_handle = rt_handle_for_builder.clone();
         let expected_version = expected_version.clone();
         async move {
             let hdr = RemoteQueryHeader::from_header_map(&ctx.headers)?;
@@ -510,23 +645,53 @@ pub unsafe extern "C-unwind" fn remote_worker_main(arg: pg_sys::Datum) {
                 )));
             }
 
-            let tx_guard = tx_mgr.acquire()?;
-            let coord_url = Url::parse(&hdr.coordinator_url).ok();
-            let task_peer_resolver: Arc<dyn ChannelResolver + Send + Sync> =
-                Arc::new(WorkerPeerChannelResolver::new(persistent_peers, coord_url));
+            let coord_url = Url::parse(&hdr.coordinator_url).map_err(|e| {
+                DataFusionError::Execution(format!(
+                    "remote worker received invalid coordinator URL '{}': {e}",
+                    hdr.coordinator_url
+                ))
+            })?;
+            let tx_guard = Arc::new(tx_mgr.acquire()?);
+            let vis_client = Arc::new(RemoteVisibilityClient::new(
+                hdr.query_id,
+                coord_url.clone(),
+                rt_handle,
+            ));
+            let codec = PgSearchPhysicalExtensionCodec::new_remote_worker(
+                Arc::clone(&vis_client) as Arc<dyn RemoteHeapVisibilityCallback>,
+            );
+            let task_peer_resolver: Arc<dyn ChannelResolver + Send + Sync> = Arc::new(
+                WorkerPeerChannelResolver::new(persistent_peers, Some(coord_url)),
+            );
             let work_mem_bytes = hdr.work_mem_bytes.max(64 * 1024);
             let hash_mem_multiplier = hdr.hash_mem_multiplier.max(1.0);
             let stage_pool = Arc::new(WorkMemMemoryPool::new(work_mem_bytes));
-            let runtime_env = build_runtime_env(
-                Arc::clone(&stage_pool) as Arc<dyn MemoryPool>,
-                Arc::new(|| {}),
+            let guarded_pool: Arc<dyn MemoryPool> = Arc::new(TxGuardedMemoryPool {
+                inner: Arc::clone(&stage_pool),
+                _tx_guard: Arc::clone(&tx_guard),
+            });
+            let task_spilled = Arc::new(AtomicBool::new(false));
+            let task_spilled_for_cb = Arc::clone(&task_spilled);
+            let vis_client_for_spill = Arc::clone(&vis_client);
+            let tx_guard_for_spill = Arc::clone(&tx_guard);
+            let on_spill: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                let _keep_tx_alive = &tx_guard_for_spill;
+                task_spilled_for_cb.store(true, Ordering::Relaxed);
+                vis_client_for_spill.notify_spill_async();
+            });
+            let runtime_env = build_runtime_env_with_spill(
+                guarded_pool,
+                hdr.spill_to_disk,
+                on_spill,
             );
+            let vis_client_for_metrics = Arc::clone(&vis_client);
+            let task_spilled_for_metrics = Arc::clone(&task_spilled);
             let cfg = ctx
                 .builder
                 .config()
                 .clone()
                 .unwrap_or_default()
-                .with_extension(Arc::new(tx_guard));
+                .with_extension(tx_guard);
             Ok(ctx
                 .builder
                 .with_config(cfg)
@@ -547,6 +712,55 @@ pub unsafe extern "C-unwind" fn remote_worker_main(arg: pg_sys::Datum) {
                         Ok(WorkerPlanRewriteEventResponse::new(ev.plan))
                     },
                 )
+                .with_distributed_task_finished_handler(move |_ev: TaskFinishedEvent<'_>| {
+                    let mut metrics = MetricsSet::new();
+                    if task_spilled_for_metrics.load(Ordering::Relaxed) {
+                        let count = Count::new();
+                        count.add(1);
+                        metrics.push(Arc::new(Metric::new(
+                            MetricValue::Count {
+                                name: Cow::Borrowed(PARADEDB_SPILLED_METRIC),
+                                count,
+                            },
+                            None,
+                        )));
+                    }
+                    let vis_counters = vis_client_for_metrics.counters();
+                    if vis_counters.rpc_calls > 0 {
+                        let count = Count::new();
+                        count.add(vis_counters.rpc_calls);
+                        metrics.push(Arc::new(Metric::new(
+                            MetricValue::Count {
+                                name: Cow::Borrowed("task_remote_vis_rpc_calls"),
+                                count,
+                            },
+                            None,
+                        )));
+                    }
+                    if vis_counters.rpc_ctids > 0 {
+                        let count = Count::new();
+                        count.add(vis_counters.rpc_ctids);
+                        metrics.push(Arc::new(Metric::new(
+                            MetricValue::Count {
+                                name: Cow::Borrowed("task_remote_vis_rpc_ctids"),
+                                count,
+                            },
+                            None,
+                        )));
+                    }
+                    if vis_counters.cache_hits > 0 {
+                        let count = Count::new();
+                        count.add(vis_counters.cache_hits);
+                        metrics.push(Arc::new(Metric::new(
+                            MetricValue::Count {
+                                name: Cow::Borrowed("task_remote_vis_cache_hits"),
+                                count,
+                            },
+                            None,
+                        )));
+                    }
+                    Ok(TaskFinishedEventResponse::new(metrics))
+                })
                 .build())
         }
     })
@@ -624,6 +838,8 @@ pub unsafe extern "C-unwind" fn remote_worker_main(arg: pg_sys::Datum) {
     let _ = runtime.block_on(server_task);
     runtime.shutdown_workers();
     drop(mpp_worker_guard);
+    // Listener socket has been dropped inside `server_task`; release the reserved VFD slot now.
+    drop(listener_fd_guard);
     // Final safety commit if any transaction remained open.
     tx_manager.commit_if_idle();
     drop(held);
@@ -643,14 +859,17 @@ pub struct RemoteMppLeaderState {
     pub budget: MppBudget,
     pub timing: MppLaunchTiming,
     resolver: RemoteTcpChannelResolver,
+    vis_state: Arc<CoordinatorVisibilityState>,
     shutdown_tx: parking_lot::Mutex<Option<oneshot::Sender<()>>>,
     server_task: parking_lot::Mutex<Option<CoordinatorServerTask>>,
+    listener_fd_guard: parking_lot::Mutex<Option<ExternalFdGuard>>,
     shutdown_signaled: AtomicBool,
 }
 
 impl RemoteMppLeaderState {
     pub fn signal_shutdown(&self) {
         self.shutdown_signaled.store(true, Ordering::Release);
+        self.vis_state.close();
         self.resolver.close_all();
         if let Some(tx) = self.shutdown_tx.lock().take() {
             let _ = tx.send(());
@@ -664,17 +883,26 @@ impl RemoteMppLeaderState {
     pub fn take_server_task(&self) -> Option<CoordinatorServerTask> {
         self.server_task.lock().take()
     }
+
+    /// Release the PostgreSQL external VFD slot after the coordinator listener task has exited.
+    pub fn release_listener_fd(&self) {
+        if let Some(guard) = self.listener_fd_guard.lock().take() {
+            guard.release();
+        }
+    }
 }
 
 // NOTE: We intentionally do NOT use `impl_safe_drop!` here because shutdown only updates atomics,
-// drops Tokio HTTP/2 channels, sends on a oneshot channel, and aborts a Tokio task without calling
-// into Postgres FFI, and must run on query or subtransaction error (mirroring `LeaderSession`).
+// closes the visibility service state, drops Tokio HTTP/2 channels, sends on a oneshot channel,
+// aborts a Tokio task, and enqueues VFD release without calling Postgres FFI inline, and must run
+// on query or subtransaction error (mirroring `LeaderSession`).
 impl Drop for RemoteMppLeaderState {
     fn drop(&mut self) {
         self.signal_shutdown();
         if let Some(task) = self.server_task.get_mut().take() {
             task.abort();
         }
+        self.release_listener_fd();
     }
 }
 
@@ -753,11 +981,13 @@ pub(crate) fn start_remote_mpp_leader(
     full_source_views: Vec<SegmentView>,
     expr_context: Option<*mut pg_sys::ExprContext>,
     mutable_source_indices: HashSet<usize>,
+    remote_heap_oids: Vec<u32>,
     runtime: &PgTokioRuntime,
     leader_spilled: Arc<AtomicBool>,
     metrics: MppMetricsCollection,
 ) -> Result<(SessionContext, RemoteMppLeaderState)> {
     let t_setup = std::time::Instant::now();
+    let listener_fd_guard = ExternalFdGuard::acquire()?;
     let (bind_ip, advertise_ip) = determine_coordinator_bind_and_advertise_ip(&remote_urls);
     let std_listener = StdTcpListener::bind(SocketAddr::new(bind_ip, 0)).map_err(|e| {
         DataFusionError::Execution(format!(
@@ -775,6 +1005,13 @@ pub(crate) fn start_remote_mpp_leader(
         .port();
     let coordinator_url = Url::parse(&format!("http://{advertise_ip}:{port}"))
         .map_err(|e| DataFusionError::Internal(format!("invalid coordinator URL: {e}")))?;
+
+    let query_id = next_query_id();
+    let vis_state = Arc::new(CoordinatorVisibilityState::new(
+        query_id,
+        &remote_heap_oids,
+        Arc::clone(&leader_spilled),
+    )?);
 
     let tokio_listener = {
         let _enter = runtime.handle().enter();
@@ -833,10 +1070,12 @@ pub(crate) fn start_remote_mpp_leader(
 
     let local_worker_ctx = worker.to_local_worker_context(coordinator_url.clone());
 
+    let vis_server = CoordinatorVisibilityServer::new(Arc::clone(&vis_state));
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let server_task = runtime.spawn(async move {
         mpp_grpc_server_builder()
             .add_service(worker.into_worker_server())
+            .add_service(vis_server)
             .serve_with_incoming_shutdown(incoming, async move {
                 let _ = shutdown_rx.await;
             })
@@ -845,7 +1084,7 @@ pub(crate) fn start_remote_mpp_leader(
 
     let n_participants = budget.participants().as_usize();
     let passthrough_headers =
-        RemoteQueryHeader::from_current_backend(&coordinator_url).to_header_map()?;
+        RemoteQueryHeader::from_current_backend(&coordinator_url, query_id).to_header_map()?;
     let route_handler = PgSearchRouteTaskHandler::new(
         coordinator_url.clone(),
         remote_urls.clone(),
@@ -898,8 +1137,10 @@ pub(crate) fn start_remote_mpp_leader(
         budget,
         timing,
         resolver: leader_resolver,
+        vis_state,
         shutdown_tx: parking_lot::Mutex::new(Some(shutdown_tx)),
         server_task: parking_lot::Mutex::new(Some(server_task)),
+        listener_fd_guard: parking_lot::Mutex::new(Some(listener_fd_guard)),
         shutdown_signaled: AtomicBool::new(false),
     };
     Ok((exec_ctx, leader))

@@ -47,6 +47,192 @@ pub use storage::postgres::heap::*;
 // Prefer per-match CTID checks at this heap-block span per live document.
 pub const BLOCKS_PER_DOC_FOR_LAZY_VISIBILITY: u64 = 256;
 
+/// Maximum distinct dirty-block CTIDs sent in a single `CoordinatorVisibilityService` RPC batch.
+pub const REMOTE_VISIBILITY_RPC_BATCH_SIZE: usize = 4096;
+
+/// Per-segment heap visibility map snapshot captured on the coordinator under the query's MVCC
+/// snapshot and shipped to remote workers for VM-only visibility pruning (`VmVisibilityCheck`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SegmentVisibilityMap {
+    /// Every heap block referenced by this segment was proven all-visible in Postgres's VM.
+    AllVisible,
+    /// Blocks in `scanned_start..scanned_end` were scanned in Postgres's VM; only blocks inside
+    /// `dirty_ranges` (sorted, disjoint half-open `[start, end)` pairs) require heap checks.
+    DirtyBlocks {
+        scanned_start: BlockNumber,
+        scanned_end: BlockNumber,
+        dirty_ranges: Vec<(BlockNumber, BlockNumber)>,
+    },
+    /// VM shortcuts could not be applied (e.g. sparse segment or non-MVCC snapshot); every
+    /// block must be verified via coordinator heap RPC.
+    CheckAll,
+}
+
+fn dirty_ranges_contain(dirty_ranges: &[(BlockNumber, BlockNumber)], blockno: BlockNumber) -> bool {
+    let idx = dirty_ranges.partition_point(|&(_, end)| end <= blockno);
+    idx < dirty_ranges.len() && dirty_ranges[idx].0 <= blockno
+}
+
+impl SegmentVisibilityMap {
+    pub fn is_all_visible(&self) -> bool {
+        matches!(self, Self::AllVisible)
+    }
+
+    /// True if `blockno` was proven all-visible in the coordinator's VM snapshot.
+    pub fn is_block_known_all_visible(&self, blockno: BlockNumber) -> bool {
+        match self {
+            Self::AllVisible => true,
+            Self::CheckAll => false,
+            Self::DirtyBlocks {
+                scanned_start,
+                scanned_end,
+                dirty_ranges,
+            } => {
+                blockno >= *scanned_start
+                    && blockno < *scanned_end
+                    && !dirty_ranges_contain(dirty_ranges, blockno)
+            }
+        }
+    }
+
+    /// Returns the dirty block ranges intersecting `range`, or `None` when VM pruning cannot be
+    /// applied across `range`.
+    pub fn dirty_ranges_intersecting(
+        &self,
+        range: Range<BlockNumber>,
+    ) -> Option<Vec<Range<BlockNumber>>> {
+        match self {
+            Self::AllVisible => Some(Vec::new()),
+            Self::CheckAll => None,
+            Self::DirtyBlocks {
+                scanned_start,
+                scanned_end,
+                dirty_ranges,
+            } => {
+                if range.start < *scanned_start || range.end > *scanned_end {
+                    return None;
+                }
+                let first = dirty_ranges.partition_point(|&(_, end)| end <= range.start);
+                let mut out = Vec::new();
+                for &(start, end) in &dirty_ranges[first..] {
+                    if start >= range.end {
+                        break;
+                    }
+                    let clipped_start = start.max(range.start);
+                    let clipped_end = end.min(range.end);
+                    if clipped_start < clipped_end {
+                        out.push(clipped_start..clipped_end);
+                    }
+                }
+                Some(out)
+            }
+        }
+    }
+}
+
+/// Compact coordinator-side VM summary shipped to remote workers alongside immutable segment
+/// views. Carries the relation's block count (`nblocks`) and per-segment dirty-block intervals.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CoordinatorVisibilityMap {
+    pub nblocks: BlockNumber,
+    pub segments: Vec<(SegmentId, SegmentVisibilityMap)>,
+}
+
+static CHECK_ALL_SEGMENT_MAP: SegmentVisibilityMap = SegmentVisibilityMap::CheckAll;
+
+impl CoordinatorVisibilityMap {
+    pub fn segment_map(&self, id: SegmentId) -> &SegmentVisibilityMap {
+        self.segments
+            .iter()
+            .find_map(|(seg_id, map)| (*seg_id == id).then_some(map))
+            .unwrap_or(&CHECK_ALL_SEGMENT_MAP)
+    }
+
+    pub fn is_all_visible(&self) -> bool {
+        !self.segments.is_empty() && self.segments.iter().all(|(_, map)| map.is_all_visible())
+    }
+
+    pub fn is_block_known_all_visible_in_segment(
+        &self,
+        seg_id: Option<SegmentId>,
+        blockno: BlockNumber,
+    ) -> bool {
+        if let Some(id) = seg_id {
+            return self.segment_map(id).is_block_known_all_visible(blockno);
+        }
+        if self.segments.len() == 1 {
+            return self.segments[0].1.is_block_known_all_visible(blockno);
+        }
+        false
+    }
+
+    /// Returns a filtered copy retaining only segment entries present in `allowed`.
+    pub fn filter_segments(&self, allowed: &HashSet<SegmentId>) -> Self {
+        Self {
+            nblocks: self.nblocks,
+            segments: self
+                .segments
+                .iter()
+                .filter(|(id, _)| allowed.contains(id))
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+/// Pack a boolean slice into a little-endian bitmap (`bits.len().div_ceil(8)` bytes).
+pub fn pack_visibility_bitmap(bits: &[bool]) -> Vec<u8> {
+    let mut out = vec![0u8; bits.len().div_ceil(8)];
+    for (i, &visible) in bits.iter().enumerate() {
+        if visible {
+            out[i / 8] |= 1u8 << (i % 8);
+        }
+    }
+    out
+}
+
+/// Unpack `count` booleans from a little-endian bitmap produced by [`pack_visibility_bitmap`].
+pub fn unpack_visibility_bitmap(bytes: &[u8], count: usize) -> Result<Vec<bool>, String> {
+    let needed = count.div_ceil(8);
+    if bytes.len() < needed {
+        return Err(format!(
+            "visibility bitmap truncated: expected at least {needed} bytes for {count} ctids, got {}",
+            bytes.len()
+        ));
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        out.push((bytes[i / 8] >> (i % 8)) & 1 != 0);
+    }
+    Ok(out)
+}
+
+/// Execution counters accumulated by a remote [`VisibilityChecker`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RemoteVisibilityCounters {
+    pub rpc_calls: usize,
+    pub rpc_ctids: usize,
+    pub cache_hits: usize,
+}
+
+/// Pure-Rust transport callback used by [`VisibilityChecker::remote`] to resolve dirty-block
+/// heap MVCC visibility on the coordinator without depending on gRPC crates in `index_read`.
+pub trait RemoteHeapVisibilityCallback: Send + Sync + std::fmt::Debug {
+    /// Checks MVCC visibility of `ctids` on `heap_relid` against the coordinator's active
+    /// snapshot, returning one boolean per input CTID in matching order.
+    fn check_heap_visibility(&self, heap_relid: u32, ctids: &[u64]) -> Result<Vec<bool>, String>;
+}
+
+#[derive(Clone)]
+struct RemoteVisibilityState {
+    heap_relid: u32,
+    coord_vm: CoordinatorVisibilityMap,
+    callback: Arc<dyn RemoteHeapVisibilityCallback>,
+    cache: Arc<Mutex<HashMap<u64, bool>>>,
+    counters: Arc<Mutex<RemoteVisibilityCounters>>,
+    last_error: Arc<Mutex<Option<String>>>,
+}
+
 /// Heap blocks at most this far apart share one prefetch request. Reading the few blocks between
 /// them costs less than a separate request, and the volume's IOPS limit counts requests.
 const PREFETCH_MAX_GAP: BlockNumber = 4;
@@ -305,14 +491,18 @@ pub struct VisibilityChecker {
     segment_checks: HashMap<SegmentOrdinal, Option<Arc<[Range<DocId>]>>>,
     visibility_stats: Option<Arc<Mutex<VisibilityStats>>>,
     topk_retry_state: Option<TopKRetryState>,
+    /// Present on remote TCP workers checking dirty immutable segments via coordinator VM maps
+    /// and batched/cached heap MVCC RPCs (`VisibilityChecker::remote`).
+    remote_state: Option<RemoteVisibilityState>,
 }
 
 // TODO: Use of clone results in new metrics in the clone. Should put them in `Rc<RefCell<usize>>`.
 impl Clone for VisibilityChecker {
     fn clone(&self) -> Self {
-        let mut checker = match &self.heaprel {
-            Some(heaprel) => Self::for_scan(heaprel, self.snapshot, self.rel_read_only),
-            None => Self::disabled_no_heap(),
+        let mut checker = match (&self.heaprel, &self.remote_state) {
+            (Some(heaprel), _) => Self::for_scan(heaprel, self.snapshot, self.rel_read_only),
+            (None, Some(remote)) => Self::remote_from_state(remote.clone()),
+            (None, None) => Self::disabled_no_heap(),
         };
         checker.check_visibility = self.check_visibility;
         checker.ffhelper = self.ffhelper.clone();
@@ -494,7 +684,78 @@ impl VisibilityChecker {
             segment_checks: HashMap::default(),
             visibility_stats: None,
             topk_retry_state: None,
+            remote_state: None,
         }
+    }
+
+    /// Construct a remote [`VisibilityChecker`] backed by a coordinator-captured
+    /// [`CoordinatorVisibilityMap`] (for VM-only block/doc-range pruning) and a batched/cached
+    /// [`RemoteHeapVisibilityCallback`] for dirty blocks. Opens no local heap relation or buffer
+    /// manager.
+    pub fn remote(
+        heap_relid: u32,
+        coord_vm: CoordinatorVisibilityMap,
+        callback: Arc<dyn RemoteHeapVisibilityCallback>,
+    ) -> Self {
+        Self::remote_from_state(RemoteVisibilityState {
+            heap_relid,
+            coord_vm,
+            callback,
+            cache: Arc::new(Mutex::new(HashMap::default())),
+            counters: Arc::new(Mutex::new(RemoteVisibilityCounters::default())),
+            last_error: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    fn remote_from_state(remote: RemoteVisibilityState) -> Self {
+        let nblocks = remote.coord_vm.nblocks;
+        Self {
+            scan: std::ptr::null_mut(),
+            rel_read_only: true,
+            snapshot: std::ptr::null_mut(),
+            tid: pg_sys::ItemPointerData::default(),
+            owner: crate::postgres::resowner::ResourceOwnerStamp::current(),
+            heaprel: None,
+            bman: None,
+            vm_block_no: None,
+            vmbuff: pg_sys::InvalidBuffer as pg_sys::Buffer,
+            blockvis: (pg_sys::InvalidBlockNumber, false),
+            nblocks,
+            cached_heap_block: pg_sys::InvalidBlockNumber,
+            cached_heap_pin: None,
+            prefetch_distance: 0,
+            heap_tuple_check_count: 0,
+            invisible_tuple_count: 0,
+            check_visibility: true,
+            ffhelper: None,
+            raw_ctids_scratch: Vec::new(),
+            dirty_blocks: HashMap::default(),
+            scanned_visibility: ScannedVisibilityProgress::default(),
+            segment_visibility: HashMap::default(),
+            segment_checks: HashMap::default(),
+            visibility_stats: None,
+            topk_retry_state: None,
+            remote_state: Some(remote),
+        }
+    }
+
+    pub fn nblocks(&self) -> BlockNumber {
+        self.nblocks
+    }
+
+    /// Snapshot of remote visibility RPC/cache counters (all zeroes for local checkers).
+    pub fn remote_visibility_counters(&self) -> RemoteVisibilityCounters {
+        self.remote_state
+            .as_ref()
+            .map(|r| *r.counters.lock())
+            .unwrap_or_default()
+    }
+
+    /// Takes the first fatal RPC/cancellation error observed by a remote checker, if any.
+    pub fn take_remote_error(&self) -> Option<String> {
+        self.remote_state
+            .as_ref()
+            .and_then(|r| r.last_error.lock().take())
     }
 
     /// As [`Self::with_rel_and_snap`], for a scan node that knows whether its query modifies
@@ -537,6 +798,7 @@ impl VisibilityChecker {
                 segment_checks: HashMap::default(),
                 visibility_stats: None,
                 topk_retry_state: None,
+                remote_state: None,
             }
         }
     }
@@ -735,6 +997,20 @@ impl VisibilityChecker {
         let Some(segment) = ffhelper.immutable_segment_reader(segment_ord) else {
             return Ok(false);
         };
+        if let Some(remote) = &self.remote_state {
+            let visible = !self.check_visibility
+                || remote
+                    .coord_vm
+                    .segment_map(segment.segment_id())
+                    .is_all_visible();
+            if visible {
+                self.segment_checks
+                    .entry(segment_ord)
+                    .or_insert_with(|| Some(Arc::from([])));
+            }
+            self.segment_visibility.insert(segment_ord, visible);
+            return Ok(visible);
+        }
         // Disabled shortcuts still record the segment as requiring visibility checks.
         let visible = 'proof: {
             if !enable_visibility_map_shortcuts()
@@ -775,6 +1051,83 @@ impl VisibilityChecker {
         }
         self.segment_visibility.insert(segment_ord, visible);
         Ok(visible)
+    }
+
+    /// Captures a serializable [`SegmentVisibilityMap`] and estimated dirty-block fraction
+    /// (`dirty_blocks / segment_block_span`, or `None` when VM pruning is unavailable) for an
+    /// immutable segment on the coordinator.
+    pub fn capture_segment_visibility_map(
+        &mut self,
+        segment_ord: SegmentOrdinal,
+    ) -> tantivy::Result<(SegmentVisibilityMap, Option<f64>)> {
+        if !self.check_visibility {
+            return Ok((SegmentVisibilityMap::AllVisible, Some(0.0)));
+        }
+        let Some(ffhelper) = self.ffhelper.clone() else {
+            return Ok((SegmentVisibilityMap::CheckAll, None));
+        };
+        let Some(segment) = ffhelper.immutable_segment_reader(segment_ord) else {
+            return Ok((SegmentVisibilityMap::CheckAll, None));
+        };
+        if segment.num_docs() == 0 {
+            return Ok((SegmentVisibilityMap::AllVisible, Some(0.0)));
+        }
+        if !enable_visibility_map_shortcuts()
+            || self.snapshot.is_null()
+            || unsafe { (*self.snapshot).snapshot_type != pg_sys::SnapshotType::SNAPSHOT_MVCC }
+        {
+            return Ok((SegmentVisibilityMap::CheckAll, None));
+        }
+        let Some(blocks) = SearchIndexReader::block_bounds(segment).map_err(io::Error::other)?
+        else {
+            return Ok((SegmentVisibilityMap::CheckAll, None));
+        };
+        let (first, last) = (*blocks.start(), *blocks.end());
+        if first > last || last == pg_sys::InvalidBlockNumber {
+            return Ok((SegmentVisibilityMap::CheckAll, None));
+        }
+        let Some(ranges) = self.dirty_blocks_for_segment(segment, first..last + 1) else {
+            return Ok((SegmentVisibilityMap::CheckAll, None));
+        };
+        if ranges.is_empty() {
+            self.segment_visibility.insert(segment_ord, true);
+            self.segment_checks
+                .entry(segment_ord)
+                .or_insert_with(|| Some(Arc::from([])));
+            return Ok((SegmentVisibilityMap::AllVisible, Some(0.0)));
+        }
+        let dirty_count: u64 = ranges
+            .iter()
+            .map(|r| u64::from(r.end).saturating_sub(u64::from(r.start)))
+            .sum();
+        let span = u64::from(last) - u64::from(first) + 1;
+        let dirty_fraction = (dirty_count as f64 / span.max(1) as f64).clamp(0.0, 1.0);
+        let dirty_ranges = ranges.iter().map(|r| (r.start, r.end)).collect();
+        Ok((
+            SegmentVisibilityMap::DirtyBlocks {
+                scanned_start: first,
+                scanned_end: last + 1,
+                dirty_ranges,
+            },
+            Some(dirty_fraction),
+        ))
+    }
+
+    /// Coordinator-side batch helper for `CoordinatorVisibilityService::CheckHeapVisibility`.
+    /// Checks visibility of `ctids` against the local heap relation and snapshot (sorting by
+    /// CTID for buffer-lock reuse and prefetching) and returns a packed little-endian bitmap.
+    pub fn check_ctids_visibility_bitmap(&mut self, ctids: &[u64]) -> Vec<u8> {
+        if ctids.is_empty() {
+            return Vec::new();
+        }
+        let mut opt_ctids = std::mem::take(&mut self.raw_ctids_scratch);
+        opt_ctids.clear();
+        opt_ctids.extend(ctids.iter().copied().map(Some));
+        let mut results = vec![None; ctids.len()];
+        let _ = self.check_raw_ctids_for_segment(None, &opt_ctids, &mut results, false);
+        self.raw_ctids_scratch = opt_ctids;
+        let bits: Vec<bool> = results.into_iter().map(|r| r.is_some()).collect();
+        pack_visibility_bitmap(&bits)
     }
 
     /// Retains dirty ranges from one VM scan, or returns None to check sparse segments lazily.
@@ -922,19 +1275,12 @@ impl VisibilityChecker {
         &mut self,
         segment_ord: SegmentOrdinal,
     ) -> Option<Arc<[Range<DocId>]>> {
-        if !enable_visibility_map_shortcuts() {
+        if !enable_visibility_map_shortcuts() && self.remote_state.is_none() {
             return None;
         }
         if !self.segment_checks.contains_key(&segment_ord) {
             // Map dirty VM pages to document ranges once per snapshot.
             let ranges = (|| -> anyhow::Result<Option<Vec<Range<DocId>>>> {
-                if self.snapshot.is_null()
-                    || unsafe {
-                        (*self.snapshot).snapshot_type != pg_sys::SnapshotType::SNAPSHOT_MVCC
-                    }
-                {
-                    return Ok(None);
-                }
                 let Some(ffhelper) = self.ffhelper.clone() else {
                     return Ok(None);
                 };
@@ -944,12 +1290,42 @@ impl VisibilityChecker {
                 let descending = ffhelper
                     .sort_order()
                     .is_some_and(|sort| sort.order == Order::Desc);
-                let Some(mut map) = BlockToDocIdMap::open(segment)? else {
-                    return Ok(None);
+                let block_ranges: Arc<[Range<BlockNumber>]> = if let Some(remote) =
+                    &self.remote_state
+                {
+                    let seg_map = remote.coord_vm.segment_map(segment.segment_id());
+                    if seg_map.is_all_visible() {
+                        return Ok(Some(Vec::new()));
+                    }
+                    let Some(map) = BlockToDocIdMap::open(segment)? else {
+                        return Ok(None);
+                    };
+                    let Some(intersected) = seg_map.dirty_ranges_intersecting(map.block_range())
+                    else {
+                        return Ok(None);
+                    };
+                    drop(map);
+                    Arc::from(intersected)
+                } else {
+                    if self.snapshot.is_null()
+                        || unsafe {
+                            (*self.snapshot).snapshot_type != pg_sys::SnapshotType::SNAPSHOT_MVCC
+                        }
+                    {
+                        return Ok(None);
+                    }
+                    let Some(map) = BlockToDocIdMap::open(segment)? else {
+                        return Ok(None);
+                    };
+                    // Reuse the VM scan from the segment proof, or scan once on first use.
+                    let Some(block_ranges) =
+                        self.dirty_blocks_for_segment(segment, map.block_range())
+                    else {
+                        return Ok(None);
+                    };
+                    block_ranges
                 };
-                // Reuse the VM scan from the segment proof, or scan once on first use.
-                let Some(block_ranges) = self.dirty_blocks_for_segment(segment, map.block_range())
-                else {
+                let Some(mut map) = BlockToDocIdMap::open(segment)? else {
                     return Ok(None);
                 };
                 const RANGES_PER_BATCH: usize = 128;
@@ -1041,6 +1417,15 @@ impl VisibilityChecker {
         else {
             return false;
         };
+        if self.remote_state.is_some() {
+            let seg_id = self
+                .ffhelper
+                .as_ref()
+                .and_then(|ff| ff.immutable_segment_reader(segment_ord))
+                .map(|s| s.segment_id());
+            let mut result = [None];
+            return self.check_raw_ctids_for_segment(seg_id, &[Some(ctid)], &mut result, false);
+        }
         self.resolve_visible(ctid, None, false).is_some()
     }
 
@@ -1115,13 +1500,16 @@ impl VisibilityChecker {
             .ffhelper
             .clone()
             .expect("FFHelper must be configured to check segment doc visibility");
+        let seg_id = ffhelper
+            .immutable_segment_reader(segment_ord)
+            .map(|s| s.segment_id());
         let mut raw_ctids = std::mem::take(&mut self.raw_ctids_scratch);
         raw_ctids.clear();
         raw_ctids.resize(docs.len(), None);
         ffhelper.ctid(segment_ord).as_u64s(&docs, &mut raw_ctids);
         results.clear();
         results.resize(docs.len(), None);
-        let all_visible = self.check_raw_ctids_impl(&raw_ctids, results, false);
+        let all_visible = self.check_raw_ctids_for_segment(seg_id, &raw_ctids, results, false);
         self.raw_ctids_scratch = raw_ctids;
         if !all_visible && let Some(retry_state) = &self.topk_retry_state {
             retry_state.record_invisible_docs(segment_ord, &docs, results);
@@ -1343,6 +1731,9 @@ impl VisibilityChecker {
             };
         }
 
+        let seg_id = ffhelper
+            .immutable_segment_reader(segment_ord)
+            .map(|s| s.segment_id());
         let all_visible = if !resolve_hot
             && doc_ids.is_sorted()
             && let Some(ranges) = &ranges
@@ -1354,13 +1745,13 @@ impl VisibilityChecker {
                 .flat_map(|span| raw_ctids[span.clone()].iter().copied())
                 .collect();
             let mut checked = vec![None; dirty_ctids.len()];
-            self.check_raw_ctids_impl(&dirty_ctids, &mut checked, false);
+            self.check_raw_ctids_for_segment(seg_id, &dirty_ctids, &mut checked, false);
             for (pos, ctid) in spans.iter().flat_map(|span| span.clone()).zip(checked) {
                 results[pos] = ctid;
             }
             results.iter().all(|r| r.is_some())
         } else {
-            self.check_raw_ctids_impl(&raw_ctids, results, resolve_hot)
+            self.check_raw_ctids_for_segment(seg_id, &raw_ctids, results, resolve_hot)
         };
 
         self.raw_ctids_scratch = raw_ctids;
@@ -1373,6 +1764,149 @@ impl VisibilityChecker {
         } else {
             VisibilityCtids::Some(results.as_slice())
         }
+    }
+
+    fn check_raw_ctids_for_segment(
+        &mut self,
+        segment_id: Option<SegmentId>,
+        ctids: &[Option<u64>],
+        results: &mut [Option<u64>],
+        resolve_hot: bool,
+    ) -> bool {
+        if self.remote_state.is_some() {
+            return self.check_raw_ctids_remote(segment_id, ctids, results, resolve_hot);
+        }
+        self.check_raw_ctids_impl(ctids, results, resolve_hot)
+    }
+
+    fn check_raw_ctids_remote(
+        &mut self,
+        segment_id: Option<SegmentId>,
+        ctids: &[Option<u64>],
+        results: &mut [Option<u64>],
+        resolve_hot: bool,
+    ) -> bool {
+        assert!(
+            !resolve_hot,
+            "remote VisibilityChecker does not support resolve_hot"
+        );
+        if ctids.is_empty() {
+            return true;
+        }
+        assert_eq!(ctids.len(), results.len());
+        if !self.check_visibility {
+            results.copy_from_slice(ctids);
+            return results.iter().all(|r| r.is_some());
+        }
+        let remote = self
+            .remote_state
+            .as_ref()
+            .expect("remote_state checked by caller")
+            .clone();
+        if remote.last_error.lock().is_some() {
+            results.fill(None);
+            return false;
+        }
+
+        let mut all_visible = true;
+        let mut pending: Vec<(usize, u64)> = Vec::new();
+        let mut unique_misses: Vec<u64> = Vec::new();
+        let mut seen_misses: HashSet<u64> = HashSet::default();
+        let mut cache_hits = 0usize;
+
+        {
+            let cache = remote.cache.lock();
+            for (i, maybe_ctid) in ctids.iter().enumerate() {
+                let ctid = maybe_ctid.expect("doc in search index must have a ctid");
+                let blockno = (ctid >> 16) as BlockNumber;
+                if blockno >= self.nblocks {
+                    self.invisible_tuple_count += 1;
+                    results[i] = None;
+                    all_visible = false;
+                    continue;
+                }
+                if remote
+                    .coord_vm
+                    .is_block_known_all_visible_in_segment(segment_id, blockno)
+                {
+                    results[i] = Some(ctid);
+                    continue;
+                }
+                if let Some(&visible) = cache.get(&ctid) {
+                    cache_hits += 1;
+                    if visible {
+                        results[i] = Some(ctid);
+                    } else {
+                        self.invisible_tuple_count += 1;
+                        results[i] = None;
+                        all_visible = false;
+                    }
+                    continue;
+                }
+                pending.push((i, ctid));
+                if seen_misses.insert(ctid) {
+                    unique_misses.push(ctid);
+                }
+            }
+        }
+
+        if cache_hits > 0 {
+            remote.counters.lock().cache_hits += cache_hits;
+        }
+
+        if !unique_misses.is_empty() {
+            unique_misses.sort_unstable();
+            for chunk in unique_misses.chunks(REMOTE_VISIBILITY_RPC_BATCH_SIZE) {
+                self.heap_tuple_check_count += chunk.len();
+                match remote
+                    .callback
+                    .check_heap_visibility(remote.heap_relid, chunk)
+                {
+                    Ok(vis_bits) => {
+                        if vis_bits.len() != chunk.len() {
+                            *remote.last_error.lock() = Some(format!(
+                                "remote visibility callback returned {} flags for {} ctids",
+                                vis_bits.len(),
+                                chunk.len()
+                            ));
+                            results.fill(None);
+                            return false;
+                        }
+                        {
+                            let mut counters = remote.counters.lock();
+                            counters.rpc_calls += 1;
+                            counters.rpc_ctids += chunk.len();
+                        }
+                        let mut cache = remote.cache.lock();
+                        for (&ctid, vis) in chunk.iter().zip(vis_bits) {
+                            cache.insert(ctid, vis);
+                        }
+                    }
+                    Err(err) => {
+                        let mut last_err = remote.last_error.lock();
+                        if last_err.is_none() {
+                            *last_err = Some(err);
+                        }
+                        results.fill(None);
+                        return false;
+                    }
+                }
+            }
+
+            let cache = remote.cache.lock();
+            for (i, ctid) in pending {
+                if cache.get(&ctid).copied().unwrap_or(false) {
+                    results[i] = Some(ctid);
+                } else {
+                    self.invisible_tuple_count += 1;
+                    results[i] = None;
+                    all_visible = false;
+                }
+            }
+        }
+
+        debug_assert_eq!(all_visible, results.iter().all(|r| r.is_some()));
+        all_visible
     }
 
     fn check_raw_ctids_impl(
@@ -1672,6 +2206,166 @@ mod unit_tests {
             overlapping.record(DirtyBlockCount(5_000), BlockSpan(5_000));
         }
         assert!(!overlapping.is_stale(5_000, 4, 10_000));
+    }
+
+    #[test]
+    fn test_visibility_bitmap_pack_unpack_roundtrip() {
+        for len in [0usize, 1, 7, 8, 9, 15, 16, 63, 64, 65, 1000] {
+            let bits: Vec<bool> = (0..len).map(|i| (i * 7 + 3) % 5 < 2).collect();
+            let packed = pack_visibility_bitmap(&bits);
+            assert_eq!(packed.len(), len.div_ceil(8));
+            let unpacked = unpack_visibility_bitmap(&packed, len).unwrap();
+            assert_eq!(unpacked, bits);
+        }
+        assert!(unpack_visibility_bitmap(&[0u8; 1], 9).is_err());
+    }
+
+    #[test]
+    fn test_segment_visibility_map_and_remote_checker_batching_caching_and_errors() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        #[derive(Debug)]
+        struct MockRemoteCallback {
+            fail: AtomicBool,
+            calls: Mutex<Vec<(u32, Vec<u64>)>>,
+        }
+
+        impl RemoteHeapVisibilityCallback for MockRemoteCallback {
+            fn check_heap_visibility(
+                &self,
+                heap_relid: u32,
+                ctids: &[u64],
+            ) -> Result<Vec<bool>, String> {
+                if self.fail.load(Ordering::Relaxed) {
+                    return Err("query cancelled".into());
+                }
+                self.calls.lock().push((heap_relid, ctids.to_vec()));
+                // Odd offset numbers are visible, even offset numbers are invisible.
+                Ok(ctids.iter().map(|&c| (c & 0xffff) % 2 == 1).collect())
+            }
+        }
+
+        let seg_clean = SegmentId::from_bytes([1u8; 16]);
+        let seg_dirty = SegmentId::from_bytes([2u8; 16]);
+        let seg_missing = SegmentId::from_bytes([3u8; 16]);
+
+        let dirty_map = SegmentVisibilityMap::DirtyBlocks {
+            scanned_start: 10,
+            scanned_end: 30,
+            dirty_ranges: vec![(12, 15), (20, 22)],
+        };
+        assert!(dirty_map.is_block_known_all_visible(10));
+        assert!(dirty_map.is_block_known_all_visible(11));
+        assert!(!dirty_map.is_block_known_all_visible(12));
+        assert!(!dirty_map.is_block_known_all_visible(14));
+        assert!(dirty_map.is_block_known_all_visible(15));
+        assert!(!dirty_map.is_block_known_all_visible(20));
+        assert!(dirty_map.is_block_known_all_visible(22));
+        assert!(!dirty_map.is_block_known_all_visible(9));
+        assert!(!dirty_map.is_block_known_all_visible(30));
+        assert_eq!(
+            dirty_map.dirty_ranges_intersecting(11..21),
+            Some(vec![12..15, 20..21])
+        );
+        assert_eq!(dirty_map.dirty_ranges_intersecting(5..21), None);
+
+        let coord_vm = CoordinatorVisibilityMap {
+            nblocks: 25,
+            segments: vec![
+                (seg_clean, SegmentVisibilityMap::AllVisible),
+                (seg_dirty, dirty_map),
+            ],
+        };
+        assert!(!coord_vm.is_all_visible());
+        assert!(coord_vm.is_block_known_all_visible_in_segment(Some(seg_clean), 20));
+        assert!(!coord_vm.is_block_known_all_visible_in_segment(Some(seg_missing), 20));
+
+        let cb = Arc::new(MockRemoteCallback {
+            fail: AtomicBool::new(false),
+            calls: Mutex::new(Vec::new()),
+        });
+        let mut checker = VisibilityChecker::remote(
+            42,
+            coord_vm,
+            Arc::clone(&cb) as Arc<dyn RemoteHeapVisibilityCallback>,
+        );
+
+        let mk_ctid = |blk: u32, off: u16| (u64::from(blk) << 16) | u64::from(off);
+        // Mix:
+        // - block 25 >= nblocks -> invisible without RPC
+        // - block 10 (clean in seg_dirty) -> visible without RPC
+        // - block 12 off 1 (dirty, visible, duplicated twice) -> sent once in RPC
+        // - block 12 off 2 (dirty, invisible) -> sent once in RPC
+        // - block 20 off 3 (dirty, visible) -> sent once in RPC
+        let batch = vec![
+            Some(mk_ctid(25, 1)),
+            Some(mk_ctid(10, 2)),
+            Some(mk_ctid(12, 1)),
+            Some(mk_ctid(12, 2)),
+            Some(mk_ctid(12, 1)),
+            Some(mk_ctid(20, 3)),
+        ];
+        let mut results = vec![None; batch.len()];
+        let all_vis =
+            checker.check_raw_ctids_for_segment(Some(seg_dirty), &batch, &mut results, false);
+        assert!(!all_vis);
+        assert_eq!(
+            results,
+            vec![
+                None,
+                Some(mk_ctid(10, 2)),
+                Some(mk_ctid(12, 1)),
+                None,
+                Some(mk_ctid(12, 1)),
+                Some(mk_ctid(20, 3)),
+            ]
+        );
+        assert_eq!(cb.calls.lock().len(), 1);
+        assert_eq!(
+            cb.calls.lock()[0],
+            (42, vec![mk_ctid(12, 1), mk_ctid(12, 2), mk_ctid(20, 3)])
+        );
+
+        // Re-checking the same dirty CTIDs on a clone hits the shared cache with 0 new RPCs.
+        let mut clone = checker.clone();
+        let mut results2 = vec![None; 2];
+        let all_vis2 = clone.check_raw_ctids_for_segment(
+            Some(seg_dirty),
+            &[Some(mk_ctid(12, 1)), Some(mk_ctid(20, 3))],
+            &mut results2,
+            false,
+        );
+        assert!(all_vis2);
+        assert_eq!(results2, vec![Some(mk_ctid(12, 1)), Some(mk_ctid(20, 3))]);
+        assert_eq!(cb.calls.lock().len(), 1);
+        let counters = checker.remote_visibility_counters();
+        assert_eq!(counters.rpc_calls, 1);
+        assert_eq!(counters.rpc_ctids, 3);
+        assert_eq!(counters.cache_hits, 2);
+
+        // Batch larger than REMOTE_VISIBILITY_RPC_BATCH_SIZE chunks cleanly.
+        let big: Vec<Option<u64>> = (1..=(REMOTE_VISIBILITY_RPC_BATCH_SIZE as u16 + 5))
+            .map(|off| Some(mk_ctid(13, off)))
+            .collect();
+        let mut big_res = vec![None; big.len()];
+        let _ = checker.check_raw_ctids_for_segment(Some(seg_dirty), &big, &mut big_res, false);
+        assert_eq!(checker.remote_visibility_counters().rpc_calls, 3);
+
+        // RPC error is latched and suppresses subsequent RPCs until taken.
+        cb.fail.store(true, Ordering::Relaxed);
+        let mut err_res = vec![None; 1];
+        assert!(!checker.check_raw_ctids_for_segment(
+            Some(seg_dirty),
+            &[Some(mk_ctid(14, 1))],
+            &mut err_res,
+            false,
+        ));
+        assert_eq!(err_res, vec![None]);
+        assert_eq!(
+            checker.take_remote_error().as_deref(),
+            Some("query cancelled")
+        );
+        assert!(checker.take_remote_error().is_none());
     }
 }
 

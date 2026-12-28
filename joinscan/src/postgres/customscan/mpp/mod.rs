@@ -136,6 +136,7 @@ pub use ::scan::postgres::customscan::mpp::{dsm_stream, interrupt, remote_regist
 pub mod glue;
 pub mod launch;
 pub mod remote_transport;
+pub mod remote_visibility;
 pub mod remote_worker;
 pub mod worker;
 

@@ -862,6 +862,7 @@ struct LazySortStreamState {
     applied_rejections: usize,
     rejected_ranked_count: usize,
     filter_metrics: FilterStepMetrics,
+    remote_vis_metrics: crate::scan::execution_plan::RemoteVisMetricFlusher,
     dynamic_filters: Vec<Arc<dyn PhysicalExpr>>,
     schema: SchemaRef,
     score_column_schema_idx: Option<usize>,
@@ -1047,6 +1048,7 @@ impl LazySortStreamState {
             applied_rejections: 0,
             rejected_ranked_count: 0,
             filter_metrics,
+            remote_vis_metrics: crate::scan::execution_plan::RemoteVisMetricFlusher::default(),
             dynamic_filters,
             schema,
             score_column_schema_idx,
@@ -1153,6 +1155,11 @@ impl LazySortStreamState {
             &self.rows_scanned,
             &self.rows_pruned,
             effective_ra_threshold,
+        );
+        self.remote_vis_metrics.flush(
+            &self.plan_metrics,
+            self.target_partition,
+            self.visibility.remote_visibility_counters(),
         );
 
         Ok(ra_batch.unwrap_or_else(|| RecordBatch::new_empty(self.schema.clone())))
@@ -1292,6 +1299,11 @@ impl LazySortStreamState {
             &self.rows_scanned,
             &self.rows_pruned,
             exhausted,
+        );
+        self.remote_vis_metrics.flush(
+            &self.plan_metrics,
+            self.target_partition,
+            self.visibility.remote_visibility_counters(),
         );
 
         if next_batch.is_some() && self.window_cursor.is_exhausted() {

@@ -1979,6 +1979,7 @@ impl CustomScan for JoinScan {
                                 full_source_views,
                                 Some(runtime_context),
                                 summary.mutable_source_indices,
+                                summary.remote_heap_oids,
                                 &runtime,
                                 Arc::clone(&state.custom_state().spilled),
                                 mpp_metrics,

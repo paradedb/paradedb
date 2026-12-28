@@ -346,6 +346,33 @@ static DISTRIBUTED_COMPRESSION: GucSetting<DistributedCompression> =
 /// Spike-only escape hatch allowing hot standbys to open ParadeDB indexes for multi-node tests.
 static DISTRIBUTED_ALLOW_STANDBY: GucSetting<bool> = GucSetting::<bool>::new(false);
 
+/// Controls how dirty immutable segments are visibility-checked under remote distributed execution.
+#[derive(pgrx::PostgresGucEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum DistributedVisibilityMode {
+    /// Mode A (coordinator-pinned) for head-stage / single-task visibility filters and heavily
+    /// dirty sources; Mode B (remote VM + batched/cached coordinator RPC) for multi-task
+    /// distributed visibility filters and moderately dirty eager scans.
+    #[default]
+    #[name = c"auto"]
+    Auto,
+    /// Force Mode A: pin every dirty `VisibilityFilterExec` to the coordinator (zero RPCs).
+    #[name = c"coordinator"]
+    Coordinator,
+    /// Force Mode B: run immutable dirty `VisibilityFilterExec`s on remote workers using
+    /// `CoordinatorVisibilityMap` + batched/cached coordinator heap RPCs.
+    #[name = c"remote_rpc"]
+    RemoteRpc,
+}
+
+static DISTRIBUTED_VISIBILITY_MODE: GucSetting<DistributedVisibilityMode> =
+    GucSetting::<DistributedVisibilityMode>::new(DistributedVisibilityMode::Auto);
+
+/// Dirty heap-block fraction (`dirty_blocks / segment_block_span`, in `0.0..=1.0`) at or above
+/// which an immutable segment is pinned to the coordinator instead of being offloaded with Mode B
+/// visibility RPCs. `0.0` pins all dirty segments (M0 behavior); `1.0` offloads all dirty
+/// immutable segments.
+static DISTRIBUTED_DIRTY_PIN_THRESHOLD: GucSetting<f64> = GucSetting::<f64>::new(0.5);
+
 /// Controls which hash-join dynamic filter expressions ParadeDB pushes into Tantivy.
 #[derive(pgrx::PostgresGucEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum HashJoinFilterPushdown {
@@ -1383,6 +1410,28 @@ pub fn init() {
         GucFlags::default(),
     );
 
+    GucRegistry::define_enum_guc(
+        c"paradedb.distributed_visibility_mode",
+        c"Distributed MVCC visibility placement for dirty immutable segments ('auto', 'coordinator', 'remote_rpc')",
+        c"Controls whether dirty VisibilityFilterExec nodes pin to the coordinator (Mode A) or \
+          run on remote workers with CoordinatorVisibilityMap + batched coordinator RPCs (Mode B).",
+        &DISTRIBUTED_VISIBILITY_MODE,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_float_guc(
+        c"paradedb.distributed_dirty_pin_threshold",
+        c"Dirty block fraction at or above which immutable segments pin to the coordinator",
+        c"Range 0.0 to 1.0 (default 0.5). Set to 0.0 to pin all dirty segments to the coordinator \
+          or 1.0 to offload all dirty immutable segments via CoordinatorVisibilityService.",
+        &DISTRIBUTED_DIRTY_PIN_THRESHOLD,
+        0.0,
+        1.0,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
     GucRegistry::define_bool_guc(
         c"paradedb.enable_mutable_segment_cache",
         c"Enable caching read-time indexed mutable segments in PostgreSQL shared memory",
@@ -1792,6 +1841,14 @@ pub fn distributed_compression() -> DistributedCompression {
 
 pub fn distributed_allow_standby() -> bool {
     DISTRIBUTED_ALLOW_STANDBY.get()
+}
+
+pub fn distributed_visibility_mode() -> DistributedVisibilityMode {
+    DISTRIBUTED_VISIBILITY_MODE.get()
+}
+
+pub fn distributed_dirty_pin_threshold() -> f64 {
+    DISTRIBUTED_DIRTY_PIN_THRESHOLD.get().clamp(0.0, 1.0)
 }
 
 pub fn hash_join_filter_pushdown() -> HashJoinFilterPushdown {

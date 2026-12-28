@@ -50,24 +50,29 @@ pub const REMOTE_QUERY_HEADER_NAME: &str = "x-paradedb-remote-query";
 /// Compact metadata forwarded from coordinator to every remote worker in `WorkerQueryContext`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RemoteQueryHeader {
+    pub query_id: u64,
     pub system_identifier: u64,
     pub db_oid: u32,
     pub pg_search_version: String,
     pub coordinator_url: String,
     pub work_mem_bytes: usize,
     pub hash_mem_multiplier: f64,
+    #[serde(default)]
+    pub spill_to_disk: bool,
 }
 
 impl RemoteQueryHeader {
     /// Capture validation and memory metadata from the current coordinator backend.
-    pub fn from_current_backend(coordinator_url: &Url) -> Self {
+    pub fn from_current_backend(coordinator_url: &Url, query_id: u64) -> Self {
         Self {
+            query_id,
             system_identifier: unsafe { pg_sys::GetSystemIdentifier() },
             db_oid: unsafe { pg_sys::MyDatabaseId.to_u32() },
             pg_search_version: env!("CARGO_PKG_VERSION").to_string(),
             coordinator_url: coordinator_url.to_string(),
             work_mem_bytes: unsafe { (pg_sys::work_mem as usize).saturating_mul(1024) },
             hash_mem_multiplier: unsafe { pg_sys::hash_mem_multiplier },
+            spill_to_disk: crate::gucs::spill_to_disk(),
         }
     }
 
@@ -469,12 +474,14 @@ mod tests {
     #[test]
     fn remote_query_header_roundtrip() {
         let header = RemoteQueryHeader {
+            query_id: 42,
             system_identifier: 7_123_456_789_012_345,
             db_oid: 16384,
             pg_search_version: "0.28.2".to_string(),
             coordinator_url: "http://127.0.0.1:54321/".to_string(),
             work_mem_bytes: 64 * 1024 * 1024,
             hash_mem_multiplier: 2.0,
+            spill_to_disk: true,
         };
         let map = header.to_header_map().unwrap();
         assert!(!map.contains_key("x-datafusion-distributed-config-test"));

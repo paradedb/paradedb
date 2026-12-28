@@ -115,6 +115,14 @@ impl TempFileFactory for BufFileTempFileFactory {
         _description: &str,
     ) -> datafusion::common::Result<Arc<dyn SpillFile>> {
         crate::postgres::customscan::mpp::try_run_on_main_thread(|_| {
+            if unsafe {
+                !crate::postgres::utils::IsTransactionState()
+                    || pg_sys::CurrentResourceOwner.is_null()
+            } {
+                return Err(exec_datafusion_err!(
+                    "cannot create BufFile spill file outside an active PostgreSQL transaction"
+                ));
+            }
             let file = Arc::new(TempFileOwner::new(unsafe {
                 buffile::create_temp_buffile()
             }));
@@ -129,6 +137,7 @@ impl TempFileFactory for BufFileTempFileFactory {
                 file,
                 size: Arc::new(AtomicU64::new(0)),
                 writer_opened: AtomicBool::new(false),
+                _owner_guard: Arc::clone(&self.on_spill),
             }) as Arc<dyn SpillFile>)
         })
     }
@@ -143,6 +152,9 @@ struct BufFileSpillFile {
     size: Arc<AtomicU64>,
     /// A second writer would append from wherever a reader left the cursor.
     writer_opened: AtomicBool,
+    /// Retains the factory's `on_spill` closure (which on remote workers holds the
+    /// ref-counted transaction guard) until every spill file handle has been dropped.
+    _owner_guard: SpillNotify,
 }
 
 impl std::fmt::Debug for BufFileSpillFile {
@@ -170,6 +182,7 @@ impl SpillFile for BufFileSpillFile {
         Pin<Box<dyn Stream<Item = datafusion::common::Result<Bytes>> + Send>>,
     > {
         let file = Arc::clone(&self.file);
+        let _owner_guard = Arc::clone(&self._owner_guard);
         // This pass's own read position, tracked the same way BufFileSpillWriter tracks
         // its write position: a writer interleaved with this read can (and does, under
         // RepartitionExec) move the shared BufFile cursor between our poll_fn calls, so
@@ -190,6 +203,7 @@ impl SpillFile for BufFileSpillFile {
         // BufFileRead fills it in place and we copy out only the bytes actually read.
         let mut scratch = vec![0u8; READ_CHUNK_BYTES];
         Ok(Box::pin(futures::stream::poll_fn(move |_cx| {
+            let _keep_owner_alive = &_owner_guard;
             std::task::Poll::Ready(
                 file.with(|file| {
                     unsafe { buffile::buffile_seek(file, position.fileno, position.offset, 0) }
@@ -221,6 +235,7 @@ impl SpillFile for BufFileSpillFile {
             file: Arc::clone(&self.file),
             size: Arc::clone(&self.size),
             position: BufFilePosition { fileno, offset },
+            _owner_guard: Arc::clone(&self._owner_guard),
         }))
     }
 }
@@ -231,6 +246,7 @@ struct BufFileSpillWriter {
     file: Arc<TempFileOwner<*mut pg_sys::BufFile>>,
     size: Arc<AtomicU64>,
     position: BufFilePosition,
+    _owner_guard: SpillNotify,
 }
 
 /// This writer's own last-known `BufFile` cursor position, restored before every write

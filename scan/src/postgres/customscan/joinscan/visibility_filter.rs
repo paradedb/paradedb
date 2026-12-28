@@ -48,7 +48,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use arrow_array::{Array, ArrayRef, BooleanArray, RecordBatch, UInt64Array};
@@ -84,9 +83,12 @@ use datafusion::physical_planner::{ExtensionPlanner, PhysicalPlanner};
 use pgrx::pg_sys;
 
 use crate::index::fast_fields_helper::for_each_segment;
-use crate::index::mvcc::{MvccSatisfies, SegmentView};
+use crate::index::mvcc::{MvccSatisfies, SegmentView, SegmentViewEntry};
 use crate::postgres::customscan::joinscan::CtidColumn;
-use crate::postgres::heap::VisibilityChecker;
+use crate::postgres::heap::{
+    CoordinatorVisibilityMap, RemoteHeapVisibilityCallback, RemoteVisibilityCounters,
+    VisibilityChecker,
+};
 use crate::postgres::rel::PgSearchRelation;
 use crate::scan::CtidResolver;
 use crate::scan::deferred_encode::DeferredCtid;
@@ -965,24 +967,45 @@ impl ExtensionPlanner for VisibilityExtensionPlanner {
 // Physical Execution Plan
 // ---------------------------------------------------------------------------
 
+/// Remote execution visibility placement chosen by `prepare_remote_plan` on the coordinator.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RemoteVisibilityFilterMode {
+    /// Mode A (default): pin this `VisibilityFilterExec` (and its stage task) to the coordinator
+    /// so visibility checks run against local Postgres heap/snapshot with zero RPCs.
+    #[default]
+    CoordinatorPinned,
+    /// Fast-path: every checked source is 100% immutable and proven all-visible; executes remotely
+    /// (and locally) without opening heap relations or making RPCs.
+    AllVisibleBypass,
+    /// Mode B: every checked source is 100% immutable, with at least one dirty segment. Carries
+    /// per-`plan_position` [`CoordinatorVisibilityMap`] snapshots so remote workers filter clean
+    /// blocks via `.ctid_map` and batch dirty-block CTIDs to `CoordinatorVisibilityService`.
+    RemoteCoordinatorVm(Vec<(usize, CoordinatorVisibilityMap)>),
+}
+
 /// How `VisibilityFilterExec::decode_for_dispatch` rebuilds resolvers for the executing backend.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum VisibilityDecodeMode<'a> {
     /// Local DSM worker or coordinator `worker-0`: opens locally with full segment views.
     Local(&'a [SegmentView]),
-    /// Remote TCP worker: only `all_visible_bypass` nodes are permitted in M0 (no local heap).
-    RemoteWorker,
+    /// Remote TCP worker: supports `AllVisibleBypass` and Mode B (`RemoteCoordinatorVm`).
+    RemoteWorker {
+        callback: Arc<dyn RemoteHeapVisibilityCallback>,
+    },
 }
 
-/// The dispatch wire shape: `(plan_pos, heap_oid)` pairs, display names, optional projection,
-/// wired resolver indexes, and whether all checked sources were proven 100% immutable + all-visible.
-type VisibilityDispatchPayload = (
-    Vec<(usize, pg_sys::Oid)>,
-    Vec<String>,
-    Option<Vec<usize>>,
-    Vec<(usize, u32)>,
-    bool,
-);
+#[derive(serde::Serialize, serde::Deserialize)]
+struct VisibilityDispatchDescriptor {
+    plan_pos_oids: Vec<(usize, pg_sys::Oid)>,
+    table_names: Vec<String>,
+    projection: Option<Vec<usize>>,
+    resolver_indexes: Vec<(usize, u32)>,
+    remote_mode: RemoteVisibilityFilterMode,
+    /// Immutable-only segment views per `plan_position` for Mode B remote workers that must
+    /// rebuild an `FFHelper` whose scan sits behind a network boundary.
+    #[serde(default)]
+    remote_resolver_views: Vec<(usize, Vec<SegmentViewEntry>)>,
+}
 
 /// Physical plan node that checks heap visibility and lazily resolves packed DocAddresses.
 ///
@@ -1012,9 +1035,11 @@ pub struct VisibilityFilterExec {
     /// Per-plan_position FFHelpers for resolving packed DocAddresses to real ctids.
     /// Wired by `VisibilityCtidResolverRule` after plan construction.
     ctid_resolvers: Mutex<Vec<Option<CtidResolver>>>,
-    /// Set by `prepare_remote_plan` when every source checked by this node is 100% immutable
-    /// and all-visible, allowing remote execution without opening the heap or taking a snapshot.
-    all_visible_bypass: Arc<AtomicBool>,
+    /// Placement mode stamped by `prepare_remote_plan` for remote TCP MPP execution.
+    remote_mode: Arc<Mutex<RemoteVisibilityFilterMode>>,
+    /// Present only on remote TCP workers decoded in Mode B (`RemoteCoordinatorVm`). Always
+    /// `None` on coordinator head stage, coordinator `worker-0`, and local DSM workers.
+    remote_visibility_callback: Option<Arc<dyn RemoteHeapVisibilityCallback>>,
 }
 
 impl fmt::Debug for VisibilityFilterExec {
@@ -1070,7 +1095,8 @@ impl VisibilityFilterExec {
             properties,
             metrics: ExecutionPlanMetricsSet::new(),
             ctid_resolvers: Mutex::new(vec![None; resolver_len]),
-            all_visible_bypass: Arc::new(AtomicBool::new(false)),
+            remote_mode: Arc::new(Mutex::new(RemoteVisibilityFilterMode::CoordinatorPinned)),
+            remote_visibility_callback: None,
         })
     }
 
@@ -1126,7 +1152,9 @@ impl VisibilityFilterExec {
             .ctid_resolvers
             .lock()
             .expect("VisibilityFilterExec ctid_resolvers lock poisoned") = resolvers;
-        new_node.set_remote_all_visible_bypass(self.is_remote_all_visible_bypass());
+        new_node.set_remote_mode(self.remote_mode());
+        let mut new_node = new_node;
+        new_node.remote_visibility_callback = self.remote_visibility_callback.clone();
         Ok(new_node)
     }
 
@@ -1156,26 +1184,41 @@ impl VisibilityFilterExec {
         resolvers[plan_pos] = Some(resolver);
     }
 
-    /// Marks whether all sources checked by this node were proven 100% immutable and all-visible
-    /// on the coordinator, permitting lock-free remote passthrough in M0.
-    pub fn set_remote_all_visible_bypass(&self, bypass: bool) {
-        self.all_visible_bypass.store(bypass, Ordering::Release);
+    /// Configures how this node executes under remote TCP MPP (Mode A coordinator-pinned,
+    /// all-visible bypass, or Mode B remote coordinator VM + batched RPC).
+    pub fn set_remote_mode(&self, mode: RemoteVisibilityFilterMode) {
+        *self
+            .remote_mode
+            .lock()
+            .expect("VisibilityFilterExec remote_mode lock poisoned") = mode;
+    }
+
+    pub fn remote_mode(&self) -> RemoteVisibilityFilterMode {
+        self.remote_mode
+            .lock()
+            .expect("VisibilityFilterExec remote_mode lock poisoned")
+            .clone()
     }
 
     pub fn is_remote_all_visible_bypass(&self) -> bool {
-        self.all_visible_bypass.load(Ordering::Acquire)
+        matches!(
+            self.remote_mode(),
+            RemoteVisibilityFilterMode::AllVisibleBypass
+        )
     }
 
-    /// True when this node must run on the coordinator because at least one checked source
-    /// requires local heap / MVCC snapshot access.
+    /// True when this node must run on the coordinator (Mode A) rather than on remote workers.
     pub fn requires_coordinator(&self) -> bool {
-        !self.is_remote_all_visible_bypass()
+        matches!(
+            self.remote_mode(),
+            RemoteVisibilityFilterMode::CoordinatorPinned
+        )
     }
 
     /// Serialize for leader dispatch. The `ctid_resolvers` are live and don't travel; the worker
     /// pulls them from the scans in its decoded subtree, keyed by plan_position.
-    pub fn encode_for_dispatch(&self) -> Result<Vec<u8>> {
-        let ctid_resolver_indexes: Vec<(usize, u32)> = self
+    pub fn encode_for_dispatch(&self, remote_encode_views: &[SegmentView]) -> Result<Vec<u8>> {
+        let resolver_indexes: Vec<(usize, u32)> = self
             .ctid_resolvers
             .lock()
             .expect("VisibilityFilterExec ctid_resolvers lock poisoned")
@@ -1183,14 +1226,31 @@ impl VisibilityFilterExec {
             .enumerate()
             .filter_map(|(pos, r)| r.as_ref().map(|res| (pos, res.indexrelid)))
             .collect();
-        let payload: VisibilityDispatchPayload = (
-            self.plan_pos_oids.clone(),
-            self.table_names.clone(),
-            self.projection.clone(),
-            ctid_resolver_indexes,
-            self.is_remote_all_visible_bypass(),
-        );
-        serde_json::to_vec(&payload).map_err(|e| {
+        let remote_mode = self.remote_mode();
+        let remote_resolver_views = if matches!(
+            remote_mode,
+            RemoteVisibilityFilterMode::RemoteCoordinatorVm(_)
+        ) {
+            resolver_indexes
+                .iter()
+                .filter_map(|&(pos, _)| {
+                    remote_encode_views
+                        .get(pos)
+                        .map(|view| (pos, view.entries().to_vec()))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let descriptor = VisibilityDispatchDescriptor {
+            plan_pos_oids: self.plan_pos_oids.clone(),
+            table_names: self.table_names.clone(),
+            projection: self.projection.clone(),
+            resolver_indexes,
+            remote_mode,
+            remote_resolver_views,
+        };
+        serde_json::to_vec(&descriptor).map_err(|e| {
             DataFusionError::Internal(format!("VisibilityFilterExec dispatch: serialize: {e}"))
         })
     }
@@ -1202,33 +1262,79 @@ impl VisibilityFilterExec {
         ctid_resolvers: Vec<(usize, CtidResolver)>,
         decode_mode: VisibilityDecodeMode<'_>,
     ) -> Result<Arc<dyn ExecutionPlan>> {
-        let (plan_pos_oids, table_names, projection, resolver_indexes, all_visible_bypass): VisibilityDispatchPayload =
+        let descriptor: VisibilityDispatchDescriptor =
             serde_json::from_slice(buf).map_err(|e| {
                 DataFusionError::Internal(format!(
                     "VisibilityFilterExec dispatch: deserialize: {e}"
                 ))
             })?;
-        let exec = VisibilityFilterExec::try_new(input, plan_pos_oids, table_names, projection)?;
-        exec.set_remote_all_visible_bypass(all_visible_bypass);
+        let mut exec = VisibilityFilterExec::try_new(
+            input,
+            descriptor.plan_pos_oids,
+            descriptor.table_names,
+            descriptor.projection,
+        )?;
+        exec.set_remote_mode(descriptor.remote_mode.clone());
         match decode_mode {
-            VisibilityDecodeMode::RemoteWorker => {
-                if !all_visible_bypass {
+            VisibilityDecodeMode::RemoteWorker { callback } => match descriptor.remote_mode {
+                RemoteVisibilityFilterMode::CoordinatorPinned => {
                     return Err(DataFusionError::Internal(
                         "VisibilityFilterExec dispatch: coordinator-only visibility filter \
                          was routed to a remote worker"
                             .into(),
                     ));
                 }
-                for (plan_pos, resolver) in ctid_resolvers {
-                    exec.set_ctid_resolver(plan_pos, resolver);
+                RemoteVisibilityFilterMode::AllVisibleBypass => {
+                    for (plan_pos, resolver) in ctid_resolvers {
+                        exec.set_ctid_resolver(plan_pos, resolver);
+                    }
+                    return Ok(Arc::new(exec));
                 }
-                return Ok(Arc::new(exec));
-            }
+                RemoteVisibilityFilterMode::RemoteCoordinatorVm(_) => {
+                    for (plan_pos, resolver) in ctid_resolvers {
+                        exec.set_ctid_resolver(plan_pos, resolver);
+                    }
+                    for (plan_pos, indexrelid) in descriptor.resolver_indexes {
+                        if exec
+                            .ctid_resolvers
+                            .lock()
+                            .expect("VisibilityFilterExec ctid_resolvers lock poisoned")
+                            .get(plan_pos)
+                            .and_then(|r| r.as_ref())
+                            .is_some()
+                        {
+                            continue;
+                        }
+                        let view_entries = descriptor
+                            .remote_resolver_views
+                            .iter()
+                            .find_map(|(p, entries)| (*p == plan_pos).then(|| entries.clone()))
+                            .ok_or_else(|| {
+                                DataFusionError::Internal(format!(
+                                    "VisibilityFilterExec dispatch: missing remote segment view \
+                                     for plan_position {plan_pos}"
+                                ))
+                            })?;
+                        let ffhelper = open_rebuilt_ffhelper(
+                            indexrelid,
+                            &[],
+                            MvccSatisfies::RemoteWorker(SegmentView::new(view_entries)),
+                            RelationOpenMode::RemoteAccessShareLock,
+                        )?;
+                        exec.set_ctid_resolver(
+                            plan_pos,
+                            CtidResolver::new(indexrelid, ffhelper, None),
+                        );
+                    }
+                    exec.remote_visibility_callback = Some(callback);
+                    return Ok(Arc::new(exec));
+                }
+            },
             VisibilityDecodeMode::Local(index_segment_views) => {
                 for (plan_pos, resolver) in ctid_resolvers {
                     exec.set_ctid_resolver(plan_pos, resolver);
                 }
-                for (plan_pos, indexrelid) in resolver_indexes {
+                for (plan_pos, indexrelid) in descriptor.resolver_indexes {
                     if exec
                         .ctid_resolvers
                         .lock()
@@ -1343,7 +1449,7 @@ impl ExecutionPlan for VisibilityFilterExec {
             .lock()
             .expect("VisibilityFilterExec ctid_resolvers lock poisoned")
             .clone();
-        let new_node = VisibilityFilterExec::try_new(
+        let mut new_node = VisibilityFilterExec::try_new(
             children.remove(0),
             self.plan_pos_oids.clone(),
             self.table_names.clone(),
@@ -1353,7 +1459,8 @@ impl ExecutionPlan for VisibilityFilterExec {
             .ctid_resolvers
             .lock()
             .expect("VisibilityFilterExec ctid_resolvers lock poisoned") = resolvers;
-        new_node.set_remote_all_visible_bypass(self.is_remote_all_visible_bypass());
+        new_node.set_remote_mode(self.remote_mode());
+        new_node.remote_visibility_callback = self.remote_visibility_callback.clone();
         Ok(Arc::new(new_node))
     }
 
@@ -1525,54 +1632,107 @@ impl ExecutionPlan for VisibilityFilterExec {
             .lock()
             .expect("VisibilityFilterExec ctid_resolvers lock poisoned")
             .clone();
+        let remote_mode = self.remote_mode();
+        let remote_callback = self.remote_visibility_callback.clone();
         let mut checkers = crate::postgres::customscan::mpp::MainThread::new(
             crate::postgres::customscan::mpp::try_run_on_main_thread(|_| -> Result<_> {
-                let snapshot = unsafe { pg_sys::GetActiveSnapshot() };
-                if snapshot.is_null() {
-                    panic!("VisibilityFilterExec requires an active Postgres snapshot");
+                match (&remote_mode, &remote_callback) {
+                    (RemoteVisibilityFilterMode::RemoteCoordinatorVm(maps), Some(callback)) => {
+                        let mut checkers = Vec::with_capacity(self.plan_pos_oids.len());
+                        for &(plan_pos, heap_oid) in &self.plan_pos_oids {
+                            let col_name = CtidColumn::new(plan_pos).to_string();
+                            let (col_idx, _) =
+                                input_schema.column_with_name(&col_name).ok_or_else(|| {
+                                    DataFusionError::Execution(format!(
+                                        "VisibilityFilterExec: missing ctid column '{}'",
+                                        col_name
+                                    ))
+                                })?;
+                            let resolver = resolvers
+                                .get(plan_pos)
+                                .and_then(|r| r.as_ref())
+                                .ok_or_else(|| {
+                                    DataFusionError::Execution(format!(
+                                        "VisibilityFilterExec: no ctid resolver wired for \
+                                         plan_position {plan_pos}."
+                                    ))
+                                })?;
+                            let coord_vm = maps
+                                .iter()
+                                .find_map(|(pos, vm)| (*pos == plan_pos).then(|| vm.clone()))
+                                .unwrap_or_default();
+                            let mut visibility = VisibilityChecker::remote(
+                                heap_oid.to_u32(),
+                                coord_vm,
+                                Arc::clone(callback),
+                            )
+                            .with_ffhelper(Arc::clone(&resolver.ffhelper));
+                            visibility.set_topk_retry_state(resolver.topk_retry_state.clone());
+                            let is_pruned = self
+                                .projection
+                                .as_ref()
+                                .is_some_and(|proj| !proj.contains(&col_idx));
+                            checkers.push(CtidCheckerEntry {
+                                col_idx,
+                                checker: visibility,
+                                state: DeferredCtidMaterializationState::default(),
+                                is_pruned,
+                            });
+                        }
+                        Ok(checkers)
+                    }
+                    _ => {
+                        let snapshot = unsafe { pg_sys::GetActiveSnapshot() };
+                        if snapshot.is_null() {
+                            panic!("VisibilityFilterExec requires an active Postgres snapshot");
+                        }
+                        let mut checkers = Vec::with_capacity(self.plan_pos_oids.len());
+                        for &(plan_pos, heap_oid) in &self.plan_pos_oids {
+                            let col_name = CtidColumn::new(plan_pos).to_string();
+                            let (col_idx, _) =
+                                input_schema.column_with_name(&col_name).ok_or_else(|| {
+                                    DataFusionError::Execution(format!(
+                                        "VisibilityFilterExec: missing ctid column '{}'",
+                                        col_name
+                                    ))
+                                })?;
+                            let heaprel = PgSearchRelation::open(heap_oid);
+                            let resolver = resolvers
+                                .get(plan_pos)
+                                .and_then(|r| r.as_ref())
+                                .ok_or_else(|| {
+                                    DataFusionError::Execution(format!(
+                                        "VisibilityFilterExec: no ctid resolver wired for \
+                                         plan_position {plan_pos}. \
+                                         VisibilityCtidResolverRule must run before execute."
+                                    ))
+                                })?;
+                            let mut visibility =
+                                VisibilityChecker::with_rel_and_snap(&heaprel, snapshot)
+                                    .with_ffhelper(Arc::clone(&resolver.ffhelper));
+                            visibility.set_topk_retry_state(resolver.topk_retry_state.clone());
+                            let is_pruned = self
+                                .projection
+                                .as_ref()
+                                .is_some_and(|proj| !proj.contains(&col_idx));
+                            checkers.push(CtidCheckerEntry {
+                                col_idx,
+                                checker: visibility,
+                                state: DeferredCtidMaterializationState::default(),
+                                is_pruned,
+                            });
+                        }
+                        Ok(checkers)
+                    }
                 }
-                let mut checkers = Vec::with_capacity(self.plan_pos_oids.len());
-                for &(plan_pos, heap_oid) in &self.plan_pos_oids {
-                    let col_name = CtidColumn::new(plan_pos).to_string();
-                    let (col_idx, _) =
-                        input_schema.column_with_name(&col_name).ok_or_else(|| {
-                            DataFusionError::Execution(format!(
-                                "VisibilityFilterExec: missing ctid column '{}'",
-                                col_name
-                            ))
-                        })?;
-                    let heaprel = PgSearchRelation::open(heap_oid);
-                    let resolver = resolvers
-                        .get(plan_pos)
-                        .and_then(|r| r.as_ref())
-                        .ok_or_else(|| {
-                            DataFusionError::Execution(format!(
-                                "VisibilityFilterExec: no ctid resolver wired for \
-                                 plan_position {plan_pos}. \
-                                 VisibilityCtidResolverRule must run before execute."
-                            ))
-                        })?;
-                    let mut visibility = VisibilityChecker::with_rel_and_snap(&heaprel, snapshot)
-                        .with_ffhelper(Arc::clone(&resolver.ffhelper));
-                    visibility.set_topk_retry_state(resolver.topk_retry_state.clone());
-                    let is_pruned = self
-                        .projection
-                        .as_ref()
-                        .is_some_and(|proj| !proj.contains(&col_idx));
-                    checkers.push(CtidCheckerEntry {
-                        col_idx,
-                        checker: visibility,
-                        state: DeferredCtidMaterializationState::default(),
-                        is_pruned,
-                    });
-                }
-                Ok(checkers)
             })?,
         );
 
         let baseline_metrics = BaselineMetrics::new(&self.metrics, partition);
         let ctids_fetched = MetricBuilder::new(&self.metrics).counter("ctids_fetched", partition);
         let ctids_lazy = MetricBuilder::new(&self.metrics).counter("ctids_lazy", partition);
+        let plan_metrics = self.metrics.clone();
+        let mut remote_vis_flusher = crate::scan::execution_plan::RemoteVisMetricFlusher::default();
         let stream_input_schema = Arc::clone(&input_schema);
         let projection = self.projection.clone();
         let stream_gen = async_stream::try_stream! {
@@ -1581,16 +1741,23 @@ impl ExecutionPlan for VisibilityFilterExec {
                 let timer = baseline_metrics.elapsed_compute().timer();
                 let result = match batch_res {
                     Ok(batch) => {
-                        let (filtered, stats) =
+                        let (filtered, stats, remote_totals) =
                             crate::postgres::customscan::mpp::try_run_on_main_thread(|token| {
-                                filter_batch(
-                                    &stream_input_schema,
-                                    checkers.get_mut(token),
-                                    batch,
-                                )
+                                let entries = checkers.get_mut(token);
+                                let (filtered, stats) =
+                                    filter_batch(&stream_input_schema, entries, batch)?;
+                                let mut totals = RemoteVisibilityCounters::default();
+                                for entry in entries.iter() {
+                                    let c = entry.checker.remote_visibility_counters();
+                                    totals.rpc_calls += c.rpc_calls;
+                                    totals.rpc_ctids += c.rpc_ctids;
+                                    totals.cache_hits += c.cache_hits;
+                                }
+                                Ok((filtered, stats, totals))
                             })?;
                         ctids_fetched.add(stats.fetched);
                         ctids_lazy.add(stats.lazy);
+                        remote_vis_flusher.flush(&plan_metrics, partition, remote_totals);
                         match &projection {
                             Some(proj) => filtered
                                 .project(proj)
@@ -1693,6 +1860,9 @@ pub fn materialize_and_check_deferred_ctid(
                 &state.segment_doc_ids,
                 &mut state.segment_mask,
             );
+            if let Some(err) = checker.take_remote_error() {
+                return Err(DataFusionError::Execution(err).into());
+            }
             mask.for_each_visible(|i| {
                 state.visible_mask[rows[i].0] = true;
             });
@@ -1702,6 +1872,9 @@ pub fn materialize_and_check_deferred_ctid(
                 &state.segment_doc_ids,
                 &mut state.segment_ctids,
             );
+            if let Some(err) = checker.take_remote_error() {
+                return Err(DataFusionError::Execution(err).into());
+            }
             ctids.for_each_visible(|i, ctid| {
                 let row_idx = rows[i].0;
                 state.visible_mask[row_idx] = true;

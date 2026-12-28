@@ -57,7 +57,7 @@ use datafusion::physical_plan::{
 };
 use datafusion_distributed::{
     DesiredTaskCountEvent, DesiredTaskCountEventResponse, FloatGaugeMetricExt, MaxFloatGaugeMetric,
-    ScaleUpLeafNodeEvent, ScaleUpLeafNodeEventResponse,
+    NetworkBoundaryExt, ScaleUpLeafNodeEvent, ScaleUpLeafNodeEventResponse,
 };
 use datafusion_proto::physical_plan::{
     PhysicalExtensionCodec, PhysicalPlanDecodeContext, PhysicalProtoConverterExtension,
@@ -79,7 +79,10 @@ use crate::postgres::customscan::explain::ExplainFormat;
 use crate::postgres::customscan::mpp::interrupt::check_for_cancel;
 use crate::postgres::customscan::mpp::{run_on_main_thread, try_run_on_main_thread};
 use crate::postgres::customscan::parallel::segment_view;
-use crate::postgres::heap::{TopKRetryState, VisibilityChecker};
+use crate::postgres::heap::{
+    CoordinatorVisibilityMap, RemoteHeapVisibilityCallback, RemoteVisibilityCounters,
+    SegmentVisibilityMap, TopKRetryState, VisibilityChecker,
+};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::ExprContextGuard;
 use crate::query::SearchQueryInput;
@@ -146,6 +149,18 @@ pub struct RemotePlanConfig {
     pub remote_worker_count: usize,
 }
 
+/// How a remote-eligible `PgSearchScanPlan` checks MVCC visibility on a remote TCP worker.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RemoteScanVisibility {
+    /// Skip heap/VM visibility checks (`VisibilityChecker::disabled_no_heap`): all assigned
+    /// segments are proven all-visible, `visibility => 'raw'`, or visibility is deferred to
+    /// `VisibilityFilterExec` (`defer_visibility == true`).
+    Skip,
+    /// Perform remote VM-only filtering using the coordinator-captured [`CoordinatorVisibilityMap`]
+    /// and resolve dirty-block CTIDs via `CoordinatorVisibilityService` RPCs (`VisibilityChecker::remote`).
+    CoordinatorVm(CoordinatorVisibilityMap),
+}
+
 /// Placement decision for a `PgSearchScanPlan` task variant under remote TCP MPP.
 #[derive(Clone, Debug, Default)]
 pub enum RemotePlacement {
@@ -154,19 +169,18 @@ pub enum RemotePlacement {
     Unset,
     /// Task variant must run on the coordinator (`worker-0` via `LocalWorkerContext`).
     CoordinatorOnly,
-    /// Task variant may run on any remote TCP worker without heap access (M0: all-visible
-    /// immutable segments only).
+    /// Task variant may run on any remote TCP worker without local heap access.
     RemoteEligible {
         /// Leading immutable-only prefix of the coordinator's `SegmentView`, preserving
         /// canonical `SegmentOrdinal`s `0..k`.
         segment_view: Vec<SegmentViewEntry>,
-        /// Skip heap/VM visibility checks on the remote worker (`VisibilityChecker::disabled_no_heap`).
-        skip_visibility: bool,
+        /// Visibility strategy for the assigned segments on the remote worker.
+        visibility: RemoteScanVisibility,
     },
 }
 
 /// How [`PgSearchScanPlan::decode_for_dispatch`] opens relations and resolves MVCC views.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum ScanDecodeMode<'a> {
     /// Local DSM parallel worker (or serial/standalone decode when `parallel_state` is `None`).
     LocalDsm {
@@ -180,8 +194,58 @@ pub enum ScanDecodeMode<'a> {
         expr_context: Option<*mut pg_sys::ExprContext>,
     },
     /// Persistent remote TCP worker: acquires `AccessShareLock` on the index relation, uses
-    /// `MvccSatisfies::RemoteWorker` over the wire-carried immutable view, and skips heap open.
-    RemoteWorker,
+    /// `MvccSatisfies::RemoteWorker` over the wire-carried immutable view, and checks dirty
+    /// blocks via `visibility_callback` when `RemoteScanVisibility::CoordinatorVm` is set.
+    RemoteWorker {
+        visibility_callback: Arc<dyn RemoteHeapVisibilityCallback>,
+    },
+}
+
+/// Lazily registers and increments `remote_vis_rpc_calls`, `remote_vis_rpc_ctids`, and
+/// `remote_vis_cache_hits` counters only when non-zero so clean scans emit no extra EXPLAIN lines.
+#[derive(Default)]
+pub(crate) struct RemoteVisMetricFlusher {
+    flushed: RemoteVisibilityCounters,
+    rpc_calls: Option<Count>,
+    rpc_ctids: Option<Count>,
+    cache_hits: Option<Count>,
+}
+
+impl RemoteVisMetricFlusher {
+    pub(crate) fn flush(
+        &mut self,
+        metrics: &ExecutionPlanMetricsSet,
+        partition: usize,
+        current: RemoteVisibilityCounters,
+    ) {
+        let d_calls = current.rpc_calls.saturating_sub(self.flushed.rpc_calls);
+        if d_calls > 0 {
+            self.rpc_calls
+                .get_or_insert_with(|| {
+                    MetricBuilder::new(metrics).counter("remote_vis_rpc_calls", partition)
+                })
+                .add(d_calls);
+            self.flushed.rpc_calls = current.rpc_calls;
+        }
+        let d_ctids = current.rpc_ctids.saturating_sub(self.flushed.rpc_ctids);
+        if d_ctids > 0 {
+            self.rpc_ctids
+                .get_or_insert_with(|| {
+                    MetricBuilder::new(metrics).counter("remote_vis_rpc_ctids", partition)
+                })
+                .add(d_ctids);
+            self.flushed.rpc_ctids = current.rpc_ctids;
+        }
+        let d_hits = current.cache_hits.saturating_sub(self.flushed.cache_hits);
+        if d_hits > 0 {
+            self.cache_hits
+                .get_or_insert_with(|| {
+                    MetricBuilder::new(metrics).counter("remote_vis_cache_hits", partition)
+                })
+                .add(d_hits);
+            self.flushed.cache_hits = current.cache_hits;
+        }
+    }
 }
 
 #[derive(Default, Clone)]
@@ -800,6 +864,24 @@ impl PgSearchScanPlan {
         &self.remote_placement
     }
 
+    /// Heap relation OID scanned by this plan, if execution state is still initialized.
+    pub fn heap_relid(&self) -> Option<u32> {
+        let state_guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &*state_guard {
+            ExecutionState::Shared { scan_state, .. }
+            | ExecutionState::RangePartitioned { scan_state, .. }
+            | ExecutionState::AssignedSegments { scan_state, .. } => {
+                Some(run_on_main_thread(|token| {
+                    scan_state.get(token).scanner_config.heap_relid
+                }))
+            }
+            ExecutionState::Consumed | ExecutionState::Uninitialized => None,
+        }
+    }
+
     /// Late-bind the shared `ParallelScanState` into this scan's execution state (#5667).
     ///
     /// Under the plan-first MPP launch the leader builds its plan before the DSM exists, so
@@ -1414,14 +1496,14 @@ impl PgSearchScanPlan {
                 .transpose()
         })?;
 
-        let (remote_segment_view, remote_skip_visibility, requires_coordinator) =
+        let (remote_segment_view, remote_visibility, requires_coordinator) =
             match &self.remote_placement {
                 RemotePlacement::RemoteEligible {
                     segment_view,
-                    skip_visibility,
-                } => (Some(segment_view.clone()), *skip_visibility, false),
-                RemotePlacement::CoordinatorOnly => (None, false, true),
-                RemotePlacement::Unset => (None, false, false),
+                    visibility,
+                } => (Some(segment_view.clone()), Some(visibility.clone()), false),
+                RemotePlacement::CoordinatorOnly => (None, None, true),
+                RemotePlacement::Unset => (None, None, false),
             };
 
         let descriptor = ScanDispatchDescriptor {
@@ -1444,7 +1526,7 @@ impl PgSearchScanPlan {
             partition_segments: self.partition_segments.clone(),
             assigned_segments,
             remote_segment_view,
-            remote_skip_visibility,
+            remote_visibility,
             requires_coordinator,
             scan_mode: scanner_config.scan_mode,
             lazy_sort,
@@ -1479,13 +1561,13 @@ impl PgSearchScanPlan {
             DataFusionError::Internal(format!("PgSearchScan dispatch: deserialize: {e}"))
         })?;
 
-        let (parallel_state, expr_context) = match decode_mode {
+        let (parallel_state, expr_context) = match &decode_mode {
             ScanDecodeMode::LocalDsm {
                 parallel_state,
                 expr_context,
-            } => (parallel_state, expr_context),
-            ScanDecodeMode::CoordinatorLocal { expr_context, .. } => (None, expr_context),
-            ScanDecodeMode::RemoteWorker => {
+            } => (*parallel_state, *expr_context),
+            ScanDecodeMode::CoordinatorLocal { expr_context, .. } => (None, *expr_context),
+            ScanDecodeMode::RemoteWorker { .. } => {
                 if descriptor.requires_coordinator {
                     return Err(DataFusionError::Internal(
                         "PgSearchScan dispatch: coordinator-only scan was routed to a remote worker"
@@ -1538,8 +1620,8 @@ impl PgSearchScanPlan {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let index_open_mode = match decode_mode {
-            ScanDecodeMode::RemoteWorker => RelationOpenMode::RemoteAccessShareLock,
+        let index_open_mode = match &decode_mode {
+            ScanDecodeMode::RemoteWorker { .. } => RelationOpenMode::RemoteAccessShareLock,
             ScanDecodeMode::LocalDsm { .. } | ScanDecodeMode::CoordinatorLocal { .. } => {
                 RelationOpenMode::LocalOpen
             }
@@ -1550,8 +1632,8 @@ impl PgSearchScanPlan {
         // - RemoteWorker: immutable wire-carried view (`MvccSatisfies::RemoteWorker`).
         // - CoordinatorLocal: coordinator's full source views (`MvccSatisfies::ParallelWorker`).
         // - LocalDsm: per-source or single-source frozen segment view from `ParallelScanState`.
-        let mvcc = match decode_mode {
-            ScanDecodeMode::RemoteWorker => {
+        let mvcc = match &decode_mode {
+            ScanDecodeMode::RemoteWorker { .. } => {
                 let entries = descriptor.remote_segment_view.clone().ok_or_else(|| {
                     DataFusionError::Internal(
                         "PgSearchScan dispatch: remote worker scan missing wire segment view"
@@ -1570,7 +1652,7 @@ impl PgSearchScanPlan {
                 _ => MvccSatisfies::Snapshot,
             },
             ScanDecodeMode::LocalDsm { parallel_state, .. } => {
-                match (descriptor.source_idx, parallel_state) {
+                match (descriptor.source_idx, *parallel_state) {
                     (None, Some(ps)) => MvccSatisfies::ParallelWorker(unsafe { segment_view(ps) }),
                     (Some(idx), Some(ps)) => {
                         let source_count = unsafe { (*ps).source_count() };
@@ -1587,7 +1669,7 @@ impl PgSearchScanPlan {
         };
 
         let query = descriptor.scan_mode.query();
-        if matches!(decode_mode, ScanDecodeMode::RemoteWorker) && query.has_heap_filters() {
+        if matches!(decode_mode, ScanDecodeMode::RemoteWorker { .. }) && query.has_heap_filters() {
             return Err(DataFusionError::Internal(
                 "PgSearchScan dispatch: heap filters cannot execute on a remote worker".into(),
             ));
@@ -1653,15 +1735,45 @@ impl PgSearchScanPlan {
             &reader,
             &descriptor.which_fast_fields,
         ));
-        let visibility = match decode_mode {
-            ScanDecodeMode::RemoteWorker => {
-                if !descriptor.remote_skip_visibility && descriptor.check_visibility {
-                    return Err(DataFusionError::Internal(
-                        "PgSearchScan dispatch: remote worker scan requires remote_skip_visibility in M0"
-                            .into(),
-                    ));
+        let visibility = match &decode_mode {
+            ScanDecodeMode::RemoteWorker {
+                visibility_callback,
+            } => {
+                let defer_visibility = descriptor
+                    .which_fast_fields
+                    .iter()
+                    .any(|wff| matches!(wff, WhichFastField::DeferredCtid(_)));
+                match descriptor.remote_visibility.clone() {
+                    Some(RemoteScanVisibility::Skip) => {
+                        if descriptor.check_visibility && !defer_visibility {
+                            // Allowed only when all assigned segments were proven all-visible on
+                            // the coordinator.
+                        }
+                        VisibilityChecker::disabled_no_heap().with_ffhelper(Arc::clone(&ffhelper))
+                    }
+                    Some(RemoteScanVisibility::CoordinatorVm(coord_vm)) => {
+                        if !descriptor.check_visibility || defer_visibility {
+                            VisibilityChecker::disabled_no_heap()
+                                .with_ffhelper(Arc::clone(&ffhelper))
+                        } else {
+                            VisibilityChecker::remote(
+                                descriptor.heap_relid,
+                                coord_vm,
+                                Arc::clone(visibility_callback),
+                            )
+                            .with_ffhelper(Arc::clone(&ffhelper))
+                        }
+                    }
+                    None => {
+                        if descriptor.check_visibility && !defer_visibility {
+                            return Err(DataFusionError::Internal(
+                                "PgSearchScan dispatch: remote worker scan missing remote_visibility"
+                                    .into(),
+                            ));
+                        }
+                        VisibilityChecker::disabled_no_heap().with_ffhelper(Arc::clone(&ffhelper))
+                    }
                 }
-                VisibilityChecker::disabled_no_heap().with_ffhelper(Arc::clone(&ffhelper))
             }
             ScanDecodeMode::LocalDsm { .. } | ScanDecodeMode::CoordinatorLocal { .. } => {
                 let heap_rel = PgSearchRelation::open(pg_sys::Oid::from(descriptor.heap_relid));
@@ -1768,13 +1880,18 @@ impl PgSearchScanPlan {
         }
         plan.dynamic_filters = dynamic_filters;
         plan.eager_fields = descriptor.eager_fields;
-        plan.remote_placement = match descriptor.remote_segment_view {
-            Some(segment_view) => RemotePlacement::RemoteEligible {
+        plan.remote_placement = match (descriptor.remote_segment_view, descriptor.remote_visibility)
+        {
+            (Some(segment_view), Some(visibility)) => RemotePlacement::RemoteEligible {
                 segment_view,
-                skip_visibility: descriptor.remote_skip_visibility,
+                visibility,
             },
-            None if descriptor.requires_coordinator => RemotePlacement::CoordinatorOnly,
-            None => RemotePlacement::Unset,
+            (Some(segment_view), None) => RemotePlacement::RemoteEligible {
+                segment_view,
+                visibility: RemoteScanVisibility::Skip,
+            },
+            (None, _) if descriptor.requires_coordinator => RemotePlacement::CoordinatorOnly,
+            (None, _) => RemotePlacement::Unset,
         };
         plan._expr_context_guard = fallback_guard;
         let final_plan = if let Some(segments) = descriptor.assigned_segments {
@@ -1785,7 +1902,7 @@ impl PgSearchScanPlan {
             let is_shared_view = parallel_state.is_some()
                 || matches!(
                     decode_mode,
-                    ScanDecodeMode::CoordinatorLocal { .. } | ScanDecodeMode::RemoteWorker
+                    ScanDecodeMode::CoordinatorLocal { .. } | ScanDecodeMode::RemoteWorker { .. }
                 );
             let classified = descriptor.partition_segments.map(|segments| {
                 if is_shared_view {
@@ -1852,10 +1969,9 @@ struct ScanDispatchDescriptor {
     /// Wire-carried immutable-only `SegmentView` entries for remote workers (no DSM).
     #[serde(default)]
     remote_segment_view: Option<Vec<SegmentViewEntry>>,
-    /// Skip heap/VM visibility checks on remote workers when every assigned segment is proven
-    /// all-visible on the coordinator (or `visibility => 'raw'`).
+    /// Remote visibility strategy (`Skip` or `CoordinatorVm`) for remote workers.
     #[serde(default)]
-    remote_skip_visibility: bool,
+    remote_visibility: Option<RemoteScanVisibility>,
     /// Defensive guard indicating this task must only decode/execute on the coordinator.
     #[serde(default)]
     requires_coordinator: bool,
@@ -2778,6 +2894,7 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
         let mut filter_trackers: Option<Vec<DynamicFilterTracker>> = None;
         let mut pre_filters: Vec<PreFilter> = Vec::new();
         let mut score_threshold: Option<Score> = None;
+        let mut remote_vis_metrics = RemoteVisMetricFlusher::default();
         loop {
             // `block_on_next` holds interrupts while this stream runs, so the scanner's own
             // checks can't fire. Bail out instead and let the caller act on the interrupt
@@ -2875,6 +2992,11 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
                         &rows_pruned,
                         exhausted,
                     );
+                    remote_vis_metrics.flush(
+                        &plan_metrics,
+                        target_partition,
+                        ss.visibility.remote_visibility_counters(),
+                    );
 
                     Ok(next_batch.map(|batch| batch.to_record_batch(&schema)))
                 })?;
@@ -2939,8 +3061,12 @@ pub(super) fn build_filters(
 /// A wrapper that implements `Send` for a stream whose inner Tantivy/Postgres state is accessed
 /// exclusively on the Postgres main thread via `run_on_main_thread` and dropped on the main
 /// thread via `drop_on_main_thread`.
+///
+/// The inner stream is heap-pinned (`Pin<Box<T>>`) at construction so `Drop` can transfer the
+/// `Box` pointer to `drop_on_main_thread` without ever moving a pinned `!Unpin` `async_stream`
+/// coroutine after it has been polled (preserving self-referential pointers across cancellation).
 pub struct UnsafeSendStream<T: 'static> {
-    stream: std::mem::ManuallyDrop<T>,
+    stream: Option<Pin<Box<T>>>,
     schema: SchemaRef,
     failed: bool,
 }
@@ -2948,19 +3074,20 @@ pub struct UnsafeSendStream<T: 'static> {
 impl<T: 'static> UnsafeSendStream<T> {
     pub unsafe fn new(stream: T, schema: SchemaRef) -> Self {
         Self {
-            stream: std::mem::ManuallyDrop::new(stream),
+            stream: Some(Box::pin(stream)),
             schema,
             failed: false,
         }
     }
 }
 
-// NOTE: We intentionally do NOT use `impl_safe_drop!` here because this only forwards the inner
-// stream to `drop_on_main_thread`, where its own `Drop` impls handle unwinding and process exit.
+// NOTE: We intentionally do NOT use `impl_safe_drop!` here because this only forwards the pinned
+// heap box to `drop_on_main_thread`, where its own `Drop` impls handle unwinding and process exit.
 impl<T: 'static> Drop for UnsafeSendStream<T> {
     fn drop(&mut self) {
-        let stream = unsafe { std::mem::ManuallyDrop::take(&mut self.stream) };
-        crate::postgres::customscan::mpp::drop_on_main_thread(stream);
+        if let Some(stream) = self.stream.take() {
+            crate::postgres::customscan::mpp::drop_on_main_thread(stream);
+        }
     }
 }
 
@@ -2970,12 +3097,15 @@ impl<T: Stream<Item = Result<RecordBatch>> + 'static> Stream for UnsafeSendStrea
     type Item = Result<RecordBatch>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = unsafe { self.get_unchecked_mut() };
+        let this = self.get_mut();
         if this.failed {
             return Poll::Ready(None);
         }
+        let Some(stream) = this.stream.as_mut() else {
+            return Poll::Ready(None);
+        };
         let poll = match crate::postgres::customscan::mpp::catch_worker_panic(|| {
-            Ok(unsafe { Pin::new_unchecked(&mut *this.stream).poll_next(cx) })
+            Ok(stream.as_mut().poll_next(cx))
         }) {
             Ok(poll) => poll,
             Err(err) => Poll::Ready(Some(Err(err))),
@@ -3048,12 +3178,33 @@ struct ScanRemoteClassification {
     immutable_view: SegmentView,
     immutable_ids: HashSet<SegmentId>,
     has_mutable_segments: bool,
+    all_immutable_all_visible: bool,
+    max_dirty_fraction: f64,
+    defer_visibility: bool,
+    checks_visibility: bool,
+    coord_vm: CoordinatorVisibilityMap,
     local_only: Vec<(SegmentId, u64)>,
     remote_eligible: Vec<(SegmentId, u64)>,
 }
 
+impl ScanRemoteClassification {
+    fn visibility_for_segments(&self, segments: &[SegmentId]) -> RemoteScanVisibility {
+        if !self.checks_visibility || self.defer_visibility {
+            return RemoteScanVisibility::Skip;
+        }
+        let allowed: HashSet<SegmentId> = segments.iter().copied().collect();
+        let filtered = self.coord_vm.filter_segments(&allowed);
+        if filtered.is_all_visible() {
+            RemoteScanVisibility::Skip
+        } else {
+            RemoteScanVisibility::CoordinatorVm(filtered)
+        }
+    }
+}
+
 fn classify_scan_segments_for_remote(scan: &PgSearchScanPlan) -> Option<ScanRemoteClassification> {
     let force_local = scan.resolved_query().has_heap_filters() || scan.vector_order_by().is_some();
+    let dirty_pin_threshold = crate::gucs::distributed_dirty_pin_threshold();
     let mut state_guard = scan.state.lock().unwrap();
     run_on_main_thread(|token| {
         let scan_state = match &mut *state_guard {
@@ -3067,19 +3218,48 @@ fn classify_scan_segments_for_remote(scan: &PgSearchScanPlan) -> Option<ScanRemo
         let immutable_ids: HashSet<SegmentId> = immutable_view.ids().collect();
         let has_mutable_segments = immutable_view.len() < full_view.len();
         let checks_visibility = scan_state.visibility.checks_visibility();
+        let defer_visibility = scan_state
+            .scanner_config
+            .which_fast_fields
+            .iter()
+            .any(|wff| matches!(wff, WhichFastField::DeferredCtid(_)));
+        let nblocks = scan_state.visibility.nblocks();
 
         let mut local_only = Vec::new();
         let mut remote_eligible = Vec::new();
+        let mut vm_segments = Vec::with_capacity(immutable_ids.len());
+        let mut all_immutable_all_visible = true;
+        let mut max_dirty_fraction = 0.0f64;
+
         for (seg_ord, seg_reader) in scan_state.reader.segment_readers().iter().enumerate() {
             let seg_id = seg_reader.segment_id();
             let weight = u64::from(seg_reader.max_doc());
+            if !immutable_ids.contains(&seg_id) {
+                local_only.push((seg_id, weight));
+                continue;
+            }
+            let (seg_vm, dirty_frac) = if !checks_visibility {
+                (SegmentVisibilityMap::AllVisible, Some(0.0))
+            } else {
+                scan_state
+                    .visibility
+                    .capture_segment_visibility_map(seg_ord as u32)
+                    .unwrap_or((SegmentVisibilityMap::CheckAll, None))
+            };
+            let seg_is_all_visible = seg_vm.is_all_visible();
+            all_immutable_all_visible &= seg_is_all_visible;
+            let eff_dirty_frac = dirty_frac.unwrap_or(1.0);
+            if eff_dirty_frac > max_dirty_fraction {
+                max_dirty_fraction = eff_dirty_frac;
+            }
+            vm_segments.push((seg_id, seg_vm));
+
             let is_remote_eligible = !force_local
-                && immutable_ids.contains(&seg_id)
                 && (!checks_visibility
-                    || scan_state
-                        .visibility
-                        .is_segment_all_visible(seg_ord as u32)
-                        .unwrap_or(false));
+                    || defer_visibility
+                    || seg_is_all_visible
+                    || dirty_pin_threshold >= 1.0
+                    || dirty_frac.is_some_and(|frac| frac < dirty_pin_threshold));
             if is_remote_eligible {
                 remote_eligible.push((seg_id, weight));
             } else {
@@ -3090,6 +3270,14 @@ fn classify_scan_segments_for_remote(scan: &PgSearchScanPlan) -> Option<ScanRemo
             immutable_view,
             immutable_ids,
             has_mutable_segments,
+            all_immutable_all_visible,
+            max_dirty_fraction,
+            defer_visibility,
+            checks_visibility,
+            coord_vm: CoordinatorVisibilityMap {
+                nblocks,
+                segments: vm_segments,
+            },
             local_only,
             remote_eligible,
         })
@@ -3153,7 +3341,8 @@ pub fn pg_search_scan_scale_up_leaf_node(
             (0..ev.task_count)
                 .map(|i| {
                     let mut variant = (*final_scan_plan.with_assigned_partition(i)).clone();
-                    variant.all_segments_remote_eligible = all_remote_eligible;
+                    variant.all_segments_remote_eligible =
+                        !class.has_mutable_segments && class.all_immutable_all_visible;
                     variant.has_mutable_segments = class.has_mutable_segments;
                     let can_run_remote = variant.partition_segments.as_ref().is_some_and(|ps| {
                         ps.included
@@ -3162,12 +3351,23 @@ pub fn pg_search_scan_scale_up_leaf_node(
                             .all(|id| remote_eligible_ids.contains(id))
                     });
                     if can_run_remote {
+                        let active_segs: Vec<SegmentId> = variant
+                            .partition_segments
+                            .as_ref()
+                            .map(|ps| {
+                                ps.included
+                                    .iter()
+                                    .chain(&ps.partially_included)
+                                    .copied()
+                                    .collect()
+                            })
+                            .unwrap_or_default();
                         if let Some(ps) = variant.partition_segments.as_mut() {
                             ps.pruned.retain(|id| class.immutable_ids.contains(id));
                         }
                         variant.remote_placement = RemotePlacement::RemoteEligible {
                             segment_view: class.immutable_view.entries().to_vec(),
-                            skip_visibility: true,
+                            visibility: class.visibility_for_segments(&active_segs),
                         };
                     } else {
                         variant.remote_placement = RemotePlacement::CoordinatorOnly;
@@ -3190,7 +3390,7 @@ pub fn pg_search_scan_scale_up_leaf_node(
             let placement = if all_remote_eligible && !all_segments.is_empty() {
                 RemotePlacement::RemoteEligible {
                     segment_view: class.immutable_view.entries().to_vec(),
-                    skip_visibility: true,
+                    visibility: class.visibility_for_segments(&all_segments),
                 }
             } else {
                 RemotePlacement::CoordinatorOnly
@@ -3206,7 +3406,7 @@ pub fn pg_search_scan_scale_up_leaf_node(
                         i,
                         segs,
                         place,
-                        all_remote_eligible,
+                        !class.has_mutable_segments && class.all_immutable_all_visible,
                         class.has_mutable_segments,
                     ) as Arc<dyn ExecutionPlan>
                 })
@@ -3222,14 +3422,14 @@ pub fn pg_search_scan_scale_up_leaf_node(
                     } else {
                         RemotePlacement::RemoteEligible {
                             segment_view: class.immutable_view.entries().to_vec(),
-                            skip_visibility: true,
+                            visibility: class.visibility_for_segments(&segs),
                         }
                     };
                     final_scan_plan.with_assigned_segments(
                         i,
                         segs,
                         placement,
-                        all_remote_eligible,
+                        !class.has_mutable_segments && class.all_immutable_all_visible,
                         class.has_mutable_segments,
                     ) as Arc<dyn ExecutionPlan>
                 })
@@ -3245,12 +3445,12 @@ pub fn pg_search_scan_scale_up_leaf_node(
                 0,
                 all_segments,
                 RemotePlacement::CoordinatorOnly,
-                all_remote_eligible,
+                !class.has_mutable_segments && class.all_immutable_all_visible,
                 class.has_mutable_segments,
             ) as Arc<dyn ExecutionPlan>]
         } else {
-            // Bucket 0 stays on the coordinator for mutable and non-all-visible segments;
-            // buckets 1..task_count receive LPT-packed all-visible immutable segments.
+            // Bucket 0 stays on the coordinator for mutable and heavily-dirty segments;
+            // buckets 1..task_count receive LPT-packed remote-eligible immutable segments.
             let local_segs: Vec<SegmentId> = class.local_only.iter().map(|(id, _)| *id).collect();
             let remote_buckets = lpt_partition_segments(&class.remote_eligible, ev.task_count - 1);
             let mut out = Vec::with_capacity(ev.task_count);
@@ -3258,7 +3458,7 @@ pub fn pg_search_scan_scale_up_leaf_node(
                 0,
                 local_segs,
                 RemotePlacement::CoordinatorOnly,
-                all_remote_eligible,
+                !class.has_mutable_segments && class.all_immutable_all_visible,
                 class.has_mutable_segments,
             ) as Arc<dyn ExecutionPlan>);
             for (idx, segs) in remote_buckets.into_iter().enumerate() {
@@ -3267,14 +3467,14 @@ pub fn pg_search_scan_scale_up_leaf_node(
                 } else {
                     RemotePlacement::RemoteEligible {
                         segment_view: class.immutable_view.entries().to_vec(),
-                        skip_visibility: true,
+                        visibility: class.visibility_for_segments(&segs),
                     }
                 };
                 out.push(final_scan_plan.with_assigned_segments(
                     idx + 1,
                     segs,
                     placement,
-                    all_remote_eligible,
+                    !class.has_mutable_segments && class.all_immutable_all_visible,
                     class.has_mutable_segments,
                 ) as Arc<dyn ExecutionPlan>);
             }
@@ -3295,6 +3495,9 @@ pub struct RemotePlanSummary {
     /// nodes (`TantivyFetchExec`, `TantivyDecodeExec`, `SegmentedTopKExec`) referencing these
     /// sources must run on the coordinator because remote workers only load the immutable prefix.
     pub mutable_source_indices: HashSet<usize>,
+    /// Distinct heap relation OIDs that may receive `CoordinatorVisibilityService` RPCs from
+    /// remote workers (eager `CoordinatorVm` scans and Mode B `VisibilityFilterExec`s).
+    pub remote_heap_oids: Vec<u32>,
     /// True if at least one scan variant in the plan is eligible to offload to a remote worker.
     pub has_remote_eligible_scan: bool,
     /// True if any scan uses features not supported in remote TCP mode (heap filters or vector
@@ -3302,75 +3505,218 @@ pub struct RemotePlanSummary {
     pub has_unsupported_remote_features: bool,
 }
 
+#[derive(Clone, Debug)]
+struct DeferredSourceVisibilityInfo {
+    has_mutable: bool,
+    all_visible: bool,
+    max_dirty_fraction: f64,
+    coord_vm: CoordinatorVisibilityMap,
+}
+
 /// Inspects a distributed physical plan built under [`RemotePlanConfig`] and configures
-/// [`VisibilityFilterExec`] all-visible bypass flags for M0 remote execution.
+/// [`VisibilityFilterExec`] placement (all-visible bypass, Mode A coordinator-pinned, or Mode B
+/// remote coordinator VM + batched RPC) and collects coordinator heap OIDs requiring RPC backing.
 pub fn prepare_remote_plan(plan: &Arc<dyn ExecutionPlan>) -> RemotePlanSummary {
+    use crate::gucs::DistributedVisibilityMode;
+    use crate::postgres::customscan::joinscan::visibility_filter::{
+        RemoteVisibilityFilterMode, VisibilityFilterExec,
+    };
+
     let mut summary = RemotePlanSummary::default();
-    let mut all_visible_by_plan_pos: HashMap<usize, bool> = HashMap::default();
+    let mut remote_heap_oid_set: HashSet<u32> = HashSet::default();
+    let mut source_vis_by_plan_pos: HashMap<usize, DeferredSourceVisibilityInfo> =
+        HashMap::default();
 
     visit_scan_nodes(plan, &mut |scan| {
         if scan.resolved_query().has_heap_filters() || scan.vector_order_by().is_some() {
             summary.has_unsupported_remote_features = true;
         }
-        if matches!(
-            scan.remote_placement,
-            RemotePlacement::RemoteEligible { .. }
-        ) {
+        if let RemotePlacement::RemoteEligible { visibility, .. } = &scan.remote_placement {
             summary.has_remote_eligible_scan = true;
+            if matches!(visibility, RemoteScanVisibility::CoordinatorVm(_))
+                && let Some(heap_oid) = scan.heap_relid()
+            {
+                remote_heap_oid_set.insert(heap_oid);
+            }
         }
 
-        let (all_remote_eligible, has_mutable) =
-            if matches!(scan.remote_placement, RemotePlacement::Unset) {
-                match classify_scan_segments_for_remote(scan) {
-                    Some(class) => (class.local_only.is_empty(), class.has_mutable_segments),
-                    None => (false, true),
-                }
+        let has_mutable = if let Some(plan_pos) = scan.deferred_ctid_plan_position() {
+            // Capture the full per-source CoordinatorVisibilityMap once per plan_position for
+            // VisibilityFilterExec Mode A/B selection (hits VisibilityChecker's dirty_blocks cache
+            // if `classify_scan_segments_for_remote` already ran during leaf specialization).
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                source_vis_by_plan_pos.entry(plan_pos)
+            {
+                let info = match classify_scan_segments_for_remote(scan) {
+                    Some(class) => DeferredSourceVisibilityInfo {
+                        has_mutable: class.has_mutable_segments,
+                        all_visible: !class.has_mutable_segments && class.all_immutable_all_visible,
+                        max_dirty_fraction: class.max_dirty_fraction,
+                        coord_vm: class.coord_vm,
+                    },
+                    None => DeferredSourceVisibilityInfo {
+                        has_mutable: true,
+                        all_visible: false,
+                        max_dirty_fraction: 1.0,
+                        coord_vm: CoordinatorVisibilityMap::default(),
+                    },
+                };
+                let m = info.has_mutable;
+                entry.insert(info);
+                m
             } else {
-                (scan.all_segments_remote_eligible, scan.has_mutable_segments)
-            };
+                source_vis_by_plan_pos[&plan_pos].has_mutable
+            }
+        } else if matches!(scan.remote_placement, RemotePlacement::Unset) {
+            classify_scan_segments_for_remote(scan).is_none_or(|c| c.has_mutable_segments)
+        } else {
+            scan.has_mutable_segments
+        };
 
-        if let Some(plan_pos) = scan.deferred_ctid_plan_position() {
-            all_visible_by_plan_pos
-                .entry(plan_pos)
-                .and_modify(|v| *v &= all_remote_eligible)
-                .or_insert(all_remote_eligible);
-        }
         if has_mutable && let Some(source_idx) = scan.source_idx() {
             summary.mutable_source_indices.insert(source_idx);
         }
     });
 
+    let vis_mode_guc = crate::gucs::distributed_visibility_mode();
+    let dirty_pin_threshold = crate::gucs::distributed_dirty_pin_threshold();
+
     fn stamp_visibility_filters(
         node: &Arc<dyn ExecutionPlan>,
-        all_visible_by_plan_pos: &HashMap<usize, bool>,
+        in_head_stage: bool,
+        stage_task_count: usize,
+        vis_mode_guc: DistributedVisibilityMode,
+        dirty_pin_threshold: f64,
+        source_vis_by_plan_pos: &HashMap<usize, DeferredSourceVisibilityInfo>,
+        remote_heap_oid_set: &mut HashSet<u32>,
     ) {
-        if let Some(vis) =
-            node.downcast_ref::<crate::postgres::customscan::joinscan::visibility_filter::VisibilityFilterExec>()
-        {
-            let can_bypass = !vis.plan_pos_oids().is_empty()
-                && vis
-                    .plan_pos_oids()
-                    .iter()
-                    .all(|(pos, _)| all_visible_by_plan_pos.get(pos) == Some(&true));
-            vis.set_remote_all_visible_bypass(can_bypass);
+        if let Some(nb) = node.as_ref().as_network_boundary() {
+            let stage = nb.input_stage();
+            let child_tasks = stage.task_count();
+            if let Some(stage_plan) = stage.local_plan() {
+                stamp_visibility_filters(
+                    stage_plan,
+                    false,
+                    child_tasks,
+                    vis_mode_guc,
+                    dirty_pin_threshold,
+                    source_vis_by_plan_pos,
+                    remote_heap_oid_set,
+                );
+            }
+            return;
+        }
+        if let Some(vis) = node.downcast_ref::<VisibilityFilterExec>() {
+            let mode = if vis.plan_pos_oids().is_empty() {
+                RemoteVisibilityFilterMode::CoordinatorPinned
+            } else if vis.plan_pos_oids().iter().all(|(pos, _)| {
+                source_vis_by_plan_pos
+                    .get(pos)
+                    .is_some_and(|info| info.all_visible)
+            }) {
+                RemoteVisibilityFilterMode::AllVisibleBypass
+            } else if vis.plan_pos_oids().iter().any(|(pos, _)| {
+                source_vis_by_plan_pos
+                    .get(pos)
+                    .is_none_or(|info| info.has_mutable)
+            }) {
+                // Mutable segments cannot be resolved on remote workers.
+                RemoteVisibilityFilterMode::CoordinatorPinned
+            } else {
+                // All checked sources are 100% immutable, with at least one dirty block.
+                let use_remote_rpc = match vis_mode_guc {
+                    DistributedVisibilityMode::Coordinator => false,
+                    DistributedVisibilityMode::RemoteRpc => !in_head_stage,
+                    DistributedVisibilityMode::Auto => {
+                        !in_head_stage
+                            && stage_task_count >= 2
+                            && (dirty_pin_threshold >= 1.0
+                                || vis.plan_pos_oids().iter().all(|(pos, _)| {
+                                    source_vis_by_plan_pos.get(pos).is_some_and(|info| {
+                                        info.all_visible
+                                            || info.max_dirty_fraction < dirty_pin_threshold
+                                    })
+                                }))
+                    }
+                };
+                if use_remote_rpc {
+                    let maps: Vec<(usize, CoordinatorVisibilityMap)> = vis
+                        .plan_pos_oids()
+                        .iter()
+                        .filter_map(|&(pos, heap_oid)| {
+                            let info = source_vis_by_plan_pos.get(&pos)?;
+                            if !info.all_visible {
+                                remote_heap_oid_set.insert(heap_oid.to_u32());
+                            }
+                            Some((pos, info.coord_vm.clone()))
+                        })
+                        .collect();
+                    RemoteVisibilityFilterMode::RemoteCoordinatorVm(maps)
+                } else {
+                    RemoteVisibilityFilterMode::CoordinatorPinned
+                }
+            };
+            vis.set_remote_mode(mode);
         }
         if let Some(leaf) = node.downcast_ref::<datafusion_distributed::DistributedLeafExec>() {
-            stamp_visibility_filters(leaf.original(), all_visible_by_plan_pos);
+            stamp_visibility_filters(
+                leaf.original(),
+                in_head_stage,
+                stage_task_count,
+                vis_mode_guc,
+                dirty_pin_threshold,
+                source_vis_by_plan_pos,
+                remote_heap_oid_set,
+            );
             for variant in leaf.variants() {
-                stamp_visibility_filters(variant, all_visible_by_plan_pos);
+                stamp_visibility_filters(
+                    variant,
+                    in_head_stage,
+                    stage_task_count,
+                    vis_mode_guc,
+                    dirty_pin_threshold,
+                    source_vis_by_plan_pos,
+                    remote_heap_oid_set,
+                );
             }
             return;
         }
         if let Some(fp) = node.downcast_ref::<FilterPassthroughExec>() {
-            stamp_visibility_filters(fp.inner(), all_visible_by_plan_pos);
+            stamp_visibility_filters(
+                fp.inner(),
+                in_head_stage,
+                stage_task_count,
+                vis_mode_guc,
+                dirty_pin_threshold,
+                source_vis_by_plan_pos,
+                remote_heap_oid_set,
+            );
             return;
         }
         for child in node.children() {
-            stamp_visibility_filters(child, all_visible_by_plan_pos);
+            stamp_visibility_filters(
+                child,
+                in_head_stage,
+                stage_task_count,
+                vis_mode_guc,
+                dirty_pin_threshold,
+                source_vis_by_plan_pos,
+                remote_heap_oid_set,
+            );
         }
     }
 
-    stamp_visibility_filters(plan, &all_visible_by_plan_pos);
+    stamp_visibility_filters(
+        plan,
+        true,
+        1,
+        vis_mode_guc,
+        dirty_pin_threshold,
+        &source_vis_by_plan_pos,
+        &mut remote_heap_oid_set,
+    );
+    summary.remote_heap_oids = remote_heap_oid_set.into_iter().collect();
+    summary.remote_heap_oids.sort_unstable();
     summary
 }
 

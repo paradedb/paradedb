@@ -617,26 +617,41 @@ fn warn_if_spilled(spilled: &AtomicBool) {
     }
 }
 
-/// Wait briefly for worker `TaskMetrics` to arrive over `coordinator_channel`, then shut down
-/// the coordinator's ephemeral TCP `Worker` server and quiesce the backend's `PgTokioRuntime`.
+/// Wait briefly for worker `TaskMetrics` to arrive over `coordinator_channel` (folding any
+/// remote spill metrics into `spilled`), then shut down the coordinator's ephemeral TCP `Worker`
+/// and `CoordinatorVisibilityService` server, quiesce the backend's `PgTokioRuntime`, and release
+/// the listener's PostgreSQL external VFD slot.
 pub fn finish_remote_leader_execution(
     runtime: Option<&PgTokioRuntime>,
     plan: Option<&Arc<dyn ExecutionPlan>>,
     leader: &RemoteMppLeaderState,
+    spilled: &AtomicBool,
 ) {
     if !leader.is_shutdown_signaled()
         && let (Some(rt), Some(plan)) = (runtime, plan)
         && let Some(dist) = plan.downcast_ref::<DistributedExec>()
         && !cancel_pending()
         && rt.is_running()
-    {
-        let _ = rt.block_on(async {
+        && let Ok(Some(metrics_map)) = rt.block_on(async {
             tokio::time::timeout(
                 std::time::Duration::from_millis(250),
                 dist.wait_for_metrics(),
             )
             .await
-        });
+        })
+    {
+        for task_metrics in metrics_map.values() {
+            if task_metrics
+                .task_metrics
+                .sum_by_name(
+                    crate::postgres::customscan::mpp::remote_worker::PARADEDB_SPILLED_METRIC,
+                )
+                .is_some_and(|v| v.as_usize() > 0)
+            {
+                spilled.store(true, Ordering::Relaxed);
+                break;
+            }
+        }
     }
     leader.signal_shutdown();
     let server_task = leader.take_server_task();
@@ -667,6 +682,7 @@ pub fn finish_remote_leader_execution(
     } else if let Some(task) = server_task {
         task.abort();
     }
+    leader.release_listener_fd();
 }
 
 /// Shared `ShutdownCustomScan` step for `JoinScan` and `AggregateScan`. Postgres also calls it at
@@ -689,7 +705,7 @@ pub fn shutdown_mpp_scan(
         finish_leader_execution(runtime, physical_plan, leader);
     } else if let Some(remote_leader) = mpp.as_remote_leader() {
         *stream = None;
-        finish_remote_leader_execution(runtime, physical_plan, remote_leader);
+        finish_remote_leader_execution(runtime, physical_plan, remote_leader, spilled);
     }
     // The backend must leave parallel mode before `ExecutorRun` returns. PostgreSQL applies a
     // configuration reload between protocol messages, and that fails in parallel mode.
@@ -723,7 +739,12 @@ pub fn teardown_mpp_scan(
     if let Some(leader) = mpp.as_leader() {
         finish_leader_execution(runtime.as_ref(), physical_plan.as_ref(), leader);
     } else if let Some(remote_leader) = mpp.as_remote_leader() {
-        finish_remote_leader_execution(runtime.as_ref(), physical_plan.as_ref(), remote_leader);
+        finish_remote_leader_execution(
+            runtime.as_ref(),
+            physical_plan.as_ref(),
+            remote_leader,
+            spilled,
+        );
     } else if let Some(rt) = runtime.as_ref() {
         rt.quiesce_tasks();
     }

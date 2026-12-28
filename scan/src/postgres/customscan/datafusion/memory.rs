@@ -292,6 +292,16 @@ pub fn build_runtime_env(
 ) -> Arc<RuntimeEnv> {
     let spill_to_disk =
         crate::postgres::customscan::mpp::run_on_main_thread(|_| gucs::spill_to_disk());
+    build_runtime_env_with_spill(memory_pool, spill_to_disk, on_spill)
+}
+
+/// Like [`build_runtime_env`], but accepts an explicit `spill_to_disk` flag forwarded from the
+/// coordinator's session in remote distributed mode.
+pub fn build_runtime_env_with_spill(
+    memory_pool: Arc<dyn MemoryPool>,
+    spill_to_disk: bool,
+    on_spill: SpillNotify,
+) -> Arc<RuntimeEnv> {
     let disk_manager_mode = if spill_to_disk {
         buffile_disk_manager_mode(on_spill)
     } else {

@@ -2512,6 +2512,7 @@ impl AggregateScan {
                             full_source_views,
                             runtime_expr_context,
                             summary.mutable_source_indices,
+                            summary.remote_heap_oids,
                             &runtime,
                             spilled,
                             mpp_metrics,

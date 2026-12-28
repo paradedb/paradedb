@@ -556,7 +556,7 @@ impl Scanner {
         let Some((segment_ord, scores, ids)) = self.try_get_batch_ids(can_match) else {
             return Ok(None);
         };
-        Ok(Some(self.materialize_segment_batch(
+        let batch = self.materialize_segment_batch(
             segment_ord,
             scores,
             ids,
@@ -564,7 +564,11 @@ impl Scanner {
             ffhelper,
             visibility,
             pre_filters,
-        )))
+        );
+        if let Some(err) = visibility.take_remote_error() {
+            return Err(datafusion::common::DataFusionError::Execution(err));
+        }
+        Ok(Some(batch))
     }
 
     /// Materializes a Top-K window of `(SearchIndexScore, DocAddress)` hits across segments into
@@ -625,6 +629,9 @@ impl Scanner {
                     visibility,
                     pre_filters,
                 );
+                if let Some(err) = visibility.take_remote_error() {
+                    return Err(datafusion::common::DataFusionError::Execution(err).into());
+                }
                 if batch.num_rows > 0 {
                     let seg_batch_idx = seg_batches.len();
                     for (row_in_seg, &orig_idx) in orig_indices.iter().enumerate() {
@@ -634,8 +641,7 @@ impl Scanner {
                 }
                 Ok(())
             },
-        )
-        .expect("segment iteration should succeed");
+        )?;
 
         let interleave_indices: Vec<(usize, usize)> =
             slot_by_orig_idx.into_iter().flatten().collect();

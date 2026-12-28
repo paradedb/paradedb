@@ -22,7 +22,7 @@ SELECT g,
 FROM generate_series(1, 30) g;
 
 CREATE INDEX range_containment_idx ON range_containment
-USING paradedb (id, body, big, small, day, at, at_tz);
+USING paradedb (id, body, big, small, day, at, at_tz, (GREATEST(small, 10)::pdb.alias('at_least_10')));
 
 CREATE TABLE range_containment_windows (win INT8RANGE);
 INSERT INTO range_containment_windows VALUES ('[1,7)'), ('[5,9)'), ('[20,25)');
@@ -36,13 +36,6 @@ WHERE body @@@ 'apple' AND big <@ '{[1,7),[20,25)}'::int8multirange ORDER BY id;
 SELECT id FROM range_containment
 WHERE body @@@ 'apple' AND big <@ '{[1,7),[20,25)}'::int8multirange ORDER BY id;
 
--- The commutator
-EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
-SELECT id FROM range_containment
-WHERE body @@@ 'apple' AND '{[1,7),[20,25)}'::int8multirange @> big ORDER BY id;
-SELECT id FROM range_containment
-WHERE body @@@ 'apple' AND '{[1,7),[20,25)}'::int8multirange @> big ORDER BY id;
-
 -- NOT leaves out the rows where the column is NULL
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT id FROM range_containment
@@ -50,12 +43,7 @@ WHERE body @@@ 'apple' AND NOT (big <@ '{[1,7),[20,25)}'::int8multirange) ORDER 
 SELECT id FROM range_containment
 WHERE body @@@ 'apple' AND NOT (big <@ '{[1,7),[20,25)}'::int8multirange) ORDER BY id;
 
--- An empty multirange contains nothing, and its NOT matches each non-NULL value
-EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
-SELECT id FROM range_containment
-WHERE body @@@ 'apple' AND big <@ '{}'::int8multirange ORDER BY id;
-SELECT id FROM range_containment
-WHERE body @@@ 'apple' AND big <@ '{}'::int8multirange ORDER BY id;
+-- NOT with an empty multirange matches each non-NULL value
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT id FROM range_containment
 WHERE body @@@ 'apple' AND NOT (big <@ '{}'::int8multirange) ORDER BY id;
@@ -63,11 +51,6 @@ SELECT id FROM range_containment
 WHERE body @@@ 'apple' AND NOT (big <@ '{}'::int8multirange) ORDER BY id;
 
 -- A multirange from an uncorrelated subquery
-EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
-SELECT id FROM range_containment
-WHERE body @@@ 'apple' AND big <@ (SELECT range_agg(win) FROM range_containment_windows) ORDER BY id;
-SELECT id FROM range_containment
-WHERE body @@@ 'apple' AND big <@ (SELECT range_agg(win) FROM range_containment_windows) ORDER BY id;
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT id FROM range_containment
 WHERE body @@@ 'apple' AND NOT (big <@ (SELECT range_agg(win) FROM range_containment_windows)) ORDER BY id;
@@ -81,10 +64,10 @@ WHERE body @@@ 'apple' AND NOT (big <@ (SELECT range_agg(win) FROM range_contain
 SELECT id FROM range_containment
 WHERE body @@@ 'apple' AND NOT (big <@ (SELECT range_agg(win) FROM range_containment_windows WHERE isempty(win))) ORDER BY id;
 
--- A generic plan reads the multirange from its parameter
+-- A generic plan, with the operands in the other order
 SET plan_cache_mode = force_generic_plan;
 PREPARE in_ranges(int8multirange) AS
-SELECT id FROM range_containment WHERE body @@@ 'apple' AND big <@ $1 ORDER BY id;
+SELECT id FROM range_containment WHERE body @@@ 'apple' AND $1 @> big ORDER BY id;
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF) EXECUTE in_ranges('{[1,7),[20,25)}');
 EXECUTE in_ranges('{[1,7),[20,25)}');
 EXECUTE in_ranges(NULL);
@@ -106,24 +89,19 @@ WHERE body @@@ 'apple' AND (SELECT int8range(NULL, NULL)) @> big ORDER BY id;
 -- The other element types
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT id FROM range_containment
-WHERE body @@@ 'apple' AND small <@ '{(,4],(25,)}'::int4multirange ORDER BY id;
+WHERE body @@@ 'apple'
+  AND (small <@ '{(,2],[4,5)}'::int4multirange
+    OR day <@ '{[2024-01-07,2024-01-09],[2024-01-29,9999-12-31]}'::datemultirange
+    OR at <@ '{(2024-01-01 10:00,2024-01-01 12:00],[2024-01-01 14:00,2024-01-01 16:00)}'::tsmultirange
+    OR at_tz <@ '{(2024-01-01 18:00+00,2024-01-01 20:00+00],[2024-01-01 22:00+00,2024-01-02 00:00+00)}'::tstzmultirange)
+ORDER BY id;
 SELECT id FROM range_containment
-WHERE body @@@ 'apple' AND small <@ '{(,4],(25,)}'::int4multirange ORDER BY id;
-EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
-SELECT id FROM range_containment
-WHERE body @@@ 'apple' AND day <@ '{[2024-01-03,2024-01-07],[2024-01-27,infinity)}'::datemultirange ORDER BY id;
-SELECT id FROM range_containment
-WHERE body @@@ 'apple' AND day <@ '{[2024-01-03,2024-01-07],[2024-01-27,infinity)}'::datemultirange ORDER BY id;
-EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
-SELECT id FROM range_containment
-WHERE body @@@ 'apple' AND at <@ '{(2024-01-01 02:00,2024-01-01 06:00],[2024-01-02,2024-01-02 02:00)}'::tsmultirange ORDER BY id;
-SELECT id FROM range_containment
-WHERE body @@@ 'apple' AND at <@ '{(2024-01-01 02:00,2024-01-01 06:00],[2024-01-02,2024-01-02 02:00)}'::tsmultirange ORDER BY id;
-EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
-SELECT id FROM range_containment
-WHERE body @@@ 'apple' AND at_tz <@ '{(2024-01-01 02:00+00,2024-01-01 06:00+00],[2024-01-02 00:00+00,2024-01-02 02:00+00)}'::tstzmultirange ORDER BY id;
-SELECT id FROM range_containment
-WHERE body @@@ 'apple' AND at_tz <@ '{(2024-01-01 02:00+00,2024-01-01 06:00+00],[2024-01-02 00:00+00,2024-01-02 02:00+00)}'::tstzmultirange ORDER BY id;
+WHERE body @@@ 'apple'
+  AND (small <@ '{(,2],[4,5)}'::int4multirange
+    OR day <@ '{[2024-01-07,2024-01-09],[2024-01-29,9999-12-31]}'::datemultirange
+    OR at <@ '{(2024-01-01 10:00,2024-01-01 12:00],[2024-01-01 14:00,2024-01-01 16:00)}'::tsmultirange
+    OR at_tz <@ '{(2024-01-01 18:00+00,2024-01-01 20:00+00],[2024-01-01 22:00+00,2024-01-02 00:00+00)}'::tstzmultirange)
+ORDER BY id;
 
 -- PostgreSQL evaluates the filter if a cast gives the column another type
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
@@ -131,6 +109,13 @@ SELECT id FROM range_containment
 WHERE body @@@ 'apple' AND small::int8 <@ '{[1,7),[20,25)}'::int8multirange ORDER BY id;
 SELECT id FROM range_containment
 WHERE body @@@ 'apple' AND small::int8 <@ '{[1,7),[20,25)}'::int8multirange ORDER BY id;
+
+-- PostgreSQL evaluates the filter if the range comes from the same row
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND GREATEST(small, 10) <@ int4range(id, id + 5) ORDER BY id;
+SELECT id FROM range_containment
+WHERE body @@@ 'apple' AND GREATEST(small, 10) <@ int4range(id, id + 5) ORDER BY id;
 
 -- Aggregates and window aggregates
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)

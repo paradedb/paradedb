@@ -147,7 +147,6 @@ unsafe fn contained_by_multirange<T: RangeSubType>(
     pdb::Query::RangeSet { ranges }
 }
 
-/// Builds the query for `column <@ value`, where `value` is a range or a multirange.
 unsafe fn contained_by(value: AnyElement) -> pdb::Query {
     match value.oid() {
         pg_sys::INT4RANGEOID => contained_by_range(value, range_i32),

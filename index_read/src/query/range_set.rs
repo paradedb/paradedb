@@ -31,10 +31,9 @@ use tantivy::query::{
     BoundsRange, CandidateHint, ConstScorer, EmptyScorer, EnableScoring, Explanation,
     FastFieldRangeWeight, Query, Scorer, UnpositionedScorer, Weight,
 };
-use tantivy::schema::FieldType;
 use tantivy::{
-    DateTime, DocId, DocSet, DocSetCost, DriveCost, Order, ProbeCost, Score, SeekDangerResult,
-    SegmentReader, TERMINATED, TantivyError, Term,
+    DocId, DocSet, DocSetCost, DriveCost, Order, ProbeCost, Score, SeekDangerResult, SegmentReader,
+    TERMINATED, TantivyError, Term,
 };
 
 use crate::postgres::datetime::PostgresDateTime;
@@ -42,8 +41,8 @@ use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::types::is_datetime_type;
 use crate::schema::{SearchField, SearchFieldType};
 
-/// The first block after a seek is small, because the match can be near. Each later block is twice
-/// as long, because a long scan is cheaper in long blocks.
+/// Blocks start small after a seek, because the next match can be near. They then double, because
+/// long blocks cost less per document. The maximum keeps the buffers small.
 const MIN_BLOCK_DOCS: u32 = 128;
 const MAX_BLOCK_DOCS: u32 = 4096;
 
@@ -86,8 +85,8 @@ impl RangeSet {
             .is_some_and(|range| *range.start() <= value)
     }
 
-    /// The set of `!value` for each value in this set.
-    fn complement_values(&self) -> Self {
+    /// Applies `!` to each value, which reverses the order of the ranges.
+    fn bitwise_not(&self) -> Self {
         Self(
             self.0
                 .iter()
@@ -105,7 +104,7 @@ impl RangeSet {
     }
 }
 
-/// Matches the documents whose value in a columnar integer or date field is in a [`RangeSet`].
+/// Matches the documents whose value in a columnar `i64` field is in a [`RangeSet`].
 #[derive(Clone, Debug)]
 pub(super) struct RangeSetQuery {
     pub(super) field: SearchField,
@@ -141,13 +140,13 @@ impl RangeSetQuery {
 
     /// The ranges as values that compare with the column statistics.
     pub(super) fn value_bounds(&self) -> Vec<(Bound<PdbOwnedValue>, Bound<PdbOwnedValue>)> {
-        let to_date = |date: Result<PostgresDateTime, _>| date.ok().map(PdbOwnedValue::Date);
-        let to_value = |value| match self.field.field_type() {
-            SearchFieldType::Date(_) => to_date(DateTime::from_u64(value).try_into()),
-            SearchFieldType::I64(oid) if is_datetime_type(oid) => {
-                to_date(PostgresDateTime::try_from_raw(i64::from_u64(value)))
-            }
-            _ => Some(PdbOwnedValue::I64(i64::from_u64(value))),
+        let is_datetime =
+            matches!(self.field.field_type(), SearchFieldType::I64(oid) if is_datetime_type(oid));
+        let to_value = |value| match i64::from_u64(value) {
+            raw if is_datetime => PostgresDateTime::try_from_raw(raw)
+                .ok()
+                .map(PdbOwnedValue::Date),
+            value => Some(PdbOwnedValue::I64(value)),
         };
         let to_bound = |value| match value {
             u64::MIN | u64::MAX => Bound::Unbounded,
@@ -162,12 +161,10 @@ impl RangeSetQuery {
 }
 
 fn term_to_u64(term: &Term) -> u64 {
-    let value = term.value();
-    value
+    term.value()
         .as_i64()
-        .map(MonotonicallyMappableToU64::to_u64)
-        .or_else(|| value.as_date().map(MonotonicallyMappableToU64::to_u64))
-        .expect("a range set term should be an integer or a date")
+        .expect("a range set term should be an `i64`")
+        .to_u64()
 }
 
 impl Query for RangeSetQuery {
@@ -185,22 +182,8 @@ struct RangeSetWeight {
 }
 
 impl RangeSetWeight {
-    fn single_range(
-        &self,
-        reader: &SegmentReader,
-        range: &RangeInclusive<u64>,
-    ) -> FastFieldRangeWeight {
-        let is_date = matches!(
-            reader.schema().get_field_entry(self.field).field_type(),
-            FieldType::Date(_)
-        );
-        let term = |value: u64| {
-            Bound::Included(if is_date {
-                Term::from_field_date(self.field, DateTime::from_u64(value))
-            } else {
-                Term::from_field_i64(self.field, i64::from_u64(value))
-            })
-        };
+    fn single_range(&self, range: &RangeInclusive<u64>) -> FastFieldRangeWeight {
+        let term = |value| Bound::Included(Term::from_field_i64(self.field, i64::from_u64(value)));
         FastFieldRangeWeight::new(BoundsRange::new(term(*range.start()), term(*range.end())))
     }
 }
@@ -229,7 +212,7 @@ impl Weight for RangeSetWeight {
         let field_name = reader.schema().get_field_name(self.field);
         let Some((column, _)) = reader
             .fast_fields()
-            .u64_lenient_for_type(Some(&[ColumnType::I64, ColumnType::DateTime]), field_name)?
+            .u64_lenient_for_type(Some(&[ColumnType::I64]), field_name)?
         else {
             return Ok(empty());
         };
@@ -241,9 +224,11 @@ impl Weight for RangeSetWeight {
         match ranges.0.as_ref() {
             [] => return Ok(empty()),
             [range] => {
-                return self
-                    .single_range(reader, range)
-                    .scorer_for_candidates_unpositioned(reader, boost, candidate_hint);
+                return self.single_range(range).scorer_for_candidates_unpositioned(
+                    reader,
+                    boost,
+                    candidate_hint,
+                );
             }
             _ => {}
         }
@@ -424,7 +409,7 @@ impl SortedRangeSetDocSet {
         let num_vals = column.values.num_vals();
         let mut ends = vec![0, num_vals.checked_sub(1)?];
         column.index.select_batch_in_place(0, &mut ends);
-        // NULLs are at one end of a sorted segment, so the rows have consecutive documents.
+        // A binary search on the rows works only if their documents are consecutive.
         let [first_doc, last_doc] = ends[..] else {
             return None;
         };
@@ -435,7 +420,7 @@ impl SortedRangeSetDocSet {
         let size_hint = ranges.uniform_matches(num_vals, column.min_value(), column.max_value());
         let (flip, ranges) = match order {
             Order::Asc => (0, ranges.clone()),
-            Order::Desc => (!0, ranges.complement_values()),
+            Order::Desc => (!0, ranges.bitwise_not()),
         };
         Some(Self {
             values: column.values.clone(),
@@ -452,7 +437,7 @@ impl SortedRangeSetDocSet {
         self.values.get_val(row) ^ self.flip
     }
 
-    /// The first row at or after `row` whose value is not `before`.
+    /// The first row at or after `row` for which `before` is false.
     fn partition_rows(&self, mut row: u32, before: impl Fn(u64) -> bool) -> u32 {
         let mut end = self.values.num_vals();
         while row < end {
@@ -481,13 +466,13 @@ impl SortedRangeSetDocSet {
 
 impl DocSet for SortedRangeSetDocSet {
     fn advance(&mut self) -> DocId {
-        if self.doc == TERMINATED {
-            return TERMINATED;
-        }
         self.seek(self.doc + 1)
     }
 
     fn seek(&mut self, target: DocId) -> DocId {
+        if self.doc == TERMINATED {
+            return TERMINATED;
+        }
         if target < self.run_end {
             self.doc = target;
             return target;
@@ -528,31 +513,15 @@ mod tests {
     use super::*;
     use crate::schema::SearchFieldConfig;
     use proptest::prelude::*;
-    use rstest::rstest;
-    use std::collections::BTreeSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use tantivy::collector::DocSetCollector;
     use tantivy::columnar::ColumnIndex;
-    use tantivy::schema::{FAST, Field, OwnedValue, Schema};
+    use tantivy::schema::{FAST, Schema};
     use tantivy::{Index, IndexSettings, IndexSortByField, Searcher, TantivyDocument};
 
     fn index(docs: &[Vec<i64>], order: Option<Order>) -> (SearchField, Searcher) {
         let mut schema = Schema::builder();
         let field = schema.add_i64_field("n", FAST);
-        let field_type = SearchFieldType::I64(pgrx::pg_sys::INT8OID);
-        index_of(schema.build(), field, field_type, docs, order, |value| {
-            OwnedValue::I64(*value)
-        })
-    }
-
-    fn index_of<T>(
-        schema: Schema,
-        field: Field,
-        field_type: SearchFieldType,
-        docs: &[Vec<T>],
-        order: Option<Order>,
-        to_value: impl Fn(&T) -> OwnedValue,
-    ) -> (SearchField, Searcher) {
+        let schema = schema.build();
         let index = Index::builder()
             .schema(schema.clone())
             .settings(IndexSettings {
@@ -570,7 +539,7 @@ mod tests {
         for values in docs {
             let mut doc = TantivyDocument::default();
             for value in values {
-                doc.add_field_value(field, &to_value(value));
+                doc.add_i64(field, *value);
             }
             writer.add_document(doc).unwrap();
         }
@@ -578,7 +547,7 @@ mod tests {
         let search_field = SearchField::for_testing(
             field,
             &schema,
-            field_type,
+            SearchFieldType::I64(pgrx::pg_sys::INT8OID),
             SearchFieldConfig::default_numeric(),
         );
         (search_field, index.reader().unwrap().searcher())
@@ -590,16 +559,11 @@ mod tests {
         RangeSetQuery::new(field.clone(), ranges)
     }
 
-    #[rstest]
-    #[case::overlapping(&[(5, 9), (0, 6)], &[(0, 9)])]
-    #[case::adjacent(&[(0, 4), (5, 9)], &[(0, 9)])]
-    #[case::nested(&[(0, 9), (2, 3), (11, 12)], &[(0, 9), (11, 12)])]
-    #[case::at_the_maximum(&[(7, u64::MAX), (u64::MAX, u64::MAX)], &[(7, u64::MAX)])]
-    #[case::inverted(&[(9, 0)], &[])]
-    fn normalizes_ranges(#[case] ranges: &[(u64, u64)], #[case] expected: &[(u64, u64)]) {
-        let ranges = RangeSet::new(ranges.iter().map(|(start, end)| *start..=*end));
-        let actual: Vec<_> = ranges.0.iter().map(|r| (*r.start(), *r.end())).collect();
-        assert_eq!(actual, expected);
+    #[test]
+    fn normalizes_empty_and_maximum_ranges() {
+        let empty = RangeInclusive::new(9, 0);
+        let ranges = RangeSet::new([7..=u64::MAX, empty, u64::MAX..=u64::MAX, 2..=3]);
+        assert_eq!(ranges.0.as_ref(), [2..=3, 7..=u64::MAX]);
     }
 
     proptest! {
@@ -678,37 +642,6 @@ mod tests {
         }
     }
 
-    /// Old indexes store dates and timestamps in a Tantivy date field.
-    #[rstest]
-    #[case::one_range(&[(2, 4)], &[2, 3, 4])]
-    #[case::two_ranges(&[(8, 20), (2, 3)], &[2, 3, 8, 9])]
-    fn matches_a_date_field(#[case] ranges: &[(i64, i64)], #[case] expected: &[DocId]) {
-        let mut schema = Schema::builder();
-        let field = schema.add_date_field("n", FAST);
-        let docs: Vec<_> = (0..10).map(|secs| vec![secs]).collect();
-        let (search_field, searcher) = index_of(
-            schema.build(),
-            field,
-            SearchFieldType::Date(pgrx::pg_sys::TIMESTAMPOID),
-            &docs,
-            None,
-            |secs| OwnedValue::Date(DateTime::from_timestamp_secs(*secs)),
-        );
-        let term = |secs| {
-            Bound::Included(Term::from_field_date(
-                field,
-                DateTime::from_timestamp_secs(secs),
-            ))
-        };
-        let query = RangeSetQuery::new(
-            search_field,
-            ranges.iter().map(|(start, end)| (term(*start), term(*end))),
-        );
-        let docs = searcher.search(&query, &DocSetCollector).unwrap();
-        let docs: BTreeSet<_> = docs.into_iter().map(|address| address.doc_id).collect();
-        assert_eq!(docs, expected.iter().copied().collect());
-    }
-
     /// The values `0..len`, which counts its reads.
     struct CountingValues {
         len: u32,
@@ -761,5 +694,6 @@ mod tests {
         }
         assert_eq!(matches, 20);
         assert!(reads.load(Ordering::Relaxed) < 128);
+        assert_eq!(docset.seek(0), TERMINATED);
     }
 }

@@ -195,7 +195,6 @@ fn range_element_type(range_type: pg_sys::Oid) -> Option<pg_sys::Oid> {
     }
 }
 
-/// Pushes down `column <@ range` and `column <@ multirange`.
 unsafe fn try_pushdown_range_containment(
     context: &PlannerContext,
     rti: pg_sys::Index,
@@ -224,6 +223,10 @@ unsafe fn try_pushdown_range_containment(
     }
     if field.varno() != rti {
         return Some(Qual::ExternalVar);
+    }
+    // The range is computed before the scan has a row, so it can't read a column.
+    if value.contains_var() {
+        return None;
     }
 
     let funcexpr = make_opexpr(&field.attname(), opexpr, "<@", value, false)?;

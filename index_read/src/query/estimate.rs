@@ -54,41 +54,38 @@ use crate::index::stats::{
     EmpiricalStats, SegmentStats, comparable, ends_before, lower_bound_ge, upper_bound_le,
 };
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
-use crate::query::range_set::RangeSetQuery;
 #[cfg(not(test))]
 use crate::schema::HeapStatTarget;
 use crate::schema::{SearchField, SearchFieldType, SearchIndexSchema};
 use tantivy::SegmentReader;
 use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, ConstScoreQuery, EmptyQuery, EnableScoring, Occur,
-    PhraseQuery, Query, RangeQuery, SynonymQuery, TermQuery, Weight,
+    PhraseQuery, Query, SynonymQuery, TermQuery, Weight,
 };
 use tantivy::schema::Field;
 
-/// Wraps a Tantivy `RangeQuery` with its logical field metadata and canonicalized bounds for
-/// [`QueryEstimate`].
+/// Wraps a Tantivy query for one or more ranges with its logical field metadata and canonicalized
+/// bounds for [`QueryEstimate`]. The ranges must not overlap.
 #[derive(Clone, Debug)]
 pub(super) struct RangeQueryWithEstimate {
-    query: RangeQuery,
+    query: Box<dyn Query>,
     field: SearchField,
     field_path: Option<String>,
-    lower_bound: Bound<PdbOwnedValue>,
-    upper_bound: Bound<PdbOwnedValue>,
+    ranges: Vec<(Bound<PdbOwnedValue>, Bound<PdbOwnedValue>)>,
 }
 
 impl RangeQueryWithEstimate {
     pub(super) fn new(
-        query: RangeQuery,
+        query: Box<dyn Query>,
         field: SearchField,
         field_path: Option<String>,
-        bounds: (Bound<PdbOwnedValue>, Bound<PdbOwnedValue>),
+        ranges: Vec<(Bound<PdbOwnedValue>, Bound<PdbOwnedValue>)>,
     ) -> Self {
         Self {
             query,
             field,
             field_path,
-            lower_bound: bounds.0,
-            upper_bound: bounds.1,
+            ranges,
         }
     }
 }
@@ -820,7 +817,7 @@ impl QueryEstimate for dyn Query {
         }
         estimate_as! {
             AllQuery, TermQuery, SynonymQuery, PhraseQuery, BooleanQuery, EmptyQuery,
-            ConstScoreQuery, BoostQuery, RangeQueryWithEstimate, RangeSetQuery
+            ConstScoreQuery, BoostQuery, RangeQueryWithEstimate
         }
         // SearchQueryInput::All wraps AllQuery directly, without boxing it.
         if let Some(query) = self.downcast_ref::<ConstScoreQuery<AllQuery>>() {
@@ -832,37 +829,23 @@ impl QueryEstimate for dyn Query {
 
 impl QueryEstimate for RangeQueryWithEstimate {
     fn as_range_clause(&self) -> Option<RangeClause<'_>> {
+        let [(lower, upper)] = self.ranges.as_slice() else {
+            return None;
+        };
         Some(RangeClause {
             field: &self.field,
             field_path: self.field_path.as_deref(),
-            bounds: RangeBoundsRef {
-                lower: &self.lower_bound,
-                upper: &self.upper_bound,
-            },
+            bounds: RangeBoundsRef { lower, upper },
         })
     }
 
     fn estimate_docs(&self, ctx: &EstimateContext<'_>) -> tantivy::Result<Option<Estimate>> {
-        estimate_range_docs(
-            &self.field,
-            self.field_path.as_deref(),
-            &[RangeBoundsRef {
-                lower: &self.lower_bound,
-                upper: &self.upper_bound,
-            }],
-            ctx,
-        )
-    }
-}
-
-impl QueryEstimate for RangeSetQuery {
-    fn estimate_docs(&self, ctx: &EstimateContext<'_>) -> tantivy::Result<Option<Estimate>> {
-        let bounds = self.value_bounds();
-        let ranges: Vec<_> = bounds
+        let ranges: Vec<_> = self
+            .ranges
             .iter()
             .map(|(lower, upper)| RangeBoundsRef { lower, upper })
             .collect();
-        estimate_range_docs(&self.field, None, &ranges, ctx)
+        estimate_range_docs(&self.field, self.field_path.as_deref(), &ranges, ctx)
     }
 }
 
@@ -1122,7 +1105,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::LazyLock;
     use tantivy::Directory;
-    use tantivy::query::RegexQuery;
+    use tantivy::query::{RangeQuery, RegexQuery};
     use tantivy::schema::{FAST, Field, INDEXED, IndexRecordOption, Schema, TEXT};
     use tantivy::{Index, Searcher, TantivyDocument, Term, doc};
 
@@ -1235,13 +1218,13 @@ mod tests {
         wrap: u8,
     ) -> Box<dyn Query> {
         let base: Box<dyn Query> = Box::new(RangeQueryWithEstimate::new(
-            RangeQuery::new(
+            Box::new(RangeQuery::new(
                 lo.map(|v| Term::from_field_i64(sf.field(), v)),
                 hi.map(|v| Term::from_field_i64(sf.field(), v)),
-            ),
+            )),
             sf.clone(),
             path.map(str::to_owned),
-            (lo.map(PdbOwnedValue::I64), hi.map(PdbOwnedValue::I64)),
+            vec![(lo.map(PdbOwnedValue::I64), hi.map(PdbOwnedValue::I64))],
         ));
         match wrap % 4 {
             0 => base,
@@ -1277,13 +1260,15 @@ mod tests {
             let matches = |query: &dyn Query| query.estimate_docs(&ctx).unwrap().unwrap().matches;
             let range =
                 |lo, hi| make_range_query(field, None, Bound::Included(lo), Bound::Included(hi), 0);
-            let term = |value| Bound::Included(Term::from_field_i64(field.field(), value));
-            let range_set = RangeSetQuery::new(
+            let bound = |value| Bound::Included(PdbOwnedValue::I64(value));
+            let range_set = RangeQueryWithEstimate::new(
+                Box::new(EmptyQuery),
                 field.clone(),
-                [
-                    (term(11), term(20)),
-                    (term(51), term(70)),
-                    (term(200), term(300)),
+                None,
+                vec![
+                    (bound(11), bound(20)),
+                    (bound(51), bound(70)),
+                    (bound(200), bound(300)),
                 ],
             );
             let sum = matches(range(11, 20).as_ref()) + matches(range(51, 70).as_ref());

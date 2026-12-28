@@ -113,27 +113,29 @@ pub fn parse(
     }
 }
 
-unsafe fn contained_by_range<T: RangeSubType>(
+unsafe fn contained_by_ranges<T: RangeSubType>(
     value: AnyElement,
     to_query: fn(Range<T>) -> pdb::Query,
 ) -> pdb::Query {
-    match to_query(Range::from_datum(value.datum(), false).expect("range should not be NULL")) {
-        // A `Range` query needs at least one bound.
-        pdb::Query::Range {
-            lower_bound: Bound::Unbounded,
-            upper_bound: Bound::Unbounded,
-        } => pdb::Query::Exists,
-        query => query,
+    let ranges = if pg_sys::type_is_multirange(value.oid()) {
+        multirange_ranges(value.datum(), value.oid())
+    } else {
+        vec![Range::from_datum(value.datum(), false).expect("range should not be NULL")]
+    };
+    let mut queries: Vec<_> = ranges.into_iter().map(to_query).collect();
+    if queries.len() == 1 {
+        return match queries.remove(0) {
+            // A `Range` query needs at least one bound.
+            pdb::Query::Range {
+                lower_bound: Bound::Unbounded,
+                upper_bound: Bound::Unbounded,
+            } => pdb::Query::Exists,
+            query => query,
+        };
     }
-}
-
-unsafe fn contained_by_multirange<T: RangeSubType>(
-    value: AnyElement,
-    to_query: fn(Range<T>) -> pdb::Query,
-) -> pdb::Query {
-    let ranges = multirange_ranges(value.datum(), value.oid())
+    let ranges = queries
         .into_iter()
-        .filter_map(|range| match to_query(range) {
+        .filter_map(|query| match query {
             pdb::Query::Range {
                 lower_bound,
                 upper_bound,
@@ -149,16 +151,13 @@ unsafe fn contained_by_multirange<T: RangeSubType>(
 
 unsafe fn contained_by(value: AnyElement) -> pdb::Query {
     match value.oid() {
-        pg_sys::INT4RANGEOID => contained_by_range(value, range_i32),
-        pg_sys::INT8RANGEOID => contained_by_range(value, range_i64),
-        pg_sys::DATERANGEOID => contained_by_range(value, range_date),
-        pg_sys::TSRANGEOID => contained_by_range(value, range_timestamp),
-        pg_sys::TSTZRANGEOID => contained_by_range(value, range_timestamptz),
-        pg_sys::INT4MULTIRANGEOID => contained_by_multirange(value, range_i32),
-        pg_sys::INT8MULTIRANGEOID => contained_by_multirange(value, range_i64),
-        pg_sys::DATEMULTIRANGEOID => contained_by_multirange(value, range_date),
-        pg_sys::TSMULTIRANGEOID => contained_by_multirange(value, range_timestamp),
-        pg_sys::TSTZMULTIRANGEOID => contained_by_multirange(value, range_timestamptz),
+        pg_sys::INT4RANGEOID | pg_sys::INT4MULTIRANGEOID => contained_by_ranges(value, range_i32),
+        pg_sys::INT8RANGEOID | pg_sys::INT8MULTIRANGEOID => contained_by_ranges(value, range_i64),
+        pg_sys::DATERANGEOID | pg_sys::DATEMULTIRANGEOID => contained_by_ranges(value, range_date),
+        pg_sys::TSRANGEOID | pg_sys::TSMULTIRANGEOID => contained_by_ranges(value, range_timestamp),
+        pg_sys::TSTZRANGEOID | pg_sys::TSTZMULTIRANGEOID => {
+            contained_by_ranges(value, range_timestamptz)
+        }
         other => panic!("unsupported type for `<@`: {other:?}"),
     }
 }

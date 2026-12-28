@@ -24,7 +24,8 @@ SELECT g,
        TIMESTAMPTZ '2024-01-01 00:00+00' + g * INTERVAL '1 hour'
 FROM generate_series(1, 30) g;
 CREATE INDEX range_containment_idx ON range_containment
-USING paradedb (id, body, big, small, day, at, at_tz, (GREATEST(small, 10)::pdb.alias('at_least_10')));
+USING paradedb (id, body, big, small, day, at, at_tz, (GREATEST(small, 10)::pdb.alias('at_least_10')))
+WITH (sort_by = 'small ASC NULLS FIRST');
 CREATE TABLE range_containment_windows (win INT8RANGE);
 INSERT INTO range_containment_windows VALUES ('[1,7)'), ('[5,9)'), ('[20,25)');
 ANALYZE range_containment, range_containment_windows;
@@ -502,7 +503,7 @@ ORDER BY a.id LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=a, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"apple","lenient":null,"conjunction_mode":null}}}},{"range_set":{"field":"big","ranges":[{"lower_bound":{"included":1},"upper_bound":{"excluded":7}},{"lower_bound":{"included":20},"upper_bound":{"excluded":25}}]}}]}}
      :         CooperativeExec
-     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"const_score":{"query":{"exists":{"field":"big"}},"score":0.0}}],"must_not":[{"range_set":{"field":"big","ranges":[{"lower_bound":{"included":1},"upper_bound":{"excluded":5}}]}}]}}
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=1, query={"boolean":{"must":[{"const_score":{"query":{"exists":{"field":"big"}},"score":0.0}}],"must_not":[{"range":{"field":"big","lower_bound":{"included":1},"upper_bound":{"excluded":5}}}]}}
 (15 rows)
 
 SELECT a.id, b.id FROM range_containment a JOIN range_containment b ON a.small = b.small

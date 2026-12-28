@@ -22,7 +22,8 @@ SELECT g,
 FROM generate_series(1, 30) g;
 
 CREATE INDEX range_containment_idx ON range_containment
-USING paradedb (id, body, big, small, day, at, at_tz, (GREATEST(small, 10)::pdb.alias('at_least_10')));
+USING paradedb (id, body, big, small, day, at, at_tz, (GREATEST(small, 10)::pdb.alias('at_least_10')))
+WITH (sort_by = 'small ASC NULLS FIRST');
 
 CREATE TABLE range_containment_windows (win INT8RANGE);
 INSERT INTO range_containment_windows VALUES ('[1,7)'), ('[5,9)'), ('[20,25)');

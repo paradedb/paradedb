@@ -139,7 +139,7 @@
         ["reference/indexing/field-types/arrays.mdx::fence-019", "b7f546e2d477cd006794004ab8b9ee22cc93725b905d4a418eed3c3c580d1b86"],
         ["reference/indexing/field-types/vector.mdx::fence-015", "320d4fa038f8511d9a05155fbab1b01533deb822d1bdc45fbdb5915172d1c8d5"],
         ["reference/indexing/partition-by.mdx::fence-008", "5b50fbf20784a60b3e3564089a64a7db33bbd128fd768a6e56ee0e9efb71a978"],
-        ["reference/indexing/partition-by.mdx::fence-009", "b8d44dbb1dfe7d270e33d468d4ac10d5dbe4b9f76219ecd46fd199d426fd9e38"],
+        ["reference/indexing/partition-by.mdx::fence-009", "b748a0d0743d7a8eac1f5a433aab9a3bbe8d0cb5a2fdffaabbae251779ec1a36"],
         ["start/schema-modeling.mdx::fence-001", "3b00634c0483bdb50c4b86362b7cadb3ca82676dfdab67532666b4acdf081a9f"],
         ["start/schema-modeling.mdx::fence-002", "1d5eb70ad24ba0c65f0b79bcdf57acf1eeee2b865dbe08a5f50f4b3c978bf979"],
         ["reference/operators-and-functions.mdx::fence-003", "6b3bce2d2ad18f9650347cfb6df27cbf733114415fdfe97c7f88c872e42fe136"],

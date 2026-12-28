@@ -149,6 +149,6 @@ For optimal performance, the segment count should be at least the number of para
 <Note>
   Actual segment counts may vary depending on parallel builder distribution, memory limits, and table size.
 
-When partitioning an index with [`partition_by`](/reference/indexing/partition-by), we recommend setting `target_segment_count` to 2–4X `max_parallel_workers_per_gather` (or CPU count). Creating more segments allows ParadeDB to skip more non-matching data during filtered queries and better align partition ranges across tables during parallel joins.
+When partitioning an index with [`partition_by`](/reference/indexing/partition-by), we recommend setting `target_segment_count` to 2–4 times `max_parallel_workers_per_gather`. Creating more segments allows ParadeDB to skip more non-matching data during filtered queries and better align partition ranges across tables during parallel joins.
 
 </Note>

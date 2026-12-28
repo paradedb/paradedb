@@ -7,6 +7,8 @@ canonical: https://www.paradedb.com/docs/reference/full-text/match
 Match queries are the go-to query type for text search in ParadeDB. There are two types of match queries:
 [match disjunction](#match-disjunction) and [match conjunction](#match-conjunction).
 
+Both example tables use the query `running shoes` with the default tokenizer and token filters.
+
 ## Match Disjunction
 
 Match disjunction uses the `|||` operator and means "find all documents that contain one or more of the terms tokenized from this text input."
@@ -102,16 +104,15 @@ This is why all results have either `running` or `shoes` tokens in `description`
 ### Examples
 
 Let's consider a few more hypothetical documents to see whether they would be returned by match disjunction.
-These examples assume that the index uses the default tokenizer and token filters, and that the query is `running shoes`.
 
-| Original Text       | Tokens                    | Match | Reason                                  | Related                                                           |
-| ------------------- | ------------------------- | ----- | --------------------------------------- | ----------------------------------------------------------------- |
+| Original Text       | Tokens                    | Match | Reason                                  | Related                                           |
+| ------------------- | ------------------------- | ----- | --------------------------------------- | ------------------------------------------------- |
 | Sleek running shoes | `sleek` `running` `shoes` | ✅    | Contains both `running` and `shoes`.    |
-| Running shoes sleek | `sleek` `running` `shoes` | ✅    | Contains both `running` and `shoes`.    | [Phrase](/reference/full-text/phrase)                             |
-| SLeeK RUNNING ShOeS | `sleek` `running` `shoes` | ✅    | Contains both `running` and `shoes`.    | [Lowercasing](/reference/indexing/create-index)                   |
-| Sleek run shoe      | `sleek` `run` `shoe`      | ❌    | Contains neither `running` nor `shoes`. | [Stemming](/reference/indexing/create-index)                      |
-| Sleke ruining shoez | `sleke` `ruining` `shoez` | ❌    | Contains neither `running` nor `shoes`. | [Fuzzy](/reference/full-text/fuzzy)                               |
-| White jogging shoes | `white` `jogging` `shoes` | ✅    | Contains `shoes`.                       | [Match conjunction](/reference/full-text/match#match-conjunction) |
+| Running shoes sleek | `running` `shoes` `sleek` | ✅    | Contains both `running` and `shoes`.    | [Phrase](/reference/full-text/phrase)             |
+| SLeeK RUNNING ShOeS | `sleek` `running` `shoes` | ✅    | Contains both `running` and `shoes`.    | [Lowercasing](/reference/token-filters/lowercase) |
+| Sleek run shoe      | `sleek` `run` `shoe`      | ❌    | Contains neither `running` nor `shoes`. | [Stemming](/reference/token-filters/stemming)     |
+| Sleke ruining shoez | `sleke` `ruining` `shoez` | ❌    | Contains neither `running` nor `shoes`. | [Fuzzy](/reference/full-text/fuzzy)               |
+| White jogging shoes | `white` `jogging` `shoes` | ✅    | Contains `shoes`.                       | [Match conjunction](#match-conjunction)           |
 
 ## Match Conjunction
 
@@ -200,16 +201,15 @@ Match conjunction works exactly like match disjunction, except for one key disti
 ### Examples
 
 Let’s consider a few more hypothetical documents to see whether they would be returned by match conjunction.
-These examples assume that the index uses the default tokenizer and token filters, and that the query is `running shoes`.
 
-| Original Text       | Tokens                    | Match | Reason                                       | Related                                                           |
-| ------------------- | ------------------------- | ----- | -------------------------------------------- | ----------------------------------------------------------------- |
+| Original Text       | Tokens                    | Match | Reason                                       | Related                                           |
+| ------------------- | ------------------------- | ----- | -------------------------------------------- | ------------------------------------------------- |
 | Sleek running shoes | `sleek` `running` `shoes` | ✅    | Contains both `running` and `shoes`.         |
-| Running shoes sleek | `sleek` `running` `shoes` | ✅    | Contains both `running` and `shoes`.         | [Phrase](/reference/full-text/phrase)                             |
-| SLeeK RUNNING ShOeS | `sleek` `running` `shoes` | ✅    | Contains both `running` and `shoes`.         | [Lowercasing](/reference/indexing/create-index)                   |
-| Sleek run shoe      | `sleek` `run` `shoe`      | ❌    | Does not contain both `running` and `shoes`. | [Stemming](/reference/indexing/create-index)                      |
-| Sleke ruining shoez | `sleke` `ruining` `shoez` | ❌    | Does not contain both `running` and `shoes`. | [Fuzzy](/reference/full-text/fuzzy)                               |
-| White jogging shoes | `white` `jogging` `shoes` | ❌    | Does not contain both `running` and `shoes`. | [Match conjunction](/reference/full-text/match#match-conjunction) |
+| Running shoes sleek | `running` `shoes` `sleek` | ✅    | Contains both `running` and `shoes`.         | [Phrase](/reference/full-text/phrase)             |
+| SLeeK RUNNING ShOeS | `sleek` `running` `shoes` | ✅    | Contains both `running` and `shoes`.         | [Lowercasing](/reference/token-filters/lowercase) |
+| Sleek run shoe      | `sleek` `run` `shoe`      | ❌    | Does not contain both `running` and `shoes`. | [Stemming](/reference/token-filters/stemming)     |
+| Sleke ruining shoez | `sleke` `ruining` `shoez` | ❌    | Does not contain both `running` and `shoes`. | [Fuzzy](/reference/full-text/fuzzy)               |
+| White jogging shoes | `white` `jogging` `shoes` | ❌    | Does not contain both `running` and `shoes`. | [Match disjunction](#match-disjunction)           |
 
 <Note>
 If the query string only contains one token, then `|||` and `&&&` are effectively the same:

@@ -49,6 +49,7 @@ Modifier casts attach scoring, fuzzy, or slop settings to another query expressi
 | ------------------------------------------------------- | -------------------------------------------------------- | -------------------------------------------------------------------------- |
 | `::pdb.fuzzy(distance, prefix, transposition_cost_one)` | Allow edit-distance matching for match and term queries. | [Fuzzy](/reference/full-text/fuzzy)                                        |
 | `::pdb.boost(factor)`                                   | Multiply a query's contribution to BM25 score.           | [Relevance Tuning](/reference/full-text/relevance-tuning)                  |
+| `::pdb.dismax(tie_breaker)`                             | Use the best score plus a fraction of the other scores.  | [Disjunction Max](/reference/full-text/relevance-tuning#disjunction-max)   |
 | `::pdb.const(score)`                                    | Assign a constant score to a query.                      | [Constant Scoring](/reference/full-text/relevance-tuning#constant-scoring) |
 | `::pdb.slop(distance)`                                  | Allow gaps or transpositions in phrase queries.          | [Phrase Slop](/reference/full-text/phrase#adding-slop)                     |
 

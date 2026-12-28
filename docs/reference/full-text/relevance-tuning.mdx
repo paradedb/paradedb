@@ -333,6 +333,32 @@ PrintResults(await dbContext
 
 </CodeGroup>
 
+## Disjunction Max
+
+When a search term appears in multiple fields, you may want the strongest match to determine the rank.
+In a `WHERE` clause, cast a parenthesized group of search predicates joined by `OR` to `pdb.dismax`.
+Each predicate uses its own field's tokenizer and boost.
+
+```sql
+SELECT id, pdb.score(id)
+FROM products
+WHERE (
+    sku ||| 'trail'::pdb.boost(50)
+    OR title ||| 'trail'::pdb.boost(20)
+    OR description ||| 'trail'
+)::pdb.dismax(0.1)
+ORDER BY pdb.score(id) DESC, id
+LIMIT 10;
+```
+
+The score is the highest matching score plus the tie breaker times the sum of the other matching
+scores. For scores of 10, 4, and 2, the example yields `10 + 0.1 * (4 + 2) = 10.6`.
+Omit the tie breaker for the maximum alone. A tie breaker of `1` gives the same sum as ordinary `OR`.
+
+Use a constant tie breaker from `0` through `1` and nonnegative boosts and constant scores.
+All predicates in the group must search the same table alias. You can use parameters for the search
+text. Volatile expressions are unsupported. Put ordinary SQL filters outside the group.
+
 ## Constant Scoring
 
 Constant scoring assigns the same score to all documents that match a query. To apply a constant score, cast the query to the `const` type with a numeric value.

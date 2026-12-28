@@ -1,0 +1,152 @@
+\pset format unaligned
+SET max_parallel_workers_per_gather = 0;
+CREATE TABLE dismax_items (id int PRIMARY KEY, sku text, title text, description text);
+INSERT INTO dismax_items VALUES
+    (1, 'fox', 'cat', 'cat'),
+    (2, 'fox', 'fox', 'fox'),
+    (3, 'cat', 'fox', 'cat'),
+    (4, 'cat', 'cat', 'fox'),
+    (5, NULL, NULL, NULL);
+CREATE INDEX dismax_idx ON dismax_items USING paradedb (id, (sku::pdb.literal), title, description);
+-- Equal field statistics make the max, tie increment and sum directly comparable.
+SELECT id, pdb.score(id) FROM dismax_items
+WHERE (title ||| 'fox' OR description ||| 'fox')::pdb.dismax ORDER BY id;
+id|score
+2|0.79423964
+3|0.79423964
+4|0.79423964
+(3 rows)
+SELECT id, pdb.score(id) FROM dismax_items
+WHERE (title ||| 'fox' OR description ||| 'fox')::pdb.dismax(1) ORDER BY id;
+id|score
+2|1.5884793
+3|0.79423964
+4|0.79423964
+(3 rows)
+SELECT id, pdb.score(id) FROM dismax_items
+WHERE title ||| 'fox' OR description ||| 'fox' ORDER BY id;
+id|score
+2|1.5884793
+3|0.79423964
+4|0.79423964
+(3 rows)
+PREPARE weighted(text) AS
+SELECT id, pdb.score(id) FROM dismax_items
+WHERE (sku ||| $1::pdb.boost(50) OR title ||| $1::pdb.boost(20) OR description ||| $1)::pdb.dismax(0.1)
+ORDER BY pdb.score(id) DESC, id LIMIT 4;
+SELECT bool_or(line LIKE '%TopKScanExecState%') AS top_k,
+       bool_or(line LIKE '%"disjunction_max"%') AS dismax
+FROM explain_redact_oid($$EXECUTE weighted('fox')$$) AS plan(line);
+top_k|dismax
+t|t
+(1 row)
+EXECUTE weighted('fox');
+id|score
+2|41.379887
+1|39.711983
+3|15.884793
+4|0.79423964
+(4 rows)
+SET plan_cache_mode = force_generic_plan;
+EXECUTE weighted('fox');
+id|score
+2|41.379887
+1|39.711983
+3|15.884793
+4|0.79423964
+(4 rows)
+EXECUTE weighted('cat');
+id|score
+4|41.30046
+3|39.791405
+1|15.964217
+(3 rows)
+EXECUTE weighted(NULL);
+id|score
+(0 rows)
+DEALLOCATE weighted;
+PREPARE nullable(text) AS SELECT id FROM dismax_items
+WHERE (title ||| $1 OR description ||| 'fox')::pdb.dismax ORDER BY id;
+PREPARE negated(text) AS SELECT id FROM dismax_items
+WHERE NOT ((sku ||| $1 OR description ||| 'fox')::pdb.dismax) ORDER BY id;
+EXECUTE nullable(NULL);
+id
+2
+4
+(2 rows)
+EXECUTE negated(NULL);
+id
+(0 rows)
+EXECUTE negated('fox');
+id
+3
+(1 row)
+SET plan_cache_mode = force_custom_plan;
+EXECUTE nullable(NULL);
+id
+2
+4
+(2 rows)
+EXECUTE negated(NULL);
+id
+(0 rows)
+EXECUTE negated('fox');
+id
+3
+(1 row)
+DEALLOCATE nullable;
+RESET plan_cache_mode;
+SET client_min_messages = error;
+-- The outer OR adds to the score of the group. A self-join may disappear during planning.
+SELECT id, pdb.score(id) FROM dismax_items a
+WHERE ((title @@@ pdb.term('fox')::pdb.const(10) OR description @@@ pdb.match('fox')::pdb.const(4))::pdb.dismax(0.25)
+       OR sku @@@ pdb.term('fox')::pdb.const(2))
+  AND EXISTS (SELECT FROM dismax_items b WHERE b.id = a.id)
+ORDER BY id;
+id|score
+1|2
+2|13
+3|10
+4|4
+(4 rows)
+SET paradedb.enable_custom_scan = off;
+SET enable_indexscan = off;
+SET enable_indexonlyscan = off;
+SET enable_bitmapscan = off;
+SELECT id FROM dismax_items WHERE (title ||| 'fox' OR description ||| 'fox')::pdb.dismax ORDER BY id;
+id
+2
+3
+4
+(3 rows)
+EXECUTE negated(NULL);
+id
+(0 rows)
+EXECUTE negated('fox');
+id
+3
+(1 row)
+DEALLOCATE negated;
+RESET paradedb.enable_custom_scan;
+RESET client_min_messages;
+SELECT id FROM dismax_items WHERE (title ||| 'fox' OR description ||| 'fox')::pdb.dismax(-0.1);
+ERROR:  pdb.dismax expects one tie breaker between 0 and 1 at character 79
+SELECT id FROM dismax_items WHERE (title ||| 'fox' OR description ||| 'fox')::pdb.dismax(1.1);
+ERROR:  pdb.dismax expects one tie breaker between 0 and 1 at character 79
+SELECT id FROM dismax_items WHERE (title ||| 'fox' OR description ||| 'fox')::pdb.dismax(NaN);
+ERROR:  pdb.dismax expects one tie breaker between 0 and 1 at character 79
+SELECT id FROM dismax_items WHERE (title ||| 'fox' OR description ||| 'fox')::pdb.dismax(0,1);
+ERROR:  pdb.dismax expects one tie breaker between 0 and 1 at character 79
+SELECT id FROM dismax_items WHERE (title ||| 'fox' OR description ||| 'fox'::pdb.boost(-1))::pdb.dismax;
+ERROR:  pdb.dismax requires finite, nonnegative boosts and constant scores
+SELECT id FROM dismax_items WHERE (title ||| 'fox')::pdb.dismax;
+ERROR:  pdb.dismax requires an OR of ParadeDB search predicates on the same table alias
+SELECT id FROM dismax_items WHERE (title ||| 'fox' AND description ||| 'fox')::pdb.dismax;
+ERROR:  pdb.dismax requires an OR of ParadeDB search predicates on the same table alias
+SELECT id FROM dismax_items WHERE (title ||| 'fox' OR id = 2)::pdb.dismax;
+ERROR:  pdb.dismax requires an OR of ParadeDB search predicates on the same table alias
+SELECT a.id FROM dismax_items a, dismax_items b WHERE (a.title ||| 'fox' OR b.title ||| 'fox')::pdb.dismax;
+ERROR:  pdb.dismax requires an OR of ParadeDB search predicates on the same table alias
+SELECT id FROM dismax_items WHERE (title ||| 'fox' OR description ||| random()::text)::pdb.dismax;
+ERROR:  pdb.dismax does not support volatile search expressions
+DROP TABLE dismax_items;

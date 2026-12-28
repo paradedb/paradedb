@@ -38,6 +38,25 @@ impl SearchIndexSchemaQueryExt for SearchIndexSchema {
             SearchQueryInput::WithIndex { query, .. }
             | SearchQueryInput::Boost { query, .. }
             | SearchQueryInput::ConstScore { query, .. } => return self.null_guard(query),
+            SearchQueryInput::Null => return Some(SearchQueryInput::Empty),
+            SearchQueryInput::DisjunctionMax { disjuncts, .. } => {
+                // An OR is known if any predicate matches or every predicate is known.
+                let must: Vec<_> = disjuncts
+                    .iter()
+                    .filter_map(|q| self.null_guard(q))
+                    .collect();
+                return (!must.is_empty()).then(|| {
+                    SearchQueryInput::boolean_disjunction(vec![
+                        query.clone(),
+                        SearchQueryInput::Boolean {
+                            must,
+                            should: vec![],
+                            must_not: vec![],
+                            minimum_should_match: None,
+                        },
+                    ])
+                });
+            }
             SearchQueryInput::FieldedQuery { field, .. } if !query.is_exists() => field,
             _ => return None,
         };

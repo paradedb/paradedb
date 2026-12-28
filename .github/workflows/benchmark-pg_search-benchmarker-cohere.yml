@@ -629,6 +629,7 @@ jobs:
           max_parallel_maintenance_workers: "7"
           max_parallel_workers_per_gather: "4"
           index_name: ${{ matrix.engine }}
+          vectorchord_ref: ${{ env.VECTORCHORD_REF }}
           use_paradedb_closure: "false"
           force_rebuild_index: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_index }}
           index_inputs: |
@@ -643,12 +644,6 @@ jobs:
         uses: ./.github/actions/setup-pg-vectorsearch
         with:
           ref: ${{ env.PG_VECTORSEARCH_REF }}
-
-      - name: Set Up VectorChord
-        if: matrix.engine == 'vectorchord'
-        uses: ./.github/actions/setup-vectorchord
-        with:
-          ref: ${{ env.VECTORCHORD_REF }}
 
       - name: Verify VectorChord Filter Mode
         if: matrix.engine == 'vectorchord'

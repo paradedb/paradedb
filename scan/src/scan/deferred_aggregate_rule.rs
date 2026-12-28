@@ -42,12 +42,12 @@
 //! unresolved is a planning error and the rule fails rather than leaving the decode where
 //! it is.
 //!
-//! Each row of a plain segment is a partial group of its own. The final aggregate merges those
-//! groups by value.
+//! A row of a plain segment is the exception. It has no term ordinal, so it stays a doc address
+//! and is a partial group of its own. The final aggregate merges those groups by value.
 //!
 //! Three aggregate roles can consume a deferred column without decoding below:
 //!
-//! 1. Plain group keys (State 1 scalar columns whose dictionaries are small relative to the
+//! 1. Group keys (State 1 scalar columns whose dictionaries are small relative to the
 //!    scanned rows): `Partial` groups on term ordinals, `TantivyDecodeExec` decodes one row
 //!    per partial group, and `Final` merges across segments by string. A grouping set fills
 //!    omitted keys with an ordinal NULL while keeping `__grouping_id` untouched.

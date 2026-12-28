@@ -198,8 +198,8 @@ static AUTO_SET_VACUUM_INDEX_CLEANUP: GucSetting<bool> = GucSetting::<bool>::new
 static GLOBAL_MUTABLE_SEGMENT_ROWS: GucSetting<i32> = GucSetting::<i32>::new(-1);
 static UUID_COLUMN_CODEC: GucSetting<UuidColumnCodec> =
     GucSetting::<UuidColumnCodec>::new(UuidColumnCodec::Auto);
-/// The `uuid` join benchmarks get their full speedup at 12. A higher boundary adds index size for
-/// little more speed.
+/// Up to about 12 rows per distinct value, a join or a `GROUP BY` is faster on the plain values.
+/// Above that, the plain values are not much faster and the dictionary is smaller.
 static UUID_AUTO_CODEC_MIN_ROWS_PER_VALUE: GucSetting<i32> = GucSetting::<i32>::new(12);
 static EXPLAIN_RECURSIVE_ESTIMATES: GucSetting<bool> = GucSetting::<bool>::new(false);
 
@@ -1018,11 +1018,11 @@ pub fn init() {
 
     GucRegistry::define_enum_guc(
         c"paradedb.uuid_column_codec",
-        c"The codec of the uuid columns of a new index",
-        c"Checked when an index is built. When 'auto' (default), each segment stores the values \
-          themselves if it has few rows per distinct value, and a term dictionary otherwise. \
-          When 'dictionary', every segment stores a term dictionary. A sort_by or partition_by \
-          field keeps its dictionary.",
+        c"For testing, the codec of the uuid columns of a new index",
+        c"Read when an index is built. With 'auto' (default), a segment with few rows per \
+          distinct value stores the values and no term dictionary. With 'dictionary', every \
+          segment stores a term dictionary. A sort_by or partition_by field always stores a \
+          dictionary.",
         &UUID_COLUMN_CODEC,
         GucContext::Userset,
         GucFlags::default(),
@@ -1030,9 +1030,9 @@ pub fn init() {
 
     GucRegistry::define_int_guc(
         c"paradedb.uuid_auto_codec_min_rows_per_value",
-        c"The rows per distinct value from which an 'auto' uuid segment keeps its term dictionary",
-        c"Checked when an index is built with paradedb.uuid_column_codec = 'auto'. A segment with \
-          fewer rows per distinct value stores the values themselves.",
+        c"For testing, the rows per distinct value from which an 'auto' uuid segment stores a term dictionary",
+        c"Read when an index is built with paradedb.uuid_column_codec = 'auto'. A segment with \
+          fewer rows per distinct value stores the values and no term dictionary.",
         &UUID_AUTO_CODEC_MIN_ROWS_PER_VALUE,
         1,
         i32::MAX,

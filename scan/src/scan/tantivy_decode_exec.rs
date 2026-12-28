@@ -27,8 +27,8 @@
 //! state: it reaches this node as doc addresses, and each segment's lists are read and decoded
 //! here in one step, the way the scan reads an eager list.
 //!
-//! The rows of a plain segment also reach this node as doc addresses, and their values are read
-//! here.
+//! A row of a plain segment is the second exception. It is a doc address at this node, and its
+//! value is read here.
 //!
 //! Dictionary lookups are random access whatever the row order, and an ordinal is far
 //! narrower than the string it names, so this node is the half of the lookup that can be
@@ -118,7 +118,8 @@ impl TantivyDecodeExec {
         self.ffhelpers.get(&indexrelid)
     }
 
-    /// `true` for an index this node cannot read, since a plain segment cannot be ruled out.
+    /// Whether a segment of `field` can be plain. Also `true` when this node has no reader for
+    /// the column.
     pub fn may_read_plain_segment(&self, field: &PhysicalDeferredField) -> bool {
         field.terms == TermKind::Uuid
             && self
@@ -443,7 +444,8 @@ fn segment_out_of_range(
     ))
 }
 
-/// Decodes a State 1 deferred column into the array its term kind reads as.
+/// Decodes a scalar deferred column into the array its term kind reads as. A row of a plain
+/// segment is a doc address, and its value is read from the column.
 ///
 /// Rows are grouped by segment for one bulk dictionary lookup per segment, and
 /// [`interleave_rows`] puts them back in their original order.

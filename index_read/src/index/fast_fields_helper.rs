@@ -774,7 +774,6 @@ struct PlainReaders {
 }
 
 impl PlainReaders {
-    /// The block reader keeps one block, so `ids` have to be in doc order.
     fn for_docs(&mut self, ids: &[DocId]) -> &mut PlainValueReader {
         debug_assert!(ids.is_sorted());
         let (Some(first), Some(last)) = (ids.first(), ids.last()) else {

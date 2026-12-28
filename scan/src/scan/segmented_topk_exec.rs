@@ -75,8 +75,8 @@ use crate::scan::segmented_topk::{SegmentedTopK, TopKConfig};
 use crate::scan::tantivy_decode_exec::decode_term_ordinals;
 use crate::scan::tantivy_fetch_exec::fetch_term_ordinals;
 
-/// The plain rows held before a sort keeps the best `k`. A few thousand keep the sorts rare
-/// and the memory small.
+/// Plain rows are sorted down to the best `k` when more than this many, or `2 * k`, are held. A few
+/// thousand keep the sorts rare and the memory small.
 const PLAIN_ROWS_SORT_THRESHOLD: usize = 4096;
 
 pub struct SegmentedTopKExec {

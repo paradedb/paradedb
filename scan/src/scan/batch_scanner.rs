@@ -686,7 +686,8 @@ impl Scanner {
 
         // Memoize fetched columns to avoid redundant fetches.
         // - Numeric columns: stores the values directly.
-        // - Text/Bytes columns: stores the term ordinals (UInt64Array).
+        // - Text/Bytes columns with a dictionary: stores the term ordinals (UInt64Array).
+        // - Plain `uuid` columns: stores the values.
         // This allows pre-filters to operate on the ordinals cheaply, and we only materialize
         // the string/bytes values at the end when constructing the Batch.
         // We must compact these arrays whenever we filter rows (pre-filtering or visibility)
@@ -839,7 +840,8 @@ impl Scanner {
                     &memoized_columns[ff_index],
                 ) {
                     (FFType::Junk, Some(_)) => None,
-                    // A row that this scan resolves is NULL when its doc has no value.
+                    // No `TantivyFetchExec` runs above a scan that does the fetch, so the scan
+                    // sets the NULLs of its plain rows.
                     (FFType::PlainUuid(column), memoized) => {
                         let nulls = match memoized {
                             Some(values) => values.nulls().cloned(),

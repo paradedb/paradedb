@@ -426,8 +426,8 @@ fn planned_schema(index_relation: &PgSearchRelation) -> Schema {
     let options = index_relation.options();
     let mut builder = Schema::builder();
     let auto_uuid_codec = gucs::uuid_column_codec() == UuidColumnCodec::Auto;
-    // A sorted merge reads the term ordinals of the `sort_by` field. Partition pruning reads the
-    // bounds of the `partition_by` field, which a dictionary gives with no pass over the values.
+    // A sorted merge reads the term ordinals of the `sort_by` field. A partition filter is a range
+    // on the `partition_by` field, which is faster on a dictionary.
     let dictionary_fields: HashSet<FieldName> = options
         .sort_by()
         .into_iter()

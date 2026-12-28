@@ -378,7 +378,7 @@ fn compact_batch(schema: &SchemaRef, batch: RecordBatch) -> Result<RecordBatch> 
 /// prunes dominated buckets on drain.
 ///
 /// A row of a plain segment has no term ordinal to bucket by. It is kept in `plain_rows`, and
-/// the owner compares those rows by value.
+/// `SegmentedTopKExec` sorts those rows by value.
 pub(crate) struct SegmentedTopK {
     deferred_sort_cols: Vec<usize>,
     prefix_len: usize,

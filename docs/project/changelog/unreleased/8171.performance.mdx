@@ -2,4 +2,4 @@
 header: performance
 ---
 
-- New and rebuilt indexes store a `uuid` column that has few rows per distinct value without a term dictionary, so joins and aggregates on these keys read the 16-byte values directly. Existing indexes change at `REINDEX`. An older version of `pg_search` can't read these indexes, so upgrade the replicas before a `CREATE INDEX` or `REINDEX`.
+- In a new or rebuilt index, a `uuid` column with few rows per distinct value has no term dictionary. Joins and aggregates on such a key read the 16-byte values and are faster. Run `REINDEX` to change an existing index. Upgrade `pg_search` on the replicas before the primary, because an older version can't read these indexes.

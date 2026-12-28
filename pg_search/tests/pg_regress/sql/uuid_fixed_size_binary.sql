@@ -43,7 +43,7 @@ EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT parent_id, n FROM fsb_child WHERE body @@@ 'body' AND n IN (1, 2, 17, 34) ORDER BY n;
 SELECT parent_id, n FROM fsb_child WHERE body @@@ 'body' AND n IN (1, 2, 17, 34) ORDER BY n;
 
--- A late-materialized `uuid` group key, decoded after a partial aggregate.
+-- A `uuid` group key. The column is plain, so the scan reads its values.
 EXPLAIN (COSTS OFF, TIMING OFF)
 SELECT parent_id, count(*) FROM fsb_child WHERE body @@@ 'body'
 GROUP BY parent_id ORDER BY count(*) DESC, parent_id LIMIT 5;

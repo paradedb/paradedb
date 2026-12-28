@@ -72,9 +72,11 @@ PrintResults(await dbContext
 ```ini Expected Response
        agg
 -----------------
- {"doc_count": 41}
+ {"value": 41.0}
 (1 row)
 ```
+
+The row count is in `value`. When you use the same aggregate with `OVER ()` for [faceted search](/reference/aggregates/facets), the count is in `doc_count`.
 
 ## Count Non-Null Field Values
 

@@ -462,6 +462,8 @@ USING paradedb (id, (description::pdb.unicode_words('bitmap_postings=false')), c
 
 ## Record Modes
 
+<Note>The `record` option is available in ParadeDB **`0.28.5+`**.</Note>
+
 By default, a text field stores how often each token appears in a row and the position of each token.
 BM25 scoring uses the frequencies, and phrase and proximity queries use the positions.
 To make the index smaller, set `record` on the [tokenizer](/reference/tokenizers/overview) cast:

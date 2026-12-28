@@ -90,7 +90,7 @@ In order for a Top K query to be executed by ParadeDB vs. vanilla Postgres, all 
 1. All `ORDER BY` fields must be indexed with columnar storage. Text fields need [`'columnar=true'` in their tokenizer options](#sorting-by-text).
 2. For single-table Top K scans, at least one ParadeDB text search operator must be present at the same level as the `ORDER BY...LIMIT` (`IN` and `EXISTS` subqueries across ParadeDB-indexed tables use [join pushdown](/reference/joins/overview#semi-join) instead; see [searching in subqueries](#searching-in-subqueries)).
 3. The query must have a `LIMIT`.
-4. With the exception of `lower`, ordering by expressions is not supported -- only the raw fields themselves. See [sorting by computed values](#sorting-by-computed-values) for workarounds.
+4. Sort by an indexed column or a supported indexed expression, such as `lower(description)` or a [JSON value cast to an integer](#sorting-by-json). See [sorting by computed values](#sorting-by-computed-values) for workarounds.
 5. Text `ORDER BY` fields must use a byte-ordered [collation](#collation), such as `C`.
 
 To verify that ParadeDB is executing the Top K, look for a `Custom Scan` with a `TopKScanExecState` in the `EXPLAIN` output:
@@ -313,6 +313,15 @@ LIMIT 10;
 
 ## Sorting by JSON
 
+First, add a numeric `weight` to the three items that match the search below:
+
+```sql
+UPDATE mock_items AS m
+SET metadata = m.metadata || jsonb_build_object('weight', w.weight)
+FROM (VALUES (3, 100), (4, 25), (5, 55)) AS w(id, weight)
+WHERE m.id = w.id;
+```
+
 Ordering by a JSON subfield directly is not yet supported. For example, this query will not receive an optimized Top K scan:
 
 ```sql
@@ -412,7 +421,7 @@ WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). 
 
 ## Sorting by Computed Values
 
-Because ordering by expressions is not supported, `ORDER BY` clauses built on `CASE` do not receive the Top K optimization. For example, this query lists in-stock items first:
+An `ORDER BY` clause that uses `CASE` does not receive the Top K optimization. For example, this query lists in-stock items first:
 
 ```sql
 SELECT id, description, rating, in_stock

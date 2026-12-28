@@ -1025,7 +1025,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
 -- lift it above the vector scan).
 \set q 'SELECT c.doc_id, MIN(c.vec <-> ''[1,0,0]'') AS d FROM vdj c JOIN vdj_docs p ON c.doc_id = p.id JOIN vdj_docs o ON p.id < o.id WHERE c.id @@@ pdb.all() AND p.category @@@ ''drop'' AND p.id <= 5 AND o.category @@@ ''drop'' AND o.id <= 5 GROUP BY c.doc_id ORDER BY d, c.doc_id LIMIT 3'
 EXPLAIN (COSTS OFF) :q;
-WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (tables: c, o, p)
                                                                                                                                          QUERY PLAN                                                                                                                                         
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -1064,7 +1064,7 @@ WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a dir
 (33 rows)
 
 SELECT * FROM vdp_compare(:'q');
-WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument must be a direct column reference; wrapped expressions (COALESCE, casts) are not supported for aggregate-on-join (tables: c, o, p)
              pushed              |            reference            | same 
 ---------------------------------+---------------------------------+------
  1:0.01000, 2:0.02000, 3:0.03000 | 1:0.01000, 2:0.02000, 3:0.03000 | t

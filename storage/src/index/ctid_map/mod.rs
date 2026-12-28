@@ -54,6 +54,14 @@ where
     }
 }
 
+/// Writes the `.ctid_map` component for a finished segment.
+pub fn write_segment(segment: &Segment) -> tantivy::Result<()> {
+    let mut output = CompositeWrite::wrap(segment.open_write(component())?);
+    write(segment, &mut output).map_err(std::io::Error::other)?;
+    output.close()?;
+    Ok(())
+}
+
 /// Builds the boundary column from the final live CTIDs at flush or merge.
 pub fn write(segment: &Segment, out: &mut CompositeWrite) -> anyhow::Result<()> {
     if !segment

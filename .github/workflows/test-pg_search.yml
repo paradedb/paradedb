@@ -45,7 +45,7 @@ permissions:
 
 jobs:
   test-pg_search:
-    name: Test pg_search on PostgreSQL ${{ matrix.pg_version }} (${{ matrix.pg_impl }} - ${{ matrix.arch }})
+    name: EXP2 PostgreSQL ${{ matrix.pg_version }} (${{ matrix.pg_impl }} - ${{ matrix.arch }})
     # Compute-optimized c-family — Rust + Postgres tests are CPU-bound.
     # See https://runs-on.com/configuration/job-labels/ — runs in us-east-1.
     runs-on:
@@ -59,7 +59,7 @@ jobs:
       - extras=s3-cache+git-cache+apt-cache # See https://runs-on.com/caching/magic-cache/
     if: ${{ !cancelled() }}
     env:
-      SAVE_RUST_CACHE: ${{ github.event_name == 'schedule' && github.ref_name == github.event.repository.default_branch }}
+      SAVE_RUST_CACHE: "true"
     strategy:
       fail-fast: false
       matrix:
@@ -118,6 +118,7 @@ jobs:
         uses: ./.github/actions/setup-pg-search-toolchain
         with:
           pg_version: ${{ matrix.pg_version }}
+          cache_prefix_key: exp2-rust-cache
           cache_save: ${{ env.SAVE_RUST_CACHE }}
 
       - name: Install required system tools
@@ -389,29 +390,3 @@ jobs:
           path: postgres-${{ matrix.pg_version }}.log
           retention-days: 1
           if-no-files-found: ignore
-
-  upload-coverage:
-    name: Upload Combined Coverage to Codecov
-    runs-on: ubuntu-latest
-    needs: test-pg_search
-    if: success()
-    steps:
-      - name: Checkout Git Repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Download All Coverage Artifacts
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          pattern: coverage-*
-          path: coverage-reports
-          merge-multiple: true
-
-      - name: Upload to Codecov
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
-        with:
-          directory: ./coverage-reports
-          files: "*.lcov"
-          fail_ci_if_error: false
-          verbose: true
-        env:
-          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}

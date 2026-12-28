@@ -51,4 +51,28 @@ WARNING:  Query on table "aliased_join_items" has predicate not covered by the i
  red shoes
 (1 row)
 
+-- The planner hook reads this filter before there is a `PlannerInfo`.
+SET paradedb.enable_filter_pushdown = off;
+PREPARE aliased_join_window(int) AS
+SELECT j.id, count(*) OVER () FROM (aliased_join_items JOIN aliased_join_offers ON item_id = id) AS j
+WHERE j.name ||| 'shoes' AND (j.price + $1) IS NOT NULL ORDER BY j.id LIMIT 5;
+EXECUTE aliased_join_window(1);
+WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: aliased_join_items, aliased_join_offers)
+ id | count 
+----+-------
+  1 |     2
+  2 |     2
+(2 rows)
+
+DEALLOCATE aliased_join_window;
+RESET paradedb.enable_filter_pushdown;
+-- The filter reads the whole row, and the warning shows the name of the table.
+SELECT id FROM aliased_join_items
+WHERE name ||| 'shoes' AND aliased_join_items::text LIKE '%red%';
+WARNING:  Query on table "aliased_join_items" has predicate not covered by the index: ((aliased_join_items.*)::text ~~ '%red%'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ id 
+----
+  1
+(1 row)
+
 DROP TABLE aliased_join_items, aliased_join_offers;

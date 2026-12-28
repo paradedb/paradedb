@@ -91,11 +91,10 @@ impl PlannerContext {
 /// - A heap relation directly (will use it directly for context)
 ///
 /// This function handles:
-/// - Simple expressions (varno 1): deparse directly
-/// - Single-table expressions with varno != 1: remap varno and deparse
+/// - Single-table expressions: remap varno to 1 and deparse
 /// - Expressions with PARAM_EXEC nodes: replace with placeholders and deparse
 /// - Expressions with PARAM_EXTERN: deparse as "$N"
-/// - Multi-table expressions: fall back to nodeToString
+/// - Multi-table expressions: deparse using PlannerInfo, or fall back to nodeToString
 pub fn deparse_expr(
     planner_context: Option<&PlannerContext>,
     rel: &PgSearchRelation,
@@ -122,13 +121,9 @@ pub fn deparse_expr(
     };
 
     // Get the heap relation for deparsing context.
-    // If rel.heap_relation() returns Some, rel is an index and we use its heap relation.
+    // If rel.rel_oid() returns Some, rel is an index and we use its heap relation.
     // If it returns None, rel IS the heap relation, so use it directly.
-    let (heap_name, heap_oid) = if let Some(heaprel) = rel.heap_relation() {
-        (heaprel.name().to_string(), heaprel.oid())
-    } else {
-        (rel.name().to_string(), rel.oid())
-    };
+    let heap_oid = rel.rel_oid().unwrap_or_else(|| rel.oid());
 
     // Collect all vars, extract varnos and remove duplicate varnos
     let mut varnos = expr_to_deparse
@@ -141,14 +136,14 @@ pub fn deparse_expr(
 
     // If expression has no var references (constant expression), use heap relation context
     if varnos.is_empty() {
-        return unsafe { deparse_with_single_relation(expr_to_deparse, &heap_name, heap_oid) };
+        return unsafe { deparse_with_single_relation(expr_to_deparse, heap_oid) };
     }
 
     // Get the PlannerInfo to access the rtable
     let Some(root) = planner_context.and_then(|c| c.planner_info()) else {
         // No PlannerInfo available - try simple deparse for varno 1
         if varnos.len() == 1 && varnos[0] == 1 {
-            return unsafe { deparse_with_single_relation(expr_to_deparse, &heap_name, heap_oid) };
+            return unsafe { deparse_with_single_relation(expr_to_deparse, heap_oid) };
         }
         return unsafe { node_to_string_without_context(expr_to_deparse) };
     };
@@ -181,15 +176,7 @@ pub fn deparse_expr(
             return unsafe { node_to_string_without_context(expr_to_deparse) };
         }
 
-        let relid = rte.relid;
-        let relname = rel.name();
-
-        // Need to remap varno to 1 for deparsing
-        // Clone the expression and remap varnos (note: may already be cloned for PARAM replacement)
-        let expr_copy =
-            unsafe { pg_sys::copyObjectImpl(expr_to_deparse.cast()) }.cast::<pg_sys::Node>();
-        remap_varnos(expr_copy, 1);
-        return unsafe { deparse_with_single_relation(expr_copy, relname, relid) };
+        return unsafe { deparse_with_single_relation(expr_to_deparse, rte.relid) };
     }
 
     // Multi-relation expressions: deparse using PlannerInfo context
@@ -255,18 +242,18 @@ pub fn deparse_planner_expr(
 }
 
 /// Deparse an expression with a single-relation context
-unsafe fn deparse_with_single_relation(
-    expr: *mut pg_sys::Node,
-    relname: &str,
-    relid: pg_sys::Oid,
-) -> String {
-    let relname_cstr = match std::ffi::CString::new(relname) {
-        Ok(s) => s,
-        Err(_) => return node_to_string_without_context(expr),
-    };
+unsafe fn deparse_with_single_relation(expr: *mut pg_sys::Node, relid: pg_sys::Oid) -> String {
+    let relname = pg_sys::get_rel_name(relid);
+    if relname.is_null() {
+        return node_to_string_without_context(expr);
+    }
 
-    let context = pg_sys::deparse_context_for(relname_cstr.as_ptr(), relid);
-    let deparsed = pg_sys::deparse_expression(expr.cast(), context, false, true);
+    // The caller still uses `expr`, so remap a copy
+    let expr_copy = pg_sys::copyObjectImpl(expr.cast()).cast::<pg_sys::Node>();
+    remap_varnos(expr_copy);
+
+    let context = pg_sys::deparse_context_for(relname, relid);
+    let deparsed = pg_sys::deparse_expression(expr_copy, context, false, true);
     if deparsed.is_null() {
         return node_to_string_without_context(expr);
     }
@@ -291,11 +278,11 @@ fn replace_exec_params_with_placeholders(node: *mut pg_sys::Node) {
     });
 }
 
-/// Remap the varnos in an expression tree over one relation to new_varno
-fn remap_varnos(node: *mut pg_sys::Node, new_varno: pg_sys::Index) {
+/// Remap the varnos in an expression tree over one relation to 1
+fn remap_varnos(node: *mut pg_sys::Node) {
     node.visit(|node| unsafe {
         if let Some(var) = nodecast!(Var, node) {
-            (*var).varno = new_varno as _;
+            (*var).varno = 1;
             // Over an aliased join, `varnosyn` is the join. PostgreSQL recurses without end on a
             // `varnosyn` that the deparse context doesn't have, and it ignores a zero.
             (*var).varnosyn = 0;

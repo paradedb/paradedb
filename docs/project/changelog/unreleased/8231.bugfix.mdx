@@ -2,4 +2,4 @@
 header: stability
 ---
 
-- A filter expression over an aliased join, such as `(a JOIN b ON ...) AS j`, no longer fails with `stack depth limit exceeded`.
+- A filter expression over an aliased join, such as `(a JOIN b ON ...) AS j`, no longer fails with `stack depth limit exceeded`. The warning for a filter over a whole row, such as `items::text LIKE '%red%'`, shows the table name instead of the index name.

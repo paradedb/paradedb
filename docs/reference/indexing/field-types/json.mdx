@@ -274,6 +274,8 @@ await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
 
 ## Keys with Dots
 
+<Note>The `expand_dots` option is available in ParadeDB **`0.28.5+`**.</Note>
+
 By default, a dot in a key splits the key into a path, so `{"a.b": "x"}` is indexed like `{"a": {"b": "x"}}`.
 To index a key with dots as one key, add `expand_dots=false` to the tokenizer cast:
 

@@ -12,7 +12,7 @@ First, [install ParadeDB](/start/install) on your Postgres server. Then, in each
 <Tab title="SQL">
 
 1. Add `CREATE EXTENSION IF NOT EXISTS pg_search;` to the first migration that uses ParadeDB.
-2. Once the table exists, create your indexes with [`CREATE INDEX`](/reference/indexing/create-index) and `USING paradedb`.
+2. Once the table exists, create your indexes with [`CREATE INDEX … USING paradedb`](/reference/indexing/create-index).
 
 </Tab>
 
@@ -72,8 +72,6 @@ Declaring your indexes in the contract lets you search them by name. For example
 3. In the migration, import `CreateExtension` from `django.contrib.postgres.operations`.
 4. Add `CreateExtension("pg_search")` to `operations` before the first `CreateModel` or `AddIndex` that uses ParadeDB.
 5. Run `python manage.py migrate`.
-
-Django only manages indexes on managed models. The tutorial maps an existing table with `managed = False`.
 
 </Tab>
 

@@ -943,7 +943,7 @@ impl ParsedAggregateField {
         })
     }
 
-    /// Returns [`Self::missing`] for `aggfnoid`, and fails when Tantivy would change the default
+    /// Returns the `missing` value for `aggfnoid`, and fails when Tantivy would change the default
     /// for a column the field can have. `schema` is opened only when there is a default to check.
     pub unsafe fn missing_for(
         &self,

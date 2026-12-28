@@ -7,8 +7,7 @@ canonical: https://www.paradedb.com/docs/reference/full-text/all
 The all query means "search all rows in the index."
 
 The primary use case for the all query is to force the query to be executed by the ParadeDB index instead of Postgres' other execution methods.
-Because ParadeDB executes a query only when a ParadeDB operator is present in the query, the all query injects an operator into the query
-without changing the query's meaning.
+Because ParadeDB executes a query only when a ParadeDB operator is present in the query, the all query injects an operator into the query without changing the query's meaning.
 
 To use it, pass the table name or alias to the left-hand side of `@@@` and `pdb.all()` to the right-hand side.
 
@@ -157,5 +156,4 @@ PrintResults(await dbContext
 
 {/* prettier-ignore-end */}
 
-This is useful for cases where queries that don't contain a ParadeDB operator can be more efficiently executed by ParadeDB vs. standard Postgres,
-like [Top K](/reference/filtering-and-sorting/top-k) or [aggregate](/reference/aggregates/overview) queries.
+This is useful for cases where queries that don't contain a ParadeDB operator can be more efficiently executed by ParadeDB vs. standard Postgres, like [Top K](/reference/filtering-and-sorting/top-k) or [aggregate](/reference/aggregates/overview) queries.

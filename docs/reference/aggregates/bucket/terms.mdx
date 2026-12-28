@@ -9,8 +9,7 @@ canonical: https://www.paradedb.com/docs/reference/aggregates/bucket/terms
   the [literal](/reference/tokenizers/available-tokenizers/literal) tokenizer.
 </Note>
 
-A terms aggregation counts the number of occurrences for every unique value in a field. For example, the following query
-groups the `mock_items` table by `rating`, and calculates the number of items for each unique `rating`.
+A terms aggregation counts the number of occurrences for every unique value in a field. For example, the following query groups the `mock_items` table by `rating`, and calculates the number of items for each unique `rating`.
 
 <CodeGroup>
 ```sql SQL
@@ -193,13 +192,11 @@ PrintResults(await dbContext
 
 <Note>Ordering by the aggregate value is not yet supported.</Note>
 
-For performance reasons, we strongly recommend adding a `LIMIT` to the `GROUP BY`. Terms aggregations without a `LIMIT` consume more memory and
-are slower to execute. If a query does not have a limit and more than `65000` unique values are found in a field, an error will be returned.
+For performance reasons, we strongly recommend adding a `LIMIT` to the `GROUP BY`. Terms aggregations without a `LIMIT` consume more memory and are slower to execute. If a query does not have a limit and more than `65000` unique values are found in a field, an error will be returned.
 
 ## JSON Syntax
 
-The SQL `GROUP BY` form above is the recommended way to run a terms aggregation. The same aggregation can also be
-expressed directly with `pdb.agg`, using the `terms` JSON syntax this page is named after:
+The SQL `GROUP BY` form above is the recommended way to run a terms aggregation. The same aggregation can also be expressed directly with `pdb.agg`, using the `terms` JSON syntax this page is named after:
 
 ```sql
 SELECT pdb.agg('{"terms": {"field": "rating", "size": 5}}')
@@ -216,5 +213,4 @@ WHERE id @@@ pdb.all();
 
 Array fields (such as `text[]`) are also supported; each element is counted into its respective bucket.
 
-See the [Tantivy documentation](https://docs.rs/tantivy/latest/tantivy/aggregation/bucket/struct.TermsAggregation.html)
-for all available options.
+See the [Tantivy documentation](https://docs.rs/tantivy/latest/tantivy/aggregation/bucket/struct.TermsAggregation.html) for all available options.

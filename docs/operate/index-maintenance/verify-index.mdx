@@ -116,12 +116,9 @@ PrintResults(await dbContext.Database.VerifyIndex(
 
 </CodeGroup>
 
-Like the `heapallindexed` option of Postgres' [amcheck](https://www.postgresql.org/docs/current/amcheck.html), this
-scans the table and checks that every row visible to the current snapshot has an index entry with its `ctid` (tuple
-identifier). This detects rows that are missing from the index, which would make searches silently miss them.
+Like the `heapallindexed` option of Postgres' [amcheck](https://www.postgresql.org/docs/current/amcheck.html), this scans the table and checks that every row visible to the current snapshot has an index entry with its `ctid` (tuple identifier). This detects rows that are missing from the index, which would make searches silently miss them.
 
-Index entries for deleted, updated, or aborted rows that `VACUUM` has not yet cleaned up are expected and are not
-reported.
+Index entries for deleted, updated, or aborted rows that `VACUUM` has not yet cleaned up are expected and are not reported.
 
 <Warning>
   The `heapallindexed` option can be slow on large tables as it must scan the
@@ -402,8 +399,7 @@ PrintResults(await dbContext.Database.VerifyIndex(
 ## Parallel Verification
 
 A single `verify_index` call processes segments sequentially within one Postgres backend.
-For very large indexes, you can distribute verification across multiple database connections
-by specifying which segments each connection should check using the `segment_ids` parameter.
+For very large indexes, you can distribute verification across multiple database connections by specifying which segments each connection should check using the `segment_ids` parameter.
 This allows you to utilize multiple CPU cores by running verification in parallel processes.
 
 <Note>

@@ -4,9 +4,7 @@ description: The most advanced Chinese tokenizer that leverages both a dictionar
 canonical: https://www.paradedb.com/docs/reference/tokenizers/available-tokenizers/jieba
 ---
 
-The Jieba tokenizer is a tokenizer for Chinese text that leverages both a dictionary and statistical models. It is generally considered to be better at identifying ambiguous Chinese word boundaries
-compared to the [Chinese Lindera](/reference/tokenizers/available-tokenizers/lindera) and [Chinese compatible](/reference/tokenizers/available-tokenizers/chinese-compatible) tokenizers, but
-the tradeoff is that it is slower.
+The Jieba tokenizer is a tokenizer for Chinese text that leverages both a dictionary and statistical models. It is generally considered to be better at identifying ambiguous Chinese word boundaries compared to the [Chinese Lindera](/reference/tokenizers/available-tokenizers/lindera) and [Chinese compatible](/reference/tokenizers/available-tokenizers/chinese-compatible) tokenizers, but the tradeoff is that it is slower.
 
 ```sql
 CREATE INDEX search_idx ON mock_items
@@ -28,8 +26,7 @@ SELECT 'Hello world! 你好!'::pdb.jieba::text[];
 
 ## Search Mode
 
-The Jieba tokenizer enables `search_mode` by default, which splits compound words
-into smaller tokens in addition to keeping the original words:
+The Jieba tokenizer enables `search_mode` by default, which splits compound words into smaller tokens in addition to keeping the original words:
 
 ```sql
 SELECT '南京市长江大桥'::pdb.jieba::text[];
@@ -42,9 +39,7 @@ SELECT '南京市长江大桥'::pdb.jieba::text[];
 (1 row)
 ```
 
-To keep only the original words, set `search_mode=false`. This can be useful when
-tokenizing a search query to avoid matching documents that contain only part of a
-compound word:
+To keep only the original words, set `search_mode=false`. This can be useful when tokenizing a search query to avoid matching documents that contain only part of a compound word:
 
 ```sql
 SELECT '南京市长江大桥'::pdb.jieba('search_mode=false')::text[];
@@ -59,8 +54,7 @@ SELECT '南京市长江大桥'::pdb.jieba('search_mode=false')::text[];
 
 ## Convert Between Traditional and Simplified Chinese
 
-Use `chinese_convert` to convert Traditional and Simplified Chinese to the same form
-before tokenization, so queries can match documents written in either form.
+Use `chinese_convert` to convert Traditional and Simplified Chinese to the same form before tokenization, so queries can match documents written in either form.
 
 <CodeGroup>
 ```sql SQL

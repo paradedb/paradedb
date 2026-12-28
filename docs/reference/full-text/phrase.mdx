@@ -4,12 +4,9 @@ description: Phrase queries are like match queries, but with order and position 
 canonical: https://www.paradedb.com/docs/reference/full-text/phrase
 ---
 
-Phrase queries work exactly like [match conjunction](/reference/full-text/match#match-conjunction), but are more strict in that they require the
-order and position of tokens to be the same.
+Phrase queries work exactly like [match conjunction](/reference/full-text/match#match-conjunction), but are more strict in that they require the order and position of tokens to be the same.
 
-Suppose our query is `running shoes`, and we want to omit results like
-`running sleek shoes` or `shoes running` — these results contain the right tokens, but not in the exact order and position
-that the query specifies.
+Suppose our query is `running shoes`, and we want to omit results like `running sleek shoes` or `shoes running` — these results contain the right tokens, but not in the exact order and position that the query specifies.
 
 Enter the `###` phrase operator:
 
@@ -90,11 +87,9 @@ This query returns:
 (1 row)
 ```
 
-Note that `running sleek shoes` and `shoes running` did not match the phrase `running shoes` despite having the tokens `running` and
-`shoes` because they appear in the wrong order or with other words in between.
+Note that `running sleek shoes` and `shoes running` did not match the phrase `running shoes` despite having the tokens `running` and `shoes` because they appear in the wrong order or with other words in between.
 
-To also match the phrase with synonyms of its words, add a [`pdb.expand`](/reference/full-text/synonyms/query-types#phrase)
-subquery.
+To also match the phrase with synonyms of its words, add a [`pdb.expand`](/reference/full-text/synonyms/query-types#phrase) subquery.
 
 ## How It Works
 
@@ -108,8 +103,7 @@ Let's look at what happens under the hood for the above phrase query:
 ## Examples
 
 Let’s consider a few more hypothetical documents to see whether they would be returned by the phrase query.
-These examples assume that index uses the default tokenizer and token filters, and that the query is
-`running shoes`.
+These examples assume that index uses the default tokenizer and token filters, and that the query is `running shoes`.
 
 | Original Text       | Tokens                    | Match | Reason                                         | Related                                                           |
 | ------------------- | ------------------------- | ----- | ---------------------------------------------- | ----------------------------------------------------------------- |
@@ -274,8 +268,7 @@ PrintResults(await dbContext
 
 ## Using Pretokenized Text
 
-The phrase operator also accepts a text array as the right-hand side argument. If a text array is provided, each element of the array is treated as an exact token,
-which means that no further processing is done.
+The phrase operator also accepts a text array as the right-hand side argument. If a text array is provided, each element of the array is treated as an exact token, which means that no further processing is done.
 
 The following query matches documents containing the token `running` immediately followed by `shoes`:
 

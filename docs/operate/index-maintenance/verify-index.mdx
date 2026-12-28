@@ -410,7 +410,7 @@ This allows you to utilize multiple CPU cores by running verification in paralle
 
 ### Listing Segments
 
-First, list all segments in the index:
+Use `pdb.index_segments` to list the segments in the index and their document counts:
 
 <CodeGroup>
 ```sql SQL
@@ -455,6 +455,8 @@ PrintResults(await dbContext.Database.IndexSegments("search_idx").ToListAsync())
  search_idx     |           2 | 9894b412   |    10000 |           0 |   10000
  search_idx     |           3 | 4d0168d6   |     5000 |           0 |    5000
 ```
+
+For storage details, run `SELECT * FROM pdb.index_info('search_idx');` in SQL. The `byte_size` column shows the size of each visible segment. The `segno` column corresponds to `segment_id` in the output above.
 
 ### Verifying Specific Segments
 
@@ -902,17 +904,6 @@ PrintResults(await dbContext.Database.Indexes().ToListAsync());
  public     | documents   | documents_idx |      16435 |            5 |     125000
  app        | articles    | articles_idx  |      16448 |            2 |      10000
 ```
-
-## Inspecting Index Segments
-
-Use `pdb.index_info` to see the size and document count of each visible segment in an index:
-
-```sql
-SELECT segno, byte_size, num_docs, num_deleted
-FROM pdb.index_info('search_idx');
-```
-
-To track how much space the visible segments use over time, record the sum of `byte_size` at regular intervals.
 
 ## Inspecting Index Creation Time
 

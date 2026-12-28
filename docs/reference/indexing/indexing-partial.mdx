@@ -101,8 +101,7 @@ await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
 
 </CodeGroup>
 
-Postgres can use a partial index when it can prove that the query's `WHERE` clause implies the index predicate.
-For instance, a query with `rating > 3` can use an index defined with `WHERE rating > 1`.
+Postgres can use a partial index when it can prove that the query's `WHERE` clause implies the index predicate. For instance, a query with `rating > 3` can use an index defined with `WHERE rating > 1`.
 
 Otherwise, Postgres may fall back to a sequential scan, which can be slow and does not support all ParadeDB query types.
 
@@ -122,4 +121,4 @@ WHERE description ||| 'running shoes'
 AND description IS NOT NULL;
 ```
 
-This behavior is consistent with other Postgres indexes and is necessary to ensure that the index returns correct results.
+This behavior is consistent with other Postgres indexes and is necessary to ensure that the index returns correct results. To verify that the query uses the partial index, run `EXPLAIN` and look for `ParadeDB Base Scan` with `Index: search_idx` in the plan.

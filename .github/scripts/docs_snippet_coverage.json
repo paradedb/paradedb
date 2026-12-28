@@ -152,14 +152,14 @@
         ["reference/tokenizers/available-tokenizers/ngrams.mdx::fence-007", "fe994273fb63f7d1b98f228cf0a60c083b9ac554bba5c6a21b0107c0cc8f6294"],
         ["reference/tokenizers/search-tokenizer.mdx::fence-009", "a1398fa6d1f407b9330b4ec27e49993eb5fa15c968eafa1a255874981f5b18c9"],
         ["reference/tokenizers/search-tokenizer.mdx::fence-010", "e8d01258b33128ac1f6884621f5c076f1ba6987826394b55940f4832db8f1230"],
-        ["reference/vector/querying.mdx::fence-028", "c74f2266a26fddadb0860e18a6c60ca5bf983f17831b849c8bca515d6476a476"],
+        ["reference/vector/querying.mdx::fence-046", "c74f2266a26fddadb0860e18a6c60ca5bf983f17831b849c8bca515d6476a476"],
         ["reference/vector/quickstart.mdx::fence-002", "df6eade63e1edc4c90126450c320cb909dca1b8a1f1ef50acae141966215013f"]
       ]
     },
     {
       "reason": "Illustrates an execution-plan limitation, an unsupported query, or a SQL fragment; runnable behavior is covered by the adjacent ORM CodeGroup.",
       "fences": [
-        ["reference/filtering-and-sorting/top-k.mdx::fence-027", "f971fd8bb5b4609798c160c3a663055fd12ee5fe836ea3f75ce46a05cf28af05"],
+        ["reference/filtering-and-sorting/top-k.mdx::fence-039", "f971fd8bb5b4609798c160c3a663055fd12ee5fe836ea3f75ce46a05cf28af05"],
         ["reference/hybrid/rrf.mdx::fence-009", "f7d8850178e0c2e2398089653f723c2022356835554e9379cabb3541d1d386f8"],
         ["reference/indexing/32-plus-columns.mdx::fence-001", "3ff0eceda7cb4740a76765662103386f6b32ff5cbb5b6b5f7b987e8921576525"],
         ["reference/indexing/32-plus-columns.mdx::fence-004", "3b8be6bfbc1cbaecb130f779b294ef89388ff4ef2cb9d2247a64d71994c8770e"]
@@ -197,7 +197,18 @@
       ]
     }
   ],
+  "group_setup": {
+    "reference__filtering-and-sorting__top-k__group-005": [
+      "reference/filtering-and-sorting/top-k.mdx::fence-031"
+    ],
+    "reference__filtering-and-sorting__top-k__group-006": [
+      "reference/filtering-and-sorting/top-k.mdx::fence-031",
+      "reference/filtering-and-sorting/top-k.mdx::fence-039"
+    ]
+  },
   "group_warnings": {
+    "reference__filtering-and-sorting__top-k__group-005": "ORDER BY columns cannot be pushed down to the index",
+    "reference__filtering-and-sorting__top-k__group-007": "ORDER BY columns cannot be pushed down to the index",
     "reference__filtering-and-sorting__filtering__external-indexes__group-002": "table \"mock_items_geo\" has predicate not covered by the index",
     "reference__filtering-and-sorting__filtering__external-indexes__group-004": "table \"mock_items_paths\" has predicate not covered by the index",
     "reference__filtering-and-sorting__filtering__indexed__group-002": "table \"mock_items\" has predicate not covered by the index",
@@ -215,23 +226,8 @@
         "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-022"
       ]
     },
-    "reference/filtering-and-sorting/top-k.mdx::fence-026": {
-      "setup": [
-        "reference/filtering-and-sorting/top-k.mdx::fence-025"
-      ],
-      "warning": "ORDER BY columns cannot be pushed down to the index"
-    },
-    "reference/filtering-and-sorting/top-k.mdx::fence-028": {
-      "setup": [
-        "reference/filtering-and-sorting/top-k.mdx::fence-025",
-        "reference/filtering-and-sorting/top-k.mdx::fence-027"
-      ]
-    },
-    "reference/filtering-and-sorting/top-k.mdx::fence-031": {
+    "reference/filtering-and-sorting/top-k.mdx::fence-049": {
       "warning": "ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index"
-    },
-    "reference/filtering-and-sorting/top-k.mdx::fence-033": {
-      "warning": "ORDER BY columns cannot be pushed down to the index"
     },
     "reference/indexing/field-types/vector.mdx::fence-023": {
       "setup": [

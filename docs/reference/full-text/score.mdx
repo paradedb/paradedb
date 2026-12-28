@@ -268,6 +268,7 @@ var orders = postgres(
       fields: {
         order_id: field.column(int4Column),
         product_id: field.column(int4Column),
+        order_total: field.column(prisma.columns.numericStringColumn(10, 2)),
         customer_name: field.column(textColumn),
       },
     }).sql({ table: "orders" }),
@@ -304,9 +305,12 @@ await db.execute(sql`
 Map the table in the same REPL:
 
 ```ts
+const { numeric } = await import("drizzle-orm/pg-core");
+
 var orders = pgTable("orders", {
   orderId: integer("order_id").primaryKey(),
   productId: integer("product_id"),
+  orderTotal: numeric("order_total", { precision: 10, scale: 2 }),
   customerName: text("customer_name"),
 });
 ```
@@ -344,6 +348,7 @@ from django.db import models
 class Order(models.Model):
     order_id = models.IntegerField(primary_key=True)
     product = models.ForeignKey(MockItem, on_delete=models.DO_NOTHING)
+    order_total = models.DecimalField(max_digits=10, decimal_places=2)
     customer_name = models.TextField()
     class Meta:
         app_label = "myapp"
@@ -377,14 +382,16 @@ with engine.begin() as conn:
 Map the table in the same shell:
 
 ```python
+from decimal import Decimal
 from models import Base
-from sqlalchemy import Integer, String
+from sqlalchemy import Integer, Numeric, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 class Order(Base):
     __tablename__ = "orders"
     order_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     product_id: Mapped[int] = mapped_column(Integer)
+    order_total: Mapped[Decimal] = mapped_column(Numeric(10, 2))
     customer_name: Mapped[str] = mapped_column(String(255))
 ```
 
@@ -465,6 +472,8 @@ public sealed class Order
     public int OrderId { get; set; }
     [Column("product_id")]
     public int ProductId { get; set; }
+    [Column("order_total")]
+    public decimal OrderTotal { get; set; }
     [Column("customer_name")]
     public string CustomerName { get; set; } = "";
 }

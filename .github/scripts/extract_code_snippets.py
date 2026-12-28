@@ -448,7 +448,11 @@ def with_models(target, body, models):
         variable = (
             TYPESCRIPT_TABLES.get(model) if target in {"prisma", "drizzle"} else model
         )
-        if target in definitions and variable and re.search(rf"\b{variable}\b", body):
+        # Django reverse lookups reference a related model by its lowercase name.
+        reverse = target == "django" and re.search(rf"\b{model.lower()}__", body)
+        if target in definitions and (
+            reverse or (variable and re.search(rf"\b{variable}\b", body))
+        ):
             body = definitions[target] + "\n" + body
     return body
 
@@ -474,6 +478,10 @@ def extract():
     setups, models = setup_examples(groups)
     sources = sql_sources(outside, setups)
     counts = Counter()
+    group_setup = exceptions["group_setup"]
+    for name in group_setup:
+        if name not in groups:
+            raise ValueError(f"Unknown setup target: {name}")
     for name, group in groups.items():
         if name in IGNORED_CODEGROUPS or not any(
             classify(info) for info, _ in FENCE_PATTERN.findall(group)
@@ -483,8 +491,9 @@ def extract():
             snippets = setups[name] if name in setups else extract_snippets(group)
         except ValueError as error:
             raise ValueError(f"{name}: {error}") from error
+        setup = "".join(outside[key]["body"] + "\n" for key in group_setup.get(name, []))
         (OUTPUT_ROOT / "fixtures" / f"{name}.sql").write_text(
-            snippet_setup(snippets["sql"], sources)
+            snippet_setup(setup + snippets["sql"], sources) + setup
         )
         for target, body in snippets.items():
             if name.startswith(SYNONYMS):

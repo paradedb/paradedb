@@ -275,11 +275,6 @@ PrintResults(await dbContext
 
 </CodeGroup>
 
-<Note>
-  ParadeDB doesn't yet support pushing down `ORDER BY` on the result of
-  `pdb.agg`.
-</Note>
-
 For performance reasons, we strongly recommend adding a `LIMIT` to the `GROUP BY`. Terms aggregations without a `LIMIT` consume more memory and are slower to execute. If a query does not have a limit and more than `65000` unique values are found in a field, an error will be returned.
 
 ## JSON Syntax

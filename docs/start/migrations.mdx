@@ -1,6 +1,6 @@
 ---
 title: Manage Migrations
-description: Enable pg_search and create your first ParadeDB index in a database migration
+description: Enable pg_search and create ParadeDB indexes in a database migration
 canonical: https://www.paradedb.com/docs/start/migrations
 ---
 
@@ -12,7 +12,7 @@ First, [install ParadeDB](/start/install) on your Postgres server. Then, in each
 <Tab title="SQL">
 
 1. Add `CREATE EXTENSION IF NOT EXISTS pg_search;` to the first migration that uses ParadeDB.
-2. Once the table exists, add a [`CREATE INDEX` statement](/reference/indexing/create-index) with `USING paradedb` for the columns you want to index.
+2. Once the table exists, create your indexes with [`CREATE INDEX`](/reference/indexing/create-index) and `USING paradedb`.
 
 </Tab>
 
@@ -50,7 +50,7 @@ model Product {
 }
 ```
 
-Declaring the index in the contract lets you search it by name with `await db.orm.public.Product.using.products_search("shoes").all()`.
+Declaring your indexes in the contract lets you search them by name. For example, run `await db.orm.public.Product.using.products_search("shoes").all()`.
 
 </Accordion>
 </Tab>
@@ -59,15 +59,15 @@ Declaring the index in the contract lets you search it by name with `await db.or
 
 1. Run `npx drizzle-kit generate --custom` to create a migration.
 2. Add `CREATE EXTENSION IF NOT EXISTS pg_search;` to the generated SQL file.
-3. Declare the index with `indexing.paradedbIndex` in your table definition.
-4. Run `npx drizzle-kit generate` to generate the index migration.
+3. Declare your indexes with `indexing.paradedbIndex` in your table definition.
+4. Run `npx drizzle-kit generate` to generate a migration for your indexes.
 5. Run `npx drizzle-kit migrate` to apply both migrations in order.
 
 </Tab>
 
 <Tab title="Django">
 
-1. Declare a `ParadeDBIndex` in your model's `Meta.indexes`.
+1. Declare your indexes with `ParadeDBIndex` in your model's `Meta.indexes`.
 2. Run `python manage.py makemigrations`.
 3. In the migration, import `CreateExtension` from `django.contrib.postgres.operations`.
 4. Add `CreateExtension("pg_search")` to `operations` before the first `CreateModel` or `AddIndex` that uses ParadeDB.
@@ -81,7 +81,7 @@ Django only manages indexes on managed models. The tutorial maps an existing tab
 
 1. Import `paradedb.sqlalchemy.alembic` in Alembic's `env.py` to register the ParadeDB migration operations.
 2. In `upgrade()`, call `op.execute("CREATE EXTENSION IF NOT EXISTS pg_search")` before creating any ParadeDB objects.
-3. Once the table exists, call `op.create_paradedb_index("products_search", "products", ["id", "description"])`.
+3. Once the table exists, create your indexes. For example, call `op.create_paradedb_index("products_search", "products", ["id", "description"])`.
 4. In `downgrade()`, call `op.drop_paradedb_index("products_search")`.
 
 </Tab>
@@ -89,7 +89,7 @@ Django only manages indexes on managed models. The tutorial maps an existing tab
 <Tab title="Rails">
 
 1. In the migration's `up` method, call `enable_extension "pg_search"` before creating any ParadeDB columns or indexes.
-2. Once the table exists, call `add_paradedb_index :products, fields: { id: {}, description: {} }, name: :products_search`.
+2. Once the table exists, create your indexes. For example, call `add_paradedb_index :products, fields: { id: {}, description: {} }, name: :products_search`.
 3. In `down`, call `remove_paradedb_index :products, name: :products_search`.
 
 </Tab>
@@ -97,13 +97,13 @@ Django only manages indexes on managed models. The tutorial maps an existing tab
 <Tab title="EF Core">
 
 1. Configure Npgsql with `UseParadeDb()` at design time and at runtime. The provider registers `pg_search` in the model.
-2. Declare the index with `HasParadeDbIndex` in `OnModelCreating`.
+2. Declare your indexes with `HasParadeDbIndex` in `OnModelCreating`.
 3. Run `dotnet ef migrations add AddProductSearch`.
-4. Check that the migration enables `pg_search` before creating the index.
+4. Check that the migration enables `pg_search` before creating your indexes.
 5. Run `dotnet ef database update`.
 
 </Tab>
 </Tabs>
 
-To change the fields or tokenizers in an existing index, see
+To change the fields or tokenizers in existing indexes, see
 [Reindexing](/operate/index-maintenance/reindexing#changing-the-schema).

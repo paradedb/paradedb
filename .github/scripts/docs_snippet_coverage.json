@@ -16,12 +16,12 @@
         ["concepts/architecture.mdx::fence-001", "3ad111a976ba2bb4cbcca8bd66597520783e026fa1fd934d470cc5d781f739b5"],
         ["concepts/architecture.mdx::fence-002", "a93296d2eb0ded9f7cc246b424d6e4484b37e2c2eaa7ce3024471adad9376f5d"],
         ["concepts/architecture.mdx::fence-003", "7ebf59a945e5d8fe7b1d48c4de56b98d501c52a40412fb30c8fd6d37c2a790a9"],
-        ["operate/deploy/ci/github-actions.mdx::fence-001", "38e9714904653cf9c4d43232fee23dbaedce5b8ca0c2fc02e2b358cced2c1dc7"],
+        ["operate/deploy/ci/github-actions.mdx::fence-001", "be57e9a9bb3db1aacf7aaed17469d4bc2cdbdf6a8b4baafff8cb6df00a4de31b"],
         ["operate/deploy/ci/gitlab-pipelines.mdx::fence-001", "b5416898851d505c6a0027c06fa17cbc2acaae308cf6e5fd4c59529bf3b0420b"],
         ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-001", "b11861a9d1d54e2cabd2e008b1e4832780acd36850fcd15baf9d8581d2895740"],
         ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-002", "f42f8d4fa8e83aafb2cb3841eb208da40f39030666d1be7f2009250042d04dbd"],
         ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-003", "7685de7376020511c3e35da99436c554bdca8ae832e7541693f2fb090ddaa30c"],
-        ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-004", "7f5cfde567b9f7639e1a779f1133b3598b9590ff6e8921cd5eb6f3c2e79ba502"],
+        ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-004", "7e8b312c4eb6cf6a591480876051457f047500155175aeb3c43b0401c087b0b1"],
         ["operate/deploy/cloud-platforms/dokku.mdx::fence-001", "d780e6253d09925467e3fc88822a213c6600401dccf555c4b7329e0d801875ca"],
         ["operate/deploy/cloud-platforms/dokku.mdx::fence-002", "1025bb5f00c97476d37243e4f855e4fbc5f400825119f25371a44d18cffa5f0c"],
         ["operate/deploy/cloud-platforms/dokku.mdx::fence-003", "f760a0ce5e2843dce14170d96e53f71537362fb370539a344df2c20945af86c9"],
@@ -121,7 +121,7 @@
         ["start/install.mdx::fence-005", "a4f544522da5eee954cf8351dfb7a7f2ccd73cfdb78b112e7e8b8d12bddaea5e"],
         ["start/load-data.mdx::fence-001", "8a836858cfcfee6002c362533a8401a2582216b6bdae4db05d9890f9e4169c4e"],
         ["start/load-data.mdx::fence-002", "d56a14d5ba46069ed20c7a1f7079fd24b0971cdbc727e437384e7d1734525e19"],
-        ["start/load-data.mdx::fence-003", "8f7a822efcd4fcc48a03c71ad590d5ca518c23545d10924898bb65b9e2154500"]
+        ["start/load-data.mdx::fence-003", "3313b68f695d3822861b647e1159e1fecb57603e01838b257d76fe5c80931968"]
       ]
     },
     {

@@ -18,6 +18,11 @@ HINT:  Remove DESC: ORDER BY embedding <=> <query vector> returns the nearest ro
 
 If your client shows only the `WARNING` line, run `\set VERBOSITY default` in `psql` to see the `HINT`.
 
+<Note>
+  Using a scalar subquery as the query vector in joins and chunked searches
+  requires ParadeDB **`0.28.5+`**.
+</Note>
+
 | Cause in the warning                                                 | What to do                                                                                                                                                                                                                       |
 | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `embedding <=> <query vector> is not its first key`                  | Put the distance first. Sortable index columns can follow it as tiebreakers.                                                                                                                                                     |

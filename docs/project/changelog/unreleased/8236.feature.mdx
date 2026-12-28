@@ -1,0 +1,5 @@
+---
+header: features
+---
+
+- Filters with `<@` and `@>` on a range or multirange, such as `rating <@ '{[1,2],[4,5]}'::int4multirange`, are now pushed down into the ParadeDB index. This works on `int4`, `int8`, `date`, `timestamp` and `timestamptz` columns.

@@ -10,7 +10,8 @@ from typing import NamedTuple
 DATASET = Path(__file__).resolve().parents[1] / "datasets/stackoverflow"
 CORPUS = "comments"
 VECTOR_COLUMN = "embedding"
-RECALL = re.compile(r"^[ \t]*--[ \t]*@recall\b(.*)$", re.MULTILINE)
+RECALL = re.compile(r"^[ \t]*--[ \t]*@recall(_against)?\b(.*)$", re.MULTILINE)
+FIXTURE_STEM = re.compile(r"[a-z0-9_]+")
 VECTOR = re.compile(r"\bbench_query_vector\(\s*'([a-z][a-z0-9_]*)'\s*\)")
 SETTING = re.compile(
     r"^SET\s+([a-z_][a-z0-9_.]*)\s*(?:TO\b|=)\s*"
@@ -22,7 +23,8 @@ SETTING = re.compile(
 class RecallQuery(NamedTuple):
     """Source query and the inputs pdbench needs to run it."""
 
-    source: Path
+    fixture_stem: str
+    fixture_source: Path
     name: str
     k: int
     vector_name: str
@@ -30,10 +32,10 @@ class RecallQuery(NamedTuple):
     sql: str
 
 
-def recall_queries(selected=None):
-    """Read opted-in queries and render a single statement for pdbench."""
-    root = DATASET / "queries"
-    queries = {}
+def recall_sources(root):
+    """Find recall workloads and the SQL sources that define their fixtures."""
+    workloads = {}
+    fixtures = {}
     for path in sorted(root.glob("*.sql")) + sorted(root.glob("*/*.sql")):
         content = path.read_text(encoding="utf-8")
         tags = RECALL.findall(content)
@@ -47,34 +49,64 @@ def recall_queries(selected=None):
                 or len(list(path.parent.glob("*.sql"))) > 1
             ):
                 name += f" - {path.stem}"
-        if selected is not None and name not in selected:
-            continue
-        if len(tags) != 1 or not re.fullmatch(r"[1-9][0-9]*", tags[0].strip()):
-            raise ValueError(f"{path}: expected one -- @recall <positive integer> tag")
+        if len(tags) != 1:
+            raise ValueError(f"{path}: expected one recall tag")
         parts = path.relative_to(root).with_suffix("").parts
         stem = parts[0] if len(parts) == 1 or parts[1] == "default" else "_".join(parts)
-        if not re.fullmatch(r"[a-z0-9_]+", stem) or stem in queries:
-            raise ValueError(f"{path}: invalid or duplicate fixture name {stem}")
-        sql = "\n".join(
-            line for line in content.splitlines() if not line.lstrip().startswith("--")
-        ).strip()
-        settings = {}
-        while match := SETTING.match(sql):
-            setting, value = match.groups()
-            settings[setting.lower()] = value.removeprefix("'").removesuffix("'")
-            sql = sql[match.end() :]
-        sql = sql.removesuffix(";").rstrip()
-        if ";" in sql or not re.match(r"(?:SELECT|WITH)\b", sql, re.IGNORECASE):
-            raise ValueError(f"{path}: expected leading SETs and one SELECT statement")
-        vectors = set(VECTOR.findall(sql))
-        if len(vectors) != 1:
-            raise ValueError(f"{path}: expected one named bench_query_vector")
-        sql = VECTOR.sub("current_setting('stackoverflow.qvec')::vector", sql)
+        if not FIXTURE_STEM.fullmatch(stem) or stem in workloads:
+            raise ValueError(f"{path}: invalid or duplicate recall workload {stem}")
+        against, value = tags[0]
+        value = value.strip()
+        if against:
+            if not FIXTURE_STEM.fullmatch(value):
+                raise ValueError(f"{path}: expected -- @recall_against <fixture_stem>")
+            fixture_stem = value
+        else:
+            if not re.fullmatch(r"[1-9][0-9]*", value):
+                raise ValueError(f"{path}: expected -- @recall <positive integer>")
+            fixture_stem = stem
+            fixtures[stem] = (path, int(value))
+        workloads[stem] = (path, content, name, fixture_stem)
+    return workloads, fixtures
+
+
+def query_sql(path, content):
+    """Read the settings and vector name and render a single statement for pdbench."""
+    sql = "\n".join(
+        line for line in content.splitlines() if not line.lstrip().startswith("--")
+    ).strip()
+    settings = {}
+    while match := SETTING.match(sql):
+        setting, value = match.groups()
+        settings[setting.lower()] = value.removeprefix("'").removesuffix("'")
+        sql = sql[match.end() :]
+    sql = sql.removesuffix(";").rstrip()
+    if ";" in sql or not re.match(r"(?:SELECT|WITH)\b", sql, re.IGNORECASE):
+        raise ValueError(f"{path}: expected leading SETs and one SELECT statement")
+    vectors = set(VECTOR.findall(sql))
+    if len(vectors) != 1:
+        raise ValueError(f"{path}: expected one named bench_query_vector")
+    sql = VECTOR.sub("current_setting('stackoverflow.qvec')::vector", sql)
+    return settings, vectors.pop(), sql
+
+
+def recall_queries(selected=None):
+    """Read opted-in queries and resolve the fixture for each selected workload."""
+    workloads, fixtures = recall_sources(DATASET / "queries")
+    queries = {}
+    for stem, (path, content, name, fixture_stem) in workloads.items():
+        if selected is not None and name not in selected:
+            continue
+        if fixture_stem not in fixtures:
+            raise ValueError(f"{path}: no -- @recall query for fixture {fixture_stem}")
+        fixture_source, k = fixtures[fixture_stem]
+        settings, vector_name, sql = query_sql(path, content)
         queries[stem] = RecallQuery(
-            path,
+            fixture_stem,
+            fixture_source,
             name,
-            int(tags[0]),
-            vectors.pop(),
+            k,
+            vector_name,
             settings,
             f"SELECT result.recall_id::text AS _id\nFROM (\n{sql}\n) AS result(recall_id);\n",
         )

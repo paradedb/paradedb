@@ -1,5 +1,9 @@
 [
   {
+    "source": "/reference/indexing/schema-modeling",
+    "destination": "/start/schema-modeling"
+  },
+  {
     "source": "/reference/full-text/synonyms",
     "destination": "/reference/full-text/synonyms/getting-started"
   },

@@ -1,7 +1,7 @@
 ---
-title: Schema Modeling
+title: Model Your Schema
 description: Choose between normalized tables and denormalized columns when indexing in ParadeDB
-canonical: https://www.paradedb.com/docs/reference/indexing/schema-modeling
+canonical: https://www.paradedb.com/docs/start/schema-modeling
 ---
 
 External search engines generally require flattening relational tables into a single wide document and syncing updates through an ETL pipeline. Because ParadeDB runs inside Postgres and supports [join pushdown](/reference/joins/overview), you can usually index your normalized tables directly and join them at query time.

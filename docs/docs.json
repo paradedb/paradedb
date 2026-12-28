@@ -38,7 +38,7 @@
                 "group": "Next Steps",
                 "pages": [
                   "start/schema-modeling",
-                  "start/orm-migrations",
+                  "start/migrations",
                   "start/go-to-production"
                 ]
               }

@@ -1,7 +1,7 @@
 ---
-title: Configure ORM Migrations
-description: Enable pg_search and create a ParadeDB index with your ORM
-canonical: https://www.paradedb.com/docs/start/orm-migrations
+title: Manage Migrations
+description: Enable pg_search and create your first ParadeDB index in a SQL or ORM migration
+canonical: https://www.paradedb.com/docs/start/migrations
 ---
 
 [Install ParadeDB](/start/install) on the Postgres server first. In each database,
@@ -9,6 +9,21 @@ enable `pg_search` before creating any table that uses a ParadeDB type or any
 index that uses `USING paradedb`.
 
 <Tabs>
+<Tab title="SQL">
+Add the following statements to a migration after the table has been created.
+Replace `mock_items` and its columns with your own table and column names.
+
+```sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+
+CREATE INDEX search_idx ON mock_items
+USING paradedb (id, description, category);
+```
+
+If you already created `search_idx` in the tutorial, skip this example.
+
+</Tab>
+
 <Tab title="Prisma">
 Register `@paradedb/prisma-paradedb/control` in your Prisma config and
 `@paradedb/prisma-paradedb/runtime` in your client. Declare `pg_search` in

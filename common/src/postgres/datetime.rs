@@ -147,7 +147,11 @@ impl PostgresDateTime {
         match s {
             "infinity" => Ok(Self(pgrx::datum::Timestamp::positive_infinity())),
             "-infinity" => Ok(Self(pgrx::datum::Timestamp::negative_infinity())),
-            _ => Self::try_from(s),
+            // RFC 3339 has no year after 9999 or BC, so Postgres reads back the text that it wrote.
+            _ => Self::try_from(s).or_else(|error| match s.strip_suffix('Z') {
+                Some(text) if can_be_rfc3339_date_time(text) => Self::try_from_timestamp_str(text),
+                _ => Err(error),
+            }),
         }
     }
 
@@ -648,8 +652,8 @@ mod tests {
     }
 
     #[pg_test]
-    fn infinity_round_trips_through_serde() {
-        for raw in [i64::MAX, i64::MIN] {
+    fn values_outside_rfc3339_round_trip_through_serde() {
+        for raw in [i64::MAX, i64::MIN, MAX_PG_MICROS, MIN_PG_MICROS] {
             let value = PdbOwnedValue::Date(PostgresDateTime::try_from_raw(raw).unwrap());
             let json = serde_json::to_string(&value).unwrap();
             assert_eq!(serde_json::from_str::<PdbOwnedValue>(&json).unwrap(), value);

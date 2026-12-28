@@ -209,13 +209,12 @@ impl AggregateType {
                 if schema.search_field(field_name).is_some()
                     && !schema.supports_tantivy_aggregate(field_name)
                 {
+                    if is_uuid_bytes(&schema, field_name) {
+                        return Err(QueryError::uuid_has_no_text(&schema, field_name).into());
+                    }
                     bail!(
-                        uuid_aggregate_error(&schema, field_name).unwrap_or_else(|| {
-                            format!(
-                                "field '{}' does not support aggregate pushdown (NUMERIC)",
-                                field_name
-                            )
-                        })
+                        "field '{}' does not support aggregate pushdown (NUMERIC)",
+                        field_name
                     );
                 }
             }

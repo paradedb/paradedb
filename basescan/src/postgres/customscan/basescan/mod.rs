@@ -1322,6 +1322,12 @@ impl CustomScan for BaseScan {
                 custom_private.set_query(query.clone());
             }
 
+            let topk_pathkey_info =
+                if limit_is_explicit && gucs::planner_warnings() != gucs::PlannerWarnings::Off {
+                    topk_pathkey_info.with_unsorted_expression(root, &source_context)
+                } else {
+                    topk_pathkey_info
+                };
             let exec_method_types = choose_exec_method(
                 &custom_private,
                 &topk_pathkey_info,
@@ -2693,8 +2699,8 @@ fn validate_topk_expectation(
              This may cause poor performance on large datasets."
         )
     };
-    if let Some(key) = topk_pathkey_info.unsorted_key() {
-        BaseScan::add_planner_warning(key.text(message), table_name);
+    if let Some(field) = topk_pathkey_info.fixable() {
+        BaseScan::add_planner_warning(field.text(message), table_name);
         return;
     }
 
@@ -3242,12 +3248,12 @@ unsafe fn pullup_topk_pathkeys(
                 max: MAX_TOPK_FEATURES,
             })
         }
-        PathKeyInfo::UsablePrefix(prefix, key) => {
+        PathKeyInfo::UsablePrefix(prefix, fixable) => {
             // Top K cannot execute for a prefix of pathkeys, because it eliminates results before
             // the suffix of the pathkey comes into play.
             PathKeyInfo::Unusable(UnusableReason::PrefixOnly {
                 matched: prefix.len(),
-                key,
+                fixable,
             })
         }
         pki @ (PathKeyInfo::None | PathKeyInfo::Unusable(_)) => pki,

@@ -70,9 +70,18 @@ EXPLAIN (COSTS OFF)
 SELECT id FROM frh_items WHERE name ||| 'shoes'
 ORDER BY price, seller_id, price % 20, upper(name), tags->>'size', id LIMIT 2;
 
--- A volatile expression can't be in an index.
+-- An index can't have a volatile expression, and the HINT can't show the inner COLLATE.
 EXPLAIN (COSTS OFF)
 SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY price * random() LIMIT 2;
+EXPLAIN (COSTS OFF)
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY lower(name COLLATE "POSIX") LIMIT 2;
+
+-- The filter and the ORDER BY expression refer to an aliased join.
+EXPLAIN (COSTS OFF)
+SELECT j.name FROM (frh_items JOIN frh_sellers s (sid, sname) ON seller_id = sid) AS j
+WHERE j.name ||| 'shoes' AND j.price % 7 = 3 ORDER BY j.price + 2 LIMIT 2;
+SELECT j.name FROM (frh_items JOIN frh_sellers s (sid, sname) ON seller_id = sid) AS j
+WHERE j.name ||| 'shoes' AND j.price % 7 = 3 ORDER BY j.price + 2 LIMIT 2;
 
 -- Queries that Join Scan and Aggregate Scan don't support.
 EXPLAIN (COSTS OFF)
@@ -83,9 +92,11 @@ SELECT price, COUNT(*) FROM frh_items WHERE name ||| 'shoes' GROUP BY ROLLUP (pr
 SELECT pdb.agg('{"terms": {"field": "price"}}') FROM frh_items
 WHERE name ||| 'shoes' GROUP BY ROLLUP (seller_id);
 
--- The message shows what to change in the query, so there is no HINT.
+-- The message gives the fix or links to an issue, so there is no HINT.
 EXPLAIN (COSTS OFF)
 SELECT i.id FROM frh_items i JOIN frh_sellers s ON i.seller_id = s.id WHERE i.name ||| 'shoes';
+EXPLAIN (COSTS OFF)
+SELECT price, COUNT(*) FROM frh_items WHERE name ||| 'shoes' GROUP BY price HAVING COUNT(*) > 1;
 
 -- The partitions of a table share one warning.
 CREATE TABLE frh_part (id int, name text COLLATE "C") PARTITION BY RANGE (id);

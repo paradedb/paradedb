@@ -2482,11 +2482,11 @@ pub(super) unsafe fn validate_order_by(
                         "JoinScan not used: unsupported ORDER BY expression shape containing pdb.score(); only standalone pdb.score() or sums of pdb.score() across tables ('pdb.score(a) + pdb.score(b)') are supported",
                     ));
                 } else if candidate_decline.is_none() {
-                    let key = sources
+                    let field = sources
                         .iter()
                         .find_map(|source| unsorted_expression(root, source, expr, true));
-                    candidate_decline = Some(JoinDeclineReason::new(match key {
-                        Some(key) => key.text(|reason| format!("JoinScan not used: {reason}")),
+                    candidate_decline = Some(JoinDeclineReason::new(match field {
+                        Some(field) => field.text(|reason| format!("JoinScan not used: {reason}")),
                         None => "JoinScan not used: unsupported ORDER BY expression shape; expressions must be columnar fields, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>)".into(),
                     }));
                 }

@@ -469,7 +469,9 @@ impl AggregateCSClause {
                 .aggregates()
                 .any(|aggregate| aggregate.count_limit().is_some())
         {
-            return Err(CountLimit::WITH_GROUP_BY.into());
+            return Err(CustomScanBuildError::Fixable(
+                CountLimit::WITH_GROUP_BY.into(),
+            ));
         }
 
         // Detect ORDER BY on aggregate for TopK optimization

@@ -369,10 +369,9 @@ fn unresolved_reason(
         return Ok(CustomScanBuildError::NotColumnar(field));
     }
     if hf.data.is_array && !is_unnest {
-        return Err(format!(
+        return Err(CustomScanBuildError::Fixable(format!(
             "grouping field {name} is an array, which requires UNNEST() to be used in GROUP BY"
-        )
-        .into());
+        )));
     }
     if matches!(
         hf.data.source,

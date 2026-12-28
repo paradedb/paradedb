@@ -215,7 +215,7 @@ use crate::postgres::customscan::parameterized_value::ParameterizedValue;
 use crate::postgres::customscan::{CreateUpperPathsHookArgs, CustomScan};
 use crate::postgres::heap::VisibilityChecker;
 use crate::postgres::pgstat::count_index_scan;
-use crate::postgres::planner_warnings::WarningText;
+use crate::postgres::planner_warnings::{WarningText, feature_request};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::search_operator_relations;
 use crate::postgres::serializable::predicate_lock_read;
@@ -1273,7 +1273,10 @@ impl CustomScan for JoinScan {
                         pgrx::function_name!(),
                     )
                     .set_detail(detail.message);
-                    if let Some(hint) = detail.hint {
+                    // `message` has a remedy, so the error does not ask for a feature request.
+                    if let Some(hint) = detail.hint
+                        && hint != feature_request("this query")
+                    {
                         report = report.set_hint(hint);
                     }
                     report.report(PgLogLevel::ERROR);

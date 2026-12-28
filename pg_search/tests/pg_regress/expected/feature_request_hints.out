@@ -302,7 +302,7 @@ HINT:  To request support for this query, open a GitHub issue with your SQL and 
                Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (9 rows)
 
--- A volatile expression can't be in an index.
+-- An index can't have a volatile expression, and the HINT can't show the inner COLLATE.
 EXPLAIN (COSTS OFF)
 SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY price * random() LIMIT 2;
 WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: cannot sort by expression ((price)::double precision * random()). This may cause poor performance on large datasets. (table: frh_items)
@@ -319,6 +319,56 @@ HINT:  To request support for this query, open a GitHub issue with your SQL and 
                Scores: false
                Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY lower(name COLLATE "POSIX") LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: cannot sort by expression lower((name)::text). This may cause poor performance on large datasets. (table: frh_items)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: (lower((name)::text)) COLLATE "POSIX"
+         ->  Custom Scan (ParadeDB Base Scan) on frh_items
+               Table: frh_items
+               Index: frh_items_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+-- The filter and the ORDER BY expression refer to an aliased join.
+EXPLAIN (COSTS OFF)
+SELECT j.name FROM (frh_items JOIN frh_sellers s (sid, sname) ON seller_id = sid) AS j
+WHERE j.name ||| 'shoes' AND j.price % 7 = 3 ORDER BY j.price + 2 LIMIT 2;
+WARNING:  JoinScan not used: ORDER BY expression (price + 2) is not a sortable field of index "frh_items_idx". Add the expression to the index as shown in the HINT. (tables: frh_items, s)
+HINT:  Recreate index "frh_items_idx" and add ((price + 2)::pdb.alias('sort_key4')) to its columns.
+WARNING:  Query on table "frh_items" has predicate not covered by the index: ((price % 7) = 3). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                                     QUERY PLAN                                                                                                                                                                      
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: ((frh_items.price + 2))
+         ->  Nested Loop
+               Join Filter: (frh_items.seller_id = s.sid)
+               ->  Custom Scan (ParadeDB Base Scan) on frh_items
+                     Table: frh_items
+                     Index: frh_items_idx
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"((price % 7) = 3)"}]}}]}}
+               ->  Seq Scan on frh_sellers s
+(12 rows)
+
+SELECT j.name FROM (frh_items JOIN frh_sellers s (sid, sname) ON seller_id = sid) AS j
+WHERE j.name ||| 'shoes' AND j.price % 7 = 3 ORDER BY j.price + 2 LIMIT 2;
+WARNING:  JoinScan not used: ORDER BY expression (price + 2) is not a sortable field of index "frh_items_idx". Add the expression to the index as shown in the HINT. (tables: frh_items, s)
+HINT:  Recreate index "frh_items_idx" and add ((price + 2)::pdb.alias('sort_key4')) to its columns.
+WARNING:  Query on table "frh_items" has predicate not covered by the index: ((price % 7) = 3). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+    name    
+------------
+ blue shoes
+(1 row)
 
 -- Queries that Join Scan and Aggregate Scan don't support.
 EXPLAIN (COSTS OFF)
@@ -369,7 +419,7 @@ SELECT pdb.agg('{"terms": {"field": "price"}}') FROM frh_items
 WHERE name ||| 'shoes' GROUP BY ROLLUP (seller_id);
 ERROR:  Cannot execute pdb.agg: GROUPING SETS are not supported
 HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
--- The message shows what to change in the query, so there is no HINT.
+-- The message gives the fix or links to an issue, so there is no HINT.
 EXPLAIN (COSTS OFF)
 SELECT i.id FROM frh_items i JOIN frh_sellers s ON i.seller_id = s.id WHERE i.name ||| 'shoes';
 WARNING:  JoinScan not used: LIMIT is required for top-level queries (tables: i, s)
@@ -387,6 +437,25 @@ WARNING:  JoinScan not used: LIMIT is required for top-level queries (tables: i,
                Scores: false
                Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (11 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT price, COUNT(*) FROM frh_items WHERE name ||| 'shoes' GROUP BY price HAVING COUNT(*) > 1;
+WARNING:  Aggregate Scan not used: HAVING clause is not supported (see https://github.com/paradedb/paradedb/issues/4206). To disable this warning: SET paradedb.planner_warnings = 'off' (table: frh_items)
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate
+   Group Key: price
+   Filter: (count(*) > 1)
+   ->  Sort
+         Sort Key: price
+         ->  Custom Scan (ParadeDB Base Scan) on frh_items
+               Table: frh_items
+               Index: frh_items_idx
+               Exec Method: ColumnarExecState
+               Columnar: price
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(12 rows)
 
 -- The partitions of a table share one warning.
 CREATE TABLE frh_part (id int, name text COLLATE "C") PARTITION BY RANGE (id);

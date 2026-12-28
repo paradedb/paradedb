@@ -601,11 +601,11 @@ fn extract_column_info(
                 .field_type()
                 .is_some_and(|ft| ft.is_numeric() && ft.numeric_scale().is_none())
             {
-                return Err(
+                return Err(CustomScanBuildError::Fixable(
                     "window aggregates on an unbounded NUMERIC column are not supported; \
                      declare a precision and scale"
                         .into(),
-                );
+                ));
             }
 
             Ok(Some(ColumnInfo::new(

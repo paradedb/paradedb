@@ -41,7 +41,7 @@ Join pushdown is automatically used when a query meets the following conditions 
 
 If any checks fail (including unsupported `ORDER BY` shapes), ParadeDB emits a `WARNING` controlled by `paradedb.planner_warnings` explaining why and falls back to Postgres' native join execution. Vector distance `ORDER BY` currently requires ascending order on `INNER` or `SEMI` joins and excludes rows with a `NULL` vector (matching Base Scan behavior).
 
-To demonstrate, let's create a second table called `orders` that can be joined with `mock_items`:
+To demonstrate, let's create a second table called `orders` that can be joined with `mock_items`. If you already set up `orders` in [Joined Scores](/reference/full-text/score#joined-scores), skip the following block.
 
 ```sql
 CALL pdb.create_paradedb_test_table(

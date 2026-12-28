@@ -176,12 +176,12 @@ Columns specified in `partition_by` must meet the following constraints:
 
 ## Performance Tuning
 
-When using `partition_by`, we recommend setting `target_segment_count` to 2–4X the parallel worker count. By default, `CREATE INDEX` sets `target_segment_count` to `max_parallel_workers_per_gather`, or `4` if that is higher, multiplied by the number of `partition_by` columns.
+When using `partition_by`, we recommend setting `target_segment_count` to 2–4 times `max_parallel_workers_per_gather`. By default, `CREATE INDEX` sets `target_segment_count` to `max_parallel_workers_per_gather`, or `4` if that is higher, multiplied by the number of `partition_by` columns.
 
-Over-partitioning creates narrower value ranges per segment, allowing queries to prune more non-matching data and helping the planner align partition boundaries across tables during parallel joins. However, creating too many segments increases per-segment scan and metadata overhead. Sizing `target_segment_count` to 2–4X CPU cores strikes a practical balance between pruning granularity and resource usage.
+Over-partitioning creates narrower value ranges per segment, allowing queries to prune more non-matching data and helping the planner align partition boundaries across tables during parallel joins. However, creating too many segments increases per-segment scan and metadata overhead.
 
 ```sql
--- Example: On an 8-core machine, over-partition by 4X (target_segment_count = 32)
+-- With max_parallel_workers_per_gather = 8, target 4 × 8 = 32 segments.
 CREATE INDEX users_idx ON users USING paradedb (id, name)
 WITH (partition_by = 'id', target_segment_count = 32);
 

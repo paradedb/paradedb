@@ -98,6 +98,7 @@ use crate::postgres::customscan::{
 use crate::postgres::customscan::{explain_score_funcoid, score_funcoids};
 use crate::postgres::heap::{HeapFetchState, VisibilityChecker};
 use crate::postgres::pgstat::{count_heap_fetch, count_index_scan, count_index_tuples};
+use crate::postgres::planner_warnings::WarningText;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::search_operator_relations;
@@ -2692,9 +2693,8 @@ fn validate_topk_expectation(
              This may cause poor performance on large datasets."
         )
     };
-    // Only a change to the index keeps the query's results, so the other reasons get no HINT.
-    if let Some(field) = topk_pathkey_info.fixable() {
-        BaseScan::add_planner_warning(field.text(message), table_name);
+    if let Some(key) = topk_pathkey_info.unsorted_key() {
+        BaseScan::add_planner_warning(key.text(message), table_name);
         return;
     }
 
@@ -2731,7 +2731,8 @@ fn validate_topk_expectation(
         PathKeyInfo::None => "unknown reason (no pathkeys but should still use Top K)".to_string(),
         PathKeyInfo::UsableAll(_) => "unknown reason (pathkeys are usable)".to_string(),
     };
-    BaseScan::add_planner_warning(message(&reason), table_name);
+    let text = WarningText::from(message(&reason)).or_feature_request();
+    BaseScan::add_planner_warning(text, table_name);
 }
 
 ///
@@ -3241,12 +3242,12 @@ unsafe fn pullup_topk_pathkeys(
                 max: MAX_TOPK_FEATURES,
             })
         }
-        PathKeyInfo::UsablePrefix(prefix, fixable) => {
+        PathKeyInfo::UsablePrefix(prefix, key) => {
             // Top K cannot execute for a prefix of pathkeys, because it eliminates results before
             // the suffix of the pathkey comes into play.
             PathKeyInfo::Unusable(UnusableReason::PrefixOnly {
                 matched: prefix.len(),
-                fixable,
+                key,
             })
         }
         pki @ (PathKeyInfo::None | PathKeyInfo::Unusable(_)) => pki,

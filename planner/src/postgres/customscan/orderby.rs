@@ -39,7 +39,7 @@ use crate::postgres::customscan::collation_semantics::{CollationOperation, colla
 use crate::postgres::customscan::node::CustomScanNodeExt;
 use crate::postgres::customscan::score_funcoids;
 use crate::postgres::customscan::vector_sort::{VectorSortDecline, VectorSortReason};
-use crate::postgres::deparse::node_to_string_owned;
+use crate::postgres::deparse::{PlannerContext, deparse_expr, node_to_string_owned};
 use crate::postgres::index::is_partitioned_index;
 use crate::postgres::node::{NodeExt, WalkControl};
 use crate::postgres::rel::PgSearchRelation;
@@ -95,15 +95,14 @@ pub enum SortExpressionType {
 pub enum UnusableReason {
     /// ORDER BY has too many columns (more than MAX_TOPK_FEATURES)
     TooManyColumns { count: usize, max: usize },
-    /// Only a prefix of the ORDER BY columns can be pushed down. `fixable` is the next one, when
-    /// it is not indexed or not columnar.
+    /// Only a prefix of the ORDER BY keys can be pushed down. `key` is the next one. It's `None`
+    /// when the warning can't show it.
     PrefixOnly {
         matched: usize,
-        fixable: Option<UnreadableField>,
+        key: Option<UnreadableField>,
     },
-    /// The first ORDER BY column is not columnar or not sortable. It's `fixable` when it is not
-    /// indexed or not columnar.
-    NotSortable { fixable: Option<UnreadableField> },
+    /// The first ORDER BY key is not sortable. `key` is `None` when the warning can't show it.
+    NotSortable { key: Option<UnreadableField> },
     /// A vector distance ORDER BY that the vector index does not serve.
     Vector(VectorSortDecline),
     /// We cannot pushdown collations that are not byte-ordered (C-like)
@@ -119,7 +118,7 @@ pub enum PathKeyInfo {
     /// There were PathKeys, but we cannot execute them.
     Unusable(UnusableReason),
     /// There were PathKeys, but we can only execute a non-empty prefix of them. The field is the
-    /// next one, when it is not indexed or not columnar.
+    /// next one. It's `None` when the warning can't show it.
     UsablePrefix(Vec<OrderByStyle>, Option<UnreadableField>),
     /// There are some PathKeys, and we can execute all of them.
     UsableAll(Vec<OrderByStyle>),
@@ -142,14 +141,13 @@ impl PathKeyInfo {
         }
     }
 
-    /// The ORDER BY field that Top K cannot sort by, when it is not indexed or not columnar.
-    pub fn fixable(&self) -> Option<&UnreadableField> {
+    /// The ORDER BY key that Top K cannot sort by. `None` when the warning can't show it.
+    pub fn unsorted_key(&self) -> Option<&UnreadableField> {
         match self {
-            PathKeyInfo::UsablePrefix(_, fixable)
+            PathKeyInfo::UsablePrefix(_, key)
             | PathKeyInfo::Unusable(
-                UnusableReason::PrefixOnly { fixable, .. }
-                | UnusableReason::NotSortable { fixable },
-            ) => fixable.as_ref(),
+                UnusableReason::PrefixOnly { key, .. } | UnusableReason::NotSortable { key },
+            ) => key.as_ref(),
             _ => None,
         }
     }
@@ -470,7 +468,7 @@ where
         let mut found_valid_member = false;
         // Why a vector distance member of this pathkey is not served, when one is not.
         let mut vector_decline: Option<VectorSortDecline> = None;
-        let mut fixable = None;
+        let mut key = None;
 
         // If the collation for this pathkey isn't "safe" (C-like), then we can't pushdown as Tantivy uses byte ordering
         let collation = (*equivclass).ec_collation;
@@ -553,8 +551,8 @@ where
                             found_valid_member = true;
                             break;
                         }
-                        fixable = fixable
-                            .or_else(|| fixable_sort_field(root, context, &field_name, translated));
+                        key =
+                            key.or_else(|| unsorted_field(root, context, &field_name, translated));
                     }
                     SortExpressionType::IndexedExpression => {
                         if let Some(field_name) = field_name_opt
@@ -652,14 +650,20 @@ where
             if let Some(decline) = vector_decline {
                 return PathKeyInfo::Unusable(UnusableReason::Vector(decline));
             }
+            // Only a query with a LIMIT gets the warning that shows the expression.
+            if key.is_none() && !(*(*root).parse).limitCount.is_null() {
+                key = members
+                    .iter_ptr()
+                    .find_map(|member| unsorted_member(root, context, member));
+            }
             if pathkey_styles.is_empty() {
                 let has_score = members.iter_ptr().any(|m| (*m).em_expr.contains_score());
                 if has_score {
                     return PathKeyInfo::Unusable(UnusableReason::UnsupportedScoreExpression);
                 }
-                return PathKeyInfo::Unusable(UnusableReason::NotSortable { fixable });
+                return PathKeyInfo::Unusable(UnusableReason::NotSortable { key });
             } else {
-                return PathKeyInfo::UsablePrefix(pathkey_styles, fixable);
+                return PathKeyInfo::UsablePrefix(pathkey_styles, key);
             }
         }
     }
@@ -667,8 +671,66 @@ where
     PathKeyInfo::UsableAll(pathkey_styles)
 }
 
-/// The ORDER BY field `name`, when it is not indexed or not columnar. `expr` is its expression.
-unsafe fn fixable_sort_field(
+/// The ORDER BY expression of `member`, as a key of the table in `context`.
+unsafe fn unsorted_member(
+    root: *mut pg_sys::PlannerInfo,
+    context: &SourceContext,
+    member: *mut pg_sys::EquivalenceMember,
+) -> Option<UnreadableField> {
+    let expr = strip_identity_wrappers(member_sort_expr(member));
+    let var = *expr.collect_nodes::<pg_sys::Var>().first()?;
+    let varno = (*var).varno as pg_sys::Index;
+    let expr = translate_ancestor_expression(root, expr, varno, context.heap_rti)?;
+    let sortable = extract_any_var_from_expr(expr).is_some();
+    let field = unsorted_expression(root, context, expr, sortable)?;
+    Some(shared_by_partitions(root, context, field))
+}
+
+/// The ORDER BY expression `expr`, which no field of the index sorts. It is `indexable` when the
+/// scan can sort by it as an index field. `None` for a column, and for an expression that reads
+/// more than the columns of this table.
+pub unsafe fn unsorted_expression(
+    root: *mut pg_sys::PlannerInfo,
+    context: &SourceContext,
+    expr: *mut pg_sys::Node,
+    indexable: bool,
+) -> Option<UnreadableField> {
+    let vars = expr.collect_nodes::<pg_sys::Var>();
+    if nodecast!(Var, expr).is_some()
+        || vars.is_empty()
+        || vars
+            .iter()
+            .any(|var| (**var).varno as pg_sys::Index != context.heap_rti)
+        || [
+            pg_sys::NodeTag::T_SubPlan,
+            pg_sys::NodeTag::T_AlternativeSubPlan,
+            pg_sys::NodeTag::T_Param,
+            pg_sys::NodeTag::T_Aggref,
+            pg_sys::NodeTag::T_WindowFunc,
+        ]
+        .into_iter()
+        .any(|tag| expr.contains_type(tag))
+    {
+        return None;
+    }
+    let indexable = indexable
+        && !pg_sys::contain_mutable_functions(expr)
+        && vars.iter().all(|var| (**var).varattno > 0);
+    Some(UnreadableField::unsorted_expression(
+        deparse_expr(
+            Some(&PlannerContext::from_planner(root)),
+            &context.heaprel,
+            expr,
+        ),
+        context.indexrel()?,
+        pg_sys::exprType(expr),
+        indexable,
+    ))
+}
+
+/// The ORDER BY field `name`, when it is not indexed, not columnar or not of a sortable type.
+/// `expr` is its expression.
+unsafe fn unsorted_field(
     root: *mut pg_sys::PlannerInfo,
     context: &SourceContext,
     name: &FieldName,
@@ -689,16 +751,25 @@ unsafe fn fixable_sort_field(
             UnreadableField::not_indexed(shown, index, name, (*column).vartype)
         }
     };
+    Some(shared_by_partitions(root, context, field))
+}
+
+/// `field`, with one text for all partitions of a table.
+unsafe fn shared_by_partitions(
+    root: *mut pg_sys::PlannerInfo,
+    context: &SourceContext,
+    field: UnreadableField,
+) -> UnreadableField {
     // The planner gives the table of a partition, so finding it reads no catalog.
     let children = (*root).append_rel_array;
-    if (*index.rd_rel).relispartition
+    if (*context.heaprel.rd_rel).relispartition
         && !children.is_null()
         && let Some(child) = (*children.add(context.heap_rti as usize)).as_ref()
         && child.parent_reloid != pg_sys::InvalidOid
     {
-        return Some(field.shared_through(child.parent_reloid));
+        return field.shared_through(child.parent_reloid);
     }
-    Some(field)
+    field
 }
 
 /// Check if the query is a valid Top K query compatible with ParadeDB execution.

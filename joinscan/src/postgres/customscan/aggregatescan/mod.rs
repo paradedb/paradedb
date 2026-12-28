@@ -486,7 +486,9 @@ impl AggregateDeclineReason {
     fn text(&self, wrap: impl Fn(&str) -> String) -> WarningText {
         let detail: std::borrow::Cow<'static, str> = match self {
             Self::JoinTree(error) | Self::TargetList(error) => return error.text(wrap),
-            Self::NotAllParadeDb => "all tables in the join must have ParadeDB indexes".into(),
+            Self::NotAllParadeDb => {
+                return wrap("all tables in the join must have ParadeDB indexes").into();
+            }
             Self::JoinPredicate(reason) => reason.detail().into(),
             Self::DistinctOn => "DISTINCT ON is not supported".into(),
             Self::NondeterministicCollation => {
@@ -494,7 +496,7 @@ impl AggregateDeclineReason {
             }
             Self::Other(msg) => msg.clone().into(),
         };
-        wrap(&detail).into()
+        WarningText::from(wrap(&detail)).or_feature_request()
     }
 
     fn emit(&self, context: WarningContext) {
@@ -739,16 +741,19 @@ impl CustomScan for AggregateScan {
 
         if let Err(reason) = unsafe { validate_grouping_pushdown(builder.args()) } {
             if let Some(func) = required_pdb_func {
-                pgrx::error!("Cannot execute {}: {}", func.as_str(), reason.detail());
+                let message = format!("Cannot execute {}: {}", func.as_str(), reason.detail());
+                let text = WarningText::from(message).or_feature_request();
+                report_warning_text(&text, PgLogLevel::ERROR);
             } else if gucs::enable_aggregate_custom_scan()
                 && gucs::planner_warnings() != gucs::PlannerWarnings::Off
             {
+                let message = format!(
+                    "Aggregate Scan not used: {}. \
+                     To disable this warning: SET paradedb.planner_warnings = 'off'",
+                    reason.detail()
+                );
                 Self::add_planner_warning(
-                    format!(
-                        "Aggregate Scan not used: {}. \
-                         To disable this warning: SET paradedb.planner_warnings = 'off'",
-                        reason.detail()
-                    ),
+                    WarningText::from(message).or_feature_request(),
                     unsafe { decline_context(builder.args()) },
                 );
             }

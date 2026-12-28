@@ -279,7 +279,16 @@ pub enum JoinDeclineReason {
 }
 
 impl JoinDeclineReason {
+    /// The HINT asks for a feature request, unless `message` has a HINT.
     pub fn new(message: impl Into<WarningText>) -> Self {
+        Self::Message {
+            message: message.into().or_feature_request(),
+            details: None,
+        }
+    }
+
+    /// `message` tells the user what to change, so there is no HINT.
+    pub fn fixable(message: &str) -> Self {
         Self::Message {
             message: message.into(),
             details: None,
@@ -610,7 +619,7 @@ impl JoinScan {
             .iter()
             .any(|s| s.scan_info.indexrelid == pg_sys::InvalidOid)
         {
-            return Err(JoinDeclineReason::new(
+            return Err(JoinDeclineReason::fixable(
                 "JoinScan not used: at least one relation lacks a ParadeDB index",
             ));
         }
@@ -654,12 +663,12 @@ impl JoinScan {
         let limit_offset = LimitOffset::from_root(root);
         let is_subquery = !(*root).parent_root.is_null();
         if limit_offset.is_none() && !is_subquery {
-            return Err(JoinDeclineReason::new(
+            return Err(JoinDeclineReason::fixable(
                 "JoinScan not used: LIMIT is required for top-level queries",
             ));
         }
         if limit_offset.is_none() && (*root).tuple_fraction < 1.0 {
-            return Err(JoinDeclineReason::new(
+            return Err(JoinDeclineReason::fixable(
                 "JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT",
             ));
         }
@@ -776,7 +785,7 @@ impl JoinScan {
             .iter()
             .any(|agg| agg.agg_def.pdb_agg().is_some());
         if has_pdb_agg && limit_offset.is_none() {
-            return Err(JoinDeclineReason::new(
+            return Err(JoinDeclineReason::fixable(
                 "JoinScan not used: pdb.agg(...) window functions require a LIMIT",
             ));
         }
@@ -2681,7 +2690,7 @@ impl JoinScan {
 
         // All tables in the join must have ParadeDB indexes.
         if !datafusion_build::all_have_paradedb_index(&sources) {
-            return Err(decline(JoinDeclineReason::new(
+            return Err(decline(JoinDeclineReason::fixable(
                 "JoinScan not used: at least one relation lacks a ParadeDB index",
             )));
         }

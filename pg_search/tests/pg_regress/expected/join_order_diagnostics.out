@@ -179,13 +179,15 @@ ORDER BY s.country LIMIT 10;
 ERROR:  JoinScan not used: ORDER BY column s.country is not in index "jod_suppliers_idx". Add the column to the index as shown in the HINT. (tables: p, s)
 HINT:  Recreate index "jod_suppliers_idx" and add (country::pdb.literal) to its columns.
 RESET paradedb.planner_warnings;
--- JoinScan cannot sort by JSON, arrays or ranges, even if they are indexed. There is no HINT.
+-- JoinScan cannot sort by JSON, arrays or ranges, even if they are indexed. The HINT asks for a
+-- feature request.
 EXPLAIN (COSTS OFF)
 SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.id @@@ pdb.all()
 ORDER BY p.metadata LIMIT 5;
 WARNING:  JoinScan not used: cannot sort by column p.metadata of type jsonb (tables: p, s)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                      QUERY PLAN                                     
 ------------------------------------------------------------------------------------
  Limit
@@ -210,6 +212,7 @@ JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY p.details LIMIT 5;
 WARNING:  JoinScan not used: cannot sort by column p.details of type jsonb (tables: p, s)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -233,6 +236,7 @@ JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s.tags LIMIT 5;
 WARNING:  JoinScan not used: cannot sort by column s.tags of type text[] (tables: p, s)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -257,6 +261,7 @@ JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY p.sizes LIMIT 5;
 WARNING:  JoinScan not used: cannot sort by column p.sizes of type int4range (tables: p, s)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -281,6 +286,7 @@ JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s.code LIMIT 5;
 WARNING:  JoinScan not used: cannot sort by column s.code of type character (tables: p, s)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -305,6 +311,7 @@ JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s LIMIT 5;
 WARNING:  JoinScan not used: cannot sort by column s.* of type jod_suppliers (tables: p, s)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -327,6 +334,7 @@ WARNING:  JoinScan not used: cannot sort by column s.* of type jod_suppliers (ta
 EXPLAIN (COSTS OFF)
 SELECT id FROM jod_products WHERE id @@@ pdb.all() ORDER BY details LIMIT 5;
 WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: cannot sort by column "details" of type jsonb. This may cause poor performance on large datasets. (table: jod_products)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                   QUERY PLAN                                  
 ------------------------------------------------------------------------------
  Limit
@@ -344,6 +352,7 @@ WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). 
 EXPLAIN (COSTS OFF)
 SELECT id FROM jod_suppliers WHERE id @@@ pdb.all() ORDER BY code LIMIT 5;
 WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: cannot sort by column "code" of type character. This may cause poor performance on large datasets. (table: jod_suppliers)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                   QUERY PLAN                                  
 ------------------------------------------------------------------------------
  Limit
@@ -361,6 +370,7 @@ WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). 
 EXPLAIN (COSTS OFF)
 SELECT id FROM jod_products WHERE id @@@ pdb.all() ORDER BY weights LIMIT 5;
 WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "weights" is not in index "jod_products_idx". This may cause poor performance on large datasets. (table: jod_products)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                   QUERY PLAN                                  
 ------------------------------------------------------------------------------
  Limit
@@ -376,7 +386,7 @@ WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). 
 (10 rows)
 
 -- The tie-breaker of a vector distance can't be a null test or a column of another table.
--- Indexing the column doesn't help, so there is no HINT.
+-- Indexing the column doesn't help, so the HINT asks for a feature request.
 CREATE TABLE jod_vectors (id int PRIMARY KEY, v vector(2), n int);
 CREATE INDEX jod_vectors_idx ON jod_vectors USING paradedb (id, v vector_l2_ops);
 SELECT s.id FROM jod_suppliers s
@@ -384,6 +394,7 @@ JOIN jod_vectors v ON s.id = v.id
 WHERE s.name ||| 'techcorp'
 ORDER BY v.v <-> '[1,1]', s.rating LIMIT 5;
 WARNING:  JoinScan not used: tie-breaker columns for vector distance ORDER BY must belong to the same table as the vector column (tables: s, v)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
  id 
 ----
 (0 rows)
@@ -393,6 +404,7 @@ JOIN jod_vectors v ON s.id = v.id
 WHERE s.name ||| 'techcorp'
 ORDER BY v.v <-> '[1,1]', v.n IS NULL LIMIT 5;
 WARNING:  JoinScan not used: IS NULL / IS NOT NULL tie-breakers are not supported with vector distance ORDER BY (tables: s, v)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
  id 
 ----
 (0 rows)
@@ -585,7 +597,7 @@ HINT:  Recreate index "jod_part_idx" and replace name with (name::pdb.unicode_wo
 
 DROP TABLE jod_part;
 -- The field of the unaliased expression is already called "country". An index can't have two
--- fields with the same name, so there is no HINT.
+-- fields with the same name, so the HINT does not add the column.
 DROP INDEX jod_suppliers_idx;
 CREATE INDEX jod_suppliers_idx ON jod_suppliers USING paradedb (id, (lower(country)::pdb.simple));
 EXPLAIN (COSTS OFF)
@@ -594,6 +606,7 @@ JOIN jod_suppliers s ON p.supplier_id = s.id
 WHERE p.description ||| 'wireless'
 ORDER BY s.country LIMIT 10;
 WARNING:  JoinScan not used: ORDER BY column s.country is not in index "jod_suppliers_idx" (tables: p, s)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                                                                                        QUERY PLAN                                                                                                       
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -615,6 +628,7 @@ WARNING:  JoinScan not used: ORDER BY column s.country is not in index "jod_supp
 EXPLAIN (COSTS OFF)
 SELECT id FROM jod_suppliers WHERE id @@@ pdb.all() ORDER BY country LIMIT 10;
 WARNING:  Query has LIMIT 10 but is not using Top K scan (using Normal instead). Reason: ORDER BY column "country" is not in index "jod_suppliers_idx". This may cause poor performance on large datasets. (table: jod_suppliers)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                   QUERY PLAN                                  
 ------------------------------------------------------------------------------
  Limit

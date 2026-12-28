@@ -35,6 +35,16 @@ pub struct WarningText {
     pub hint: Option<String>,
 }
 
+impl WarningText {
+    /// Adds the HINT that asks for a feature request, unless the text has a HINT.
+    pub fn or_feature_request(self) -> Self {
+        Self {
+            message: self.message,
+            hint: self.hint.or_else(|| Some(feature_request("this query"))),
+        }
+    }
+}
+
 impl From<String> for WarningText {
     fn from(message: String) -> Self {
         Self {

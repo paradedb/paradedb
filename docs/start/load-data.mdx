@@ -40,7 +40,7 @@ pg_dump -Fc --no-acl --no-owner \
 
 ## Restoring the Dump
 
-Run `pg_restore` to load the dump into an empty ParadeDB database. Use the same version of `pg_restore` as `pg_dump` or a newer one. You can check the version with `pg_restore --version`.
+Run `pg_restore` to load the dump into an empty ParadeDB database. The `pg_restore` major version needs to be greater than or equal to that of `pg_dump`. You can check the version with `pg_restore --version`.
 
 <Note>
   Replace `host`, `username`, and `dbname` with your ParadeDB credentials.

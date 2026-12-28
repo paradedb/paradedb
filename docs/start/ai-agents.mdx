@@ -29,8 +29,8 @@ codex mcp add paradedb --url https://www.paradedb.com/mcp
 Run `codex mcp list` to check that `paradedb` is listed.
 
 </Tab>
-<Tab title="Cursor">
-Install the [ParadeDB plugin](https://cursor.com/marketplace/parade-db) to add the MCP server to Cursor.
+<Tab title="Grok Build">
+Install the [ParadeDB plugin](https://cursor.com/marketplace/parade-db) to add the MCP server to the Grok Build desktop app (formerly Cursor).
 </Tab>
 <Tab title="Devin">
 From your project directory, run:
@@ -40,11 +40,15 @@ devin mcp add paradedb https://www.paradedb.com/mcp
 ```
 
 </Tab>
-<Tab title="Gemini CLI">
-From your project directory, run:
+<Tab title="Antigravity">
+In the Antigravity app, open **Plugins → Installed**. Under **MCP Servers**, choose **Add MCP Server → + Custom**.
+
+Enter `https://www.paradedb.com/mcp` as the server URL and click **Continue**. Set the name to `paradedb` and click **Add**.
+
+If you use the Antigravity CLI (the successor to Gemini CLI), run:
 
 ```bash
-gemini mcp add --transport http paradedb https://www.paradedb.com/mcp
+agy mcp add --type http paradedb https://www.paradedb.com/mcp
 ```
 
 </Tab>

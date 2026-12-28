@@ -47,6 +47,9 @@ inputs:
     description: "Optional PostgreSQL parallel-query worker limit"
     default: ""
 
+  vectorchord_ref:
+    description: "VectorChord revision to install for VectorChord indexes"
+    default: ""
   index_name:
     description: "Optional index/engine name enabling S3 index snapshot caching (e.g. pg_search, vectorchord)"
     required: false
@@ -361,6 +364,13 @@ runs:
           echo "needs_snapshot=true"
           echo "cache_summary=Index cache (\`${DATASET}\` / \`${SIZE}\` / \`${INDEX_NAME}\`): \`MISS\` (reason: \`extension_refresh_failed\`, fingerprint: \`${FINGERPRINT}\`)"
         } >> "$GITHUB_OUTPUT"
+
+    # Inspecting a restored VectorChord index requires its access method.
+    - name: Set Up VectorChord
+      if: inputs.index_name == 'vectorchord'
+      uses: ./.github/actions/setup-vectorchord
+      with:
+        ref: ${{ inputs.vectorchord_ref }}
 
     - name: Verify Restored Visibility Map
       if: inputs.snapshot_format == 'pgbackrest'

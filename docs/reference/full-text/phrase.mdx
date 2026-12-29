@@ -81,7 +81,7 @@ This query returns:
 (1 row)
 ```
 
-Only `Sleek running shoes` matches. A description like `running sleek shoes` would have an extra word between the terms, and `shoes running` would have them in reverse order.
+Only `Sleek running shoes` matches because `running` and `shoes` must appear next to each other and in that specific order.
 
 To also match the phrase with synonyms of its words, add a [`pdb.expand`](/reference/full-text/synonyms/query-types#phrase) subquery.
 

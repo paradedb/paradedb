@@ -146,10 +146,12 @@
                     ]
                   },
                   {
-                    "group": "Relevance Tuning",
+                    "group": "Relevance Scoring",
                     "pages": [
                       "reference/full-text/score",
-                      "reference/full-text/relevance-tuning"
+                      "reference/full-text/boosting",
+                      "reference/full-text/disjunction-max",
+                      "reference/full-text/constant-scoring"
                     ]
                   },
                   "reference/full-text/highlight",

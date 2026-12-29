@@ -448,29 +448,30 @@ FROM (
   ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
   LIMIT 20
 ) AS nearest
-WHERE distance < 0.3
+WHERE distance < 1.0
 ORDER BY distance;
 ```
 
 ```ts Prisma
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+var nearest = items
+  .select("id")
+  .select("distance", (f) => search.cosineDistance(f.embedding, queryEmbedding))
+  .orderBy("distance")
+  .limit(20)
+  .as("nearest");
+
 await db.query(
-  db.raw.sql`
-    SELECT id, description, distance
-    FROM (
-      SELECT id, description,
-             embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]' AS distance
-      FROM mock_items
-      ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
-      LIMIT 20
-    ) AS nearest
-    WHERE distance < 0.3
-    ORDER BY distance
-  `
-    .returnsRow({
-      id: { codecId: "pg/int4@1", nullable: true },
-      description: { codecId: "pg/text@1", nullable: true },
-      distance: { codecId: "pg/float8@1", nullable: true },
-    })
+  items
+    // Prisma doesn't yet support subqueries in FROM, so we join instead.
+    .innerJoin(nearest, (f, fn) => fn.eq(f.mock_items.id, f.nearest.id))
+    .select((f) => ({
+      id: f.mock_items.id,
+      description: f.description,
+      distance: f.nearest.distance,
+    }))
+    .where((f, fn) => fn.lt(f.nearest.distance, 1.0))
+    .orderBy("distance")
     .build(),
 );
 ```
@@ -493,7 +494,7 @@ var nearest = db
 await db
   .select()
   .from(nearest)
-  .where(lt(nearest.distance, 0.3))
+  .where(lt(nearest.distance, 1.0))
   .orderBy(nearest.distance);
 ```
 
@@ -508,7 +509,7 @@ nearest = CTE(
     ).values("id", "description", "distance").order_by("distance")[:20]
 )
 
-with_cte(nearest, select=nearest.queryset()).filter(distance__lt=0.3).order_by("distance")
+with_cte(nearest, select=nearest.queryset()).filter(distance__lt=1.0).order_by("distance")
 ```
 
 ```python SQLAlchemy
@@ -523,7 +524,7 @@ nearest = (
     .limit(20)
     .subquery()
 )
-stmt = select(nearest).where(nearest.c.distance < 0.3).order_by(nearest.c.distance)
+stmt = select(nearest).where(nearest.c.distance < 1.0).order_by(nearest.c.distance)
 
 session.execute(stmt).all()
 ```
@@ -537,7 +538,7 @@ nearest = MockItem.select(:id, :description, distance.as("distance"))
 
 MockItem.from(nearest, :nearest)
         .select("nearest.*")
-        .where("nearest.distance < ?", 0.3)
+        .where("nearest.distance < ?", 1.0)
         .order("nearest.distance")
 ```
 
@@ -553,7 +554,7 @@ PrintResults(await dbContext.MockItems
     })
     .OrderBy(item => item.Distance)
     .Take(20)
-    .Where(item => item.Distance < 0.3)
+    .Where(item => item.Distance < 1.0)
     .OrderBy(item => item.Distance)
     .ToListAsync());
 ```

@@ -4,18 +4,13 @@ description: Use a different tokenizer at search time than at index time
 canonical: https://www.paradedb.com/docs/reference/tokenizers/search-tokenizer
 ---
 
-By default, ParadeDB uses the same tokenizer at both index time and search time. This makes sense for most cases — you want queries tokenized the same way the data was indexed.
+By default, ParadeDB tokenizes a query using the same tokenizer it used to index the field.
 
-But sometimes you need different tokenizers. The classic example is **autocomplete**:
+For autocomplete, you often want to index every prefix of a word but search only for the prefix the user typed. For example, typing `sho` should match `shoes` without also matching `shirt`.
 
-- **Index time** — `edge_ngram`: `"shoes"` → `s`, `sh`, `sho`, `shoe`, `shoes`
-- **Search time** — `unicode_words`: `"sho"` → `sho`
+To use a different tokenizer for queries, set `search_tokenizer` in the index's `WITH` clause. You can use any [available tokenizer](/reference/tokenizers/overview). The setting applies to all text and JSON fields in the index.
 
-If you used `edge_ngram` at search time too, typing `"sho"` would produce `s`, `sh`, `sho` — matching far too many documents.
-
-## Usage
-
-Set `search_tokenizer` as a `WITH` option on the index to define a default search-time tokenizer for all text and JSON fields:
+Let's index `description` with [`edge_ngram`](/reference/tokenizers/available-tokenizers/edge-ngrams) and use [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode) for queries:
 
 <CodeGroup>
 ```sql SQL
@@ -104,16 +99,7 @@ await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
 
 </CodeGroup>
 
-With this configuration:
-
-- **Index time**: `description` is tokenized into edge ngrams
-- **Search time**: queries against `description` automatically use the `unicode_words` tokenizer
-
-The `search_tokenizer` value can include parameters, e.g. `search_tokenizer='simple(lowercase=false)'`.
-
-## Example
-
-With the index above, `unicode_words` keeps `sho` as a single token. The following query matches the three descriptions containing `shoes`:
+At index time, `edge_ngram` splits `shoes` into `s`, `sh`, `sho`, `shoe`, and `shoes`. At search time, `unicode_words` keeps `sho` as a single token. The following query matches the three descriptions containing `shoes`:
 
 <CodeGroup>
 ```sql SQL
@@ -179,11 +165,11 @@ PrintResults(await dbContext
 
 </CodeGroup>
 
-## Overriding at Query Time
+## Overriding the Search Tokenizer
 
-You can override the search tokenizer for a single query by casting the query string to any [supported tokenizer](#supported-tokenizers).
+You can override the search tokenizer for a single query by casting the query string to any [available tokenizer](/reference/tokenizers/overview). The cast takes precedence over the index's `search_tokenizer` setting.
 
-For example, casting `sho` to `pdb.edge_ngram(1, 10)` splits it into `s`, `sh`, and `sho`. Since `|||` matches any token, the query now matches descriptions containing any word that starts with `s`, including `Soft cotton shirt`.
+For example, let's run the same query using `edge_ngram` at search time:
 
 <CodeGroup>
 ```sql SQL
@@ -264,23 +250,12 @@ PrintResults(await dbContext
 
 </CodeGroup>
 
-## Changing the Default
+This time, `edge_ngram` splits `sho` into `s`, `sh`, and `sho`. Since [`|||`](/reference/full-text/match#match-disjunction) matches any of these tokens, the query returns all 14 descriptions containing a word that starts with `s`, including `Soft cotton shirt`.
 
-Because `search_tokenizer` only affects query-time behavior, you can change it without reindexing:
+## Changing the Search Tokenizer
+
+You can change `search_tokenizer` without rebuilding the index. For example, to use the `simple` tokenizer with lowercasing disabled, run:
 
 ```sql
 ALTER INDEX search_idx SET (search_tokenizer = 'simple(lowercase=false)');
 ```
-
-## Priority
-
-When resolving which tokenizer to use at search time, ParadeDB checks in this order:
-
-1. **Query-level cast** — e.g. `'sho'::pdb.edge_ngram(...)` (highest priority)
-2. **Index-level WITH option** — e.g. `WITH (search_tokenizer='unicode_words')`
-3. **Index-time tokenizer** — the tokenizer used to build the index (fallback)
-
-## Supported Tokenizers
-
-Any [available tokenizer](/reference/tokenizers/overview) can be used as a `search_tokenizer`:
-`unicode_words`, `simple`, `whitespace`, `ngram`, `edge_ngram`, `regex_pattern`, `literal`, `literal_normalized`, `chinese_compatible`, `lindera`, `icu`, `jieba`, `source_code`.

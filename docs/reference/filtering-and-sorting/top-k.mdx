@@ -90,7 +90,7 @@ In order for a Top K query to be executed by ParadeDB vs. vanilla Postgres, all 
 1. All `ORDER BY` fields must be indexed with columnar storage. Text fields need [`'columnar=true'` in their tokenizer options](#sorting-by-text).
 2. For single-table Top K scans, at least one ParadeDB text search operator must be present at the same level as the `ORDER BY...LIMIT` (`IN` and `EXISTS` subqueries across ParadeDB-indexed tables use [join pushdown](/reference/joins/overview#semi-join) instead; see [searching in subqueries](#searching-in-subqueries)).
 3. The query must have a `LIMIT`.
-4. Sort by an indexed column or a supported indexed expression, such as `lower(description)` or a [JSON value cast to an integer](#sorting-by-json). See [sorting by computed values](#sorting-by-computed-values) for workarounds.
+4. The `ORDER BY` clause must reference an indexed column or a supported indexed expression, such as `lower(description)` or a [JSON value cast to an integer](#sorting-by-json). For other expressions, see [sorting by computed values](#sorting-by-computed-values).
 5. Text `ORDER BY` fields must use a byte-ordered [collation](#collation), such as `C`.
 
 To verify that ParadeDB is executing the Top K, look for a `Custom Scan` with a `TopKScanExecState` in the `EXPLAIN` output:

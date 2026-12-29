@@ -74,7 +74,7 @@ SELECT * FROM orders ORDER BY order_id LIMIT 3;
 
 ## Supported Join Types
 
-For the ORM examples, use the `orders` mapping from [Joined Scores](/reference/full-text/score#joined-scores). Where an ORM doesn’t expose a join type, the example runs SQL through the ORM.
+For the ORM examples, use the `orders` mapping from [Joined Scores](/reference/full-text/score#joined-scores).
 
 <Note>
   To verify join pushdown for any of the examples below, run `EXPLAIN` on the
@@ -174,7 +174,7 @@ items = MockItem.arel_table
 joined = Order.joins(:mock_item)
 joined.search(:customer_name).match_any("John")
       .search(items[:description]).match_any("keyboard")
-      .select("orders.order_id, orders.customer_name, orders.order_total, mock_items.description")
+      .select(:order_id, :customer_name, :order_total, items[:description])
       .order(order_total: :desc)
       .limit(5)
 ```
@@ -239,21 +239,16 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-await db.query(
-  db.raw.sql`
-    SELECT o.order_id, o.order_total FROM orders o
-    WHERE o.product_id IN (
-      SELECT m.id
-      FROM mock_items m
-      WHERE m.description ||| 'keyboard'
-    )
-    ORDER BY o.order_total DESC
-    LIMIT 5
-  `
-    .returnsRow({
-      order_id: { codecId: "pg/int4@1", nullable: true },
-      order_total: { codecId: "pg/numeric@1", nullable: true },
-    })
+var keyboards = orders.sql.public.mock_items
+  .select("id")
+  .where((f) => search.matchAny(f.description, "keyboard"));
+
+await orders.query(
+  orders.sql.public.orders
+    .select("order_id", "order_total")
+    .where((f, fn) => fn.in(f.product_id, keyboards))
+    .orderBy("order_total", { direction: "desc" })
+    .limit(5)
     .build(),
 );
 ```
@@ -372,22 +367,23 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-await db.query(
-  db.raw.sql`
-    SELECT o.order_id, o.order_total FROM orders o
-    WHERE NOT EXISTS (
-      SELECT 1
-      FROM mock_items m
-      WHERE m.id = o.product_id
-        AND m.description ||| 'keyboard'
+await orders.query(
+  orders.sql.public.orders
+    .select("order_id", "order_total")
+    .where((order, fn) =>
+      fn.notExists(
+        orders.sql.public.mock_items
+          .select("id")
+          .where((item, fn) =>
+            fn.and(
+              fn.eq(item.id, order.product_id),
+              search.matchAny(item.description, "keyboard"),
+            ),
+          ),
+      ),
     )
-    ORDER BY o.order_total DESC
-    LIMIT 5
-  `
-    .returnsRow({
-      order_id: { codecId: "pg/int4@1", nullable: true },
-      order_total: { codecId: "pg/numeric@1", nullable: true },
-    })
+    .orderBy("order_total", { direction: "desc" })
+    .limit(5)
     .build(),
 );
 ```
@@ -444,7 +440,8 @@ session.execute(stmt).all()
 ```ruby Rails
 keyboards = MockItem.search(:description).match_any("keyboard")
 
-Order.where(keyboards.where("mock_items.id = orders.product_id").arel.exists.not)
+matches = keyboards.where(MockItem.arel_table[:id].eq(Order.arel_table[:product_id]))
+Order.where(matches.arel.exists.not)
      .select(:order_id, :order_total)
      .order(order_total: :desc)
      .limit(5)
@@ -512,22 +509,15 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-await db.query(
-  db.raw.sql`
-    SELECT o.order_id, o.customer_name, o.order_total, m.description
-    FROM orders o
-    LEFT JOIN mock_items m
-      ON o.product_id = m.id
-    WHERE o.customer_name ||| 'John'
-    ORDER BY o.order_total DESC
-    LIMIT 5
-  `
-    .returnsRow({
-      order_id: { codecId: "pg/int4@1", nullable: true },
-      customer_name: { codecId: "pg/text@1", nullable: true },
-      order_total: { codecId: "pg/numeric@1", nullable: true },
-      description: { codecId: "pg/text@1", nullable: true },
-    })
+await orders.query(
+  orders.sql.public.orders
+    .outerLeftJoin(orders.sql.public.mock_items, (f, fn) =>
+      fn.eq(f.product_id, f.id),
+    )
+    .select("order_id", "customer_name", "order_total", "description")
+    .where((f) => search.matchAny(f.customer_name, "John"))
+    .orderBy("order_total", { direction: "desc" })
+    .limit(5)
     .build(),
 );
 ```
@@ -550,6 +540,7 @@ await db
 ```python Django
 from django.db import connection
 
+# Django uses an INNER JOIN for this non-nullable foreign key, so we use SQL to force a LEFT JOIN.
 with connection.cursor() as cursor:
     cursor.execute("""
         SELECT o.order_id, o.customer_name, o.order_total, m.description
@@ -580,9 +571,10 @@ session.execute(stmt).all()
 ```
 
 ```ruby Rails
+items = MockItem.arel_table
 joined = Order.left_joins(:mock_item)
 joined.search(:customer_name).match_any("John")
-      .select("orders.order_id, orders.customer_name, orders.order_total, mock_items.description")
+      .select(:order_id, :customer_name, :order_total, items[:description])
       .order(order_total: :desc)
       .limit(5)
 ```
@@ -646,22 +638,15 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-await db.query(
-  db.raw.sql`
-    SELECT o.order_id, o.customer_name, o.order_total, m.description
-    FROM orders o
-    RIGHT JOIN mock_items m
-      ON o.product_id = m.id
-    WHERE m.description ||| 'book'
-    ORDER BY o.order_total DESC
-    LIMIT 5
-  `
-    .returnsRow({
-      order_id: { codecId: "pg/int4@1", nullable: true },
-      customer_name: { codecId: "pg/text@1", nullable: true },
-      order_total: { codecId: "pg/numeric@1", nullable: true },
-      description: { codecId: "pg/text@1", nullable: true },
-    })
+await orders.query(
+  orders.sql.public.orders
+    .outerRightJoin(orders.sql.public.mock_items, (f, fn) =>
+      fn.eq(f.product_id, f.id),
+    )
+    .select("order_id", "customer_name", "order_total", "description")
+    .where((f) => search.matchAny(f.description, "book"))
+    .orderBy("order_total", { direction: "desc" })
+    .limit(5)
     .build(),
 );
 ```
@@ -682,19 +667,20 @@ await db
 ```
 
 ```python Django
-from django.db import connection
+from django.db.models import F
+from paradedb import MatchAny, ParadeDB
 
-with connection.cursor() as cursor:
-    cursor.execute("""
-        SELECT o.order_id, o.customer_name, o.order_total, m.description
-        FROM orders o
-        RIGHT JOIN mock_items m
-          ON o.product_id = m.id
-        WHERE m.description ||| 'book'
-        ORDER BY o.order_total DESC
-        LIMIT 5
-    """)
-    rows = cursor.fetchall()
+# Start from MockItem so Django keeps items without a matching order.
+(
+    MockItem.objects.filter(description=ParadeDB(MatchAny("book")))
+    .values(
+        "description",
+        order_id=F("order__order_id"),
+        customer_name=F("order__customer_name"),
+        order_total=F("order__order_total"),
+    )
+    .order_by("-order_total")[:5]
+)
 ```
 
 ```python SQLAlchemy
@@ -715,9 +701,12 @@ session.execute(stmt).all()
 
 ```ruby Rails
 items = MockItem.arel_table
-joined = Order.joins("RIGHT JOIN mock_items ON orders.product_id = mock_items.id")
+orders = Order.arel_table
+join = orders.join(items, Arel::Nodes::RightOuterJoin)
+             .on(orders[:product_id].eq(items[:id]))
+joined = Order.joins(join.join_sources)
 joined.search(items[:description]).match_any("book")
-      .select("orders.order_id, orders.customer_name, orders.order_total, mock_items.description")
+      .select(:order_id, :customer_name, :order_total, items[:description])
       .order(order_total: :desc)
       .limit(5)
 ```
@@ -790,22 +779,20 @@ LIMIT 5;
 ```
 
 ```ts Prisma
-await db.query(
-  db.raw.sql`
-    SELECT o.order_id, o.customer_name, o.order_total, m.description
-    FROM orders o
-    FULL JOIN mock_items m
-      ON o.product_id = m.id
-    WHERE (m.description ||| 'book' OR o.customer_name ||| 'John')
-    ORDER BY o.order_total DESC
-    LIMIT 5
-  `
-    .returnsRow({
-      order_id: { codecId: "pg/int4@1", nullable: true },
-      customer_name: { codecId: "pg/text@1", nullable: true },
-      order_total: { codecId: "pg/numeric@1", nullable: true },
-      description: { codecId: "pg/text@1", nullable: true },
-    })
+await orders.query(
+  orders.sql.public.orders
+    .outerFullJoin(orders.sql.public.mock_items, (f, fn) =>
+      fn.eq(f.product_id, f.id),
+    )
+    .select("order_id", "customer_name", "order_total", "description")
+    .where((f, fn) =>
+      fn.or(
+        search.matchAny(f.description, "book"),
+        search.matchAny(f.customer_name, "John"),
+      ),
+    )
+    .orderBy("order_total", { direction: "desc" })
+    .limit(5)
     .build(),
 );
 ```
@@ -833,6 +820,7 @@ await db
 ```python Django
 from django.db import connection
 
+# Django's QuerySet API doesn't support FULL JOIN, so we use SQL.
 with connection.cursor() as cursor:
     cursor.execute("""
         SELECT o.order_id, o.customer_name, o.order_total, m.description
@@ -867,17 +855,21 @@ session.execute(stmt).all()
 
 ```ruby Rails
 items = MockItem.arel_table
-joined = Order.joins("FULL JOIN mock_items ON orders.product_id = mock_items.id")
+orders = Order.arel_table
+join = orders.join(items, Arel::Nodes::FullOuterJoin)
+             .on(orders[:product_id].eq(items[:id]))
+joined = Order.joins(join.join_sources)
 books = joined.search(items[:description]).match_any("book")
 john = joined.search(:customer_name).match_any("John")
 
 books.or(john)
-      .select("orders.order_id, orders.customer_name, orders.order_total, mock_items.description")
+      .select(:order_id, :customer_name, :order_total, items[:description])
       .order(order_total: :desc)
       .limit(5)
 ```
 
 ```cs EF Core
+// EF Core doesn't expose FULL JOIN in LINQ, so we use SQL.
 PrintResults(await dbContext.Database.SqlQueryRaw<JoinedItem>("""
     SELECT o.order_id AS "OrderId", o.customer_name AS "CustomerName",
            o.order_total AS "OrderTotal", m.description AS "Description"
@@ -1048,7 +1040,7 @@ products = MockItem.arel_table
 joined = Order.joins(:mock_item)
 customers = joined.search(:customer_name).match_any("Johnson")
 items = joined.search(products[:description]).match_any("running shoes")
-score = customers.builder.score(products[:id]) * 2.0 + customers.builder.score(orders[:order_id])
+score = customers.builder.score(products[:id]) * Arel::Nodes.build_quoted(2.0) + customers.builder.score(orders[:order_id])
 
 customers.or(items)
          .select(orders[:order_id], orders[:customer_name], products[:description], score.as("score"))

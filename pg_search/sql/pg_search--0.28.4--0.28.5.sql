@@ -1,3 +1,8 @@
+\echo Use "ALTER EXTENSION pg_search UPDATE TO '0.28.5'" to load this file. \quit
+
+-- ============================================================================
+-- Fragment: 8243.dismax.sql
+-- ============================================================================
 CREATE FUNCTION pdb.dismax_typmod_in(parts cstring[]) RETURNS integer
     AS 'MODULE_PATHNAME', 'dismax_typmod_in_wrapper' LANGUAGE c IMMUTABLE STRICT PARALLEL SAFE;
 CREATE FUNCTION pdb.dismax_typmod_out(typmod integer) RETURNS cstring

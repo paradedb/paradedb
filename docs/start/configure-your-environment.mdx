@@ -95,9 +95,9 @@ export const Item = model("Item", {
     in_stock: field.column(columns.boolColumn).optional(),
     metadata: field.column(columns.jsonbColumn).optional(),
     created_at: field.column(columns.timestampStringColumn).optional(),
-    tags: field.column(columns.textColumn).many().optional(),
     weight_range: field.column(columns.rawColumn(sql`int4range`)).optional(),
     embedding: field.column(indexing.vector({ dimensions: 8 })).optional(),
+    tags: field.column(columns.textColumn).many().optional(),
   },
 }).sql({ table: "mock_items" });
 
@@ -189,13 +189,13 @@ export const mockItems = pgTable("mock_items", {
   rating: integer("rating"),
   category: varchar("category", { length: 255 }),
   inStock: boolean("in_stock"),
-  createdAt: timestamp("created_at"),
   metadata: jsonb("metadata"),
-  tags: text("tags").array(),
+  createdAt: timestamp("created_at"),
   weightRange: customType<{ data: string }>({
     dataType: () => "int4range",
   })("weight_range"),
   embedding: indexing.vector("embedding", { dimensions: 8 }),
+  tags: text("tags").array(),
 });
 ```
 
@@ -296,11 +296,11 @@ class MockItem(models.Model):
     rating = models.IntegerField(null=True)
     category = models.CharField(max_length=255, null=True)
     in_stock = models.BooleanField(null=True)
-    created_at = models.DateTimeField(null=True)
     metadata = models.JSONField(null=True)
-    tags = ArrayField(models.TextField(), null=True)
+    created_at = models.DateTimeField(null=True)
     weight_range = IntegerRangeField(null=True)
     embedding = VectorField(dimensions=8, null=True)
+    tags = ArrayField(models.TextField(), null=True)
 
     objects = ParadeDBManager()
 
@@ -367,11 +367,11 @@ class MockItem(Base):
     rating: Mapped[int | None] = mapped_column(Integer)
     category: Mapped[str | None] = mapped_column(String(255))
     in_stock: Mapped[bool | None] = mapped_column(Boolean)
-    created_at: Mapped[datetime | None]
     metadata_: Mapped[dict[str, Any] | None] = mapped_column("metadata", JSONB)
-    tags: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
+    created_at: Mapped[datetime | None]
     weight_range: Mapped[Range[int] | None] = mapped_column(INT4RANGE)
     embedding: Mapped[list[float] | None] = mapped_column(Vector(8))
+    tags: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
 ```
 
 Run `python` and execute the following:
@@ -530,11 +530,11 @@ public sealed partial class AppDbContext : DbContext
             entity.Property(item => item.Rating).HasColumnName("rating");
             entity.Property(item => item.Category).HasColumnName("category").HasColumnType("varchar(255)");
             entity.Property(item => item.InStock).HasColumnName("in_stock");
-            entity.Property(item => item.CreatedAt).HasColumnName("created_at");
             entity.Property(item => item.Metadata).HasColumnName("metadata").HasColumnType("jsonb");
-            entity.Property(item => item.Tags).HasColumnName("tags").HasColumnType("text[]");
+            entity.Property(item => item.CreatedAt).HasColumnName("created_at");
             entity.Property(item => item.WeightRange).HasColumnName("weight_range").HasColumnType("int4range");
             entity.Property(item => item.Embedding).HasColumnName("embedding").HasColumnType("pdb.vector(8)");
+            entity.Property(item => item.Tags).HasColumnName("tags").HasColumnType("text[]");
         });
     }
 }
@@ -546,11 +546,11 @@ public sealed class MockItem
     public int? Rating { get; set; }
     public string? Category { get; set; }
     public bool? InStock { get; set; }
-    public DateTime? CreatedAt { get; set; }
     public JsonDocument? Metadata { get; set; }
-    public string[]? Tags { get; set; }
+    public DateTime? CreatedAt { get; set; }
     public NpgsqlRange<int>? WeightRange { get; set; }
     public float[]? Embedding { get; set; }
+    public string[]? Tags { get; set; }
 }
 ```
 

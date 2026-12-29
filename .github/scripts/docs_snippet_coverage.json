@@ -16,8 +16,8 @@
         ["concepts/architecture.mdx::fence-001", "3ad111a976ba2bb4cbcca8bd66597520783e026fa1fd934d470cc5d781f739b5"],
         ["concepts/architecture.mdx::fence-002", "a93296d2eb0ded9f7cc246b424d6e4484b37e2c2eaa7ce3024471adad9376f5d"],
         ["concepts/architecture.mdx::fence-003", "7ebf59a945e5d8fe7b1d48c4de56b98d501c52a40412fb30c8fd6d37c2a790a9"],
-        ["operate/deploy/ci/github-actions.mdx::fence-001", "be57e9a9bb3db1aacf7aaed17469d4bc2cdbdf6a8b4baafff8cb6df00a4de31b"],
-        ["operate/deploy/ci/gitlab-pipelines.mdx::fence-001", "b5416898851d505c6a0027c06fa17cbc2acaae308cf6e5fd4c59529bf3b0420b"],
+        ["operate/deploy/ci/github-actions.mdx::fence-001", "59d73a9ad17718fd07fa284909f0d96d2862a3be6596d9111d6707c1828ec780"],
+        ["operate/deploy/ci/gitlab-pipelines.mdx::fence-001", "05cff1d5dc174f429015b218427d7ba03665a62f0cd8f75b2a51414550f53728"],
         ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-001", "b11861a9d1d54e2cabd2e008b1e4832780acd36850fcd15baf9d8581d2895740"],
         ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-002", "f42f8d4fa8e83aafb2cb3841eb208da40f39030666d1be7f2009250042d04dbd"],
         ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-003", "7685de7376020511c3e35da99436c554bdca8ae832e7541693f2fb090ddaa30c"],
@@ -42,7 +42,7 @@
         ["operate/deploy/cloud-platforms/render.mdx::fence-002", "d7b6d1c2101a983818f49c63a6c86ffd42be8661d1011b54975ad02b3c617e2e"],
         ["operate/deploy/logical-replication/bootstrapping.mdx::fence-001", "c6043f331f009660aa4a0fb8759c4c2f593debcc0204ae0196686fe2b7c5439c"],
         ["operate/deploy/logical-replication/bootstrapping.mdx::fence-002", "ef1925a59f7423296f0d16adfcfb018e33a4329b2d693167ae516c10d68f045c"],
-        ["operate/deploy/logical-replication/bootstrapping.mdx::fence-003", "a04a6508e444779c5f13bf347abd456d924792db07422b37e7f90b4623ea12e0"],
+        ["operate/deploy/logical-replication/bootstrapping.mdx::fence-003", "730f148940873a7d03f747ba1e1c7e6b7f79adc30a1002f2feba3cd38c1ceaf9"],
         ["operate/deploy/logical-replication/bootstrapping.mdx::fence-004", "dd3317b52de2b2857e346d7ca081f25b8862d4052d032d43ab18f26b3498c836"],
         ["operate/deploy/logical-replication/configuration.mdx::fence-001", "58abbfc3927c43c2a74e5f2ce959322c2036a45a7eba1594bec8f161935bc3f0"],
         ["operate/deploy/logical-replication/monitoring-and-troubleshooting.mdx::fence-001", "65067eb9611a96f91d36dea31ac535dfb96475654cde86edcc4847028d186229"],
@@ -157,14 +157,14 @@
       "fences": [
         ["reference/filtering-and-sorting/top-k.mdx::fence-038", "f971fd8bb5b4609798c160c3a663055fd12ee5fe836ea3f75ce46a05cf28af05"],
         ["reference/hybrid/rrf.mdx::fence-009", "f7d8850178e0c2e2398089653f723c2022356835554e9379cabb3541d1d386f8"],
-        ["reference/indexing/32-plus-columns.mdx::fence-001", "3ff0eceda7cb4740a76765662103386f6b32ff5cbb5b6b5f7b987e8921576525"],
+        ["reference/indexing/32-plus-columns.mdx::fence-001", "6b42fa489ec50a32e7653fdddb53d79d9f3dcf4e232dadb1862d03016ef5c9b1"],
         ["reference/indexing/32-plus-columns.mdx::fence-004", "3b8be6bfbc1cbaecb130f779b294ef89388ff4ef2cb9d2247a64d71994c8770e"]
       ]
     },
     {
       "reason": "Requires the custom composite types defined earlier on this page; ordinary whole-row examples are covered by CodeGroups.",
       "fences": [
-        ["reference/indexing/32-plus-columns.mdx::fence-002", "2f77d66bad8f6bf96fbf59ea90174fadf8b6dc9e04d8c72f683cde433f715b42"],
+        ["reference/indexing/32-plus-columns.mdx::fence-002", "cf0bb40301d4d73d618c9c0d3f95c30347063be7c3a73f42e273910adb9b4263"],
         ["reference/indexing/32-plus-columns.mdx::fence-003", "6537a1157cc9ac7a69cfd124868b1b32101d1a36b372958b646a5582e9a12456"]
       ]
     },

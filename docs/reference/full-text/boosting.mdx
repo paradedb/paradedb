@@ -1,17 +1,12 @@
 ---
-title: Relevance Tuning
-description: Tune the BM25 score by adjusting the weights of individual queries
-canonical: https://www.paradedb.com/docs/reference/full-text/relevance-tuning
+title: Boosting
+description: Adjust how much an individual query contributes to the BM25 score
+canonical: https://www.paradedb.com/docs/reference/full-text/boosting
 ---
 
-To adjust term frequency saturation and length normalization per field, see [BM25 Parameters](/reference/indexing/field-types/text#bm25-parameters).
-
-## Boosting
-
-ParadeDB offers several ways to tune a document's [BM25 score](/reference/full-text/score).
-The first is boosting, which increases or decreases the impact of a specific query by multiplying its contribution to the overall BM25 score.
-
-To boost a query, cast the query to the `boost` type. In this example, the `shoes` query is weighted twice as heavily as the `footwear` query.
+Use `::pdb.boost` to multiply a query's contribution to the [BM25 score](/reference/full-text/score).
+In this example, a match on `shoes` in the description contributes twice its usual score.
+A match on `footwear` in the category keeps its original score.
 
 <CodeGroup>
 ```sql SQL
@@ -112,9 +107,13 @@ await dbContext
 
 </CodeGroup>
 
-`boost` takes a numeric value, which is the multiplicative boost factor. It can be any floating point number between `-2048` and `2048`.
+The boost factor can be any floating-point number between `-2048` and `2048`.
 
-[Query builder functions](/reference/full-text/query-builder) can also be boosted:
+To adjust term frequency saturation and length normalization per field, see [BM25 Parameters](/reference/indexing/field-types/text#bm25-parameters).
+
+## Boosting a Query Builder
+
+You can also apply a boost to a [query builder function](/reference/full-text/query-builder).
 
 <CodeGroup>
 ```sql SQL
@@ -201,7 +200,9 @@ await dbContext
 
 </CodeGroup>
 
-Boost can be used in conjunction with other type casts, like [fuzzy](/reference/full-text/fuzzy):
+## Combining Boosting with Other Casts
+
+To boost a [fuzzy match](/reference/full-text/fuzzy), apply `::pdb.boost` after `::pdb.fuzzy`.
 
 <CodeGroup>
 ```sql SQL
@@ -292,6 +293,7 @@ await dbContext
 ```
 
 </CodeGroup>
+<<<<<<< HEAD:docs/reference/full-text/relevance-tuning.mdx
 
 ## Constant Scoring
 
@@ -382,3 +384,5 @@ await dbContext
 ```
 
 </CodeGroup>
+=======
+>>>>>>> caba0ba (feat: support DisMax scoring with ::pdb.dismax (#8243)):docs/reference/full-text/boosting.mdx

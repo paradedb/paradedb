@@ -140,13 +140,10 @@ fn migration_hint(name: &str) -> Option<MigrationHint> {
             text: "Cast an individual search operand to pdb.const, such as field ||| value::pdb.const(score). A compound query cannot take a constant score.",
             link: FeatureRequestLink::Include,
         },
-        "disjunction_max" => MigrationHint {
-            action: Action::V1(
-                "Check whether this query requires DisMax scoring before using the alternative in the HINT.",
-            ),
-            text: "DisMax scoring and its tie_breaker have no direct replacement. SQL OR can match the same rows with different scores.",
-            link: FeatureRequestLink::Include,
-        },
+        "disjunction_max" => MigrationHint::v1(
+            REPLACE_SEARCH_EXPRESSION,
+            "Cast an OR group of search predicates on the same table alias to pdb.dismax, such as (title ||| value OR description ||| value)::pdb.dismax(0.1). Omit the tie breaker for the maximum score alone.",
+        ),
         "exists" => MigrationHint::v1(REWRITE_COMPARISON, "Use field IS NOT NULL."),
         "fuzzy_term" => MigrationHint::v1(
             REWRITE_OPERATOR,

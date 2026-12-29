@@ -106,12 +106,10 @@ await db
 ```
 
 ```python Django
-from django.db.models import F
 from paradedb import ParadeDB, Term
-from paradedb.search import ParadeDBExact
 
 MockItem.objects.filter(
-    ParadeDBExact(F("tags"), ParadeDB(Term("office")))
+    tags=ParadeDB(Term("office"))
 ).values("id", "tags").order_by("id")
 ```
 

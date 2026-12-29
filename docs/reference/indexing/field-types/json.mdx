@@ -306,27 +306,112 @@ USING paradedb (id, (metadata::pdb.json_dynamic(
 ```
 
 ```ts Prisma
-// Dynamic JSON indexing support for Prisma is coming soon.
+const dynamic = tokenizer.jsonDynamic(
+  "match_key(*_count)=i64",
+  "match_key(/.*_(code|sku)/)=literal",
+  "match_path(inventory.*.id)=u64",
+  "match_path(/metrics[.].*/)=f64",
+  "fallback_tokenizer=simple(stemmer=english)",
+);
+
+await indexing.createIndex(db, "mock_items", "search_idx", [
+  "id",
+  indexing.paradedbField("metadata", dynamic),
+]);
 ```
 
 ```ts Drizzle
-// Dynamic JSON indexing support for Drizzle is coming soon.
+const dynamic = tokenizer.jsonDynamic(
+  "match_key(*_count)=i64",
+  "match_key(/.*_(code|sku)/)=literal",
+  "match_path(inventory.*.id)=u64",
+  "match_path(/metrics[.].*/)=f64",
+  "fallback_tokenizer=simple(stemmer=english)",
+);
+
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(table.id, indexing.paradedbField(table.metadata, dynamic)),
+);
 ```
 
 ```python Django
-# Dynamic JSON indexing support for Django is coming soon.
+from django.db import connection
+from paradedb.indexes import ParadeDBIndex
+from paradedb.search import Tokenizer
+
+dynamic = Tokenizer.json_dynamic(
+    "match_key(*_count)=i64",
+    "match_key(/.*_(code|sku)/)=literal",
+    "match_path(inventory.*.id)=u64",
+    "match_path(/metrics[.].*/)=f64",
+    "fallback_tokenizer=simple(stemmer=english)",
+)
+
+with connection.schema_editor() as schema_editor:
+    schema_editor.add_index(
+        MockItem,
+        ParadeDBIndex(
+            fields={"id": {}, "metadata": {"tokenizer": dynamic}},
+            name="search_idx",
+        ),
+    )
 ```
 
 ```python SQLAlchemy
-# Dynamic JSON indexing support for SQLAlchemy is coming soon.
+from sqlalchemy import Index
+from paradedb.sqlalchemy import indexing, tokenizer
+
+dynamic = tokenizer.json_dynamic(
+    "match_key(*_count)=i64",
+    "match_key(/.*_(code|sku)/)=literal",
+    "match_path(inventory.*.id)=u64",
+    "match_path(/metrics[.].*/)=f64",
+    "fallback_tokenizer=simple(stemmer=english)",
+)
+
+idx = Index(
+    "search_idx",
+    indexing.ParadeDBField(MockItem.id),
+    indexing.ParadeDBField(MockItem.metadata_, tokenizer=dynamic),
+    postgresql_using="paradedb",
+)
+
+with engine.begin() as conn:
+    idx.create(conn)
 ```
 
 ```ruby Rails
-# Dynamic JSON indexing support for Rails is coming soon.
+dynamic = ParadeDB::Tokenizer.json_dynamic(
+  "match_key(*_count)=i64",
+  "match_key(/.*_(code|sku)/)=literal",
+  "match_path(inventory.*.id)=u64",
+  "match_path(/metrics[.].*/)=f64",
+  "fallback_tokenizer=simple(stemmer=english)"
+)
+
+ActiveRecord::Base.connection.add_paradedb_index(
+  :mock_items,
+  fields: { id: {}, metadata: { tokenizer: dynamic } },
+  name: :search_idx
+)
 ```
 
 ```cs EF Core
-// Dynamic JSON indexing support for EF Core is coming soon.
+var dynamicJson = Tokenizer.JsonDynamic(
+    "match_key(*_count)=i64",
+    "match_key(/.*_(code|sku)/)=literal",
+    "match_path(inventory.*.id)=u64",
+    "match_path(/metrics[.].*/)=f64",
+    "fallback_tokenizer=simple(stemmer=english)"
+);
+
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index.HasField(e => e.Metadata, dynamicJson)
+);
 ```
 
 </CodeGroup>

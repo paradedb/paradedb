@@ -265,6 +265,8 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                                     }
                                 }
                             });
+                            // Checking the index type can plan index expressions.
+                            let _owner = MergeOwner::enter(&index);
                             let needs_merge = visible_segment_count
                                 > SWEEP_MERGE_MULTIPLIER * index.target_segment_count()
                                 && !index.options().background_layer_sizes().is_empty()

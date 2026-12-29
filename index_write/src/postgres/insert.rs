@@ -172,6 +172,10 @@ unsafe fn logical_worker_state() -> &'static mut crate::api::HashMap<pg_sys::Oid
             // process.  Effectively deferring tantivy index commits to the end of the postgres transaction
             if let Some(lwstate) = LOGICAL_WORKER_STATE.take() {
                 for (_, mut insert_state) in lwstate {
+                    // The apply worker has restored the subscription owner by pre-commit.
+                    let _owner = unsafe {
+                        crate::postgres::merge::MergeOwner::enter(&insert_state.indexrel)
+                    };
                     let mode = std::mem::replace(&mut insert_state.mode, InsertMode::Completed);
                     insertcleanup(&insert_state, mode);
                 }

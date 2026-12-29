@@ -181,7 +181,9 @@ PrintResults(await dbContext
 
 ## Overriding at Query Time
 
-To override the search tokenizer for a single query, cast the query to `pdb.edge_ngram(1, 10)`. This splits `sho` into `s`, `sh`, and `sho`. Since `|||` matches any token, the query now matches descriptions containing any word that starts with `s`, including `Soft cotton shirt`.
+You can override the search tokenizer for a single query by casting the query string to any [supported tokenizer](#supported-tokenizers).
+
+For example, casting `sho` to `pdb.edge_ngram(1, 10)` splits it into `s`, `sh`, and `sho`. Since `|||` matches any token, the query now matches descriptions containing any word that starts with `s`, including `Soft cotton shirt`.
 
 <CodeGroup>
 ```sql SQL

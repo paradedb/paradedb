@@ -131,12 +131,10 @@
         ["reference/configuration.mdx::fence-002", "6f7eb067b00187df539ff5ec9eaa79c4246e229c0e7bec5cc213b41a9268eaf0"],
         ["reference/configuration.mdx::fence-003", "197c5d83b3e3dd540271730e5c88ebfc3d0033f6bf027cf22279085b62b6fda1"],
         ["reference/full-text/match.mdx::fence-017", "4bf45207ccc14db6c92d7907b1d0aee1c83ee4b011cd5ca2a1fc71d4b4bbed23"],
-        ["reference/full-text/phrase.mdx::fence-001", "8d7db0ba81964840f29ec21781a090d662d531b080c6ac77d5628a12d083f745"],
         ["reference/full-text/score.mdx::fence-050", "af827f5c3ba0f9b9679eb99ae37e1f98838db75d0f8e83f813a1838be7e8428d"],
         ["reference/filtering-and-sorting/top-k.mdx::fence-008", "58e614668b82d4bc3419a73563a6a246d43f82d7004be0984065ca2f6f5ad053"],
         ["reference/hybrid/rrf.mdx::fence-011", "925fd4cf677e4beb9b3a8e8e552cc0d702adeeba765e54d58a1544eace8d0a98"],
         ["reference/indexing/create-index.mdx::fence-008", "4e633b3ed3fabffbfc6b1714d556404f9d7e8b89373a835b68584eee19a5e0cf"],
-        ["reference/indexing/field-types/arrays.mdx::fence-019", "b7f546e2d477cd006794004ab8b9ee22cc93725b905d4a418eed3c3c580d1b86"],
         ["reference/indexing/field-types/vector.mdx::fence-015", "320d4fa038f8511d9a05155fbab1b01533deb822d1bdc45fbdb5915172d1c8d5"],
         ["reference/indexing/partition-by.mdx::fence-008", "5b50fbf20784a60b3e3564089a64a7db33bbd128fd768a6e56ee0e9efb71a978"],
         ["reference/indexing/partition-by.mdx::fence-009", "b748a0d0743d7a8eac1f5a433aab9a3bbe8d0cb5a2fdffaabbae251779ec1a36"],
@@ -150,8 +148,6 @@
         ["reference/sharding/citus.mdx::fence-005", "df3d9318d3f16a859ba3ddd46d375a6eb20fe6788c1f36fa3f53d6b8df2b3c84"],
         ["reference/sharding/citus.mdx::fence-006", "b4c6d691ed42cfd4ed1d2b940efd6da47e277c2ccadb98546b2672ada333ef68"],
         ["reference/tokenizers/available-tokenizers/ngrams.mdx::fence-007", "fe994273fb63f7d1b98f228cf0a60c083b9ac554bba5c6a21b0107c0cc8f6294"],
-        ["reference/tokenizers/search-tokenizer.mdx::fence-009", "a1398fa6d1f407b9330b4ec27e49993eb5fa15c968eafa1a255874981f5b18c9"],
-        ["reference/tokenizers/search-tokenizer.mdx::fence-010", "e8d01258b33128ac1f6884621f5c076f1ba6987826394b55940f4832db8f1230"],
         ["reference/vector/querying.mdx::fence-046", "c74f2266a26fddadb0860e18a6c60ca5bf983f17831b849c8bca515d6476a476"],
         ["reference/vector/quickstart.mdx::fence-002", "df6eade63e1edc4c90126450c320cb909dca1b8a1f1ef50acae141966215013f"]
       ]
@@ -198,6 +194,12 @@
     }
   ],
   "group_setup": {
+    "reference__tokenizers__search-tokenizer__group-002": [
+      "reference__tokenizers__search-tokenizer__group-001"
+    ],
+    "reference__tokenizers__search-tokenizer__group-003": [
+      "reference__tokenizers__search-tokenizer__group-001"
+    ],
     "reference__filtering-and-sorting__top-k__group-006": [
       "reference/filtering-and-sorting/top-k.mdx::fence-038"
     ]

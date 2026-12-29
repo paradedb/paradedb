@@ -63,7 +63,6 @@ MODEL_GROUPS = {
     "reference__full-text__score__group-003": ("Order", "orders"),
     EXTERNAL + "group-001": ("MockItemGeo", "mock_items_geo"),
     EXTERNAL + "group-003": ("MockItemPath", "mock_items_paths"),
-    "reference__indexing__field-types__arrays__group-001": ("ArrayDemo", "array_demo"),
 }
 MODEL_PAGES = {
     name.split("__group-")[0].replace("__", "/") + ".mdx" for name in MODEL_GROUPS
@@ -413,9 +412,7 @@ def setup_examples(groups):
                 raise ValueError(f"Duplicate {title} tab in {name}")
             (_, command), *mapping = FENCE_PATTERN.findall(content)
             commands[target] = command
-            if target == "sql" or (
-                model == "ArrayDemo" and target in {"rails", "prisma"}
-            ):
+            if target == "sql":
                 if mapping:
                     raise ValueError(f"Unexpected mapping in {name} ({title})")
                 continue
@@ -433,7 +430,6 @@ def setup_examples(groups):
 
 
 TYPESCRIPT_TABLES = {
-    "ArrayDemo": "arrayDemo",
     "Order": "orders",
     "MockItemGeo": "mockItemsGeo",
     "MockItemPath": "mockItemsPaths",
@@ -491,7 +487,11 @@ def extract():
             snippets = setups[name] if name in setups else extract_snippets(group)
         except ValueError as error:
             raise ValueError(f"{name}: {error}") from error
-        setup = "".join(outside[key]["body"] + "\n" for key in group_setup.get(name, []))
+        setup = "".join(
+            (extract_snippets(groups[key])["sql"] if key in groups else outside[key]["body"])
+            + "\n"
+            for key in group_setup.get(name, [])
+        )
         (OUTPUT_ROOT / "fixtures" / f"{name}.sql").write_text(
             snippet_setup(setup + snippets["sql"], sources) + setup
         )

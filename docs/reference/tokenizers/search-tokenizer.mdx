@@ -111,42 +111,163 @@ With this configuration:
 
 The `search_tokenizer` value can include parameters, e.g. `search_tokenizer='simple(lowercase=false)'`.
 
+## Example
+
+With the index above, `unicode_words` keeps `sho` as a single token. The following query matches the three descriptions containing `shoes`:
+
+<CodeGroup>
+```sql SQL
+SELECT description, rating, category
+FROM mock_items
+WHERE description ||| 'sho';
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) => search.matchAny(f.description, "sho"))
+    .build(),
+);
+```
+
+```ts Drizzle
+await db
+  .select({
+    description: mockItems.description,
+    rating: mockItems.rating,
+    category: mockItems.category,
+  })
+  .from(mockItems)
+  .where(search.matchAny(mockItems.description, "sho"));
+```
+
+```python Django
+from paradedb import MatchAny, ParadeDB
+
+MockItem.objects.filter(
+    description=ParadeDB(MatchAny('sho'))
+).values('description', 'rating', 'category')
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from paradedb.sqlalchemy import search
+
+stmt = (
+    select(MockItem.description, MockItem.rating, MockItem.category)
+    .where(search.match_any(MockItem.description, "sho"))
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .match_any("sho")
+        .select(:description, :rating, :category)
+```
+
+```cs EF Core
+PrintResults(await dbContext
+    .MockItems.Where(item =>
+        EF.Functions.MatchAny(item.Description, "sho")
+    )
+    .Select(item => new { item.Description, item.Rating, item.Category })
+    .ToListAsync());
+```
+
+</CodeGroup>
+
+## Overriding at Query Time
+
+To override the search tokenizer for a single query, cast the query to `pdb.edge_ngram(1, 10)`. This splits `sho` into `s`, `sh`, and `sho`. Since `|||` matches any token, the query now matches descriptions containing any word that starts with `s`, including `Soft cotton shirt`.
+
+<CodeGroup>
+```sql SQL
+SELECT description, rating, category
+FROM mock_items
+WHERE description ||| 'sho'::pdb.edge_ngram(1, 10);
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.matchAny(
+        f.description,
+        search.tokenize("sho", tokenizer.edgeNgram(1, 10)),
+      ),
+    )
+    .build(),
+);
+```
+
+```ts Drizzle
+await db
+  .select({
+    description: mockItems.description,
+    rating: mockItems.rating,
+    category: mockItems.category,
+  })
+  .from(mockItems)
+  .where(
+    search.matchAny(
+      mockItems.description,
+      search.tokenize("sho", tokenizer.edgeNgram(1, 10)),
+    ),
+  );
+```
+
+```python Django
+from paradedb import MatchAny, ParadeDB, Tokenized, Tokenizer
+
+MockItem.objects.filter(
+    description=ParadeDB(
+        MatchAny(Tokenized('sho', Tokenizer.edge_ngram(min_gram=1, max_gram=10)))
+    )
+).values('description', 'rating', 'category')
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from paradedb.sqlalchemy import search, tokenizer
+
+stmt = (
+    select(MockItem.description, MockItem.rating, MockItem.category)
+    .where(search.match_any(MockItem.description, search.tokenize("sho", tokenizer.edge_ngram(min_gram=1, max_gram=10))))
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .match_any(ParadeDB.tokenize("sho", ParadeDB::Tokenizer.edge_ngram(1, 10)))
+        .select(:description, :rating, :category)
+```
+
+```cs EF Core
+PrintResults(await dbContext
+    .MockItems.Where(item =>
+        EF.Functions.MatchAny(
+            item.Description,
+            EF.Functions.Tokenize("sho", Tokenizer.EdgeNgram(1, 10))
+        )
+    )
+    .Select(item => new { item.Description, item.Rating, item.Category })
+    .ToListAsync());
+```
+
+</CodeGroup>
+
+## Changing the Default
+
 Because `search_tokenizer` only affects query-time behavior, you can change it without reindexing:
 
 ```sql
 ALTER INDEX search_idx SET (search_tokenizer = 'simple(lowercase=false)');
-```
-
-## Example
-
-```sql
-CREATE TABLE products (
-    id serial8 NOT NULL PRIMARY KEY,
-    title text
-);
-INSERT INTO products (title) VALUES
-    ('shoes'), ('shirt'), ('shorts'), ('shoelaces'), ('socks');
-
-CREATE INDEX idx_products ON products USING paradedb
-    (id, (title::pdb.edge_ngram(1, 10)))
-    WITH (search_tokenizer = 'unicode_words');
-
--- "sho" stays as one token → matches shoes, shorts, shoelaces
-SELECT id, title FROM products WHERE title ||| 'sho' ORDER BY id;
-
--- "s" stays as one token → matches all five titles
-SELECT id, title FROM products WHERE title ||| 's' ORDER BY id;
-```
-
-Without `search_tokenizer`, the query `'sho'` would be tokenized into the edge ngrams `s`, `sh`, `sho` and match every title starting with `s` — not just those starting with `sho`.
-
-## Overriding at Query Time
-
-You can still override the search tokenizer for a specific query by casting the query string:
-
-```sql
--- Force edge ngram tokenization at query time
-SELECT id, title FROM products WHERE title ||| 'sho'::pdb.edge_ngram(1, 10) ORDER BY id;
 ```
 
 ## Priority

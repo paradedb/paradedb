@@ -21,6 +21,7 @@ USING paradedb (
   in_stock,
   created_at,
   (metadata::pdb.unicode_words('columnar=true')),
+  tags,
   weight_range,
   (description::pdb.simple('alias=description_simple')),
   (lower(description)::pdb.literal('alias=literal_description'))
@@ -44,6 +45,7 @@ await indexing.createIndex(db, "mock_items", "search_idx", [
     "metadata",
     tokenizer.unicodeWords({ columnar: true }),
   ),
+  "tags",
   "weight_range",
   indexing.paradedbField(
     "description",
@@ -76,6 +78,7 @@ await indexing.createIndex(db, mockItems, (table) =>
         table.metadata,
         tokenizer.unicodeWords({ columnar: true }),
       ),
+      table.tags,
       table.weightRange,
       indexing.paradedbField(
         table.description,
@@ -110,6 +113,7 @@ index = ParadeDBIndex(
         "in_stock": {},
         "created_at": {},
         "metadata": {"tokenizer": Tokenizer.unicode_words(options={"columnar": True})},
+        "tags": {},
         "weight_range": {},
     },
     expressions=[
@@ -151,6 +155,7 @@ idx = Index(
         MockItem.metadata_,
         tokenizer=tokenizer.unicode_words(options={"columnar": True}),
     ),
+    indexing.ParadeDBField(MockItem.tags),
     indexing.ParadeDBField(MockItem.weight_range),
     indexing.ParadeDBField(
         MockItem.description,
@@ -182,6 +187,7 @@ ActiveRecord::Base.connection.add_paradedb_index(
     in_stock: {},
     created_at: {},
     metadata: { tokenizer: ParadeDB::Tokenizer.unicode_words(options: { columnar: true }) },
+    tags: {},
     weight_range: {},
     "(description)" => {
       tokenizer: ParadeDB::Tokenizer.simple(options: { alias: "description_simple" })
@@ -211,6 +217,7 @@ await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
         .HasField(e => e.InStock)
         .HasField(e => e.CreatedAt)
         .HasField(e => e.Metadata, Tokenizer.Unicode(new() { ["columnar"] = true }))
+        .HasField(e => e.Tags)
         .HasField(e => e.WeightRange)
         .HasField(e => e.Description, Tokenizer.Simple(new() { ["alias"] = "description_simple" }))
         .HasField("lower(description)", Tokenizer.Literal(new() { ["alias"] = "literal_description" }))

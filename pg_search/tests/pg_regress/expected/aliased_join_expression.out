@@ -1,0 +1,104 @@
+-- The filter reads the columns of the table through the alias of a join.
+\i common/common_setup.sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+-- Disable parallel workers to avoid differences in plans
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan to OFF;
+SET paradedb.enable_columnar_exec = true;
+CREATE TABLE aliased_join_items (id int PRIMARY KEY, name text, price int);
+CREATE TABLE aliased_join_offers (offer_id int PRIMARY KEY, item_id int, note text, amount int);
+INSERT INTO aliased_join_items VALUES (1, 'red shoes', 21), (2, 'blue shoes', 30), (3, 'hat', 41);
+INSERT INTO aliased_join_offers VALUES (1, 1, 'a', 10), (2, 2, 'b', 20), (3, 3, 'c', 30);
+CREATE INDEX aliased_join_items_idx ON aliased_join_items USING paradedb (id, name, price);
+ANALYZE aliased_join_items, aliased_join_offers;
+EXPLAIN (COSTS OFF, TIMING OFF)
+SELECT j.name FROM (aliased_join_items JOIN aliased_join_offers ON item_id = id) AS j
+WHERE j.name ||| 'shoes' AND j.price % 20 = 1 ORDER BY j.id;
+WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: aliased_join_items, aliased_join_offers)
+WARNING:  Query on table "aliased_join_items" has predicate not covered by the index: ((price % 20) = 1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                                      QUERY PLAN                                                                                                                                                                      
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: aliased_join_items.id
+   ->  Hash Join
+         Hash Cond: (aliased_join_offers.item_id = aliased_join_items.id)
+         ->  Seq Scan on aliased_join_offers
+         ->  Hash
+               ->  Custom Scan (ParadeDB Base Scan) on aliased_join_items
+                     Table: aliased_join_items
+                     Index: aliased_join_items_idx
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"((price % 20) = 1)"}]}}]}}
+(12 rows)
+
+SELECT j.name FROM (aliased_join_items JOIN aliased_join_offers ON item_id = id) AS j
+WHERE j.name ||| 'shoes' AND j.price % 20 = 1 ORDER BY j.id;
+WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: aliased_join_items, aliased_join_offers)
+WARNING:  Query on table "aliased_join_items" has predicate not covered by the index: ((price % 20) = 1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+   name    
+-----------
+ red shoes
+(1 row)
+
+-- The indexed table is the second one of the join.
+SELECT j.name FROM (aliased_join_offers JOIN aliased_join_items ON item_id = id) AS j
+WHERE j.name ||| 'shoes' AND j.price % 20 = 1 ORDER BY j.id;
+WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: aliased_join_items, aliased_join_offers)
+WARNING:  Query on table "aliased_join_items" has predicate not covered by the index: ((price % 20) = 1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+   name    
+-----------
+ red shoes
+(1 row)
+
+-- The planner hook reads these filters before there is a `PlannerInfo`.
+SET paradedb.enable_filter_pushdown = off;
+PREPARE aliased_join_window(int) AS
+SELECT j.id, count(*) OVER () FROM (aliased_join_items JOIN aliased_join_offers ON item_id = id) AS j
+WHERE j.name ||| 'shoes' AND (j.price + $1) IS NOT NULL ORDER BY j.id LIMIT 5;
+EXECUTE aliased_join_window(1);
+WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: aliased_join_items, aliased_join_offers)
+ id | count 
+----+-------
+  1 |     2
+  2 |     2
+(2 rows)
+
+-- `amount` is a column of the table without the index.
+PREPARE other_table_window(int) AS
+SELECT id, count(*) OVER () FROM aliased_join_offers JOIN aliased_join_items ON item_id = id
+WHERE name ||| 'shoes' AND (amount + $1) IS NOT NULL ORDER BY id LIMIT 5;
+EXECUTE other_table_window(1);
+WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: aliased_join_items, aliased_join_offers)
+ id | count 
+----+-------
+  1 |     2
+  2 |     2
+(2 rows)
+
+-- The subquery reads a column of the outer query.
+PREPARE subquery_window(int) AS
+SELECT j.id, count(*) OVER () FROM (aliased_join_items JOIN aliased_join_offers ON item_id = id) AS j
+WHERE j.name ||| 'shoes'
+  AND (j.price + $1 + (SELECT max(o.offer_id) FROM aliased_join_offers o WHERE o.item_id = j.id)) IS NOT NULL
+ORDER BY j.id LIMIT 5;
+EXECUTE subquery_window(1);
+WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: aliased_join_items, aliased_join_offers)
+ id | count 
+----+-------
+  1 |     2
+  2 |     2
+(2 rows)
+
+DEALLOCATE ALL;
+RESET paradedb.enable_filter_pushdown;
+-- The filter reads the whole row, and the warning shows the name of the table.
+SELECT id FROM aliased_join_items
+WHERE name ||| 'shoes' AND aliased_join_items::text LIKE '%red%';
+WARNING:  Query on table "aliased_join_items" has predicate not covered by the index: ((aliased_join_items.*)::text ~~ '%red%'::text). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ id 
+----
+  1
+(1 row)
+
+DROP TABLE aliased_join_items, aliased_join_offers;

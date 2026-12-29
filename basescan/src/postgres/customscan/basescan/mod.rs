@@ -115,6 +115,7 @@ use crate::{FULL_RELATION_SELECTIVITY, UNASSIGNED_SELECTIVITY};
 
 use crate::index::reader::vector::SharedVectorRouting;
 use crate::postgres::customscan::limit_offset::LimitOffset;
+use pgrx::pg_sys::tlist_same_exprs;
 use pgrx::{FromDatum, IntoDatum, PgList, PgMemoryContexts, pg_sys};
 
 use super::pullup::SourceContext;
@@ -1622,6 +1623,8 @@ impl CustomScan for BaseScan {
                 .expect("range table index should have been set")
                 .try_into()
                 .expect("range table index should not be negative");
+            let needs_projection =
+                !tlist.is_empty() && !tlist_same_exprs(tlist.as_ptr(), processed_tlist);
             let processed_tlist = PgList::<pg_sys::TargetEntry>::from_pg(processed_tlist);
 
             let mut attname_lookup = HashMap::default();
@@ -1638,13 +1641,8 @@ impl CustomScan for BaseScan {
                     pullout_funcexprs(te.cast(), &funcoids, rti, builder.args().root);
 
                 for (funcexpr, var, attname) in func_vars_at_level {
-                    // if we have a tlist, then we need to add the specific function that uses
-                    // a Var at our level to that tlist.
-                    //
-                    // if we don't have a tlist (it's empty), then that means Postgres will later
-                    // give us everything we need
-
-                    if !tlist.is_empty() {
+                    // An eliminated self-join can leave the scan with the exact final target list.
+                    if needs_projection {
                         let te = pg_sys::copyObjectImpl(te.cast()).cast::<pg_sys::TargetEntry>();
                         (*te).resno = (tlist.len() + 1) as _;
                         (*te).expr = funcexpr.cast();

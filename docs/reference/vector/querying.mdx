@@ -562,7 +562,7 @@ PrintResults(await dbContext.MockItems
 
 ## Joins
 
-A join can be ordered by vector distance when it meets the [requirements for join pushdown](/reference/joins/overview#requirements-for-join-pushdown). The following example uses the `orders` table and ORM mappings from [Joined Scores](/reference/full-text/score#joined-scores) to find the nearest items ordered by customers whose names match `John`:
+A join can be ordered by vector distance when it meets the [requirements for join pushdown](/reference/joins/overview#requirements-for-join-pushdown). The following example uses the `orders` table from [Joined Scores](/reference/full-text/score#joined-scores) to find the nearest items ordered by customers whose names match `John`:
 
 <CodeGroup>
 ```sql SQL

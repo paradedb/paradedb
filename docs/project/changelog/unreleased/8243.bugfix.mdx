@@ -1,0 +1,6 @@
+---
+header: stability
+---
+
+- Negated searches on columnar scalar fields now exclude `NULL` values consistently in generic prepared plans and V1 `paradedb.disjunction_max` queries.
+- Fixed a crash when PostgreSQL eliminates a self-join in a query that selects `pdb.score` (#6687).

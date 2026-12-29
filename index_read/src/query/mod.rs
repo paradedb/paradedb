@@ -45,7 +45,9 @@ pub use crate::query::more_like_this::MoreLikeThisOptions;
 use crate::query::more_like_this::MoreLikeThisQueryBuilder;
 use crate::query::pdb_query::{expands_with_synonyms, pdb};
 use crate::query::score::ScoreFilter;
-use crate::schema::{FieldSource, JsonDynamicLeaf, SearchIndexSchema, SearchIndexSchemaQueryExt};
+use crate::schema::{
+    FieldSource, JsonDynamicLeaf, SearchIndexSchema, SearchIndexSchemaQueryExt, unscored_guard,
+};
 use anyhow::Result;
 use core::panic;
 use pgrx::pg_sys::panic::ErrorReport;
@@ -1729,16 +1731,12 @@ impl SearchQueryInput {
                 let mut subqueries = vec![];
                 let mut must_outputs = vec![];
 
-                // A parameterized disjunction resolves after the planner applies NULL guards.
+                // Parameterized predicates acquire their WithIndex wrapper after planning.
                 for input in &must_not {
                     if let Self::WithIndex { query, .. } = input
-                        && matches!(**query, Self::DisjunctionMax { .. })
                         && let Some(guard) = schema.null_guard(query)
                     {
-                        must.push(Self::ConstScore {
-                            query: Box::new(guard),
-                            score: 0.0,
-                        });
+                        must.push(unscored_guard(guard));
                     }
                 }
                 for input in must {

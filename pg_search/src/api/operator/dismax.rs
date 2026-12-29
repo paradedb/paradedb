@@ -19,7 +19,10 @@
 use super::{ReturnedNodePointer, SearchPredicate, find_var_relation, searchqueryinput_typoid};
 use crate::nodecast;
 use crate::postgres::catalog::lookup_procoid;
+use crate::postgres::customscan::opexpr::OpExpr;
+use crate::postgres::customscan::qual_inspect::{PlannerContext, report_unindexed_lhs};
 use crate::postgres::node::NodeExt;
+use crate::postgres::rel_get_paradedb_index;
 use crate::query::SearchQueryInput;
 use pgrx::pg_sys::{
     ArrayExpr, BOOLOID, BoolExprType, CoercionForm, INT4OID, Node, Oid, SupportRequestSimplify,
@@ -27,10 +30,11 @@ use pgrx::pg_sys::{
     makeFuncExpr, makeNullConst,
 };
 use pgrx::{Array, Internal, PgList, error, makeNode, pg_extern};
+use planner::api::operator::is_anyelement_search_opoid;
 use std::ffi::{CStr, CString};
 
 const INVALID_DISJUNCTION: &str =
-    "pdb.dismax requires an OR of ParadeDB search predicates on the same table alias";
+    "pdb.dismax requires a ParadeDB search predicate or an OR of search predicates";
 
 #[pg_extern(schema = "pdb", immutable, parallel_safe)]
 fn dismax_typmod_in(parts: Array<&CStr>) -> i32 {
@@ -136,22 +140,43 @@ unsafe fn rewrite_dismax(request: &SupportRequestSimplify) -> Option<SearchPredi
         return None;
     }
     let args = PgList::<Node>::from_pg((*cast).args);
-    let or = nodecast!(BoolExpr, args.get_ptr(0)?)?;
+    let input = args.get_ptr(0)?;
     let typmod = nodecast!(Const, args.get_ptr(1)?)?;
-    if (*or).boolop != BoolExprType::OR_EXPR || (*typmod).constisnull {
+    if (*typmod).constisnull {
         return None;
     }
+    let clauses = if let Some(or) = nodecast!(BoolExpr, input) {
+        if (*or).boolop != BoolExprType::OR_EXPR {
+            return None;
+        }
+        PgList::<Node>::from_pg((*or).args)
+    } else {
+        let mut single = PgList::new();
+        single.push(input);
+        single
+    };
 
     let query_type = searchqueryinput_typoid();
     let mut disjuncts = PgList::<Node>::new();
     let mut relation = None;
     let mut anchor = None;
-    for clause in PgList::<Node>::from_pg((*or).args).iter_ptr() {
+    for clause in clauses.iter_ptr() {
         if nodecast!(Const, clause).is_some_and(|value| (*value).constisnull) {
             disjuncts.push(makeNullConst(query_type, -1, Oid::INVALID).cast());
             continue;
         }
-        let predicate = SearchPredicate::from_node(clause)?;
+        let Some(predicate) = SearchPredicate::from_node(clause) else {
+            // A search on an unindexed expression survives simplification as the original operator.
+            if let Some(op) = OpExpr::from_single(clause)
+                && is_anyelement_search_opoid(op.opno())
+                && let Some(var) = op.args().get_ptr(0)?.find_node::<Var>()
+                && let Some((_, index)) =
+                    rel_get_paradedb_index(find_var_relation(var, request.root).0)
+            {
+                report_unindexed_lhs(&PlannerContext::from_planner(request.root), &index, &op);
+            }
+            return None;
+        };
         let var = predicate.lhs.find_node::<Var>()?;
         let (table, _, targets) = find_var_relation(var, request.root);
         // A subquery can project two aliases of the same table.
@@ -166,7 +191,7 @@ unsafe fn rewrite_dismax(request: &SupportRequestSimplify) -> Option<SearchPredi
             || table == Oid::INVALID
             || *relation.get_or_insert(source) != source
         {
-            return None;
+            error!("pdb.dismax requires all predicates to use the same table alias");
         }
         if contain_volatile_functions(predicate.rhs) {
             error!("pdb.dismax does not support volatile search expressions");
@@ -180,7 +205,7 @@ unsafe fn rewrite_dismax(request: &SupportRequestSimplify) -> Option<SearchPredi
     (*array).array_typeid = array_type;
     (*array).element_typeid = query_type;
     (*array).elements = disjuncts.into_pg();
-    (*array).location = (*or).location;
+    (*array).location = (*cast).location;
     let mut args = PgList::<Node>::new();
     args.push(array.cast());
     args.push(typmod.cast());

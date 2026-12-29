@@ -49,7 +49,11 @@ LIMIT 5;
 
 </CodeGroup>
 
-All predicates in the group must search the same table. Put ordinary SQL filters outside the group.
+A group can contain a single search predicate. All predicates must use the same table alias.
+Put ordinary SQL filters outside the group.
+
+Inside a `pdb.dismax` group, [boost factors](/reference/full-text/boosting) (`pdb.boost`) and
+[constant scores](/reference/full-text/constant-scoring) (`pdb.const`) must be finite and nonnegative.
 
 ## Add Weight to Additional Matches
 

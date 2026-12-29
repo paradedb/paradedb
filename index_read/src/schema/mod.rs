@@ -24,6 +24,13 @@ pub trait SearchIndexSchemaQueryExt {
     fn null_guard(&self, query: &SearchQueryInput) -> Option<SearchQueryInput>;
 }
 
+pub fn unscored_guard(guard: SearchQueryInput) -> SearchQueryInput {
+    SearchQueryInput::ConstScore {
+        query: Box::new(guard),
+        score: 0.0,
+    }
+}
+
 impl SearchIndexSchemaQueryExt for SearchIndexSchema {
     /// Returns an additional existence check without replacing the original query.
     ///

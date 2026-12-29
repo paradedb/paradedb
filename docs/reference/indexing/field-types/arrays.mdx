@@ -78,7 +78,7 @@ await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
 
 </CodeGroup>
 
-ParadeDB indexes each element separately. A row matches if **any** element matches. For example, both keyboards have the `office` tag:
+ParadeDB indexes each array element separately. A row matches if **any** element matches. For example, both keyboards have the `office` tag:
 
 <CodeGroup>
 ```sql SQL

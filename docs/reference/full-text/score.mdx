@@ -13,6 +13,10 @@ canonical: https://www.paradedb.com/docs/reference/full-text/score
 
 BM25 scores measure how relevant a document is for a given query. Higher scores indicate higher relevance.
 
+To control how matches contribute to a score, use [Boosting](/reference/full-text/boosting) to weight a query,
+[Disjunction Max](/reference/full-text/disjunction-max) to favor the strongest match, or
+[Constant Scoring](/reference/full-text/constant-scoring) to give every match a fixed score.
+
 To adjust term frequency saturation and length normalization per field, see [BM25 Parameters](/reference/indexing/field-types/text#bm25-parameters).
 
 ## Basic Usage

@@ -45,7 +45,9 @@ pub use crate::query::more_like_this::MoreLikeThisOptions;
 use crate::query::more_like_this::MoreLikeThisQueryBuilder;
 use crate::query::pdb_query::{expands_with_synonyms, pdb};
 use crate::query::score::ScoreFilter;
-use crate::schema::{JsonDynamicLeaf, SearchIndexSchema};
+use crate::schema::{
+    JsonDynamicLeaf, SearchIndexSchema, SearchIndexSchemaQueryExt, unscored_guard,
+};
 use anyhow::Result;
 use core::panic;
 use pgrx::pg_sys::panic::ErrorReport;
@@ -1691,7 +1693,7 @@ impl SearchQueryInput {
                 Ok(builder.build_leaf(query, || "All Query".to_string(), cloned_for_estimate))
             }
             SearchQueryInput::Boolean {
-                must,
+                mut must,
                 should,
                 must_not,
                 minimum_should_match,
@@ -1729,6 +1731,14 @@ impl SearchQueryInput {
                 let mut subqueries = vec![];
                 let mut must_outputs = vec![];
 
+                // Parameterized predicates acquire their WithIndex wrapper after planning.
+                for input in &must_not {
+                    if let Self::WithIndex { query, .. } = input
+                        && let Some(guard) = schema.null_guard(query)
+                    {
+                        must.push(unscored_guard(guard));
+                    }
+                }
                 for input in must {
                     let output = recurse(input)?;
                     let (query, opt_output) = B::split_for_parent(output);

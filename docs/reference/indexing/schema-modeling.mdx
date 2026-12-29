@@ -77,7 +77,7 @@ Keeping data in a single table is still preferable in a few cases:
 
 Within a single ParadeDB index, a multi-clause BM25 query such as `title ||| 'keyboard' OR body ||| 'keyboard'` scores each clause against its own field and sums the matching clause scores. Clauses that do not match contribute `0.0`.
 
-Across joined tables, adding [`pdb.score`](/reference/full-text/score#joined-scores) calls (`pdb.score(p.id) + pdb.score(c.id)`) combines clauses the same way. Positive scalar multipliers weight one table relative to another, such as `2.0 * pdb.score(p.id) + pdb.score(c.id)`, matching how [`::pdb.boost(...)`](/reference/full-text/relevance-tuning#boosting) scales individual clauses within one table.
+Across joined tables, adding [`pdb.score`](/reference/full-text/score#joined-scores) calls (`pdb.score(p.id) + pdb.score(c.id)`) combines clauses the same way. Positive scalar multipliers weight one table relative to another, such as `2.0 * pdb.score(p.id) + pdb.score(c.id)`, matching how [`::pdb.boost(...)`](/reference/full-text/boosting) scales individual clauses within one table.
 
 Whether normalizing fields across tables changes the underlying BM25 numbers comes down to which corpus statistics are per field versus per index:
 

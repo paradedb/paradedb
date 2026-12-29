@@ -2228,13 +2228,11 @@ pub(super) unsafe fn validate_order_by(
 
         for member in members.iter_ptr() {
             let raw_expr = (*member).em_expr;
-            // Chain strip_wrappers (for PlaceHolderVar/RelabelType) then
-            // strip_identity_wrappers (for identity OpExpr like `id + 0`).
-            let mut expr = strip_identity_wrappers(strip_wrappers(raw_expr.cast()));
+            let mut expr = strip_sort_wrappers(raw_expr.cast());
 
             // Unwrap NullTest to inspect the inner expression
             let is_null_test = if let Some(nt) = nodecast!(NullTest, expr) {
-                expr = strip_identity_wrappers(strip_wrappers((*nt).arg.cast()));
+                expr = strip_sort_wrappers((*nt).arg.cast());
                 true
             } else {
                 false
@@ -3091,6 +3089,19 @@ pub(super) fn extract_score_sum(
     Some((score_expr, rtis))
 }
 
+/// Strips `PlaceHolderVar`s and the wrappers `strip_identity_wrappers` removes from an ORDER BY
+/// expression. Unlike `strip_wrappers`, keeps a `RelabelType` that changes the sort order
+/// (`n::oid`), so that it is not sorted as the inner column.
+fn strip_sort_wrappers(mut node: *mut pg_sys::Node) -> *mut pg_sys::Node {
+    loop {
+        node = strip_identity_wrappers(node);
+        match unsafe { nodecast!(PlaceHolderVar, node) } {
+            Some(phv) => node = unsafe { (*phv).phexpr }.cast(),
+            None => return node,
+        }
+    }
+}
+
 fn unwrap_numeric_casts(mut node: *mut pg_sys::Node) -> *mut pg_sys::Node {
     loop {
         node = strip_identity_wrappers(strip_wrappers(node));
@@ -3289,7 +3300,7 @@ impl JoinSortExprKind {
             strip_identity_wrappers(check_expr as *mut pg_sys::Node) as *mut pg_sys::Expr;
 
         if let Some(nt) = nodecast!(NullTest, check_expr) {
-            let inner_expr = strip_wrappers((*nt).arg.cast()).cast::<pg_sys::Expr>();
+            let inner_expr = strip_sort_wrappers((*nt).arg.cast()).cast::<pg_sys::Expr>();
             let nulltesttype = if (*nt).nulltesttype == pg_sys::NullTestType::IS_NULL {
                 NullTestKind::IsNull
             } else {
@@ -3586,7 +3597,7 @@ pub(super) unsafe fn extract_orderby(
         for member in members.iter_ptr() {
             let expr = (*member).em_expr;
 
-            let check_expr = strip_wrappers(expr.cast()).cast::<pg_sys::Expr>();
+            let check_expr = strip_sort_wrappers(expr.cast()).cast::<pg_sys::Expr>();
 
             // For DISTINCT queries, the sort expression must match what was actually selected
             // and grouped. Since DataFusion drops non-grouping columns after aggregation,

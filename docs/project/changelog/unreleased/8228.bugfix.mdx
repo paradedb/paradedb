@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+Top K, Join Scan, and Aggregate Scan no longer push down `ORDER BY` through a binary-compatible cast that changes the sort order, such as `int::oid`, `oid::int`, or `int::regclass`. Before, these queries could return the wrong rows.

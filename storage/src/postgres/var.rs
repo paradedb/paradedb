@@ -23,7 +23,7 @@
 use crate::api::{CTID_FIELD_NAME, FieldName, HashSet};
 use crate::customscan::operator_oid;
 use crate::postgres::node::NodeExt;
-use crate::postgres::utils::{is_a, strip_field_casts};
+use crate::postgres::utils::{is_a, relabel_preserves_order, strip_field_casts};
 use crate::postgres::var::identity_ops::IdentityOp;
 use pgrx::pg_sys::NodeTag::{T_Const, T_OpExpr, T_Var};
 use pgrx::pg_sys::{Const, OpExpr, Var};
@@ -104,7 +104,7 @@ mod identity_ops {
         })
     }
 }
-/// Strip identity wrappers from `expr`: `RelabelType`, `CoerceToDomain`,
+/// Strip identity wrappers from `expr`: order-preserving `RelabelType`, `CoerceToDomain`,
 /// and `OpExpr` where the operator is a known identity operation
 /// (e.g. `+ 0`, `- 0`, `* 1`, `/ 1` against pg_catalog numeric types).
 ///
@@ -119,7 +119,11 @@ pub fn strip_identity_wrappers(mut expr: *mut pg_sys::Node) -> *mut pg_sys::Node
         }
         match unsafe { (*expr).type_ } {
             pg_sys::NodeTag::T_RelabelType => {
-                expr = unsafe { (*(expr as *mut pg_sys::RelabelType)).arg } as *mut pg_sys::Node;
+                let relabel = expr as *mut pg_sys::RelabelType;
+                if !unsafe { relabel_preserves_order(relabel) } {
+                    return expr;
+                }
+                expr = unsafe { (*relabel).arg } as *mut pg_sys::Node;
             }
             pg_sys::NodeTag::T_CoerceToDomain => {
                 expr = unsafe { (*(expr as *mut pg_sys::CoerceToDomain)).arg } as *mut pg_sys::Node;

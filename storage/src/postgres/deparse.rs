@@ -91,6 +91,7 @@ impl PlannerContext {
 /// - A heap relation directly (will use it directly for context)
 ///
 /// This function handles:
+/// - Planner hook expressions (`PlannerContext::Query`): return nodeToString
 /// - Single-table expressions: remap varno to 1 and deparse
 /// - Expressions with PARAM_EXEC nodes: replace with placeholders and deparse
 /// - Expressions with PARAM_EXTERN: deparse as "$N"
@@ -102,6 +103,12 @@ pub fn deparse_expr(
 ) -> String {
     if expr.is_null() {
         return "<null>".to_string();
+    }
+
+    // The planner hook doesn't use this text. Its expressions can also have columns of other
+    // tables and outer queries, and PostgreSQL fails on a column that the context doesn't have.
+    if matches!(planner_context, Some(PlannerContext::Query(_))) {
+        return unsafe { node_to_string_without_context(expr) };
     }
 
     // PostgreSQL's SQL deparser cannot render PlaceHolderVar nodes. Strip them

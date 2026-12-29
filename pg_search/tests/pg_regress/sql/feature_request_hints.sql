@@ -98,6 +98,42 @@ SELECT i.id FROM frh_items i JOIN frh_sellers s ON i.seller_id = s.id WHERE i.na
 EXPLAIN (COSTS OFF)
 SELECT price, COUNT(*) FROM frh_items WHERE name ||| 'shoes' GROUP BY price HAVING COUNT(*) > 1;
 
+-- The scans sort text by its bytes, so the HINT gives a COLLATE that they support.
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY name COLLATE "und-x-icu" LIMIT 2;
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY price, name COLLATE "und-x-icu" LIMIT 2;
+SELECT i.id FROM frh_items i JOIN frh_sellers s ON i.seller_id = s.id
+WHERE i.name ||| 'shoes' ORDER BY s.name COLLATE "und-x-icu" LIMIT 2;
+SELECT DISTINCT lower(s.name) COLLATE "und-x-icu" FROM frh_items i
+JOIN frh_sellers s ON i.seller_id = s.id WHERE i.name ||| 'shoes' ORDER BY 1 LIMIT 2;
+
+-- The user can add "rating" to the index, so there is no feature request.
+CREATE TABLE frh_shops (id int PRIMARY KEY, seller_id int, area numeric, rating int, codes int[],
+                        hours int4range);
+INSERT INTO frh_shops VALUES (1, 1, 1.5, 30, '{1}', '[8,17)'), (2, 2, 2.5, 20, '{2}', '[9,18)');
+CREATE INDEX frh_shops_idx ON frh_shops USING paradedb (id, seller_id, area, hours);
+SELECT rating, COUNT(*) FROM frh_shops WHERE id @@@ pdb.all() GROUP BY rating ORDER BY rating;
+SELECT SUM(rating) FROM frh_shops WHERE id @@@ pdb.all();
+SELECT SUM(s.rating) FROM frh_items i JOIN frh_shops s USING (seller_id) WHERE i.name ||| 'shoes';
+SELECT COUNT(*) FROM frh_items i JOIN frh_shops s ON i.price = s.rating WHERE i.name ||| 'shoes';
+SELECT DISTINCT s.rating FROM frh_items i JOIN frh_shops s USING (seller_id)
+WHERE i.name ||| 'shoes' ORDER BY s.rating LIMIT 2;
+SELECT i.id FROM frh_items i LEFT JOIN frh_shops s
+ON i.seller_id = s.seller_id AND i.price > s.rating
+WHERE i.name ||| 'shoes' ORDER BY i.id LIMIT 2;
+SELECT i.id, SUM(s.rating) OVER () FROM frh_items i JOIN frh_shops s USING (seller_id)
+WHERE i.name ||| 'shoes' ORDER BY i.id LIMIT 2;
+
+-- These messages also tell the user what to change.
+SELECT i.id, SUM(s.area) OVER () FROM frh_items i JOIN frh_shops s USING (seller_id)
+WHERE i.name ||| 'shoes' ORDER BY i.id LIMIT 2;
+SELECT pdb.agg('{"avg": {"field": "ratng"}}') FROM frh_items i JOIN frh_shops s USING (seller_id)
+WHERE i.name ||| 'shoes';
+
+-- Aggregate Scan can't group by an array or read a range, even if they are in the index.
+SELECT codes, COUNT(*) FROM frh_shops WHERE id @@@ pdb.all() GROUP BY codes ORDER BY codes;
+SELECT pdb.agg('{"value_count": {"field": "hours"}}')
+FROM frh_items i JOIN frh_shops s USING (seller_id) WHERE i.name ||| 'shoes';
+
 -- The partitions of a table share one warning.
 CREATE TABLE frh_part (id int, name text COLLATE "C") PARTITION BY RANGE (id);
 CREATE TABLE frh_part_1 PARTITION OF frh_part FOR VALUES FROM (0) TO (10);
@@ -108,7 +144,7 @@ CREATE INDEX frh_part_idx ON frh_part USING paradedb (id, name);
 EXPLAIN (COSTS OFF)
 SELECT id FROM frh_part WHERE name ||| 'shoes' ORDER BY upper(name) LIMIT 2;
 
-DROP TABLE frh_items, frh_sellers, frh_part;
+DROP TABLE frh_items, frh_sellers, frh_shops, frh_part;
 RESET paradedb.enable_join_custom_scan;
 RESET paradedb.enable_aggregate_custom_scan;
 RESET max_parallel_workers_per_gather;

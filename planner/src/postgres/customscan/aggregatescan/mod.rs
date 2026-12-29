@@ -82,7 +82,7 @@ impl From<&crate::postgres::rel::PgSearchRelation> for AggIndexInfo {
 pub enum CustomScanBuildError {
     NotInteresting,
     Incompatible(String),
-    /// The reason tells the user what to change, so there is no HINT.
+    /// The reason tells the user what to change or links to an issue, so there is no HINT.
     Fixable(String),
     NotColumnar(UnreadableField),
     /// The query does not imply the WHERE clause of this partial index.

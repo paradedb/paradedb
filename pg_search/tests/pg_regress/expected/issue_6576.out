@@ -309,7 +309,7 @@ SELECT DISTINCT 'x/' || s.path AS url
 FROM issue_6576_s s JOIN issue_6576_e e ON e.s_id = s.id
 WHERE s.title ||| 'dragon' AND e.u === 'u1'
 LIMIT 5;
-WARNING:  JoinScan not used: DISTINCT columns must be columnar indexed (tables: e, s)
+WARNING:  JoinScan not used: target list expression depends on 's.path' which is not columnar (tables: e, s)
                                                                                                    QUERY PLAN                                                                                                   
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit

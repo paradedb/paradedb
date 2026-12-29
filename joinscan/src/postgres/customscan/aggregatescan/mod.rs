@@ -457,13 +457,12 @@ enum AggregatePathDecline {
 /// Specific reason a `Warn` decline was raised.
 enum AggregateDeclineReason {
     NotAllParadeDb,
-    JoinPredicate(datafusion_build::PathPredicateDeclineReason),
     DistinctOn,
     NondeterministicCollation,
     JoinTree(CustomScanBuildError),
     TargetList(CustomScanBuildError),
-    /// Errors carrying a free-form message (fast-field population). The underlying
-    /// helper already produces a contextual string.
+    /// Errors carrying a free-form message. The underlying helper already produces a contextual
+    /// string.
     Other(String),
 }
 
@@ -489,7 +488,6 @@ impl AggregateDeclineReason {
             Self::NotAllParadeDb => {
                 return wrap("all tables in the join must have ParadeDB indexes").into();
             }
-            Self::JoinPredicate(reason) => reason.detail().into(),
             Self::DistinctOn => "DISTINCT ON is not supported".into(),
             Self::NondeterministicCollation => {
                 "DISTINCT on a nondeterministic collation is not supported".into()
@@ -2013,7 +2011,7 @@ impl AggregateScan {
         ) {
             datafusion_build::JoinPathPredicateCheck::Complete(info) => info,
             datafusion_build::JoinPathPredicateCheck::Unsupported(reason) => {
-                return Err(warn(AggregateDeclineReason::JoinPredicate(reason)));
+                return Err(warn(AggregateDeclineReason::JoinTree(reason)));
             }
             datafusion_build::JoinPathPredicateCheck::IncompletePath(tag) => {
                 pgrx::debug1!(
@@ -2044,7 +2042,7 @@ impl AggregateScan {
         }
 
         rewrite_and_validate_join_keys(&mut plan, root)
-            .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
+            .map_err(|e| warn(AggregateDeclineReason::JoinTree(e)))?;
 
         // Extract aggregate target list (GROUP BY + aggregates). The distinct vector pushdown takes
         // one query shape; every other query is extracted without it.
@@ -2096,7 +2094,7 @@ impl AggregateScan {
         unsafe {
             datafusion_build::populate_required_fields(&mut plan, targetlist, &multi_table_clauses)
         }
-        .map_err(|e| warn(AggregateDeclineReason::Other(e)))?;
+        .map_err(|e| warn(AggregateDeclineReason::TargetList(e)))?;
 
         // `pdb.agg()` decides the visibility check for the whole query, so every
         // source scans under the one resolved mode. This is the mode of the settings

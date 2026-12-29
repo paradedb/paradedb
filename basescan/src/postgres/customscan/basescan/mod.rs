@@ -73,6 +73,7 @@ use crate::postgres::customscan::builders::custom_scan::CustomScanBuilder;
 use crate::postgres::customscan::builders::custom_state::{
     CustomScanStateBuilder, CustomScanStateWrapper,
 };
+use crate::postgres::customscan::collation_semantics::order_by_collation_text;
 use crate::postgres::customscan::explainer::{ExplainSegmentPruning, Explainer};
 use crate::postgres::customscan::mpp::MainThread;
 use crate::postgres::customscan::orderby::{
@@ -2719,11 +2720,15 @@ fn validate_topk_expectation(
             return;
         }
         PathKeyInfo::Unusable(UnusableReason::UnsafeCollation) => {
-            "ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index"
-                .to_string()
+            let reason = "ORDER BY columns whose collation is not byte-ordered (C-like) cannot be \
+                          pushed down to the index";
+            let text = order_by_collation_text(&message(reason), false);
+            BaseScan::add_planner_warning(text, table_name);
+            return;
         }
         PathKeyInfo::Unusable(UnusableReason::UnsupportedScoreExpression) => {
-            "ORDER BY expressions containing pdb.score() cannot be evaluated in the index".to_string()
+            "ORDER BY expressions containing pdb.score() cannot be evaluated in the index"
+                .to_string()
         }
         PathKeyInfo::UsablePrefix(matched, _) => format!(
             "only partial prefix of ORDER BY can be pushed down ({} of {} columns)",

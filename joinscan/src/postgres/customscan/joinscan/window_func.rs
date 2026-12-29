@@ -539,13 +539,15 @@ fn resolve_window_column(
     otherwise: &str,
 ) -> Result<WhichFastField, CustomScanBuildError> {
     resolve_fast_field_from_join_sources(sources, rti, attno).ok_or_else(|| {
-        let source = sources.iter().find(|source| source.heap_rti == rti);
-        let not_columnar = source.and_then(|source| {
-            let alias = RelationAlias::new(source.alias.as_deref()).display(rti as usize);
-            let column = source.get_attname_for_display(attno, &alias);
-            source.lacks_columnar(format!("{what} {column}"), ResTarget::Attno(attno))
-        });
-        not_columnar.map_or_else(|| otherwise.into(), CustomScanBuildError::NotColumnar)
+        let Some(source) = sources.iter().find(|source| source.heap_rti == rti) else {
+            return otherwise.into();
+        };
+        let alias = RelationAlias::new(source.alias.as_deref()).display(rti as usize);
+        let column = source.get_attname_for_display(attno, &alias);
+        match source.lacks_columnar(format!("{what} {column}"), ResTarget::Attno(attno)) {
+            Some(field) => CustomScanBuildError::NotColumnar(field),
+            None => source.unreadable(ResTarget::Attno(attno), otherwise.into()),
+        }
     })
 }
 

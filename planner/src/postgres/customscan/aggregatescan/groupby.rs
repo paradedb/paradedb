@@ -356,7 +356,8 @@ fn unresolved_reason(
     is_unnest: bool,
 ) -> Result<CustomScanBuildError, CustomScanBuildError> {
     let Some(hf) = source.resolve_heap_field(ResTarget::Field(name)) else {
-        return Ok(format!("grouping column {name} is missing from index").into());
+        let reason = format!("grouping column {name} is missing from index");
+        return Ok(source.unreadable(ResTarget::Field(name), reason));
     };
     if hf.field.field_type().is_numeric() {
         return Err(format!("grouping field {name} is numeric, which is not supported").into());

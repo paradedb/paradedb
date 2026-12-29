@@ -175,7 +175,7 @@ impl ExtractedTantivyTarget {
                             } {
                                 Ok(agg) => agg,
                                 Err(error) => {
-                                    // The `uuid` error has a remedy.
+                                    // These errors tell the user what to change.
                                     walk_err = Some(if error.is::<QueryError>() {
                                         CustomScanBuildError::Fixable(error.to_string())
                                     } else {

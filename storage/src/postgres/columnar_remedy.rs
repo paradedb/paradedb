@@ -243,7 +243,7 @@ fn add_expression_remedy(
 
 /// Whether an index field of this type needs a text tokenizer to sort like the original values.
 /// `None` for a type that may not sort once indexed.
-fn sorts_as_text(type_oid: pg_sys::Oid) -> Option<bool> {
+pub fn sorts_as_text(type_oid: pg_sys::Oid) -> Option<bool> {
     match unsafe { pg_sys::getBaseType(type_oid) } {
         pg_sys::INT2OID
         | pg_sys::INT4OID

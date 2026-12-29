@@ -499,11 +499,11 @@ where
         // If the collation for this pathkey isn't "safe" (C-like), then we can't pushdown as Tantivy uses byte ordering
         let collation = (*equivclass).ec_collation;
         if !collation_supports(collation, CollationOperation::Ordering) {
-            if pathkey_styles.is_empty() {
-                return PathKeyInfo::Unusable(UnusableReason::UnsafeCollation);
-            } else {
+            // The warning for a vector distance covers its tiebreakers.
+            if let Some(OrderByStyle::VectorDistance { .. }) = pathkey_styles.first() {
                 return PathKeyInfo::UsablePrefix(pathkey_styles, None);
             }
+            return PathKeyInfo::Unusable(UnusableReason::UnsafeCollation);
         }
 
         for member in members.iter_ptr() {
@@ -722,9 +722,6 @@ unsafe fn unsorted_pathkey(
     context: &SourceContext,
     class: *mut pg_sys::EquivalenceClass,
 ) -> Option<UnreadableField> {
-    if !collation_supports((*class).ec_collation, CollationOperation::Ordering) {
-        return None;
-    }
     let index = context.indexrel()?;
     let members = PgList::<pg_sys::EquivalenceMember>::from_pg((*class).ec_members);
     members.iter_ptr().find_map(|member| {
@@ -739,7 +736,8 @@ unsafe fn unsorted_pathkey(
 }
 
 /// The ORDER BY expression `expr`, which no index field sorts. `sortable` is whether the scan can
-/// sort by it once it's indexed. `None` when `expr` reads more than the columns of this table.
+/// sort by it once it's indexed. `None` for a plain column, a vector distance, a subquery, a
+/// parameter, or an expression that doesn't read only the columns of this table.
 pub unsafe fn unsorted_expression(
     root: *mut pg_sys::PlannerInfo,
     context: &SourceContext,

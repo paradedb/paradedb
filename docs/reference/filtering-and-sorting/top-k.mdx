@@ -379,15 +379,6 @@ PrintResults(await dbContext.MockItems
 
 ## Sorting by JSON
 
-First, add a numeric `weight` to the three items that match the search below:
-
-```sql
-UPDATE mock_items AS m
-SET metadata = m.metadata || jsonb_build_object('weight', w.weight)
-FROM (VALUES (3, 100), (4, 25), (5, 55)) AS w(id, weight)
-WHERE m.id = w.id;
-```
-
 Ordering by a JSON subfield directly is not yet supported. For example, this query will not receive an optimized Top K scan:
 
 <CodeGroup>

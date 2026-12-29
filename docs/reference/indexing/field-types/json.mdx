@@ -77,13 +77,13 @@ await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
 
 </CodeGroup>
 
-At indexing time, ParadeDB will automatically infer the types of JSON subfields. For instance, if a single `metadata` JSON looks like:
+ParadeDB infers the types of JSON subfields at indexing time. For example, the first item in `mock_items` has the following `metadata`:
 
 ```json
-{ "color": "Silver", "location": "United States" }
+{ "color": "Silver", "location": "United States", "weight": 5 }
 ```
 
-ParadeDB will automatically index both `metadata.color` and `metadata.location` as text. The type inference rules are:
+ParadeDB indexes `metadata.color` and `metadata.location` as text and `metadata.weight` as an integer. The type inference rules are:
 
 - RFC 3339 formatted timestamp strings (e.g. `"2025-01-01T00:00:00Z"`) are indexed as timestamps
 - Unquoted integers and floats are indexed as integers/floats

@@ -463,7 +463,7 @@ var nearest = items
 
 await db.query(
   items
-    // Prisma doesn't yet support subqueries in FROM, so we join instead.
+    // Prisma 8 doesn't yet support subqueries in FROM, so we join instead.
     .innerJoin(nearest, (f, fn) => fn.eq(f.mock_items.id, f.nearest.id))
     .select((f) => ({
       id: f.mock_items.id,

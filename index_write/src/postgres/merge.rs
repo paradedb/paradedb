@@ -469,6 +469,60 @@ unsafe fn try_launch_background_merger(index: &PgSearchRelation, largest_layer_s
     }
 }
 
+/// Match PostgreSQL index maintenance while a worker processes one index.
+/// PostgreSQL keeps the index owner identical to the table owner. Read it
+/// from the locked index so we don't need another lock in reverse order.
+#[must_use]
+pub(super) struct MergeOwner {
+    user: pg_sys::Oid,
+    context: i32,
+    nest_level: i32,
+}
+
+impl MergeOwner {
+    pub(super) unsafe fn enter(index: &PgSearchRelation) -> Self {
+        let mut user = pg_sys::InvalidOid;
+        let mut context = 0;
+        pg_sys::GetUserIdAndSecContext(&mut user, &mut context);
+        pg_sys::SetUserIdAndSecContext(
+            (*index.rd_rel).relowner,
+            context | pg_sys::SECURITY_RESTRICTED_OPERATION as i32,
+        );
+        let nest_level = pg_sys::NewGUCNestLevel();
+        #[cfg(not(any(feature = "pg15", feature = "pg16")))]
+        pg_sys::RestrictSearchPath();
+        #[cfg(any(feature = "pg15", feature = "pg16"))]
+        pg_sys::set_config_option(
+            c"search_path".as_ptr(),
+            c"pg_catalog, pg_temp".as_ptr(),
+            pg_sys::GucContext::PGC_USERSET,
+            pg_sys::GucSource::PGC_S_SESSION,
+            pg_sys::GucAction::GUC_ACTION_SAVE,
+            true,
+            0,
+            false,
+        );
+        Self {
+            user,
+            context,
+            nest_level,
+        }
+    }
+}
+
+impl Drop for MergeOwner {
+    fn drop(&mut self) {
+        // Both workers rethrow errors. Transaction abort restores the GUCs
+        // and security context without calling PostgreSQL during unwinding.
+        if !std::thread::panicking() {
+            unsafe {
+                pg_sys::AtEOXact_GUC(false, self.nest_level);
+                pg_sys::SetUserIdAndSecContext(self.user, self.context);
+            }
+        }
+    }
+}
+
 /// Actually do the merge
 /// This function is called by the background worker.
 #[pg_guard]
@@ -515,6 +569,7 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
             return;
         }
         let index = index.unwrap();
+        let _owner = MergeOwner::enter(&index);
         let validating = !index.is_valid();
         if validating && !index.is_validating() {
             return;
@@ -957,6 +1012,38 @@ mod tests {
                 backpressure_expected
             );
         }
+    }
+
+    #[pg_test]
+    unsafe fn test_merge_owner() {
+        Spi::run(
+            "CREATE ROLE merge_table_owner;
+                  CREATE TABLE merge_docs (id int PRIMARY KEY);
+                  ALTER TABLE merge_docs OWNER TO merge_table_owner;",
+        )
+        .unwrap();
+        let oid = Spi::get_one::<pg_sys::Oid>("SELECT 'merge_docs_pkey'::regclass::oid")
+            .unwrap()
+            .unwrap();
+        let index = PgSearchRelation::open(oid);
+        let user = pg_sys::GetUserId();
+        let path = || Spi::get_one::<String>("SHOW search_path").unwrap().unwrap();
+        let original_path = path();
+        {
+            let _owner = MergeOwner::enter(&index);
+            assert!(pg_sys::InSecurityRestrictedOperation());
+            assert_eq!(
+                Spi::get_one::<String>("SELECT current_user::text")
+                    .unwrap()
+                    .unwrap(),
+                "merge_table_owner"
+            );
+            assert_eq!(path(), "pg_catalog, pg_temp");
+            Spi::run("SET search_path = pg_temp").unwrap();
+        }
+        assert_eq!(pg_sys::GetUserId(), user);
+        assert!(!pg_sys::InSecurityRestrictedOperation());
+        assert_eq!(path(), original_path);
     }
 
     #[pg_test]

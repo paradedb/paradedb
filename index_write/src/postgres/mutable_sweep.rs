@@ -25,8 +25,8 @@ use crate::postgres::delete::VacuumSignal;
 use crate::postgres::index::free_leaf_partition_indexes;
 use crate::postgres::locks::AdvisoryLock;
 use crate::postgres::merge::{
-    MergeMode, MergeSlot, MergeSlotVariant, MergeStyle, do_merge, merge_crash_details, merge_index,
-    warn_unsupported_vector_merge,
+    MergeMode, MergeOwner, MergeSlot, MergeSlotVariant, MergeStyle, do_merge, merge_crash_details,
+    merge_index, warn_unsupported_vector_merge,
 };
 use crate::postgres::ps_status::{MERGING, set_ps_display_suffix};
 use crate::postgres::storage::block::MVCCEntry;
@@ -292,6 +292,7 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                                 return;
                             }
                             PgTryBuilder::new(AssertUnwindSafe(|| {
+                                let _owner = MergeOwner::enter(&index);
                                 if idle_mutable_segments.is_empty() {
                                     no_candidates = do_merge(&index, MergeStyle::Background)
                                         .expect("should be able to schedule a background merge");

@@ -23,10 +23,6 @@ ORDER BY score DESC, id
 LIMIT 5;
 ```
 
-```ts Prisma
-// Not yet supported by the Prisma integration.
-```
-
 ```ts Drizzle
 // Not yet supported by the Drizzle integration.
 ```
@@ -67,10 +63,6 @@ FROM mock_items
 WHERE (description ||| 'shoes' OR category ||| 'Footwear')::pdb.dismax(0.1)
 ORDER BY score DESC, id
 LIMIT 5;
-```
-
-```ts Prisma
-// Not yet supported by the Prisma integration.
 ```
 
 ```ts Drizzle

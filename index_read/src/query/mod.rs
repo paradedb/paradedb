@@ -45,13 +45,9 @@ pub use crate::query::more_like_this::MoreLikeThisOptions;
 use crate::query::more_like_this::MoreLikeThisQueryBuilder;
 use crate::query::pdb_query::{expands_with_synonyms, pdb};
 use crate::query::score::ScoreFilter;
-<<<<<<< HEAD
-use crate::schema::{JsonDynamicLeaf, SearchIndexSchema};
-=======
 use crate::schema::{
-    FieldSource, JsonDynamicLeaf, SearchIndexSchema, SearchIndexSchemaQueryExt, unscored_guard,
+    JsonDynamicLeaf, SearchIndexSchema, SearchIndexSchemaQueryExt, unscored_guard,
 };
->>>>>>> caba0ba (feat: support DisMax scoring with ::pdb.dismax (#8243))
 use anyhow::Result;
 use core::panic;
 use pgrx::pg_sys::panic::ErrorReport;

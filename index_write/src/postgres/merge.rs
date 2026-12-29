@@ -569,7 +569,6 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
             return;
         }
         let index = index.unwrap();
-        let _owner = MergeOwner::enter(&index);
         let validating = !index.is_valid();
         if validating && !index.is_validating() {
             return;
@@ -582,6 +581,7 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
         if merge_slot.is_none() {
             return;
         }
+        let _owner = MergeOwner::enter(&index);
         let metadata = MetaPage::open(&index);
 
         let mut layer_sizes = IndexLayerSizes::from(&index);

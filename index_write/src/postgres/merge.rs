@@ -510,18 +510,13 @@ impl MergeOwner {
     }
 }
 
-impl Drop for MergeOwner {
-    fn drop(&mut self) {
-        // Both workers rethrow errors. Transaction abort restores the GUCs
-        // and security context without calling PostgreSQL during unwinding.
-        if !std::thread::panicking() {
-            unsafe {
-                pg_sys::AtEOXact_GUC(false, self.nest_level);
-                pg_sys::SetUserIdAndSecContext(self.user, self.context);
-            }
-        }
+crate::impl_safe_drop!(MergeOwner, |self| {
+    // Both workers rethrow errors, so transaction abort handles the error path.
+    unsafe {
+        pg_sys::AtEOXact_GUC(false, self.nest_level);
+        pg_sys::SetUserIdAndSecContext(self.user, self.context);
     }
-}
+});
 
 /// Actually do the merge
 /// This function is called by the background worker.

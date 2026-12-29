@@ -34,8 +34,9 @@ use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::buffer::{BorrowedBuffer, BufferManager, PinnedBuffer};
 use crate::postgres::utils;
 use crate::scan::deferred_encode::DeferredCtid;
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use pgrx::check_for_interrupts;
+use pgrx::cmacros::c::Pointer;
 use pgrx::pg_sys::{self, BlockNumber};
 use tantivy::SegmentReader;
 use tantivy::index::SegmentId;
@@ -47,8 +48,8 @@ pub use storage::postgres::heap::*;
 // Prefer per-match CTID checks at this heap-block span per live document.
 pub const BLOCKS_PER_DOC_FOR_LAZY_VISIBILITY: u64 = 256;
 
-/// Maximum distinct dirty-block CTIDs sent in a single `CoordinatorVisibilityService` RPC batch.
-pub const REMOTE_VISIBILITY_RPC_BATCH_SIZE: usize = 4096;
+/// Maximum distinct dirty heap pages requested in a single `CoordinatorVisibilityService` RPC batch.
+pub const REMOTE_VISIBILITY_RPC_BATCH_SIZE: usize = 2048;
 
 /// Per-segment heap visibility map snapshot captured on the coordinator under the query's MVCC
 /// snapshot before folding into a deduplicated table-level [`CoordinatorVisibilityMap`].
@@ -115,6 +116,50 @@ fn clip_dirty_ranges(
         }
     }
     out
+}
+
+fn clip_dirty_range_slice(
+    dirty_ranges: &[Range<BlockNumber>],
+    range: Range<BlockNumber>,
+) -> Vec<Range<BlockNumber>> {
+    if range.is_empty() || dirty_ranges.is_empty() {
+        return Vec::new();
+    }
+    let first = dirty_ranges.partition_point(|r| r.end <= range.start);
+    let mut out = Vec::new();
+    for r in &dirty_ranges[first..] {
+        if r.start >= range.end {
+            break;
+        }
+        let clipped_start = r.start.max(range.start);
+        let clipped_end = r.end.min(range.end);
+        if clipped_start < clipped_end {
+            out.push(clipped_start..clipped_end);
+        }
+    }
+    out
+}
+
+fn count_dirty_blocks_in_range(
+    dirty_ranges: &[Range<BlockNumber>],
+    range: Range<BlockNumber>,
+) -> u64 {
+    if range.is_empty() || dirty_ranges.is_empty() {
+        return 0;
+    }
+    let first = dirty_ranges.partition_point(|r| r.end <= range.start);
+    let mut count = 0u64;
+    for r in &dirty_ranges[first..] {
+        if r.start >= range.end {
+            break;
+        }
+        let clipped_start = r.start.max(range.start);
+        let clipped_end = r.end.min(range.end);
+        if clipped_start < clipped_end {
+            count += u64::from(clipped_end - clipped_start);
+        }
+    }
+    count
 }
 
 fn normalize_dirty_ranges(
@@ -405,6 +450,14 @@ mod compact_dirty_ranges {
     }
 }
 
+/// Result of capturing visibility metadata for a set of immutable segments in a single VM pass.
+#[derive(Clone, Debug)]
+pub struct CapturedTableVisibilityMap {
+    pub coord_vm: CoordinatorVisibilityMap,
+    /// Per-segment summary `(segment_ord, is_all_visible, dirty_fraction)`.
+    pub segment_summaries: Vec<(SegmentOrdinal, bool, Option<f64>)>,
+}
+
 /// Compact coordinator-side VM summary shipped to remote workers alongside immutable segment
 /// views. Stores the table's dirty heap-block intervals once (compactly delta-varint or bitset
 /// encoded on the wire) alongside lightweight per-segment coverage metadata.
@@ -572,10 +625,51 @@ pub fn unpack_visibility_bitmap(bytes: &[u8], count: usize) -> Result<Vec<bool>,
     Ok(out)
 }
 
+/// Per-page MVCC visibility bitmap for all index-root line pointers (`1..=max_offset`) on a
+/// single PostgreSQL heap block under a query's fixed MVCC snapshot.
+///
+/// Bit `i` (0-indexed) corresponds to `OffsetNumber` `i + 1`. Because HOT chains never cross heap
+/// block boundaries and index CTIDs point only to root line pointers (`LP_NORMAL` / `LP_REDIRECT`),
+/// caching visibility at page granularity amortizes a single `ReadBuffer` + `BUFFER_LOCK_SHARE`
+/// across all matching tuples, segments, and remote workers touching that dirty block.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageVisibilityBitmap {
+    pub max_offset: u16,
+    pub visible_bits: Arc<[u8]>,
+}
+
+impl PageVisibilityBitmap {
+    /// Construct a validated [`PageVisibilityBitmap`] from raw little-endian bitmap bytes.
+    pub fn from_bits(max_offset: u16, visible_bits: Vec<u8>) -> Result<Self, String> {
+        let needed = usize::from(max_offset).div_ceil(8);
+        if visible_bits.len() < needed {
+            return Err(format!(
+                "page visibility bitmap truncated: expected at least {needed} bytes for max_offset {max_offset}, got {}",
+                visible_bits.len()
+            ));
+        }
+        Ok(Self {
+            max_offset,
+            visible_bits: Arc::from(visible_bits),
+        })
+    }
+
+    /// Returns `true` if `offnum` (1-indexed PostgreSQL `OffsetNumber`) is visible on this page.
+    #[inline]
+    pub fn is_offset_visible(&self, offnum: u16) -> bool {
+        if offnum == 0 || offnum > self.max_offset {
+            return false;
+        }
+        let idx = usize::from(offnum - 1);
+        (self.visible_bits[idx / 8] >> (idx % 8)) & 1 != 0
+    }
+}
+
 /// Execution counters accumulated by a remote [`VisibilityChecker`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RemoteVisibilityCounters {
     pub rpc_calls: usize,
+    pub rpc_blocks: usize,
     pub rpc_ctids: usize,
     pub cache_hits: usize,
 }
@@ -583,9 +677,14 @@ pub struct RemoteVisibilityCounters {
 /// Pure-Rust transport callback used by [`VisibilityChecker::remote`] to resolve dirty-block
 /// heap MVCC visibility on the coordinator without depending on gRPC crates in `index_read`.
 pub trait RemoteHeapVisibilityCallback: Send + Sync + std::fmt::Debug {
-    /// Checks MVCC visibility of `ctids` on `heap_relid` against the coordinator's active
-    /// snapshot, returning one boolean per input CTID in matching order.
-    fn check_heap_visibility(&self, heap_relid: u32, ctids: &[u64]) -> Result<Vec<bool>, String>;
+    /// Checks MVCC visibility of all index-root line pointers on each heap page in `blocknos`
+    /// of `heap_relid` against the coordinator's active snapshot, returning one
+    /// [`PageVisibilityBitmap`] per input block in matching order.
+    fn check_heap_pages_visibility(
+        &self,
+        heap_relid: u32,
+        blocknos: &[BlockNumber],
+    ) -> Result<Vec<PageVisibilityBitmap>, String>;
 }
 
 #[derive(Clone)]
@@ -593,7 +692,7 @@ struct RemoteVisibilityState {
     heap_relid: u32,
     coord_vm: CoordinatorVisibilityMap,
     callback: Arc<dyn RemoteHeapVisibilityCallback>,
-    cache: Arc<Mutex<HashMap<u64, bool>>>,
+    page_cache: Arc<RwLock<HashMap<BlockNumber, PageVisibilityBitmap>>>,
     counters: Arc<Mutex<RemoteVisibilityCounters>>,
     last_error: Arc<Mutex<Option<String>>>,
 }
@@ -778,6 +877,11 @@ impl TopKRetryState {
     }
 }
 
+struct TableVmScanCache {
+    scanned: Range<BlockNumber>,
+    dirty_ranges: Arc<[Range<BlockNumber>]>,
+}
+
 /// Helper to validate that a "ctid" is currently visible to a snapshot.
 ///
 /// When querying ParadeDB indexes, individual ctid entries may be stale. After an UPDATE,
@@ -849,6 +953,8 @@ pub struct VisibilityChecker {
     // TODO: Make this non-optional in the future once all call sites provide an FFHelper.
     ffhelper: Option<Arc<FFHelper>>,
     raw_ctids_scratch: Vec<Option<u64>>,
+    /// Cached table-level union VM scan reused across segments.
+    table_vm_scan: Option<TableVmScanCache>,
     dirty_blocks: HashMap<SegmentId, Arc<[Range<BlockNumber>]>>,
     scanned_visibility: ScannedVisibilityProgress,
     /// Caches whether each segment has been proven all-visible under this checker's snapshot.
@@ -1043,6 +1149,7 @@ impl VisibilityChecker {
             check_visibility: false,
             ffhelper: None,
             raw_ctids_scratch: Vec::new(),
+            table_vm_scan: None,
             dirty_blocks: HashMap::default(),
             scanned_visibility: ScannedVisibilityProgress::default(),
             segment_visibility: HashMap::default(),
@@ -1066,7 +1173,7 @@ impl VisibilityChecker {
             heap_relid,
             coord_vm,
             callback,
-            cache: Arc::new(Mutex::new(HashMap::default())),
+            page_cache: Arc::new(RwLock::new(HashMap::default())),
             counters: Arc::new(Mutex::new(RemoteVisibilityCounters::default())),
             last_error: Arc::new(Mutex::new(None)),
         })
@@ -1094,6 +1201,7 @@ impl VisibilityChecker {
             check_visibility: true,
             ffhelper: None,
             raw_ctids_scratch: Vec::new(),
+            table_vm_scan: None,
             dirty_blocks: HashMap::default(),
             scanned_visibility: ScannedVisibilityProgress::default(),
             segment_visibility: HashMap::default(),
@@ -1166,6 +1274,7 @@ impl VisibilityChecker {
                 check_visibility: true,
                 ffhelper: None,
                 raw_ctids_scratch: Vec::new(),
+                table_vm_scan: None,
                 dirty_blocks: HashMap::default(),
                 scanned_visibility: ScannedVisibilityProgress::default(),
                 segment_visibility: HashMap::default(),
@@ -1424,81 +1533,316 @@ impl VisibilityChecker {
         Ok(visible)
     }
 
-    /// Captures a serializable [`SegmentVisibilityMap`] and estimated dirty-block fraction
-    /// (`dirty_blocks / segment_block_span`, or `None` when VM pruning is unavailable) for an
-    /// immutable segment on the coordinator.
-    pub fn capture_segment_visibility_map(
+    /// Captures a deduplicated [`CoordinatorVisibilityMap`] and per-segment dirty fractions for
+    /// all `immutable_segment_ords` in a single pass over Postgres's visibility map across their
+    /// union heap-block span.
+    pub fn capture_table_visibility_map(
         &mut self,
-        segment_ord: SegmentOrdinal,
-    ) -> tantivy::Result<(SegmentVisibilityMap, Option<f64>)> {
-        if !self.check_visibility {
-            return Ok((SegmentVisibilityMap::AllVisible, Some(0.0)));
-        }
+        immutable_segment_ords: &[SegmentOrdinal],
+    ) -> tantivy::Result<CapturedTableVisibilityMap> {
         let Some(ffhelper) = self.ffhelper.clone() else {
-            return Ok((SegmentVisibilityMap::CheckAll, None));
+            return Ok(CapturedTableVisibilityMap {
+                coord_vm: CoordinatorVisibilityMap {
+                    nblocks: self.nblocks,
+                    dirty_ranges: Vec::new(),
+                    segments: Vec::new(),
+                },
+                segment_summaries: immutable_segment_ords
+                    .iter()
+                    .map(|&ord| {
+                        (
+                            ord,
+                            !self.check_visibility,
+                            (!self.check_visibility).then_some(0.0),
+                        )
+                    })
+                    .collect(),
+            });
         };
-        let Some(segment) = ffhelper.immutable_segment_reader(segment_ord) else {
-            return Ok((SegmentVisibilityMap::CheckAll, None));
-        };
-        if segment.num_docs() == 0 {
-            return Ok((SegmentVisibilityMap::AllVisible, Some(0.0)));
-        }
-        if !enable_visibility_map_shortcuts()
-            || self.snapshot.is_null()
-            || unsafe { (*self.snapshot).snapshot_type != pg_sys::SnapshotType::SNAPSHOT_MVCC }
-        {
-            return Ok((SegmentVisibilityMap::CheckAll, None));
-        }
-        let Some(blocks) = SearchIndexReader::block_bounds(segment).map_err(io::Error::other)?
-        else {
-            return Ok((SegmentVisibilityMap::CheckAll, None));
-        };
-        let (first, last) = (*blocks.start(), *blocks.end());
-        if first > last || last == pg_sys::InvalidBlockNumber {
-            return Ok((SegmentVisibilityMap::CheckAll, None));
-        }
-        let Some(ranges) = self.dirty_blocks_for_segment(segment, first..last + 1) else {
-            return Ok((SegmentVisibilityMap::CheckAll, None));
-        };
-        if ranges.is_empty() {
-            self.segment_visibility.insert(segment_ord, true);
-            self.segment_checks
-                .entry(segment_ord)
-                .or_insert_with(|| Some(Arc::from([])));
-            return Ok((SegmentVisibilityMap::AllVisible, Some(0.0)));
-        }
-        let dirty_count: u64 = ranges
-            .iter()
-            .map(|r| u64::from(r.end).saturating_sub(u64::from(r.start)))
-            .sum();
-        let span = u64::from(last) - u64::from(first) + 1;
-        let dirty_fraction = (dirty_count as f64 / span.max(1) as f64).clamp(0.0, 1.0);
-        let dirty_ranges = ranges.iter().map(|r| (r.start, r.end)).collect();
-        Ok((
-            SegmentVisibilityMap::DirtyBlocks {
-                scanned_start: first,
-                scanned_end: last + 1,
-                dirty_ranges,
+
+        let vm_shortcuts_ok = self.check_visibility
+            && enable_visibility_map_shortcuts()
+            && !self.snapshot.is_null()
+            && unsafe { (*self.snapshot).snapshot_type == pg_sys::SnapshotType::SNAPSHOT_MVCC };
+
+        enum SegPrep {
+            AllVisible {
+                ord: SegmentOrdinal,
+                id: SegmentId,
             },
-            Some(dirty_fraction),
-        ))
+            CheckAll {
+                ord: SegmentOrdinal,
+                id: SegmentId,
+            },
+            NeedsVm {
+                ord: SegmentOrdinal,
+                id: SegmentId,
+                range: Range<BlockNumber>,
+            },
+        }
+
+        let mut preps = Vec::with_capacity(immutable_segment_ords.len());
+        let mut union_start = BlockNumber::MAX;
+        let mut union_end = 0u32;
+
+        for &seg_ord in immutable_segment_ords {
+            let Some(segment) = ffhelper.immutable_segment_reader(seg_ord) else {
+                continue;
+            };
+            let seg_id = segment.segment_id();
+            if !self.check_visibility || segment.num_docs() == 0 {
+                preps.push(SegPrep::AllVisible {
+                    ord: seg_ord,
+                    id: seg_id,
+                });
+                continue;
+            }
+            if !vm_shortcuts_ok {
+                preps.push(SegPrep::CheckAll {
+                    ord: seg_ord,
+                    id: seg_id,
+                });
+                continue;
+            }
+            let Some(blocks) =
+                SearchIndexReader::block_bounds(segment).map_err(io::Error::other)?
+            else {
+                preps.push(SegPrep::CheckAll {
+                    ord: seg_ord,
+                    id: seg_id,
+                });
+                continue;
+            };
+            let (first, last) = (*blocks.start(), *blocks.end());
+            if first > last || last == pg_sys::InvalidBlockNumber {
+                preps.push(SegPrep::CheckAll {
+                    ord: seg_ord,
+                    id: seg_id,
+                });
+                continue;
+            }
+            let end = last + 1;
+            let span = u64::from(end) - u64::from(first);
+            if span >= BLOCKS_PER_DOC_FOR_LAZY_VISIBILITY * u64::from(segment.num_docs()) {
+                preps.push(SegPrep::CheckAll {
+                    ord: seg_ord,
+                    id: seg_id,
+                });
+                continue;
+            }
+            union_start = union_start.min(first);
+            union_end = union_end.max(end);
+            preps.push(SegPrep::NeedsVm {
+                ord: seg_ord,
+                id: seg_id,
+                range: first..end,
+            });
+        }
+
+        let table_dirty: Arc<[Range<BlockNumber>]> = if union_start < union_end {
+            let union_range = union_start..union_end;
+            let cached = self
+                .table_vm_scan
+                .as_ref()
+                .filter(|c| {
+                    union_range.start >= c.scanned.start && union_range.end <= c.scanned.end
+                })
+                .map(|c| Arc::clone(&c.dirty_ranges));
+            if let Some(dirty) = cached {
+                dirty
+            } else {
+                let (ranges, dirty_count) = self.scan_vm_range(union_range.clone());
+                let span = u64::from(union_range.end).saturating_sub(u64::from(union_range.start));
+                self.record_vm_scan_progress(dirty_count, span);
+                let arc: Arc<[Range<BlockNumber>]> = ranges.into();
+                self.table_vm_scan = Some(TableVmScanCache {
+                    scanned: union_range,
+                    dirty_ranges: Arc::clone(&arc),
+                });
+                arc
+            }
+        } else {
+            Arc::from([])
+        };
+
+        let mut segments = Vec::with_capacity(preps.len());
+        let mut segment_summaries = Vec::with_capacity(preps.len());
+        let mut dirty_union_start = BlockNumber::MAX;
+        let mut dirty_union_end = 0u32;
+
+        for prep in preps {
+            match prep {
+                SegPrep::AllVisible { ord, id } => {
+                    segments.push((id, SegmentVmCoverage::AllVisible));
+                    segment_summaries.push((ord, true, Some(0.0)));
+                }
+                SegPrep::CheckAll { ord, id } => {
+                    segments.push((id, SegmentVmCoverage::CheckAll));
+                    segment_summaries.push((ord, false, None));
+                }
+                SegPrep::NeedsVm { ord, id, range } => {
+                    let dirty_count = count_dirty_blocks_in_range(&table_dirty, range.clone());
+                    if let Some(stats) = &self.visibility_stats {
+                        stats
+                            .lock()
+                            .segments
+                            .entry(id)
+                            .or_default()
+                            .blocks_requiring_checks = Some(dirty_count);
+                    }
+                    if dirty_count == 0 {
+                        self.segment_visibility.insert(ord, true);
+                        self.segment_checks
+                            .entry(ord)
+                            .or_insert_with(|| Some(Arc::from([])));
+                        segments.push((id, SegmentVmCoverage::AllVisible));
+                        segment_summaries.push((ord, true, Some(0.0)));
+                    } else {
+                        let span = u64::from(range.end).saturating_sub(u64::from(range.start));
+                        let dirty_fraction =
+                            (dirty_count as f64 / span.max(1) as f64).clamp(0.0, 1.0);
+                        dirty_union_start = dirty_union_start.min(range.start);
+                        dirty_union_end = dirty_union_end.max(range.end);
+                        segments.push((id, SegmentVmCoverage::TableVm { scanned: range }));
+                        segment_summaries.push((ord, false, Some(dirty_fraction)));
+                    }
+                }
+            }
+        }
+
+        let dirty_ranges = if dirty_union_start < dirty_union_end {
+            clip_dirty_range_slice(&table_dirty, dirty_union_start..dirty_union_end)
+                .into_iter()
+                .map(|r| (r.start, r.end))
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        Ok(CapturedTableVisibilityMap {
+            coord_vm: CoordinatorVisibilityMap {
+                nblocks: self.nblocks,
+                dirty_ranges,
+                segments,
+            },
+            segment_summaries,
+        })
     }
 
-    /// Coordinator-side batch helper for `CoordinatorVisibilityService::CheckHeapVisibility`.
-    /// Checks visibility of `ctids` against the local heap relation and snapshot (sorting by
-    /// CTID for buffer-lock reuse and prefetching) and returns a packed little-endian bitmap.
-    pub fn check_ctids_visibility_bitmap(&mut self, ctids: &[u64]) -> Vec<u8> {
-        if ctids.is_empty() {
+    /// Coordinator-side batch helper for `CoordinatorVisibilityService::CheckHeapPageVisibility`.
+    /// Pins and share-locks each unique valid heap page in `blocknos` once (with OS prefetching)
+    /// and evaluates MVCC visibility for every index-root line pointer (`LP_NORMAL` / `LP_REDIRECT`)
+    /// on the page. Returns one [`PageVisibilityBitmap`] per input block in matching order.
+    pub fn check_heap_pages_visibility(
+        &mut self,
+        blocknos: &[BlockNumber],
+    ) -> Vec<PageVisibilityBitmap> {
+        if blocknos.is_empty() {
             return Vec::new();
         }
-        let mut opt_ctids = std::mem::take(&mut self.raw_ctids_scratch);
-        opt_ctids.clear();
-        opt_ctids.extend(ctids.iter().copied().map(Some));
-        let mut results = vec![None; ctids.len()];
-        let _ = self.check_raw_ctids_for_segment(None, &opt_ctids, &mut results, false);
-        self.raw_ctids_scratch = opt_ctids;
-        let bits: Vec<bool> = results.into_iter().map(|r| r.is_some()).collect();
-        pack_visibility_bitmap(&bits)
+        let mut results = vec![PageVisibilityBitmap::default(); blocknos.len()];
+        let mut sorted_indices: Vec<(usize, BlockNumber)> = blocknos
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, blk)| blk < self.nblocks)
+            .collect();
+        if sorted_indices.is_empty() {
+            return results;
+        }
+        sorted_indices.sort_unstable_by_key(|&(_, blk)| blk);
+
+        let mut unique_blocks: Vec<BlockNumber> = Vec::with_capacity(sorted_indices.len());
+        for &(_, blk) in &sorted_indices {
+            if unique_blocks.last() != Some(&blk) {
+                unique_blocks.push(blk);
+            }
+        }
+
+        let heaprel_ref = self
+            .heaprel
+            .as_ref()
+            .expect("check_heap_pages_visibility requires a local heap relation");
+        let heaprel = heaprel_ref.as_ptr();
+        let forknum = heaprel_ref.fork_number();
+        let distance = self.prefetch_distance;
+        let mut prefetched = 0usize;
+        let mut prefetch_ahead_of = |reading: usize| {
+            let end = unique_blocks.len().min(reading + 1 + distance);
+            while prefetched < end {
+                let first = unique_blocks[prefetched];
+                let mut next = prefetched + 1;
+                while let Some(&block) = unique_blocks.get(next)
+                    && block <= unique_blocks[next - 1].saturating_add(PREFETCH_MAX_GAP)
+                    && block < first.saturating_add(PREFETCH_MAX_BLOCKS)
+                {
+                    next += 1;
+                }
+                if prefetched > reading {
+                    unsafe { prefetch_range(heaprel, forknum, &unique_blocks[prefetched..next]) };
+                }
+                prefetched = next;
+            }
+        };
+
+        let mut cursor = 0usize;
+        for (read_idx, &blockno) in unique_blocks.iter().enumerate() {
+            check_for_interrupts();
+            prefetch_ahead_of(read_idx);
+
+            let bitmap = {
+                let buffer = self
+                    .bman
+                    .as_mut()
+                    .expect("check_heap_pages_visibility requires a local buffer manager")
+                    .get_buffer(blockno);
+                let pg_buffer = *buffer;
+                unsafe {
+                    let page = pgrx::BufferGetPage!(pg_buffer).get();
+                    let maxoff: u16 = pgrx::PageGetMaxOffsetNumber!(Pointer::from(page)).get_as();
+                    let mut bits = vec![0u8; usize::from(maxoff).div_ceil(8)];
+                    let mut heap_tuple_data: pg_sys::HeapTupleData = std::mem::zeroed();
+                    for offno in 1..=maxoff {
+                        let lp = pgrx::PageGetItemId!(Pointer::from(page), offno).get();
+                        let flags = (*lp).lp_flags();
+                        if flags != pg_sys::LP_NORMAL && flags != pg_sys::LP_REDIRECT {
+                            continue;
+                        }
+                        if flags == pg_sys::LP_NORMAL && (*lp).lp_len() == 0 {
+                            continue;
+                        }
+                        self.heap_tuple_check_count += 1;
+                        utils::u64_to_item_pointer(
+                            (u64::from(blockno) << 16) | u64::from(offno),
+                            &mut self.tid,
+                        );
+                        let found = pg_sys::heap_hot_search_buffer(
+                            &mut self.tid,
+                            heaprel,
+                            pg_buffer,
+                            self.snapshot,
+                            &mut heap_tuple_data,
+                            std::ptr::null_mut(),
+                            true,
+                        );
+                        if found {
+                            let idx = usize::from(offno - 1);
+                            bits[idx / 8] |= 1u8 << (idx % 8);
+                        }
+                    }
+                    PageVisibilityBitmap {
+                        max_offset: maxoff,
+                        visible_bits: Arc::from(bits),
+                    }
+                }
+            };
+
+            while cursor < sorted_indices.len() && sorted_indices[cursor].1 == blockno {
+                results[sorted_indices[cursor].0] = bitmap.clone();
+                cursor += 1;
+            }
+        }
+        results
     }
 
     /// Retains dirty ranges from one VM scan, or returns None to check sparse segments lazily.
@@ -1515,14 +1859,31 @@ impl VisibilityChecker {
         if let Some(ranges) = self.dirty_blocks.get(&segment_id) {
             return Some(ranges.clone());
         }
+        if let Some(cache) = &self.table_vm_scan
+            && blocks.start >= cache.scanned.start
+            && blocks.end <= cache.scanned.end
+        {
+            let clipped = clip_dirty_range_slice(&cache.dirty_ranges, blocks);
+            if let Some(stats) = &self.visibility_stats {
+                let dirty_count: u64 = clipped
+                    .iter()
+                    .map(|r| u64::from(r.end).saturating_sub(u64::from(r.start)))
+                    .sum();
+                stats
+                    .lock()
+                    .segments
+                    .entry(segment_id)
+                    .or_default()
+                    .blocks_requiring_checks = Some(dirty_count);
+            }
+            let ranges: Arc<[Range<BlockNumber>]> = clipped.into();
+            self.dirty_blocks.insert(segment_id, ranges.clone());
+            return Some(ranges);
+        }
         Some(self.scan_dirty_blocks(segment_id, blocks))
     }
 
-    fn scan_dirty_blocks(
-        &mut self,
-        segment_id: SegmentId,
-        blocks: Range<BlockNumber>,
-    ) -> Arc<[Range<BlockNumber>]> {
+    fn scan_vm_range(&mut self, blocks: Range<BlockNumber>) -> (Vec<Range<BlockNumber>>, u64) {
         self.blockvis = (pg_sys::InvalidBlockNumber, false);
         let mut block = blocks.start / 32 * 32;
         let mut scratch = vec![TinySet::range_lower(32); util::HEAPBLOCKS_PER_PAGE as usize / 32];
@@ -1556,15 +1917,10 @@ impl VisibilityChecker {
             }
             block = block.saturating_add(words as BlockNumber * 32);
         }
-        if let Some(stats) = &self.visibility_stats {
-            stats
-                .lock()
-                .segments
-                .entry(segment_id)
-                .or_default()
-                .blocks_requiring_checks = Some(dirty_count);
-        }
-        let span = u64::from(blocks.end).saturating_sub(u64::from(blocks.start));
+        (ranges, dirty_count)
+    }
+
+    fn record_vm_scan_progress(&mut self, dirty_count: u64, span: u64) {
         self.scanned_visibility
             .record(DirtyBlockCount(dirty_count), BlockSpan(span));
         let num_segments = self.ffhelper.as_ref().map_or(1, |ff| ff.num_segments());
@@ -1576,6 +1932,24 @@ impl VisibilityChecker {
         {
             crate::postgres::planner_warnings::warn_stale_visibility_map(heaprel.name());
         }
+    }
+
+    fn scan_dirty_blocks(
+        &mut self,
+        segment_id: SegmentId,
+        blocks: Range<BlockNumber>,
+    ) -> Arc<[Range<BlockNumber>]> {
+        let (ranges, dirty_count) = self.scan_vm_range(blocks.clone());
+        if let Some(stats) = &self.visibility_stats {
+            stats
+                .lock()
+                .segments
+                .entry(segment_id)
+                .or_default()
+                .blocks_requiring_checks = Some(dirty_count);
+        }
+        let span = u64::from(blocks.end).saturating_sub(u64::from(blocks.start));
+        self.record_vm_scan_progress(dirty_count, span);
         let ranges: Arc<[Range<BlockNumber>]> = ranges.into();
         self.dirty_blocks.insert(segment_id, ranges.clone());
         ranges
@@ -2182,15 +2556,16 @@ impl VisibilityChecker {
 
         let mut all_visible = true;
         let mut pending: Vec<(usize, u64)> = Vec::new();
-        let mut unique_misses: Vec<u64> = Vec::new();
-        let mut seen_misses: HashSet<u64> = HashSet::default();
+        let mut unique_missing_blocks: Vec<BlockNumber> = Vec::new();
+        let mut seen_missing_blocks: HashSet<BlockNumber> = HashSet::default();
         let mut cache_hits = 0usize;
 
         {
-            let cache = remote.cache.lock();
+            let page_cache = remote.page_cache.read();
             for (i, maybe_ctid) in ctids.iter().enumerate() {
                 let ctid = maybe_ctid.expect("doc in search index must have a ctid");
                 let blockno = (ctid >> 16) as BlockNumber;
+                let offnum = (ctid & 0xffff) as u16;
                 if blockno >= self.nblocks {
                     self.invisible_tuple_count += 1;
                     results[i] = None;
@@ -2204,9 +2579,9 @@ impl VisibilityChecker {
                     results[i] = Some(ctid);
                     continue;
                 }
-                if let Some(&visible) = cache.get(&ctid) {
+                if let Some(page) = page_cache.get(&blockno) {
                     cache_hits += 1;
-                    if visible {
+                    if page.is_offset_visible(offnum) {
                         results[i] = Some(ctid);
                     } else {
                         self.invisible_tuple_count += 1;
@@ -2216,8 +2591,8 @@ impl VisibilityChecker {
                     continue;
                 }
                 pending.push((i, ctid));
-                if seen_misses.insert(ctid) {
-                    unique_misses.push(ctid);
+                if seen_missing_blocks.insert(blockno) {
+                    unique_missing_blocks.push(blockno);
                 }
             }
         }
@@ -2226,19 +2601,18 @@ impl VisibilityChecker {
             remote.counters.lock().cache_hits += cache_hits;
         }
 
-        if !unique_misses.is_empty() {
-            unique_misses.sort_unstable();
-            for chunk in unique_misses.chunks(REMOTE_VISIBILITY_RPC_BATCH_SIZE) {
-                self.heap_tuple_check_count += chunk.len();
+        if !unique_missing_blocks.is_empty() {
+            unique_missing_blocks.sort_unstable();
+            for chunk in unique_missing_blocks.chunks(REMOTE_VISIBILITY_RPC_BATCH_SIZE) {
                 match remote
                     .callback
-                    .check_heap_visibility(remote.heap_relid, chunk)
+                    .check_heap_pages_visibility(remote.heap_relid, chunk)
                 {
-                    Ok(vis_bits) => {
-                        if vis_bits.len() != chunk.len() {
+                    Ok(pages) => {
+                        if pages.len() != chunk.len() {
                             *remote.last_error.lock() = Some(format!(
-                                "remote visibility callback returned {} flags for {} ctids",
-                                vis_bits.len(),
+                                "remote visibility callback returned {} pages for {} blocks",
+                                pages.len(),
                                 chunk.len()
                             ));
                             results.fill(None);
@@ -2247,11 +2621,11 @@ impl VisibilityChecker {
                         {
                             let mut counters = remote.counters.lock();
                             counters.rpc_calls += 1;
-                            counters.rpc_ctids += chunk.len();
+                            counters.rpc_blocks += chunk.len();
                         }
-                        let mut cache = remote.cache.lock();
-                        for (&ctid, vis) in chunk.iter().zip(vis_bits) {
-                            cache.insert(ctid, vis);
+                        let mut page_cache = remote.page_cache.write();
+                        for (&blockno, page) in chunk.iter().zip(pages) {
+                            page_cache.insert(blockno, page);
                         }
                     }
                     Err(err) => {
@@ -2265,9 +2639,16 @@ impl VisibilityChecker {
                 }
             }
 
-            let cache = remote.cache.lock();
+            self.heap_tuple_check_count += pending.len();
+            remote.counters.lock().rpc_ctids += pending.len();
+            let page_cache = remote.page_cache.read();
             for (i, ctid) in pending {
-                if cache.get(&ctid).copied().unwrap_or(false) {
+                let blockno = (ctid >> 16) as BlockNumber;
+                let offnum = (ctid & 0xffff) as u16;
+                if page_cache
+                    .get(&blockno)
+                    .is_some_and(|page| page.is_offset_visible(offnum))
+                {
                     results[i] = Some(ctid);
                 } else {
                     self.invisible_tuple_count += 1;
@@ -2599,21 +2980,26 @@ mod unit_tests {
         #[derive(Debug)]
         struct MockRemoteCallback {
             fail: AtomicBool,
-            calls: Mutex<Vec<(u32, Vec<u64>)>>,
+            calls: Mutex<Vec<(u32, Vec<BlockNumber>)>>,
         }
 
         impl RemoteHeapVisibilityCallback for MockRemoteCallback {
-            fn check_heap_visibility(
+            fn check_heap_pages_visibility(
                 &self,
                 heap_relid: u32,
-                ctids: &[u64],
-            ) -> Result<Vec<bool>, String> {
+                blocknos: &[BlockNumber],
+            ) -> Result<Vec<PageVisibilityBitmap>, String> {
                 if self.fail.load(Ordering::Relaxed) {
                     return Err("query cancelled".into());
                 }
-                self.calls.lock().push((heap_relid, ctids.to_vec()));
-                // Odd offset numbers are visible, even offset numbers are invisible.
-                Ok(ctids.iter().map(|&c| (c & 0xffff) % 2 == 1).collect())
+                self.calls.lock().push((heap_relid, blocknos.to_vec()));
+                // Odd offset numbers 1..=16 are visible, even offset numbers are invisible.
+                let bits: Vec<bool> = (1..=16u16).map(|off| off % 2 == 1).collect();
+                let packed = pack_visibility_bitmap(&bits);
+                Ok(blocknos
+                    .iter()
+                    .map(|_| PageVisibilityBitmap::from_bits(16, packed.clone()).unwrap())
+                    .collect())
             }
         }
 
@@ -2672,9 +3058,9 @@ mod unit_tests {
         // Mix:
         // - block 25 >= nblocks -> invisible without RPC
         // - block 10 (clean in seg_dirty) -> visible without RPC
-        // - block 12 off 1 (dirty, visible, duplicated twice) -> sent once in RPC
-        // - block 12 off 2 (dirty, invisible) -> sent once in RPC
-        // - block 20 off 3 (dirty, visible) -> sent once in RPC
+        // - block 12 off 1 (dirty, visible, duplicated twice) -> block 12 fetched once
+        // - block 12 off 2 (dirty, invisible) -> resolved from same block 12 page bitmap
+        // - block 20 off 3 (dirty, visible) -> block 20 fetched once
         let batch = vec![
             Some(mk_ctid(25, 1)),
             Some(mk_ctid(10, 2)),
@@ -2699,35 +3085,50 @@ mod unit_tests {
             ]
         );
         assert_eq!(cb.calls.lock().len(), 1);
-        assert_eq!(
-            cb.calls.lock()[0],
-            (42, vec![mk_ctid(12, 1), mk_ctid(12, 2), mk_ctid(20, 3)])
-        );
+        assert_eq!(cb.calls.lock()[0], (42, vec![12, 20]));
 
-        // Re-checking the same dirty CTIDs on a clone hits the shared cache with 0 new RPCs.
+        // Checking DIFFERENT offsets on already-cached blocks (12 off 5, 20 off 7) on a clone hits
+        // the shared page cache with 0 new RPCs!
         let mut clone = checker.clone();
-        let mut results2 = vec![None; 2];
+        let mut results2 = vec![None; 3];
         let all_vis2 = clone.check_raw_ctids_for_segment(
             Some(seg_dirty),
-            &[Some(mk_ctid(12, 1)), Some(mk_ctid(20, 3))],
+            &[
+                Some(mk_ctid(12, 5)),
+                Some(mk_ctid(20, 7)),
+                Some(mk_ctid(12, 6)),
+            ],
             &mut results2,
             false,
         );
-        assert!(all_vis2);
-        assert_eq!(results2, vec![Some(mk_ctid(12, 1)), Some(mk_ctid(20, 3))]);
+        assert!(!all_vis2);
+        assert_eq!(
+            results2,
+            vec![Some(mk_ctid(12, 5)), Some(mk_ctid(20, 7)), None]
+        );
         assert_eq!(cb.calls.lock().len(), 1);
         let counters = checker.remote_visibility_counters();
         assert_eq!(counters.rpc_calls, 1);
-        assert_eq!(counters.rpc_ctids, 3);
-        assert_eq!(counters.cache_hits, 2);
+        assert_eq!(counters.rpc_blocks, 2);
+        assert_eq!(counters.rpc_ctids, 4);
+        assert_eq!(counters.cache_hits, 3);
 
-        // Batch larger than REMOTE_VISIBILITY_RPC_BATCH_SIZE chunks cleanly.
-        let big: Vec<Option<u64>> = (1..=(REMOTE_VISIBILITY_RPC_BATCH_SIZE as u16 + 5))
-            .map(|off| Some(mk_ctid(13, off)))
+        // Batch with more distinct dirty blocks than REMOTE_VISIBILITY_RPC_BATCH_SIZE chunks cleanly.
+        let big_coord_vm = CoordinatorVisibilityMap::from_segments(
+            (REMOTE_VISIBILITY_RPC_BATCH_SIZE as u32) + 100,
+            vec![(seg_dirty, SegmentVisibilityMap::CheckAll)],
+        );
+        let mut big_checker = VisibilityChecker::remote(
+            42,
+            big_coord_vm,
+            Arc::clone(&cb) as Arc<dyn RemoteHeapVisibilityCallback>,
+        );
+        let big: Vec<Option<u64>> = (0..=(REMOTE_VISIBILITY_RPC_BATCH_SIZE as u32 + 5))
+            .map(|blk| Some(mk_ctid(blk, 1)))
             .collect();
         let mut big_res = vec![None; big.len()];
-        let _ = checker.check_raw_ctids_for_segment(Some(seg_dirty), &big, &mut big_res, false);
-        assert_eq!(checker.remote_visibility_counters().rpc_calls, 3);
+        let _ = big_checker.check_raw_ctids_for_segment(Some(seg_dirty), &big, &mut big_res, false);
+        assert_eq!(big_checker.remote_visibility_counters().rpc_calls, 2);
 
         // RPC error is latched and suppresses subsequent RPCs until taken.
         cb.fail.store(true, Ordering::Relaxed);

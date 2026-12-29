@@ -1957,15 +1957,18 @@ impl CustomScan for JoinScan {
                 launch_us.plan_us = t_plan.elapsed().as_micros() as u64;
 
                 // Try remote TCP MPP first when configured and the plan has at least one
-                // remote-eligible all-visible immutable scan; otherwise fall back cleanly to
-                // local DSM MPP (or serial when `< 2` producer tasks).
+                // remote-eligible stage task; otherwise fall back cleanly to local DSM MPP (or
+                // serial when `< 2` producer tasks).
+                let remote_participants = remote_candidate.as_ref().map(|(b, _)| b.participants());
+                let mut can_reuse_for_local_dsm = false;
                 let remote_started = if let Some((remote_budget, remote_urls)) = remote_candidate {
                     if !mpp_plan_has_data_parallelism(&plan) {
                         Some(None)
                     } else {
                         let summary = crate::scan::execution_plan::prepare_remote_plan(&plan);
+                        can_reuse_for_local_dsm = summary.can_reuse_for_local_dsm;
                         if !summary.has_unsupported_remote_features
-                            && summary.has_remote_eligible_scan
+                            && summary.has_remote_eligible_stage_task
                         {
                             let full_source_views: Vec<crate::index::mvcc::SegmentView> =
                                 source_manifests
@@ -2038,14 +2041,16 @@ impl CustomScan for JoinScan {
                     }
                     None => {
                         if let Some(budget) = mpp_budget {
-                            // If `plan` was built under `RemotePlanConfig` (with static
-                            // `AssignedSegments`) and declined remote execution, rebuild for
-                            // local DSM MPP before calling `launch_mpp`.
+                            // If `plan` was built under `RemotePlanConfig` and declined remote
+                            // execution, rebuild for local DSM MPP only when scan states or
+                            // partition counts diverged from local DSM planning.
                             let local_plan = if plan_ctx
                                 .state()
                                 .config()
                                 .get_extension::<crate::scan::execution_plan::RemotePlanConfig>()
                                 .is_some()
+                                && !(can_reuse_for_local_dsm
+                                    && remote_participants == Some(budget.participants()))
                             {
                                 let local_plan_ctx =
                                     Self::build_mpp_plan_context(budget, mpp_metrics);

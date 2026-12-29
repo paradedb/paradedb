@@ -2486,12 +2486,16 @@ impl AggregateScan {
             };
             let plan_us = t_plan.elapsed().as_micros() as u64;
 
+            let remote_participants = remote_candidate.as_ref().map(|(b, _)| b.participants());
+            let mut can_reuse_for_local_dsm = false;
             let remote_started = if let Some((remote_budget, remote_urls)) = remote_candidate {
                 if !mpp_plan_has_data_parallelism(&physical_plan) {
                     Some(None)
                 } else {
                     let summary = crate::scan::execution_plan::prepare_remote_plan(&physical_plan);
-                    if !summary.has_unsupported_remote_features && summary.has_remote_eligible_scan
+                    can_reuse_for_local_dsm = summary.can_reuse_for_local_dsm;
+                    if !summary.has_unsupported_remote_features
+                        && summary.has_remote_eligible_stage_task
                     {
                         let full_source_views: Vec<crate::index::mvcc::SegmentView> = mpp_manifests
                             .iter()
@@ -2566,13 +2570,16 @@ impl AggregateScan {
                 }
                 None => {
                     // If `physical_plan` was built under `RemotePlanConfig` and declined remote
-                    // execution, rebuild for local DSM MPP before calling `launch_mpp`.
+                    // execution, rebuild for local DSM MPP only when scan states or partition
+                    // counts diverged from local DSM planning.
                     let local_physical_plan = if let Some(budget) = mpp_budget
                         && plan_ctx
                             .state()
                             .config()
                             .get_extension::<crate::scan::execution_plan::RemotePlanConfig>()
                             .is_some()
+                        && !(can_reuse_for_local_dsm
+                            && remote_participants == Some(budget.participants()))
                     {
                         let local_plan_ctx = Self::build_mpp_plan_context(budget, mpp_metrics);
                         let df_state = state

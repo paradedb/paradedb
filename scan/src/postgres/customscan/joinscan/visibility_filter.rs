@@ -1750,6 +1750,7 @@ impl ExecutionPlan for VisibilityFilterExec {
                                 for entry in entries.iter() {
                                     let c = entry.checker.remote_visibility_counters();
                                     totals.rpc_calls += c.rpc_calls;
+                                    totals.rpc_blocks += c.rpc_blocks;
                                     totals.rpc_ctids += c.rpc_ctids;
                                     totals.cache_hits += c.cache_hits;
                                 }

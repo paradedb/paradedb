@@ -738,6 +738,17 @@ pub unsafe extern "C-unwind" fn remote_worker_main(arg: pg_sys::Datum) {
                             None,
                         )));
                     }
+                    if vis_counters.rpc_blocks > 0 {
+                        let count = Count::new();
+                        count.add(vis_counters.rpc_blocks);
+                        metrics.push(Arc::new(Metric::new(
+                            MetricValue::Count {
+                                name: Cow::Borrowed("task_remote_vis_rpc_blocks"),
+                                count,
+                            },
+                            None,
+                        )));
+                    }
                     if vis_counters.rpc_ctids > 0 {
                         let count = Count::new();
                         count.add(vis_counters.rpc_ctids);

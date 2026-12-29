@@ -39,16 +39,15 @@ use crate::api::HashMap;
 use crate::postgres::customscan::mpp::interrupt::cancel_pending;
 use crate::postgres::customscan::mpp::{MainThread, try_run_on_main_thread};
 use crate::postgres::heap::{
-    RemoteHeapVisibilityCallback, RemoteVisibilityCounters, VisibilityChecker,
-    unpack_visibility_bitmap,
+    PageVisibilityBitmap, RemoteHeapVisibilityCallback, RemoteVisibilityCounters, VisibilityChecker,
 };
 use crate::postgres::rel::PgSearchRelation;
 
 /// gRPC service name registered alongside `worker.WorkerService` on the coordinator's ephemeral
 /// TCP server.
 pub const SERVICE_NAME: &str = "paradedb.distributed.CoordinatorVisibilityService";
-const PATH_CHECK_HEAP_VISIBILITY: &str =
-    "/paradedb.distributed.CoordinatorVisibilityService/CheckHeapVisibility";
+const PATH_CHECK_HEAP_PAGES_VISIBILITY: &str =
+    "/paradedb.distributed.CoordinatorVisibilityService/CheckHeapPagesVisibility";
 const PATH_REPORT_SPILL: &str = "/paradedb.distributed.CoordinatorVisibilityService/ReportSpill";
 const RPC_CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -65,19 +64,27 @@ pub fn next_query_id() -> u64 {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, PartialEq, prost::Message)]
-pub struct CheckHeapVisibilityRequest {
+pub struct CheckHeapPagesVisibilityRequest {
     #[prost(uint64, tag = "1")]
     pub query_id: u64,
     #[prost(uint32, tag = "2")]
     pub heap_oid: u32,
-    #[prost(uint64, repeated, tag = "3")]
-    pub ctids: Vec<u64>,
+    #[prost(uint32, repeated, tag = "3")]
+    pub blocknos: Vec<u32>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
-pub struct CheckHeapVisibilityResponse {
-    #[prost(bytes = "vec", tag = "1")]
-    pub visible_bitmap: Vec<u8>,
+pub struct HeapPageVisibility {
+    #[prost(uint32, tag = "1")]
+    pub max_offset: u32,
+    #[prost(bytes = "vec", tag = "2")]
+    pub visible_bits: Vec<u8>,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub struct CheckHeapPagesVisibilityResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub pages: Vec<HeapPageVisibility>,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -159,18 +166,51 @@ where
 // ---------------------------------------------------------------------------
 
 type SharedChecker = Arc<parking_lot::Mutex<MainThread<VisibilityChecker>>>;
+type PageCacheKey = (u32, u32);
+type InFlightMap = HashMap<PageCacheKey, tokio::sync::watch::Receiver<bool>>;
 
 #[cfg(test)]
-type TestVisibilityHandler = Arc<dyn Fn(u32, &[u64]) -> Vec<u8> + Send + Sync>;
+type TestVisibilityHandler = Arc<dyn Fn(u32, &[u32]) -> Vec<PageVisibilityBitmap> + Send + Sync>;
+
+struct InFlightCleanup<'a> {
+    in_flight: &'a parking_lot::Mutex<InFlightMap>,
+    heap_oid: u32,
+    blocks: Vec<u32>,
+    senders: Vec<tokio::sync::watch::Sender<bool>>,
+}
+
+// NOTE: We intentionally do NOT use `impl_safe_drop!` here because this guard only clears pure
+// Rust singleflight entries and wakes Tokio watch channels without calling into Postgres FFI.
+impl Drop for InFlightCleanup<'_> {
+    fn drop(&mut self) {
+        if !self.blocks.is_empty() {
+            let mut map = self.in_flight.lock();
+            for &blk in &self.blocks {
+                map.remove(&(self.heap_oid, blk));
+            }
+        }
+        for tx in self.senders.drain(..) {
+            let _ = tx.send(true);
+        }
+    }
+}
 
 /// Per-query coordinator state shared between `RemoteMppLeaderState` (which closes it on teardown
 /// or abort) and [`CoordinatorVisibilityServer`] (mounted on the coordinator's ephemeral TCP
 /// server).
+///
+/// Lock order invariant: whenever both locks are acquired, `in_flight` MUST be locked before
+/// `page_cache`. Fast-path reads acquire `page_cache` alone.
 pub struct CoordinatorVisibilityState {
     query_id: u64,
     closed: AtomicBool,
     spilled: Arc<AtomicBool>,
     checkers: parking_lot::Mutex<HashMap<u32, SharedChecker>>,
+    /// Query-scoped per-page MVCC visibility cache served directly off Tokio threads.
+    page_cache: parking_lot::RwLock<HashMap<PageCacheKey, PageVisibilityBitmap>>,
+    /// Singleflight coordination so each dirty heap block is pinned at most once per query even
+    /// when multiple remote workers request it concurrently.
+    in_flight: parking_lot::Mutex<InFlightMap>,
     /// Test-only hook bypassing Postgres heap access for pure-Rust loopback RPC tests.
     #[cfg(test)]
     test_handler: Option<TestVisibilityHandler>,
@@ -210,6 +250,8 @@ impl CoordinatorVisibilityState {
             closed: AtomicBool::new(false),
             spilled,
             checkers: parking_lot::Mutex::new(checkers),
+            page_cache: parking_lot::RwLock::new(HashMap::default()),
+            in_flight: parking_lot::Mutex::new(HashMap::default()),
             #[cfg(test)]
             test_handler: None,
         })
@@ -225,51 +267,140 @@ impl CoordinatorVisibilityState {
         self.closed.store(true, Ordering::Release);
         let old = std::mem::take(&mut *self.checkers.lock());
         drop(old);
+        self.page_cache.write().clear();
     }
 
-    fn handle_check_visibility(
+    fn build_pages_from_cache(
         &self,
-        req: CheckHeapVisibilityRequest,
-    ) -> std::result::Result<CheckHeapVisibilityResponse, Status> {
-        if self.closed.load(Ordering::Acquire) || req.query_id != self.query_id {
-            return Err(Status::cancelled("query finished or cancelled"));
-        }
-        if req.ctids.is_empty() {
-            return Ok(CheckHeapVisibilityResponse {
-                visible_bitmap: Vec::new(),
+        heap_oid: u32,
+        blocknos: &[u32],
+    ) -> Option<Vec<HeapPageVisibility>> {
+        let cache = self.page_cache.read();
+        let mut pages = Vec::with_capacity(blocknos.len());
+        for &blk in blocknos {
+            let entry = cache.get(&(heap_oid, blk))?;
+            pages.push(HeapPageVisibility {
+                max_offset: u32::from(entry.max_offset),
+                visible_bits: entry.visible_bits.to_vec(),
             });
         }
+        Some(pages)
+    }
+
+    fn fetch_pages_on_main_thread(
+        &self,
+        heap_oid: u32,
+        blocknos: &[u32],
+    ) -> std::result::Result<Vec<PageVisibilityBitmap>, Status> {
         #[cfg(test)]
         if let Some(handler) = &self.test_handler {
-            return Ok(CheckHeapVisibilityResponse {
-                visible_bitmap: handler(req.heap_oid, &req.ctids),
-            });
+            return Ok(handler(heap_oid, blocknos));
         }
         let checker_arc = self
             .checkers
             .lock()
-            .get(&req.heap_oid)
+            .get(&heap_oid)
             .cloned()
             .ok_or_else(|| {
                 Status::not_found(format!(
-                    "coordinator visibility checker not registered for heap oid {}",
-                    req.heap_oid
+                    "coordinator visibility checker not registered for heap oid {heap_oid}"
                 ))
             })?;
-        let ctids = req.ctids;
         let closed = &self.closed;
-        let visible_bitmap = try_run_on_main_thread(|token| -> Result<Vec<u8>> {
+        try_run_on_main_thread(|token| -> Result<Vec<PageVisibilityBitmap>> {
             if closed.load(Ordering::Acquire) {
                 return Err(DataFusionError::Execution(
                     "query finished or cancelled".into(),
                 ));
             }
             let mut guard = checker_arc.lock();
-            Ok(guard.get_mut(token).check_ctids_visibility_bitmap(&ctids))
+            Ok(guard.get_mut(token).check_heap_pages_visibility(blocknos))
         })
-        .map_err(|e| Status::cancelled(e.to_string()))?;
+        .map_err(|e| Status::cancelled(e.to_string()))
+    }
 
-        Ok(CheckHeapVisibilityResponse { visible_bitmap })
+    async fn handle_check_pages(
+        &self,
+        req: CheckHeapPagesVisibilityRequest,
+    ) -> std::result::Result<CheckHeapPagesVisibilityResponse, Status> {
+        if self.closed.load(Ordering::Acquire) || req.query_id != self.query_id {
+            return Err(Status::cancelled("query finished or cancelled"));
+        }
+        if req.blocknos.is_empty() {
+            return Ok(CheckHeapPagesVisibilityResponse { pages: Vec::new() });
+        }
+
+        // Fast path: every requested dirty page is already cached in RAM -> zero main-thread hop.
+        if let Some(pages) = self.build_pages_from_cache(req.heap_oid, &req.blocknos) {
+            return Ok(CheckHeapPagesVisibilityResponse { pages });
+        }
+
+        // Slow path: singleflight missing blocks so each unique dirty heap page is pinned at most
+        // once across all concurrent remote workers.
+        loop {
+            if self.closed.load(Ordering::Acquire) {
+                return Err(Status::cancelled("query finished or cancelled"));
+            }
+
+            let mut to_fetch: Vec<u32> = Vec::new();
+            let mut senders: Vec<tokio::sync::watch::Sender<bool>> = Vec::new();
+            let mut to_wait: Vec<tokio::sync::watch::Receiver<bool>> = Vec::new();
+
+            {
+                let mut in_flight = self.in_flight.lock();
+                let cache = self.page_cache.read();
+                let mut seen = crate::api::HashSet::default();
+                for &blk in &req.blocknos {
+                    if !seen.insert(blk) || cache.contains_key(&(req.heap_oid, blk)) {
+                        continue;
+                    }
+                    if let Some(rx) = in_flight.get(&(req.heap_oid, blk)) {
+                        to_wait.push(rx.clone());
+                    } else {
+                        let (tx, rx) = tokio::sync::watch::channel(false);
+                        in_flight.insert((req.heap_oid, blk), rx);
+                        to_fetch.push(blk);
+                        senders.push(tx);
+                    }
+                }
+            }
+
+            if !to_fetch.is_empty() {
+                let mut cleanup = InFlightCleanup {
+                    in_flight: &self.in_flight,
+                    heap_oid: req.heap_oid,
+                    blocks: to_fetch.clone(),
+                    senders,
+                };
+                let fetched = self.fetch_pages_on_main_thread(req.heap_oid, &to_fetch)?;
+                {
+                    let mut in_flight = self.in_flight.lock();
+                    {
+                        let mut cache = self.page_cache.write();
+                        for (&blk, bitmap) in to_fetch.iter().zip(fetched) {
+                            cache.insert((req.heap_oid, blk), bitmap);
+                        }
+                    }
+                    for &blk in &to_fetch {
+                        in_flight.remove(&(req.heap_oid, blk));
+                    }
+                }
+                cleanup.blocks.clear();
+                // Dropping `cleanup` sends `true` on all watch channels to wake any waiters.
+                drop(cleanup);
+            }
+
+            for mut rx in to_wait {
+                let _ = rx.wait_for(|&done| done).await;
+            }
+
+            if self.closed.load(Ordering::Acquire) {
+                return Err(Status::cancelled("query finished or cancelled"));
+            }
+            if let Some(pages) = self.build_pages_from_cache(req.heap_oid, &req.blocknos) {
+                return Ok(CheckHeapPagesVisibilityResponse { pages });
+            }
+        }
     }
 
     fn handle_report_spill(
@@ -316,27 +447,27 @@ where
     fn call(&mut self, req: http::Request<B>) -> Self::Future {
         let state = Arc::clone(&self.state);
         match req.uri().path() {
-            PATH_CHECK_HEAP_VISIBILITY => {
+            PATH_CHECK_HEAP_PAGES_VISIBILITY => {
                 struct CheckSvc(Arc<CoordinatorVisibilityState>);
-                impl tonic::server::UnaryService<CheckHeapVisibilityRequest> for CheckSvc {
-                    type Response = CheckHeapVisibilityResponse;
+                impl tonic::server::UnaryService<CheckHeapPagesVisibilityRequest> for CheckSvc {
+                    type Response = CheckHeapPagesVisibilityResponse;
                     type Future = BoxFuture<tonic::Response<Self::Response>, Status>;
 
                     fn call(
                         &mut self,
-                        request: tonic::Request<CheckHeapVisibilityRequest>,
+                        request: tonic::Request<CheckHeapPagesVisibilityRequest>,
                     ) -> Self::Future {
                         let state = Arc::clone(&self.0);
                         Box::pin(async move {
-                            let resp = state.handle_check_visibility(request.into_inner())?;
+                            let resp = state.handle_check_pages(request.into_inner()).await?;
                             Ok(tonic::Response::new(resp))
                         })
                     }
                 }
                 Box::pin(async move {
                     let mut grpc = tonic::server::Grpc::new(ProstCodec::<
-                        CheckHeapVisibilityResponse,
-                        CheckHeapVisibilityRequest,
+                        CheckHeapPagesVisibilityResponse,
+                        CheckHeapPagesVisibilityRequest,
                     >::default());
                     Ok(grpc.unary(CheckSvc(state), req).await)
                 })
@@ -388,16 +519,17 @@ where
 // ---------------------------------------------------------------------------
 
 /// Task-scoped HTTP/2 client on a remote worker that resolves dirty-block heap visibility against
-/// the coordinator's [`CoordinatorVisibilityServer`] and notifies the coordinator on remote spill.
+/// the coordinator's [`CoordinatorVisibilityServer`] at page granularity and notifies the
+/// coordinator on remote spill.
 #[derive(Debug)]
 pub struct RemoteVisibilityClient {
     query_id: u64,
     coordinator_url: Url,
     rt_handle: tokio::runtime::Handle,
     channel: Arc<tokio::sync::OnceCell<tonic::transport::Channel>>,
-    shared_cache: Arc<parking_lot::Mutex<HashMap<(u32, u64), bool>>>,
+    shared_page_cache: Arc<parking_lot::RwLock<HashMap<PageCacheKey, PageVisibilityBitmap>>>,
     rpc_calls: Arc<AtomicUsize>,
-    rpc_ctids: Arc<AtomicUsize>,
+    rpc_blocks: Arc<AtomicUsize>,
     cache_hits: Arc<AtomicUsize>,
     spill_reported: Arc<AtomicBool>,
 }
@@ -409,9 +541,9 @@ impl RemoteVisibilityClient {
             coordinator_url,
             rt_handle,
             channel: Arc::new(tokio::sync::OnceCell::new()),
-            shared_cache: Arc::new(parking_lot::Mutex::new(HashMap::default())),
+            shared_page_cache: Arc::new(parking_lot::RwLock::new(HashMap::default())),
             rpc_calls: Arc::new(AtomicUsize::new(0)),
-            rpc_ctids: Arc::new(AtomicUsize::new(0)),
+            rpc_blocks: Arc::new(AtomicUsize::new(0)),
             cache_hits: Arc::new(AtomicUsize::new(0)),
             spill_reported: Arc::new(AtomicBool::new(false)),
         }
@@ -420,7 +552,8 @@ impl RemoteVisibilityClient {
     pub fn counters(&self) -> RemoteVisibilityCounters {
         RemoteVisibilityCounters {
             rpc_calls: self.rpc_calls.load(Ordering::Relaxed),
-            rpc_ctids: self.rpc_ctids.load(Ordering::Relaxed),
+            rpc_blocks: self.rpc_blocks.load(Ordering::Relaxed),
+            rpc_ctids: 0,
             cache_hits: self.cache_hits.load(Ordering::Relaxed),
         }
     }
@@ -487,34 +620,34 @@ fn is_worker_cancelled() -> bool {
 }
 
 impl RemoteHeapVisibilityCallback for RemoteVisibilityClient {
-    fn check_heap_visibility(
+    fn check_heap_pages_visibility(
         &self,
         heap_relid: u32,
-        ctids: &[u64],
-    ) -> std::result::Result<Vec<bool>, String> {
-        if ctids.is_empty() {
+        blocknos: &[u32],
+    ) -> std::result::Result<Vec<PageVisibilityBitmap>, String> {
+        if blocknos.is_empty() {
             return Ok(Vec::new());
         }
         if is_worker_cancelled() {
             return Err("remote visibility RPC cancelled".into());
         }
 
-        let mut out = vec![false; ctids.len()];
-        let mut misses: Vec<(usize, u64)> = Vec::new();
-        let mut unique_ctids: Vec<u64> = Vec::new();
+        let mut out = vec![PageVisibilityBitmap::default(); blocknos.len()];
+        let mut misses: Vec<(usize, u32)> = Vec::new();
+        let mut unique_blocks: Vec<u32> = Vec::new();
         let mut seen = crate::api::HashSet::default();
         let mut local_hits = 0usize;
 
         {
-            let cache = self.shared_cache.lock();
-            for (i, &ctid) in ctids.iter().enumerate() {
-                if let Some(&vis) = cache.get(&(heap_relid, ctid)) {
-                    out[i] = vis;
+            let cache = self.shared_page_cache.read();
+            for (i, &blk) in blocknos.iter().enumerate() {
+                if let Some(page) = cache.get(&(heap_relid, blk)) {
+                    out[i] = page.clone();
                     local_hits += 1;
                 } else {
-                    misses.push((i, ctid));
-                    if seen.insert(ctid) {
-                        unique_ctids.push(ctid);
+                    misses.push((i, blk));
+                    if seen.insert(blk) {
+                        unique_blocks.push(blk);
                     }
                 }
             }
@@ -522,53 +655,54 @@ impl RemoteHeapVisibilityCallback for RemoteVisibilityClient {
         if local_hits > 0 {
             self.cache_hits.fetch_add(local_hits, Ordering::Relaxed);
         }
-        if unique_ctids.is_empty() {
+        if unique_blocks.is_empty() {
             return Ok(out);
         }
 
-        let rpc_ctid_count = unique_ctids.len();
-        let req = CheckHeapVisibilityRequest {
+        let rpc_block_count = unique_blocks.len();
+        let req = CheckHeapPagesVisibilityRequest {
             query_id: self.query_id,
             heap_oid: heap_relid,
-            ctids: unique_ctids.clone(),
+            blocknos: unique_blocks.clone(),
         };
         let channel_cell = Arc::clone(&self.channel);
         let coordinator_url = self.coordinator_url.clone();
-        let (tx, rx) = std::sync::mpsc::sync_channel::<std::result::Result<Vec<u8>, String>>(1);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<
+            std::result::Result<Vec<HeapPageVisibility>, String>,
+        >(1);
 
         let rpc_handle = self.rt_handle.spawn(async move {
-            let res: std::result::Result<Vec<u8>, String> = async {
+            let res: std::result::Result<Vec<HeapPageVisibility>, String> = async {
                 let channel = Self::connect_channel(&channel_cell, &coordinator_url).await?;
                 let mut grpc = tonic::client::Grpc::new(channel);
                 grpc.ready()
                     .await
                     .map_err(|e| format!("coordinator visibility service not ready: {e}"))?;
-                let path = http::uri::PathAndQuery::from_static(PATH_CHECK_HEAP_VISIBILITY);
-                let response =
-                            grpc
-                                .unary(
-                                    tonic::Request::new(req),
-                                    path,
-                                    ProstCodec::<
-                                        CheckHeapVisibilityRequest,
-                                        CheckHeapVisibilityResponse,
-                                    >::default(),
-                                )
-                                .await
-                                .map_err(|status| {
-                                    format!(
-                                        "coordinator visibility RPC failed ({}): {}",
-                                        status.code(),
-                                        status.message()
-                                    )
-                                })?;
-                Ok(response.into_inner().visible_bitmap)
+                let path = http::uri::PathAndQuery::from_static(PATH_CHECK_HEAP_PAGES_VISIBILITY);
+                let response = grpc
+                    .unary(
+                        tonic::Request::new(req),
+                        path,
+                        ProstCodec::<
+                            CheckHeapPagesVisibilityRequest,
+                            CheckHeapPagesVisibilityResponse,
+                        >::default(),
+                    )
+                    .await
+                    .map_err(|status| {
+                        format!(
+                            "coordinator visibility RPC failed ({}): {}",
+                            status.code(),
+                            status.message()
+                        )
+                    })?;
+                Ok(response.into_inner().pages)
             }
             .await;
             let _ = tx.send(res);
         });
 
-        let bitmap = loop {
+        let wire_pages = loop {
             match rx.recv_timeout(RPC_CANCEL_POLL_INTERVAL) {
                 Ok(res) => break res?,
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
@@ -583,16 +717,43 @@ impl RemoteHeapVisibilityCallback for RemoteVisibilityClient {
             }
         };
 
-        let flags = unpack_visibility_bitmap(&bitmap, unique_ctids.len())?;
-        self.rpc_calls.fetch_add(1, Ordering::Relaxed);
-        self.rpc_ctids.fetch_add(rpc_ctid_count, Ordering::Relaxed);
-
-        let mut cache = self.shared_cache.lock();
-        for (&ctid, &vis) in unique_ctids.iter().zip(&flags) {
-            cache.insert((heap_relid, ctid), vis);
+        if wire_pages.len() != unique_blocks.len() {
+            return Err(format!(
+                "coordinator visibility RPC returned {} pages for {} blocks",
+                wire_pages.len(),
+                unique_blocks.len()
+            ));
         }
-        for (idx, ctid) in misses {
-            out[idx] = cache.get(&(heap_relid, ctid)).copied().unwrap_or(false);
+
+        let mut decoded = Vec::with_capacity(wire_pages.len());
+        for wire in wire_pages {
+            let max_offset = u16::try_from(wire.max_offset).map_err(|_| {
+                format!(
+                    "coordinator visibility RPC max_offset {} out of u16 range",
+                    wire.max_offset
+                )
+            })?;
+            decoded.push(PageVisibilityBitmap::from_bits(
+                max_offset,
+                wire.visible_bits,
+            )?);
+        }
+
+        self.rpc_calls.fetch_add(1, Ordering::Relaxed);
+        self.rpc_blocks
+            .fetch_add(rpc_block_count, Ordering::Relaxed);
+
+        {
+            let mut cache = self.shared_page_cache.write();
+            for (&blk, page) in unique_blocks.iter().zip(decoded) {
+                cache.insert((heap_relid, blk), page);
+            }
+        }
+        let cache = self.shared_page_cache.read();
+        for (idx, blk) in misses {
+            if let Some(page) = cache.get(&(heap_relid, blk)) {
+                out[idx] = page.clone();
+            }
         }
         Ok(out)
     }
@@ -606,26 +767,35 @@ mod tests {
     use tokio_stream::wrappers::TcpListenerStream;
 
     #[test]
-    fn coordinator_visibility_rpc_roundtrip_caching_spill_and_close() {
+    fn coordinator_visibility_rpc_roundtrip_caching_singleflight_spill_and_close() {
         let rt = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(4)
             .enable_all()
             .build()
             .unwrap();
 
         let spilled = Arc::new(AtomicBool::new(false));
         let query_id = next_query_id();
+        let backend_page_reads = Arc::new(AtomicUsize::new(0));
+        let backend_page_reads_for_cb = Arc::clone(&backend_page_reads);
         let state = Arc::new(CoordinatorVisibilityState {
             query_id,
             closed: AtomicBool::new(false),
             spilled: Arc::clone(&spilled),
             checkers: parking_lot::Mutex::new(HashMap::default()),
-            test_handler: Some(Arc::new(|heap_oid, ctids| {
-                let bits: Vec<bool> = ctids
+            page_cache: parking_lot::RwLock::new(HashMap::default()),
+            in_flight: parking_lot::Mutex::new(HashMap::default()),
+            test_handler: Some(Arc::new(move |heap_oid, blocknos| {
+                backend_page_reads_for_cb.fetch_add(blocknos.len(), Ordering::Relaxed);
+                blocknos
                     .iter()
-                    .map(|&c| ((c + u64::from(heap_oid)) & 1) == 1)
-                    .collect();
-                pack_visibility_bitmap(&bits)
+                    .map(|&blk| {
+                        let bits: Vec<bool> = (1..=8u16)
+                            .map(|off| ((blk + heap_oid + u32::from(off)) & 1) == 1)
+                            .collect();
+                        PageVisibilityBitmap::from_bits(8, pack_visibility_bitmap(&bits)).unwrap()
+                    })
+                    .collect()
             })),
         });
 
@@ -646,37 +816,77 @@ mod tests {
             (Url::parse(&format!("http://{addr}")).unwrap(), tx, handle)
         });
 
-        let client = RemoteVisibilityClient::new(query_id, url.clone(), rt.handle().clone());
+        let client1 = RemoteVisibilityClient::new(query_id, url.clone(), rt.handle().clone());
+        let client2 = RemoteVisibilityClient::new(query_id, url.clone(), rt.handle().clone());
 
-        // 1. Visibility RPC roundtrip with deduplication and bitset packing.
-        let ctids = vec![10, 11, 12, 13, 11, 14];
-        let res = client.check_heap_visibility(1, &ctids).unwrap();
-        assert_eq!(res, vec![true, false, true, false, false, true]);
-        assert_eq!(client.counters().rpc_calls, 1);
-        assert_eq!(client.counters().rpc_ctids, 5);
+        // 1. Page-level visibility RPC roundtrip with deduplication.
+        let blocks = vec![10, 11, 12, 11, 13];
+        let pages = client1.check_heap_pages_visibility(1, &blocks).unwrap();
+        assert_eq!(pages.len(), 5);
+        // For heap_oid=1, blk=10, off=2 -> (10+1+2)=13 (odd -> true); off=1 -> 12 (even -> false).
+        assert!(!pages[0].is_offset_visible(1));
+        assert!(pages[0].is_offset_visible(2));
+        assert_eq!(pages[1], pages[3]);
+        assert_eq!(client1.counters().rpc_calls, 1);
+        assert_eq!(client1.counters().rpc_blocks, 4);
+        assert_eq!(backend_page_reads.load(Ordering::Relaxed), 4);
 
-        // 2. Second identical call hits the client cache (0 new RPCs).
-        let res2 = client.check_heap_visibility(1, &[10, 11, 13]).unwrap();
-        assert_eq!(res2, vec![true, false, false]);
-        assert_eq!(client.counters().rpc_calls, 1);
-        assert_eq!(client.counters().cache_hits, 3);
+        // 2. Second identical call on client1 hits client page cache (0 new RPCs).
+        let pages2 = client1.check_heap_pages_visibility(1, &[10, 12]).unwrap();
+        assert_eq!(pages2[0], pages[0]);
+        assert_eq!(pages2[1], pages[2]);
+        assert_eq!(client1.counters().rpc_calls, 1);
+        assert_eq!(client1.counters().cache_hits, 2);
 
-        // 3. ReportSpill sets the coordinator's spilled flag.
-        client.notify_spill_async();
+        // 3. Separate worker (client2) requesting the same blocks hits the coordinator's RAM page
+        // cache with 0 additional backend heap page reads!
+        let pages_c2 = client2
+            .check_heap_pages_visibility(1, &[10, 11, 12, 13])
+            .unwrap();
+        assert_eq!(pages_c2[0], pages[0]);
+        assert_eq!(pages_c2[3], pages[4]);
+        assert_eq!(backend_page_reads.load(Ordering::Relaxed), 4);
+
+        // 3b. Concurrent cold-block requests from multiple workers singleflight on the coordinator
+        // so each dirty heap block is pinned at most once.
+        let cold_blocks: Vec<u32> = (50..66).collect();
+        let handles: Vec<_> = (0..6)
+            .map(|_| {
+                let c = RemoteVisibilityClient::new(query_id, url.clone(), rt.handle().clone());
+                let blks = cold_blocks.clone();
+                std::thread::spawn(move || c.check_heap_pages_visibility(1, &blks).unwrap())
+            })
+            .collect();
+        let mut results = Vec::new();
+        for h in handles {
+            results.push(h.join().unwrap());
+        }
+        for r in &results[1..] {
+            assert_eq!(r, &results[0]);
+        }
+        assert_eq!(
+            backend_page_reads.load(Ordering::Relaxed),
+            4 + cold_blocks.len()
+        );
+
+        // 4. ReportSpill sets the coordinator's spilled flag.
+        client1.notify_spill_async();
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         while !spilled.load(Ordering::Relaxed) && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(spilled.load(Ordering::Relaxed));
 
-        // 4. Query ID mismatch is rejected.
+        // 5. Query ID mismatch is rejected.
         let wrong_client = RemoteVisibilityClient::new(query_id + 999, url, rt.handle().clone());
-        let err = wrong_client.check_heap_visibility(1, &[100]).unwrap_err();
+        let err = wrong_client
+            .check_heap_pages_visibility(1, &[100])
+            .unwrap_err();
         assert!(err.contains("cancelled"), "unexpected error: {err}");
 
-        // 5. After close(), even the matching client receives cancellation.
+        // 6. After close(), even the matching client receives cancellation.
         state.close();
-        let err2 = client.check_heap_visibility(1, &[200]).unwrap_err();
+        let err2 = client1.check_heap_pages_visibility(1, &[200]).unwrap_err();
         assert!(err2.contains("cancelled"), "unexpected error: {err2}");
 
         let _ = shutdown_tx.send(());

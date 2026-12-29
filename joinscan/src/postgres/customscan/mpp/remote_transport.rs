@@ -29,8 +29,8 @@ use datafusion::common::{DataFusionError, Result};
 use datafusion::physical_plan::ExecutionPlan;
 use datafusion_distributed::grpc::{BoxCloneSyncChannel, EndpointExt, create_worker_client};
 use datafusion_distributed::{
-    ChannelResolver, NetworkBoundaryExt, RouteTaskEvent, RouteTaskEventResponse, RouteTaskHandler,
-    WorkerChannel, WorkerResolver,
+    ChannelResolver, RouteTaskEvent, RouteTaskEventResponse, RouteTaskHandler, WorkerChannel,
+    WorkerResolver,
 };
 use futures::future::{BoxFuture, Shared};
 use futures::{FutureExt, Stream};
@@ -46,15 +46,12 @@ use tower::ServiceExt;
 use url::Url;
 
 use crate::api::{HashMap, HashSet};
-use crate::postgres::customscan::joinscan::visibility_filter::VisibilityFilterExec;
 use crate::postgres::customscan::mpp::glue::{BgWorkerCount, LeaderParticipation, MppBudget};
 use crate::postgres::customscan::mpp::remote_registry::{self, DatabaseOid};
 use crate::postgres::customscan::mpp::worker::HTTP2_STREAM_WINDOW_SIZE;
-use crate::scan::execution_plan::PgSearchScanPlan;
-use crate::scan::filter_passthrough_exec::FilterPassthroughExec;
-use crate::scan::segmented_topk_exec::SegmentedTopKExec;
-use crate::scan::tantivy_decode_exec::TantivyDecodeExec;
-use crate::scan::tantivy_fetch_exec::TantivyFetchExec;
+pub use crate::scan::execution_plan::{
+    stage_task_index_requires_coordinator, stage_task_requires_coordinator,
+};
 
 /// Passthrough HTTP/2 header carrying compact query validation and memory metadata.
 /// Intentionally avoids `datafusion-distributed`'s reserved `x-datafusion-distributed-config-`
@@ -678,6 +675,7 @@ impl ChannelResolver for WorkerPeerChannelResolver {
 /// a remote TCP worker, with automatic failover to the coordinator on remote dial/admission errors.
 pub struct PgSearchRouteTaskHandler {
     coordinator_url: Url,
+    remote_urls: Vec<Url>,
     candidates: Vec<Url>,
     mutable_source_indices: HashSet<usize>,
 }
@@ -689,7 +687,7 @@ impl PgSearchRouteTaskHandler {
         leader_participation: LeaderParticipation,
         mutable_source_indices: HashSet<usize>,
     ) -> Self {
-        let mut candidates = remote_urls;
+        let mut candidates = remote_urls.clone();
         if leader_participation.is_participating() {
             candidates.push(coordinator_url.clone());
         }
@@ -698,80 +696,58 @@ impl PgSearchRouteTaskHandler {
         }
         Self {
             coordinator_url,
+            remote_urls,
             candidates,
             mutable_source_indices,
         }
     }
-}
 
-/// Returns `true` if any operator within this stage's specialized plan (stopping at child network
-/// boundaries) requires coordinator-local execution.
-pub fn stage_task_requires_coordinator(
-    plan: &Arc<dyn ExecutionPlan>,
-    mutable_source_indices: &HashSet<usize>,
-) -> bool {
-    if plan.as_ref().as_network_boundary().is_some() {
-        // Child stages behind a network boundary are routed independently.
-        return false;
-    }
-    if let Some(scan) = plan.downcast_ref::<PgSearchScanPlan>()
-        && scan.requires_coordinator()
-    {
-        return true;
-    }
-    if let Some(vis) = plan.downcast_ref::<VisibilityFilterExec>()
-        && vis.requires_coordinator()
-    {
-        return true;
-    }
-    if !mutable_source_indices.is_empty() {
-        if let Some(fetch) = plan.downcast_ref::<TantivyFetchExec>()
-            && fetch.fetch_fields().iter().any(|f| {
-                f.rebuild
-                    .as_ref()
-                    .and_then(|rb| rb.source_idx)
-                    .is_some_and(|idx| mutable_source_indices.contains(&idx))
-            })
-        {
-            return true;
+    fn select_primary_url(
+        &self,
+        stage_plan: &Arc<dyn ExecutionPlan>,
+        task_specialized_plan: &Arc<dyn ExecutionPlan>,
+        task_number: usize,
+        task_count: usize,
+    ) -> Url {
+        if stage_task_requires_coordinator(task_specialized_plan, &self.mutable_source_indices) {
+            return self.coordinator_url.clone();
         }
-        if let Some(decode) = plan.downcast_ref::<TantivyDecodeExec>()
-            && decode.deferred_fields().iter().any(|f| {
-                f.rebuild
-                    .as_ref()
-                    .and_then(|rb| rb.source_idx)
-                    .is_some_and(|idx| mutable_source_indices.contains(&idx))
-            })
-        {
-            return true;
+        // Deterministically inspect all tasks in this stage so that when any task (e.g. `t0`
+        // holding mutable segments) is already pinned to the coordinator, remote-eligible tasks
+        // spread across `remote_urls` starting at `remote_0` rather than leaving `remote_0` idle
+        // and piling `t8` onto the coordinator's single main thread alongside visibility RPCs.
+        let mut stage_has_coord_pinned = false;
+        let mut remote_rank = 0usize;
+        for t in 0..task_count {
+            let pinned = stage_task_index_requires_coordinator(
+                stage_plan,
+                Some(t),
+                &self.mutable_source_indices,
+            );
+            if pinned {
+                stage_has_coord_pinned = true;
+            } else if t < task_number {
+                remote_rank += 1;
+            }
         }
-        if let Some(topk) = plan.downcast_ref::<SegmentedTopKExec>()
-            && topk.deferred_columns().iter().any(|f| {
-                f.rebuild
-                    .as_ref()
-                    .and_then(|rb| rb.source_idx)
-                    .is_some_and(|idx| mutable_source_indices.contains(&idx))
-            })
-        {
-            return true;
-        }
+        let pool = if stage_has_coord_pinned && !self.remote_urls.is_empty() {
+            &self.remote_urls
+        } else {
+            &self.candidates
+        };
+        pool[remote_rank % pool.len()].clone()
     }
-    if let Some(fp) = plan.downcast_ref::<FilterPassthroughExec>() {
-        return stage_task_requires_coordinator(fp.inner(), mutable_source_indices);
-    }
-    plan.children()
-        .into_iter()
-        .any(|child| stage_task_requires_coordinator(child, mutable_source_indices))
 }
 
 #[async_trait]
 impl RouteTaskHandler for PgSearchRouteTaskHandler {
     async fn handle(&self, ev: RouteTaskEvent<'_>) -> Option<Result<RouteTaskEventResponse>> {
-        if stage_task_requires_coordinator(ev.task_specialized_plan, &self.mutable_source_indices) {
-            return Some(ev.dialer.dial(self.coordinator_url.clone()).await);
-        }
-        let idx = ev.task_key.task_number % self.candidates.len();
-        let primary = self.candidates[idx].clone();
+        let primary = self.select_primary_url(
+            ev.stage_plan,
+            ev.task_specialized_plan,
+            ev.task_key.task_number,
+            ev.task_count,
+        );
         match ev.dialer.dial(primary.clone()).await {
             Ok(resp) => Some(Ok(resp)),
             Err(err) if primary != self.coordinator_url => {
@@ -881,5 +857,112 @@ mod tests {
             assert_eq!(client_err.kind(), io::ErrorKind::ConnectionReset);
             assert!(start.elapsed() < std::time::Duration::from_millis(100));
         });
+    }
+
+    #[test]
+    fn route_task_handler_avoids_double_loading_coordinator_when_t0_is_pinned() {
+        use crate::query::SearchQueryInput;
+        use crate::scan::execution_plan::{
+            PgSearchScanPlan, RemotePlacement, RemoteScanVisibility,
+        };
+        use datafusion::arrow::datatypes::Schema;
+        use datafusion_distributed::DistributedLeafExec;
+
+        let coord = Url::parse("http://127.0.0.1:40000/").unwrap();
+        let remotes: Vec<Url> = (0..4)
+            .map(|i| Url::parse(&format!("http://127.0.0.1:{}/", 40001 + i)).unwrap())
+            .collect();
+        let handler = PgSearchRouteTaskHandler::new(
+            coord.clone(),
+            remotes.clone(),
+            LeaderParticipation::Participating,
+            HashSet::default(),
+        );
+
+        let mk_scan = |placement: RemotePlacement| -> Arc<dyn ExecutionPlan> {
+            Arc::new(
+                PgSearchScanPlan::new(
+                    None,
+                    Arc::new(Schema::empty()),
+                    Arc::new(SearchQueryInput::All),
+                    Vec::new(),
+                    None,
+                    0,
+                    None,
+                    1,
+                    None,
+                    None,
+                )
+                .with_remote_placement(placement),
+            )
+        };
+        let remote_place = || RemotePlacement::RemoteEligible {
+            segment_view: Vec::new(),
+            visibility: RemoteScanVisibility::Skip,
+        };
+
+        // Case 1 (clean): all 5 variants remote-eligible -> t0..t3 on remotes 0..3, t4 on coord.
+        let clean_variants: Vec<Arc<dyn ExecutionPlan>> =
+            (0..5).map(|_| mk_scan(remote_place())).collect();
+        let clean_stage: Arc<dyn ExecutionPlan> = Arc::new(
+            DistributedLeafExec::try_new(mk_scan(RemotePlacement::Unset), clean_variants.clone())
+                .unwrap(),
+        );
+        let clean_targets: Vec<Url> = (0..5)
+            .map(|t| handler.select_primary_url(&clean_stage, &clean_variants[t], t, 5))
+            .collect();
+        assert_eq!(
+            clean_targets,
+            vec![
+                remotes[0].clone(),
+                remotes[1].clone(),
+                remotes[2].clone(),
+                remotes[3].clone(),
+                coord.clone(),
+            ]
+        );
+
+        // Case 2 (dirty/mutable t0): t0 pinned to coord, t1..t4 remote-eligible -> t0 on coord,
+        // t1..t4 spread evenly across remotes 0..3 (no idle remote_0, no double-loaded coord!).
+        let mut dirty_variants: Vec<Arc<dyn ExecutionPlan>> =
+            vec![mk_scan(RemotePlacement::CoordinatorOnly)];
+        dirty_variants.extend((1..5).map(|_| mk_scan(remote_place())));
+        let dirty_stage: Arc<dyn ExecutionPlan> = Arc::new(
+            DistributedLeafExec::try_new(mk_scan(RemotePlacement::Unset), dirty_variants.clone())
+                .unwrap(),
+        );
+        let dirty_targets: Vec<Url> = (0..5)
+            .map(|t| handler.select_primary_url(&dirty_stage, &dirty_variants[t], t, 5))
+            .collect();
+        assert_eq!(
+            dirty_targets,
+            vec![
+                coord,
+                remotes[0].clone(),
+                remotes[1].clone(),
+                remotes[2].clone(),
+                remotes[3].clone(),
+            ]
+        );
+
+        // Case 3 (co-partitioned sibling blocking): side A has RemoteEligible variants while
+        // side B has all CoordinatorOnly variants -> every task in the stage requires coordinator.
+        let blocked_variants: Vec<Arc<dyn ExecutionPlan>> = (0..5)
+            .map(|_| mk_scan(RemotePlacement::CoordinatorOnly))
+            .collect();
+        let blocked_leaf: Arc<dyn ExecutionPlan> = Arc::new(
+            DistributedLeafExec::try_new(mk_scan(RemotePlacement::Unset), blocked_variants)
+                .unwrap(),
+        );
+        let co_stage: Arc<dyn ExecutionPlan> =
+            datafusion::physical_plan::union::UnionExec::try_new(vec![clean_stage, blocked_leaf])
+                .unwrap();
+        for t in 0..5 {
+            assert!(stage_task_index_requires_coordinator(
+                &co_stage,
+                Some(t),
+                &HashSet::default()
+            ));
+        }
     }
 }

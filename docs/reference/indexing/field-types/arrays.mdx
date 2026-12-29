@@ -148,7 +148,7 @@ PrintResults(await dbContext.MockItems
 (2 rows)
 ```
 
-Text arrays can be [tokenized](/reference/tokenizers/overview) and [filtered](/reference/token-filters/overview) in the same way as text fields. To match each tag as a whole, use the `literal` tokenizer:
+Text arrays can be [tokenized](/reference/tokenizers/overview) and [filtered](/reference/token-filters/overview) in the same way as text fields. To match individual array elements exactly, use the `literal` tokenizer. For example, a search for `computer` will no longer match the tag `computer accessories`.
 
 <CodeGroup>
 ```sql SQL

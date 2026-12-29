@@ -4,6 +4,8 @@ description: JOIN types and pushdown requirements supported by ParadeDB
 canonical: https://www.paradedb.com/docs/reference/joins/overview
 ---
 
+import OrdersSetup from "/snippets/orders-setup.mdx";
+
 ParadeDB supports all standard Postgres `JOIN` types, including:
 
 - `INNER JOIN`
@@ -41,27 +43,56 @@ Join pushdown is automatically used when a query meets the following conditions 
 
 If any checks fail (including unsupported `ORDER BY` shapes), ParadeDB emits a `WARNING` controlled by `paradedb.planner_warnings` explaining why and falls back to Postgres' native join execution. Vector distance `ORDER BY` currently requires ascending order on `INNER` or `SEMI` joins and excludes rows with a `NULL` vector (matching Base Scan behavior).
 
-To demonstrate, let's create a second table called `orders` that can be joined with `mock_items`. If you already set up `orders` in [Joined Scores](/reference/full-text/score#joined-scores), skip the following block.
+To demonstrate, let's create a second table called `orders` that can be joined with `mock_items`. If you already set up `orders` in [Joined Scores](/reference/full-text/score#joined-scores), skip this step.
 
-```sql
-CALL pdb.create_paradedb_test_table(
-  schema_name => 'public',
-  table_name => 'orders',
-  table_type => 'Orders'
-);
+<OrdersSetup />
 
-CREATE INDEX orders_idx ON orders
-USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+To see the first three orders, run the following query:
 
-ALTER TABLE orders
-ADD CONSTRAINT foreign_key_product_id
-FOREIGN KEY (product_id)
-REFERENCES mock_items(id);
-```
-
-```sql
+<CodeGroup>
+```sql SQL
 SELECT * FROM orders ORDER BY order_id LIMIT 3;
 ```
+
+```ts Prisma
+await orders.query(
+  orders.sql.public.orders
+    .select(
+      "order_id",
+      "product_id",
+      "order_quantity",
+      "order_total",
+      "customer_name",
+    )
+    .orderBy("order_id")
+    .limit(3)
+    .build(),
+);
+```
+
+```ts Drizzle
+await db.select().from(orders).orderBy(orders.orderId).limit(3);
+```
+
+```python Django
+Order.objects.order_by("order_id").values()[:3]
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+
+session.execute(select(Order.__table__).order_by(Order.order_id).limit(3)).all()
+```
+
+```ruby Rails
+Order.order(:order_id).limit(3)
+```
+
+```cs EF Core
+PrintResults(await dbContext.Orders.OrderBy(order => order.OrderId).Take(3).ToListAsync());
+```
+
+</CodeGroup>
 
 ```csv Expected Response
  order_id | product_id | order_quantity | order_total | customer_name
@@ -73,8 +104,6 @@ SELECT * FROM orders ORDER BY order_id LIMIT 3;
 ```
 
 ## Supported Join Types
-
-For the ORM examples, use the `orders` mapping from [Joined Scores](/reference/full-text/score#joined-scores).
 
 <Note>
   To verify join pushdown for any of the examples below, run `EXPLAIN` on the

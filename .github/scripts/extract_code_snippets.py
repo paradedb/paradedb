@@ -60,7 +60,7 @@ MODEL_GROUPS = {
         "DocumentChunk",
         "document_chunks",
     ),
-    "reference__full-text__score__group-003": ("Order", "orders"),
+    "snippets__orders-setup__group-001": ("Order", "orders"),
     EXTERNAL + "group-001": ("MockItemGeo", "mock_items_geo"),
     EXTERNAL + "group-003": ("MockItemPath", "mock_items_paths"),
 }
@@ -236,14 +236,6 @@ def sql_sources(outside, setups):
         )
         if not sources[page]:
             raise ValueError(f"Missing SQL setup in {page}")
-    if not any(
-        key.startswith("reference/joins/overview.mdx::")
-        and fence["body"].strip() == sources["orders"].strip()
-        for key, fence in outside.items()
-    ):
-        raise ValueError(
-            "The joins and joined scores examples must use the same orders setup"
-        )
     return sources
 
 

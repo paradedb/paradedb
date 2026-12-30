@@ -1,9 +1,6 @@
 name: Prepare segment benchmarks
 description: Configure an isolated local or S3 benchmark run
 inputs:
-  role_arn:
-    description: CI role for the isolated S3 prefix
-    default: ""
   workload:
     description: Dataset and layout for this job
     required: true
@@ -25,7 +22,6 @@ runs:
       shell: bash
       env:
         WORKLOAD: ${{ inputs.workload }}
-        ROLE: ${{ inputs.role_arn }}
         QUERY_FILTER: ${{ inputs.query_filter || '' }}
       run: |
         set -euo pipefail
@@ -33,10 +29,6 @@ runs:
         [[ "$WORKLOAD" =~ ^[a-zA-Z0-9._-]+$ ]]
         [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
         if [[ -d source/.git ]]; then [[ "$(git -C source rev-parse HEAD)" == "$GITHUB_SHA" ]]; fi
-        if [[ "$SEGMENT_MODE" == s3 && -z "$ROLE" ]]; then
-          echo "::error::Set S3_BENCHMARK_ROLE_ARN to the CI role for versioned benchmark segments."
-          exit 1
-        fi
         work=$(mktemp -d)
         prefix="s3-segments/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$WORKLOAD/$(cat /proc/sys/kernel/random/uuid)"
         output="$GITHUB_WORKSPACE/segment-results/$WORKLOAD"
@@ -59,7 +51,7 @@ runs:
       id: segments
       uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
       with:
-        role-to-assume: ${{ inputs.role_arn }}
+        role-to-assume: arn:aws:iam::858265286872:role/paradedb-benchmark-write
         role-duration-seconds: 43200
         role-session-name: segments-${{ github.run_id }}-${{ github.run_attempt }}
         aws-region: us-east-1
@@ -68,9 +60,9 @@ runs:
         output-env-credentials: false
         inline-session-policy: >-
           {"Version":"2012-10-17","Statement":[
-            {"Effect":"Allow","Action":["s3:GetBucketVersioning","s3:GetBucketPublicAccessBlock","s3:GetEncryptionConfiguration"],"Resource":"arn:aws:s3:::paradedb-benchmark"},
-            {"Effect":"Allow","Action":"s3:ListBucketVersions","Resource":"arn:aws:s3:::paradedb-benchmark","Condition":{"StringLike":{"s3:prefix":"${{ env.SEGMENT_PREFIX }}/*"}}},
-            {"Effect":"Allow","Action":["s3:PutObject","s3:GetObject","s3:GetObjectVersion","s3:AbortMultipartUpload"],"Resource":"arn:aws:s3:::paradedb-benchmark/${{ env.SEGMENT_PREFIX }}/*"}
+            {"Effect":"Allow","Action":["s3:GetBucketVersioning","s3:GetBucketPublicAccessBlock","s3:GetEncryptionConfiguration"],"Resource":"arn:aws:s3:::paradedb-benchmark-segments"},
+            {"Effect":"Allow","Action":"s3:ListBucketVersions","Resource":"arn:aws:s3:::paradedb-benchmark-segments","Condition":{"StringLike":{"s3:prefix":"${{ env.SEGMENT_PREFIX }}/*"}}},
+            {"Effect":"Allow","Action":["s3:PutObject","s3:GetObject","s3:GetObjectVersion","s3:AbortMultipartUpload"],"Resource":"arn:aws:s3:::paradedb-benchmark-segments/${{ env.SEGMENT_PREFIX }}/*"}
           ]}
 
     - name: Verify bucket and isolate server credentials

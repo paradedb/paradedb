@@ -21,9 +21,6 @@ check_ref() {
   }
 }
 check_ref
-if [[ "$mode" != local ]]; then
-  gh variable get S3_BENCHMARK_ROLE_ARN --repo "$repo" >/dev/null
-fi
 
 dispatch() {
   local workflow=$1

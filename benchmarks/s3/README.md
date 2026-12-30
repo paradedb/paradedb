@@ -4,7 +4,7 @@ Use the same revision for both arms. The five manual workflows have a `segment_s
 
 ## Requirements
 
-The GitHub repository variable `S3_BENCHMARK_ROLE_ARN` points to a trusted GitHub OIDC role in the CI account. Restrict its trust to trusted manual runs of the benchmark workflows. The role needs a 12-hour session for HN and permission to check versioning, public access and encryption on `paradedb-benchmark` in us-east-1. Grant version listing, object uploads, versioned reads and multipart aborts only under `s3-segments/`. The action further restricts sessions to a unique run prefix. Ordinary snapshot credentials stay separate. Never put credentials into SQL, Compose, fixtures or artifacts.
+The `benchmark-segments` action assumes `paradedb-benchmark-write` through GitHub OIDC for up to 12 hours. Its session policy allows bucket checks on `paradedb-benchmark-segments` in us-east-1 and limits uploads, version listing, reads and multipart aborts to the run’s prefix under `s3-segments/`. Ordinary snapshot credentials stay separate. Never put credentials into SQL, Compose, fixtures or artifacts.
 
 Run the read-only preflight with the intended identity. The extension also validates the bucket before enabling uploads. Keep all completed versions. A failed prerequisite blocks S3 measurement.
 

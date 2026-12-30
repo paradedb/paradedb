@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-bucket=paradedb-benchmark
+bucket=paradedb-benchmark-segments
 export AWS_REGION=us-east-1
 aws s3api get-bucket-versioning --bucket "$bucket" | jq -se '.[0].Status=="Enabled"'
 aws s3api get-public-access-block --bucket "$bucket" | jq -se '

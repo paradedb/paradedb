@@ -282,16 +282,12 @@ test("the pdbench search profile matches the loader for HN and Cohere", async ()
   }
 });
 
-test("workflows pass the role to the composite action", () => {
+test("the composite action assumes the benchmark write role", () => {
   const action = source(".github/actions/benchmark-segments/action.yml");
-  assert(!action.includes("vars."));
-  assert.match(action, /role-to-assume: \$\{\{ inputs.role_arn \}\}/);
-  for (const name of workflows) {
-    assert.match(
-      workflow(name),
-      /role_arn: \$\{\{ vars.S3_BENCHMARK_ROLE_ARN \}\}/,
-    );
-  }
+  assert.match(
+    action,
+    /role-to-assume: arn:aws:iam::858265286872:role[/]paradedb-benchmark-write$/m,
+  );
 });
 
 test("Stressgres replication lag uses a quoted multiline job title", async () => {

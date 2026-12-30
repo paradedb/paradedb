@@ -1,6 +1,9 @@
 name: Prepare segment benchmarks
 description: Configure an isolated local or S3 benchmark run
 inputs:
+  role_arn:
+    description: CI role for the isolated S3 prefix
+    default: ""
   workload:
     description: Dataset and layout for this job
     required: true
@@ -22,7 +25,7 @@ runs:
       shell: bash
       env:
         WORKLOAD: ${{ inputs.workload }}
-        ROLE: ${{ vars.S3_BENCHMARK_ROLE_ARN }}
+        ROLE: ${{ inputs.role_arn }}
         QUERY_FILTER: ${{ inputs.query_filter || '' }}
       run: |
         set -euo pipefail
@@ -56,7 +59,7 @@ runs:
       id: segments
       uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
       with:
-        role-to-assume: ${{ vars.S3_BENCHMARK_ROLE_ARN }}
+        role-to-assume: ${{ inputs.role_arn }}
         role-duration-seconds: 43200
         role-session-name: segments-${{ github.run_id }}-${{ github.run_attempt }}
         aws-region: us-east-1

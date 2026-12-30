@@ -263,6 +263,7 @@ jobs:
         if: env.SEGMENT_MODE != ''
         uses: ./.github/actions/benchmark-segments
         with:
+          role_arn: ${{ vars.S3_BENCHMARK_ROLE_ARN }}
           workload: stackoverflow-${{ matrix.index }}
           query_filter: ${{ inputs.query_filter }}
 

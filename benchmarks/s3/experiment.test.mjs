@@ -281,3 +281,15 @@ test("the pdbench search profile matches the loader for HN and Cohere", async ()
     );
   }
 });
+
+test("workflows pass the role to the composite action", () => {
+  const action = source(".github/actions/benchmark-segments/action.yml");
+  assert(!action.includes("vars."));
+  assert.match(action, /role-to-assume: \$\{\{ inputs.role_arn \}\}/);
+  for (const name of workflows) {
+    assert.match(
+      workflow(name),
+      /role_arn: \$\{\{ vars.S3_BENCHMARK_ROLE_ARN \}\}/,
+    );
+  }
+});

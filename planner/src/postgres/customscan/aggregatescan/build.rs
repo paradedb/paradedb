@@ -308,6 +308,14 @@ impl AggregateCSClause {
         self.limit_offset.as_ref().and_then(|lo| lo.static_fetch())
     }
 
+    /// A fallback for a potentially over-cap GROUP BY needs every bucket
+    /// unless Tantivy can return an exact prefix in grouping-key order.
+    pub fn require_key_ordered_limit(&mut self) {
+        if !self.orderby.has_pushed_orders() {
+            self.limit_offset = None;
+        }
+    }
+
     pub fn index_created_by_version(&self) -> Option<Version> {
         self.index_created_by_version
     }

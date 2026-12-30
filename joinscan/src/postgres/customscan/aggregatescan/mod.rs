@@ -183,9 +183,10 @@ pub fn aggregation_results_iter(
     let mut parallelism = AggregateParallelism::default();
     let collect_visibility_stats =
         unsafe { !planstate.is_null() && !(*planstate).instrument.is_null() };
+    let manifest = state.custom_state_mut().source_manifests.pop();
     let result: AggregationResults = execute_aggregate(
         state.custom_state().indexrel(),
-        state.custom_state().source_manifests.first(),
+        manifest.as_ref(),
         query,
         AggregateRequest::Sql(aggregate_clause),
         visibility,
@@ -857,16 +858,8 @@ impl CustomScan for AggregateScan {
                     .as_ref()
                     .is_some_and(PdbAggRoute::references_uuid_bytes)
                     || unsafe { reads_uuid_bytes(builder.args(), input_rel) };
-                // Tantivy can aggregate arrays unless the query also needs UUID bytes.
-                let pdb_route = pdb_route.filter(|route| {
-                    if !uuid_bytes && route.references_array() {
-                        if exact_sum {
-                            Self::report_inexact_sum("the aggregation reads an array field".into());
-                        }
-                        return false;
-                    }
-                    true
-                });
+                let pdb_route =
+                    pdb_route.filter(|route| exact_sum || uuid_bytes || !route.references_array());
                 let deferred_json = pdb_route
                     .as_ref()
                     .is_some_and(PdbAggRoute::has_deferred_json);
@@ -919,7 +912,7 @@ impl CustomScan for AggregateScan {
                         } else if tantivy_candidate
                             && remote_groups_exceed_cap(builder.args(), input_rel, max_buckets)
                         {
-                            (true, true)
+                            (true, has_paradedb_agg)
                         } else {
                             (false, false)
                         }
@@ -942,7 +935,7 @@ impl CustomScan for AggregateScan {
                 if !tantivy_candidate && unsafe { mentions_uuid_bytes(builder.args(), input_rel) } {
                     return Vec::new();
                 }
-                Self::build_tantivy_aggregate_path(builder, has_paradedb_agg, shape)
+                Self::build_tantivy_aggregate_path(builder, has_paradedb_agg, shape, false)
             }
             pg_sys::RelOptKind::RELOPT_JOINREL => {
                 if !gucs::enable_aggregate_custom_scan() && !has_paradedb_agg_recursive {
@@ -1761,6 +1754,7 @@ impl AggregateScan {
         builder: CustomPathBuilder<Self>,
         has_paradedb_agg: bool,
         shape: GroupingShape,
+        is_fallback: bool,
     ) -> Vec<pg_sys::CustomPath> {
         let parent_relids = builder.args().input_rel().relids;
         let Some(heap_rti) = (unsafe { range_table::bms_exactly_one_member(parent_relids) }) else {
@@ -1813,6 +1807,9 @@ impl AggregateScan {
         );
         match AggregateCSClause::build_with_scan_tlist(builder, &source_context) {
             Ok((builder, mut aggregate_clause, raw_scan_tlist)) => {
+                if is_fallback {
+                    aggregate_clause.require_key_ordered_limit();
+                }
                 Self::mark_contexts_successful(unsafe { rte_alias_or_unknown(heap_rte) });
 
                 let builder = unsafe {
@@ -1963,6 +1960,7 @@ impl AggregateScan {
                     CustomPathBuilder::new(args.root, args.output_rel, args),
                     required_pdb_func.is_some(),
                     shape,
+                    true,
                 )
             }
             Err(AggregatePathDecline::Quiet) => Vec::new(),
@@ -2297,10 +2295,11 @@ impl AggregateScan {
             && targetlist
                 .pdb_agg_requests()
                 .any(PdbAggRequest::has_deferred_json)
-            && let Ok((clause, raw)) =
+            && let Ok((mut clause, raw)) =
                 AggregateCSClause::from_pg_with_scan_tlist(builder.args(), source)
             && unsafe { pg_sys::equal(raw.as_ptr().cast(), raw_scan_tlist.as_ptr().cast()) }
         {
+            clause.require_key_ordered_limit();
             Some(Box::new(clause))
         } else {
             None

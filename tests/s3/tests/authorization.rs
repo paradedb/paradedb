@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 
 use s3_tests::*;
+use serde_json::Value;
 use std::collections::HashSet;
 use std::io::Write;
 
@@ -343,10 +344,11 @@ fn profiled_grouping_above_bucket_cap() {
 }
 
 const LARGE_BIGINT: i64 = (1 << 53) + 1;
+const BUCKET_CAP: usize = 10;
+const CATEGORIES: usize = BUCKET_CAP * 8;
+const REMOTE_PRODUCTS: &str = "ALTER INDEX products_idx SET(s3_profile='test',s3_min_segment_size=0); REINDEX INDEX products_idx";
 
 fn selective_products(db: &Cluster) -> String {
-    const BUCKET_CAP: usize = 10;
-    const CATEGORIES: usize = BUCKET_CAP * 8;
     db.sql(&format!(r#"CREATE TABLE products(id int PRIMARY KEY, body text, category text, metadata jsonb, n bigint, k int);
         INSERT INTO products SELECT id, CASE WHEN id=1 THEN 'laptop' ELSE 'mobile' END,
             'group'||id,'{{"qty":1,"key":"black"}}'::jsonb,{LARGE_BIGINT},NULL FROM generate_series(1,{CATEGORIES}) id;
@@ -355,6 +357,178 @@ fn selective_products(db: &Cluster) -> String {
     format!(
         "{AGG_SETTINGS}; SET paradedb.max_term_agg_buckets={BUCKET_CAP}; SET max_parallel_workers_per_gather=0"
     )
+}
+
+#[test]
+fn coalesced_bigint_sum_is_exact_below_bucket_cap() {
+    const HIGH_CAP: usize = CATEGORIES + 1;
+    let db = Cluster::new();
+    selective_products(&db);
+    let query = "SELECT category,sum(coalesce(n,0)) FROM products WHERE body ||| 'laptop' GROUP BY category";
+    let exact = db.sql(&format!(
+        "SET paradedb.enable_aggregate_custom_scan=off; {query}"
+    ));
+    assert_eq!(exact, format!("group1|{LARGE_BIGINT}"));
+    let sql = format!("{AGG_SETTINGS}; SET paradedb.max_term_agg_buckets={HIGH_CAP}; {query}");
+    let local = db.sql(&sql);
+    let warnings = db.notices(&format!("{AGG_SETTINGS}; EXPLAIN SELECT SUM(COALESCE((metadata->>'score')::bigint, -1)) FROM products WHERE id @@@ pdb.all()"));
+    assert!(
+        warnings.contains("COALESCE default -1 for 'metadata.score' does not fit"),
+        "{warnings}"
+    );
+    db.sql(REMOTE_PRODUCTS);
+    let remote = db.sql(&sql);
+    assert_eq!([local, remote], [exact.clone(), exact]);
+}
+
+#[test]
+fn s3_fallback_preserves_plain_bigint_sum() {
+    let db = Cluster::new();
+    let settings = selective_products(&db);
+    db.sql(REMOTE_PRODUCTS);
+    let query = "SELECT category,sum(coalesce(n,0)) FROM products WHERE body ||| 'laptop' GROUP BY category";
+    assert_eq!(
+        db.sql(&format!("{settings}; {query}")),
+        format!("group1|{LARGE_BIGINT}")
+    );
+}
+
+#[test]
+fn s3_fallback_preserves_plain_group_count() {
+    let db = Cluster::new();
+    let settings = selective_products(&db);
+    db.sql(REMOTE_PRODUCTS);
+    let query = "SELECT category,min(coalesce(k,0)) FROM products WHERE body ||| 'mobile' GROUP BY category ORDER BY category";
+    let expected = db.sql(&format!(
+        "SET paradedb.enable_aggregate_custom_scan=off; {query}"
+    ));
+    assert_eq!(expected.lines().count(), CATEGORIES - 1);
+    assert_eq!(db.sql(&format!("{settings}; {query}")), expected);
+}
+
+#[test]
+fn s3_fallback_exact_sum_and_array_buckets() {
+    let db = Cluster::new();
+    db.sql(&format!("CREATE TABLE products(id int PRIMARY KEY, body text, n bigint, tags text[]);
+        INSERT INTO products VALUES (1,'laptop',{LARGE_BIGINT},ARRAY['blue','green']);
+        CREATE INDEX products_idx ON products USING paradedb(id,body,n,(tags::pdb.literal)) WITH(mutable_segment_rows=0);
+        ANALYZE products"));
+    let query = r#"SELECT sum(n),pdb.agg('{"terms":{"field":"tags","order":{"_key":"asc"}}}')
+        FROM products WHERE body ||| 'laptop'"#;
+    for ddl in [None, Some(REMOTE_PRODUCTS)] {
+        if let Some(ddl) = ddl {
+            db.sql(ddl);
+        }
+        let result = db.sql(&format!("{AGG_SETTINGS}; {query}"));
+        let (sum, terms) = result.split_once('|').unwrap();
+        assert_eq!(sum, LARGE_BIGINT.to_string());
+        let terms = terms.parse::<Value>().unwrap();
+        let buckets = terms["buckets"].as_array().unwrap();
+        assert_eq!(buckets.len(), 2);
+        for (bucket, key) in buckets.iter().zip(["blue", "green"]) {
+            assert_eq!(bucket["key"], key);
+            assert_eq!(bucket["doc_count"], 1);
+        }
+    }
+}
+
+fn skewed_categories(db: &Cluster) -> String {
+    const LAST: usize = BUCKET_CAP * 2 + 1;
+    db.sql(&format!(r#"CREATE TABLE products(id int PRIMARY KEY, body text, category text, metadata jsonb, k int);
+        INSERT INTO products SELECT id,'laptop',
+            CASE WHEN id={LAST} THEN 'the_longest_category' ELSE 'c'||((id-1)%{BUCKET_CAP}) END,
+            '{{"qty":1}}'::jsonb,id FROM generate_series(1,{LAST}) id;
+        CREATE INDEX products_idx ON products USING paradedb(id,body,(category::pdb.literal),(metadata::pdb.simple('columnar=true')),k)
+            WITH(mutable_segment_rows=0); ANALYZE products"#));
+    format!(
+        "{AGG_SETTINGS}; SET paradedb.max_term_agg_buckets={BUCKET_CAP}; SET max_parallel_workers_per_gather=0"
+    )
+}
+
+const LONGEST_CATEGORY: &str = "FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY length(category) DESC LIMIT 1";
+
+#[test]
+fn s3_fallback_plain_limit_preserves_expression_order() {
+    let db = Cluster::new();
+    let settings = skewed_categories(&db);
+    let query = format!("{settings}; SELECT category,min(coalesce(k,0)) {LONGEST_CATEGORY}");
+    let expected = db.sql(&query);
+    assert!(expected.starts_with("the_longest_category|"), "{expected}");
+    db.sql(REMOTE_PRODUCTS);
+    assert_eq!(db.sql(&query), expected);
+}
+
+#[test]
+fn s3_fallback_checks_truncation_after_planner_decline() {
+    let db = Cluster::new();
+    let settings = skewed_categories(&db);
+    db.sql(REMOTE_PRODUCTS);
+    let target = r#"SELECT category,min(coalesce(k,0)),pdb.agg('{"sum":{"field":"k"}}')"#;
+    let query = format!("{settings}; {target} {LONGEST_CATEGORY}");
+    let error = db.error(&query);
+    assert!(error.contains("max_term_agg_buckets"), "{error}");
+    let ordered = db.sql(&query.replace("length(category)", "category"));
+    assert!(ordered.starts_with("the_longest_category|"), "{ordered}");
+}
+
+#[test]
+fn s3_fallback_checks_truncation_after_json_resolution() {
+    let db = Cluster::new();
+    let settings = skewed_categories(&db);
+    db.sql(REMOTE_PRODUCTS);
+    let target = r#"SELECT category,count(*),pdb.agg('{"value_count":{"field":"metadata.qty"}}')"#;
+    let query = format!("{target} {LONGEST_CATEGORY}");
+    db.offline();
+    let plan = db.sql(&format!("{settings}; EXPLAIN (VERBOSE) {query}"));
+    assert!(plan.contains("DataFusion"), "{plan}");
+    assert!(db.bucket().requests.is_empty());
+    db.bucket().offline = false;
+    let error = db.error(&format!("{settings}; {query}"));
+    assert!(error.contains("max_term_agg_buckets"), "{error}");
+}
+
+#[test]
+fn s3_fallback_counts_all_buckets_before_taking_topk() {
+    let db = Cluster::new();
+    let settings = skewed_categories(&db);
+    db.sql(REMOTE_PRODUCTS);
+    let query = r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.qty"}}')
+        FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY count(*) ASC LIMIT 1"#;
+    let error = db.error(&format!("{settings}; {query}"));
+    assert!(
+        error.contains("max_term_agg_buckets") || error.contains("bucket limit"),
+        "{error}"
+    );
+}
+
+#[test]
+fn s3_fallback_cursor_releases_cleanup_admission_after_collection() {
+    let db = Cluster::new();
+    let settings = selective_products(&db);
+    db.sql("UPDATE products SET body='laptop' WHERE id=2");
+    db.sql(REMOTE_PRODUCTS);
+    db.sql("DELETE FROM products WHERE id=3");
+    let query = r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.qty"}}')
+        FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY category"#;
+    let plan = db.sql(&format!("{settings}; EXPLAIN (VERBOSE) {query}"));
+    assert!(plan.contains("DataFusion"), "{plan}");
+    let mut client = db.client();
+    writeln!(client.stdin.as_mut().unwrap(),
+        "{settings}; BEGIN; DECLARE c CURSOR FOR {query}; FETCH 1 FROM c; SET LOCAL application_name='paused_aggregate';").unwrap();
+    wait_until(SHORT_WAIT, || {
+        db.number("SELECT count(*) FROM pg_stat_activity WHERE application_name='paused_aggregate' AND state='idle in transaction'") == 1
+    });
+    let locks = db.number("SELECT count(*) FROM pg_locks JOIN pg_stat_activity USING (pid)
+        WHERE application_name='paused_aggregate' AND locktype='page' AND relation='products_idx'::regclass AND mode='ShareLock' AND granted");
+    if locks == 0 {
+        db.sql("VACUUM (INDEX_CLEANUP ON) products");
+    }
+    let rows = db.finish(client, "FETCH ALL FROM c; COMMIT;");
+    assert_eq!(locks, 0, "{rows}");
+    assert!(
+        rows.contains("group1|1|") && rows.contains("group2|1|"),
+        "{rows}"
+    );
 }
 
 #[test]
@@ -474,6 +648,13 @@ fn profiled_json_topk_with_having_uses_datafusion() {
         FROM products WHERE body ||| 'laptop' GROUP BY category HAVING count(*)>1
         ORDER BY count(*) DESC LIMIT 1"#,
         ["electronics|2", "silver"],
+    );
+    check_required_datafusion(
+        "",
+        r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.key"}}')
+        FROM products WHERE body ||| 'laptop' GROUP BY category HAVING count(*)=1
+        ORDER BY count(*) DESC LIMIT 1"#,
+        ["toys|1", "black"],
     );
 }
 

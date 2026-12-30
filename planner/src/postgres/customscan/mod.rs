@@ -55,6 +55,7 @@ pub mod vector_cost;
 pub mod vector_sort;
 
 use crate::api::window_aggregate::window_agg_oid;
+use crate::postgres::customscan::aggregatescan::join_targetlist::unwrap_to_var;
 use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;
 use crate::postgres::customscan::builders::custom_scan::CustomScanBuilder;
 use crate::postgres::customscan::builders::custom_state::{
@@ -375,9 +376,7 @@ impl CreateUpperPathsHookArgs {
             return false;
         }
 
-        let is_matching_var = |expr: *mut pg_sys::Node| {
-            aggregatescan::join_targetlist::unwrap_to_var(expr).is_some_and(&matches)
-        };
+        let is_matching_var = |expr: *mut pg_sys::Node| unwrap_to_var(expr).is_some_and(&matches);
 
         let is_matching_aggregate = |node: *mut pg_sys::Node| {
             crate::nodecast!(Aggref, node).is_some_and(|aggref| {
@@ -418,8 +417,13 @@ impl CreateUpperPathsHookArgs {
                         || PgList::<pg_sys::TargetEntry>::from_pg((*aggref).args)
                             .iter_ptr()
                             .any(|arg| {
-                                aggregatescan::join_targetlist::unwrap_to_var((*arg).expr.cast())
-                                    .is_some()
+                                let expr = (*arg).expr.cast::<pg_sys::Node>();
+                                let field = nodecast!(CoalesceExpr, expr)
+                                    .and_then(|coalesce| {
+                                        PgList::<pg_sys::Node>::from_pg((*coalesce).args).get_ptr(0)
+                                    })
+                                    .unwrap_or(expr);
+                                unwrap_to_var(field).is_some()
                             }))
             })
         };

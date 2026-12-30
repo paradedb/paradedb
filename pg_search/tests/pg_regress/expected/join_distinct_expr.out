@@ -1004,7 +1004,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  JoinScan not used: DISTINCT columns must be columnar indexed (tables: p, s)
+WARNING:  JoinScan not used: target list expression returns type 'jsonb' which is not supported for Arrow conversion (tables: p, s)
                                                                                                            QUERY PLAN                                                                                                           
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -1035,7 +1035,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  JoinScan not used: DISTINCT columns must be columnar indexed (tables: p, s)
+WARNING:  JoinScan not used: target list expression returns type 'jsonb' which is not supported for Arrow conversion (tables: p, s)
  supplier_json |      name       
 ---------------+-----------------
  "TechCorp"    | 

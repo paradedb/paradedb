@@ -775,7 +775,7 @@ JOIN nonequi_offers o ON i.unindexed_weight < o.min_price
 WHERE i.description ||| 'ergonomic'
 ORDER BY i.id, o.id
 LIMIT 10;
-WARNING:  JoinScan not used: outer-join ON residual predicates are not supported (tables: i, o)
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (tables: i, o)
                                                                                                           QUERY PLAN                                                                                                           
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -806,7 +806,7 @@ JOIN nonequi_offers o ON i.unindexed_weight < o.min_price
 WHERE i.description ||| 'ergonomic'
 ORDER BY i.id, o.id
 LIMIT 10;
-WARNING:  JoinScan not used: outer-join ON residual predicates are not supported (tables: i, o)
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (tables: i, o)
  id  |        name         |  promo_name   
 -----+---------------------+---------------
  101 | Mechanical Keyboard | Budget Saver
@@ -828,7 +828,7 @@ WHERE i.description ||| 'ergonomic'
   )
 ORDER BY i.id
 LIMIT 10;
-WARNING:  JoinScan not used: outer-join ON residual predicates are not supported (tables: i, o)
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (tables: i, o)
                                                                                                           QUERY PLAN                                                                                                           
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -863,7 +863,7 @@ WHERE i.description ||| 'ergonomic'
   )
 ORDER BY i.id
 LIMIT 10;
-WARNING:  JoinScan not used: outer-join ON residual predicates are not supported (tables: i, o)
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (tables: i, o)
  id | name 
 ----+------
 (0 rows)

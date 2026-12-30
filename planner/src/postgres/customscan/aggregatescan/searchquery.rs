@@ -69,7 +69,7 @@ impl CustomScanClause for SearchQueryClause {
         // has no aggregate to WHERE and drops a constant true one, but
         // `hasHavingQual` stays set. `havingQual` holds only what is left.
         if unsafe { !(*args.root().parse).havingQual.is_null() } {
-            return Err("HAVING clause is not supported (see https://github.com/paradedb/paradedb/issues/4206)".into());
+            return Err(CustomScanBuildError::Fixable("HAVING clause is not supported (see https://github.com/paradedb/paradedb/issues/4206)".into()));
         }
 
         let (restrict_info, ri_type) = restrict_info(args.input_rel());
@@ -99,7 +99,9 @@ impl CustomScanClause for SearchQueryClause {
 
         if has_correlation && !crate::gucs::enable_filter_pushdown() {
             // Can't handle correlation without HeapFilter support
-            return Err("correlated subqueries require paradedb.enable_filter_pushdown".into());
+            return Err(CustomScanBuildError::Fixable(
+                "correlated subqueries require paradedb.enable_filter_pushdown".into(),
+            ));
         }
 
         let mut where_qual_state = QualExtractState::default();

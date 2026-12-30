@@ -566,7 +566,7 @@ JOIN (
     WHERE author IN (SELECT author FROM score_test WHERE content ||| 'technology')
 ) b ON a.author = b.author AND a.title <> b.title
 ORDER BY a.title, a.author, a.rating, a.score, b.title;
-WARNING:  JoinScan not used: outer-join ON residual predicates are not supported (table: score_test)
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (table: score_test)
                                                                                                                QUERY PLAN                                                                                                               
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
@@ -611,7 +611,7 @@ JOIN (
     WHERE author IN (SELECT author FROM score_test WHERE content ||| 'technology')
 ) b ON a.author = b.author AND a.title <> b.title
 ORDER BY a.title, a.author, a.rating, a.score, b.title;
-WARNING:  JoinScan not used: outer-join ON residual predicates are not supported (table: score_test)
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (table: score_test)
            title            |    author     | rating |    score    |       related_title        
 ----------------------------+---------------+--------+-------------+----------------------------
  Post 1                     | Author 2      |      2 | 0.019852143 | Post 11

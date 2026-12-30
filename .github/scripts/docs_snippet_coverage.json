@@ -205,8 +205,8 @@
     ]
   },
   "group_warnings": {
-    "reference__filtering-and-sorting__top-k__group-005": "ORDER BY columns cannot be pushed down to the index",
-    "reference__filtering-and-sorting__top-k__group-007": "ORDER BY columns cannot be pushed down to the index",
+    "reference__filtering-and-sorting__top-k__group-005": "cannot sort by expression",
+    "reference__filtering-and-sorting__top-k__group-007": "cannot sort by expression",
     "reference__filtering-and-sorting__filtering__external-indexes__group-002": "table \"mock_items_geo\" has predicate not covered by the index",
     "reference__filtering-and-sorting__filtering__external-indexes__group-004": "table \"mock_items_paths\" has predicate not covered by the index",
     "reference__filtering-and-sorting__filtering__indexed__group-002": "table \"mock_items\" has predicate not covered by the index",

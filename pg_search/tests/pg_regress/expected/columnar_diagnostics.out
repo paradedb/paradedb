@@ -90,10 +90,11 @@ HINT:  Recreate index "columnar_diag_idx" and replace (body::pdb.simple('stemmer
                Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"database","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
 (9 rows)
 
--- A columnar column sorted by lower(). The warning does not ask for columnar storage.
+-- A columnar column sorted by lower(). The HINT adds the expression, not columnar storage.
 EXPLAIN (COSTS OFF)
 SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY lower(category) LIMIT 1;
-WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. (table: columnar_diag)
+WARNING:  Query has LIMIT 1 but is not using Top K scan (using Normal instead). Reason: ORDER BY expression lower(category) is not a sortable field of index "columnar_diag_idx". This may cause poor performance on large datasets. Add the expression to the index as shown in the HINT. (table: columnar_diag)
+HINT:  Recreate index "columnar_diag_idx" and add (lower(category)::pdb.literal('alias=sort_key')) to its columns.
                                                                                                 QUERY PLAN                                                                                                 
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -259,9 +260,11 @@ SELECT id FROM columnar_diag_expr WHERE (meta->'color') @@@ pdb.exists();
 ERROR:  field "meta.color" is not columnar in index "columnar_diag_expr_idx", which pdb.exists() requires. Enable columnar storage as shown in the HINT.
 HINT:  Recreate index "columnar_diag_expr_idx" and replace (meta::pdb.simple('stemmer=english')) with (meta::pdb.simple('stemmer=english', 'columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
 RESET search_path;
--- A citext column has no tokenizer to add 'columnar=true' to, so the error has no HINT.
+-- A citext column has no tokenizer to add 'columnar=true' to, so the HINT asks for a feature
+-- request.
 SELECT id FROM columnar_diag_expr WHERE ci @@@ pdb.exists();
 ERROR:  field "ci" is not columnar in index "columnar_diag_expr_idx", which pdb.exists() requires
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 -- Recreate the index as the HINTs show. The queries above then find the row.
 DROP INDEX columnar_diag_expr_idx;
 CREATE INDEX columnar_diag_expr_idx ON columnar_diag_expr
@@ -303,7 +306,7 @@ SELECT id FROM columnar_diag_expr WHERE (meta->'color') @@@ pdb.exists();
 DROP TABLE columnar_diag_expr;
 DROP FUNCTION columnar_diag_up;
 -- A field that the deprecated text_fields option configures. The error shows the field and the
--- index, but no HINT.
+-- index, but no tokenizer.
 CREATE TABLE columnar_diag_v1 (id int PRIMARY KEY, body text);
 INSERT INTO columnar_diag_v1 VALUES (1, 'running fast');
 SET client_min_messages = error;
@@ -312,8 +315,9 @@ WITH (key_field = 'id', text_fields = '{"body": {"tokenizer": {"type": "default"
 RESET client_min_messages;
 SELECT id FROM columnar_diag_v1 WHERE body @@@ pdb.exists();
 ERROR:  field "body" is not columnar in index "columnar_diag_v1_idx", which pdb.exists() requires
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 DROP TABLE columnar_diag_v1;
--- pdb.json_dynamic takes no columnar option, so its fields get no HINT.
+-- pdb.json_dynamic takes no columnar option, so the HINT asks for a feature request.
 CREATE TABLE columnar_diag_dyn (id int PRIMARY KEY, c jsonb, tag text);
 INSERT INTO columnar_diag_dyn VALUES (1, '{"k": "Red"}', 'x');
 CREATE INDEX columnar_diag_dyn_idx ON columnar_diag_dyn
@@ -321,6 +325,7 @@ USING paradedb (id, (c::pdb.json_dynamic('match_key(k)=simple')), tag);
 EXPLAIN (COSTS OFF)
 SELECT c->>'k', COUNT(*) FROM columnar_diag_dyn WHERE tag ||| 'x' GROUP BY 1;
 WARNING:  Aggregate Scan not used: grouping column "c.k" is not columnar in index "columnar_diag_dyn_idx" (table: columnar_diag_dyn)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  GroupAggregate

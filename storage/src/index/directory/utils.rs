@@ -16,7 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
-use super::remote::{Target, save_reference, upload_profile};
+use super::remote::{Prepared, Target, save_reference};
 use crate::api::{HashMap, HashSet};
 use crate::index::mvcc::{MvccSatisfies, PinCushion, SegmentViewDocs};
 use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
@@ -61,24 +61,28 @@ pub fn save_settings(indexrel: &PgSearchRelation, tantivy_settings: &IndexSettin
     Ok(())
 }
 
-pub unsafe fn save_new_metas(
+pub(super) unsafe fn save_new_metas(
     indexrel: &PgSearchRelation,
     new_meta: &IndexMeta,
     prev_meta: &IndexMeta,
     directory_entries: &mut HashMap<PathBuf, FileEntry>,
     deferred_ctids: &[u64],
-    (target, references): (&Target, &[Vec<u8>]),
+    (target, pending): (&Target, Prepared),
     inputs: &HashMap<SegmentId, SegmentMetaEntry>,
 ) -> Result<()> {
     // in order to ensure that all of our mutations to the list of segments appear atomically on
     // physical replicas, we atomically operate on a deep copy of the list.
     let mut metadata = MetaPage::open(indexrel);
-    if upload_profile(indexrel).is_some() && !directory_entries.is_empty() {
+    if !pending.references.is_empty() {
         metadata.mark_s3();
     }
     let mut segment_metas_linked_list = metadata.segment_metas();
 
-    let remote = upload_profile(indexrel).is_some();
+    let remote_ids: HashSet<_> = pending
+        .files
+        .keys()
+        .filter_map(SegmentFileDetails::segment_id)
+        .collect();
 
     let incoming_segments = new_meta
         .segments
@@ -108,7 +112,7 @@ pub unsafe fn save_new_metas(
     let mut new_files =
         HashMap::<SegmentId, HashMap<SegmentComponent, (FileEntry, PathBuf)>>::default();
 
-    for (path, file_entry) in directory_entries.drain() {
+    for (path, file_entry) in directory_entries.drain().chain(pending.files) {
         let segment_id = path.segment_id();
         let component_type = path.component_type();
 
@@ -139,7 +143,7 @@ pub unsafe fn save_new_metas(
             *target == Target::from(indexrel),
             "index changed during segment publication"
         );
-        if remote {
+        if target.enabled() {
             for id in deleted_ids.iter().chain(&modified_ids) {
                 let expected = inputs
                     .get(id)
@@ -151,19 +155,17 @@ pub unsafe fn save_new_metas(
                     "S3 publication rejected because segment {id} changed"
                 );
             }
-            ensure!(
-                new_files
-                    .values()
-                    .flat_map(|group| group.values())
-                    .all(|(entry, _)| (entry.starting_block as usize) < references.len()),
-                "missing verified S3 reference"
-            );
-            let blocks = references
+            let blocks = pending
+                .references
                 .iter()
                 .map(|bytes| save_reference(indexrel, bytes))
                 .collect::<Result<Vec<_>>>()?;
-            for (file, _) in new_files.values_mut().flat_map(|group| group.values_mut()) {
-                file.starting_block = blocks[file.starting_block as usize];
+            for id in &remote_ids {
+                for (file, _) in new_files.get_mut(id).unwrap().values_mut() {
+                    file.starting_block = *blocks
+                        .get(file.starting_block as usize)
+                        .ok_or_else(|| anyhow!("missing verified S3 reference"))?;
+                }
             }
         }
         Ok(())
@@ -178,6 +180,7 @@ pub unsafe fn save_new_metas(
         .into_iter()
         .filter_map(|id| {
             let created_segment = incoming_segments.get(id).unwrap();
+            let remote = remote_ids.contains(id);
             let mut files = new_files.remove(id)?;
 
             let meta_entry = SegmentMetaEntry::new_immutable(
@@ -284,7 +287,7 @@ pub unsafe fn save_new_metas(
             }
 
             if let SegmentMetaEntryContent::Immutable(content) = &mut meta_entry.content {
-                content.remote.mask = remote;
+                content.remote.mask = remote_ids.contains(id);
             }
             Some((meta_entry, blockno))
         })

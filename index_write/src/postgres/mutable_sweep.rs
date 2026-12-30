@@ -19,7 +19,7 @@
 use crate::api::{HashMap, HashSet};
 use crate::index::merge_policy::LayeredMergePolicy;
 use crate::index::mvcc::MvccSatisfies;
-use crate::index::remote::{self, migrate};
+use crate::index::remote::{self, Target, migrate};
 use crate::index::writer::index::SearchIndexMerger;
 use crate::postgres::PgSearchRelation;
 use crate::postgres::catalog::{OidExt, lookup_extension_version, paradedb_index_oids};
@@ -31,7 +31,7 @@ use crate::postgres::merge::{
     merge_crash_details, merge_index, warn_unsupported_vector_merge,
 };
 use crate::postgres::ps_status::{MERGING, set_ps_display_suffix};
-use crate::postgres::storage::block::{MVCCEntry, SegmentMetaEntry, SegmentMetaEntryContent};
+use crate::postgres::storage::block::MVCCEntry;
 use crate::postgres::storage::metadata::MetaPage;
 use common::dst;
 use pgrx::bgworkers::{BackgroundWorker, BackgroundWorkerBuilder, SignalWakeFlags};
@@ -61,24 +61,20 @@ const LIBRARY_SCHEMA_VERSION: &str = match pgrx::extversion!() {
     None => env!("CARGO_PKG_VERSION"),
 };
 
-fn local_base(entry: &SegmentMetaEntry) -> bool {
-    !entry.is_deleted()
-        && matches!(entry.content, SegmentMetaEntryContent::Immutable(content) if !content.remote.base)
-}
-
-unsafe fn migrate_largest(index: &PgSearchRelation) -> anyhow::Result<bool> {
+unsafe fn migrate_largest(index: &PgSearchRelation, target: &Target) -> anyhow::Result<bool> {
     let metadata = MetaPage::open(index);
     let Some((_pins, lock)) = metadata.try_pin_and_lock_merge() else {
         return Ok(false);
     };
     let mut reserved = metadata.vacuum_list().read_list();
     reserved.extend(lock.merge_list().list_segment_ids());
-    let Some(entry) = metadata
+    let Some((_, entry)) = metadata
         .segment_metas()
         .list(None)
         .into_iter()
-        .filter(|e| local_base(e) && !reserved.contains(&e.segment_id()))
-        .max_by_key(SegmentMetaEntry::byte_size)
+        .filter(|entry| !reserved.contains(&entry.segment_id()))
+        .filter_map(|entry| target.migration_size(&entry).map(|size| (size, entry)))
+        .max_by_key(|(size, _)| *size)
     else {
         return Ok(false);
     };
@@ -282,20 +278,23 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                     // Planner hooks can hide shard indexes or race with concurrent drops.
                     let indexes = paradedb_index_oids();
                     let mut current_counts = HashMap::default();
-                    let indexes = free_leaf_partition_indexes(&indexes)
+                    let mut maintenance = Vec::new();
+                    let flushes = free_leaf_partition_indexes(&indexes)
                         .filter_map(|index| {
                             if !(*index.rd_rel).relam.is_paradedb_am() || !index.is_valid() {
                                 return None;
                             }
                             let mut idle_mutable_segments = HashMap::default();
                             let mut visible_segment_count = 0;
-                            let migrate = index.options().s3_profile().is_some();
-                            if interval == 0 && !migrate {
+                            let target = Target::from(&index);
+                            if interval == 0 && !target.enabled() {
                                 return None;
                             }
                             let mut needs_migration = false;
                             MetaPage::open(&index).segment_metas().for_each(|_, entry| {
-                                needs_migration |= migrate && local_base(&entry);
+                                if target.enabled() && !needs_migration {
+                                    needs_migration = target.migration_size(&entry).is_some();
+                                }
                                 if entry.visible() {
                                     visible_segment_count += 1;
                                 }
@@ -316,11 +315,16 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                                     > SWEEP_MERGE_MULTIPLIER * index.target_segment_count()
                                 && !index.options().background_layer_sizes().is_empty()
                                 && !merge_retry_after.contains_key(&index.oid());
-                            (!idle_mutable_segments.is_empty() || needs_merge || needs_migration)
+                            if needs_migration || (needs_merge && idle_mutable_segments.is_empty())
+                            {
+                                maintenance.push((index.oid(), HashMap::default()));
+                            }
+                            (!idle_mutable_segments.is_empty())
                                 .then_some((index.oid(), idle_mutable_segments))
                         })
                         .collect::<Vec<_>>();
-                    Some((indexes, current_counts))
+                    // A deferred flush and a failed migration must not block each other.
+                    Some((flushes.into_iter().chain(maintenance), current_counts))
                 });
                 let (indexes, current_counts) = indexes?;
                 pg_sys::pgstat_report_appname(c"pg_search mutable sweep".as_ptr());
@@ -339,8 +343,9 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                                 return;
                             }
                             PgTryBuilder::new(AssertUnwindSafe(|| {
-                                if index.options().s3_profile().is_some() {
-                                    match migrate_largest(&index) {
+                                let target = Target::from(&index);
+                                if idle_mutable_segments.is_empty() && target.enabled() {
+                                    match migrate_largest(&index, &target) {
                                         Ok(true) => return,
                                         Ok(false) => (),
                                         Err(error) => {

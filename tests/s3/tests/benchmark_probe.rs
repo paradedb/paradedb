@@ -44,7 +44,7 @@ fn verify_segment_evidence() {
         let db = benchmark_cluster();
         db.create(ROWS, false, 0);
         if mode == "s3" {
-            db.sql("ALTER INDEX idx SET (s3_profile='bench')");
+            db.sql("ALTER INDEX idx SET (s3_profile='bench',s3_min_segment_size=0)");
             wait_until(TIMEOUT, || {
                 assert_eq!(db.count(), ROWS);
                 !db.gets().is_empty()
@@ -93,7 +93,7 @@ fn cohere_expression_index() {
         INSERT INTO cohere_wiki SELECT i, 'battle ' || i, '[1,0,0]' FROM generate_series(1,100) i;
         CREATE INDEX cohere_wiki_bm25_idx ON cohere_wiki USING paradedb
         ((text::pdb.unicode_words('stemmer=english', 'stopwords_language=english')), emb vector_cosine_ops)
-        WITH (s3_profile='bench')");
+        WITH (s3_profile='bench',s3_min_segment_size=0)");
     db.restart_with("");
     run_experiment(&db, "s3", &["probe"]);
 }

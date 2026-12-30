@@ -17,7 +17,7 @@
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
 use super::build::BuildDirectory;
-use super::remote::{Prepared, Readers, Scratch, Target, prepare, upload_profile};
+use super::remote::{Prepared, Readers, Scratch, Target, prepare};
 use super::utils::{load_metas, save_new_metas, save_schema, save_settings};
 use crate::api::{HashMap, HashSet};
 use crate::index::reader::io_stats::Trace;
@@ -521,6 +521,7 @@ impl MVCCDirectory {
     }
 
     pub fn with_mvcc_style(index_relation: &PgSearchRelation, mvcc_style: MvccSatisfies) -> Self {
+        let target = Target::from(index_relation);
         Self {
             io_stats: None,
             indexrel: Clone::clone(index_relation),
@@ -528,8 +529,8 @@ impl MVCCDirectory {
 
             readers: Default::default(),
             new_files: Default::default(),
-            target: Arc::new(Target::from(index_relation)),
-            stage: upload_profile(index_relation).map(|_| Default::default()),
+            stage: target.enabled().then(Default::default),
+            target: Arc::new(target),
             remote: Default::default(),
             loaded_metas: Default::default(),
             pin_cushion: Default::default(),
@@ -1205,12 +1206,23 @@ impl Directory for MVCCDirectory {
             return Ok(());
         }
 
+        let inputs = if self.stage.is_some() && !previous_meta.segments.is_empty() {
+            self.all_entries()
+        } else {
+            HashMap::default()
+        };
         if let Some(stage) = self.stage.as_ref().and_then(|s| s.get()) {
-            prepare(&self.indexrel, stage, meta, &mut pending)
-                .map_err(|e| TantivyError::SystemError(format!("{e:#}")))?;
+            prepare(
+                &self.indexrel,
+                &self.target,
+                stage,
+                meta,
+                &inputs,
+                payload,
+                &mut pending,
+            )
+            .map_err(|e| TantivyError::SystemError(format!("{e:#}")))?;
         }
-
-        payload.extend(pending.files);
 
         // Only publication retires indexed content. Lazy reads and abandoned merges must
         // not cancel standby snapshots, and a multi-segment merge needs just one record.
@@ -1254,12 +1266,8 @@ impl Directory for MVCCDirectory {
                 previous_meta,
                 payload,
                 &deferred_ctids,
-                (&self.target, &pending.references),
-                &if self.stage.is_some() && !previous_meta.segments.is_empty() {
-                    self.all_entries()
-                } else {
-                    HashMap::default()
-                },
+                (&self.target, pending),
+                &inputs,
             )
             .map_err(|err| tantivy::TantivyError::InternalError(err.to_string()))?;
         }

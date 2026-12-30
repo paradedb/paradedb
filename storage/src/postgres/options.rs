@@ -74,6 +74,7 @@ pub const DEFAULT_BACKGROUND_LAYER_SIZES: &[u64] = &[
     10000 * 1024 * 1024, // 10GB
 ];
 
+const DEFAULT_S3_MIN_SEGMENT_SIZE: u64 = 100 * 1024;
 pub const DEFAULT_MUTABLE_SEGMENT_ROWS: usize = 1000;
 pub const MAX_MUTABLE_SEGMENT_ROWS: usize = 10000;
 
@@ -206,13 +207,16 @@ extern "C-unwind" fn validate_layer_sizes(value: *const std::os::raw::c_char) {
         .collect::<Vec<_>>();
 }
 
+fn size_in_bytes(value: &str) -> i64 {
+    unsafe {
+        direct_function_call::<i64>(pg_sys::pg_size_bytes, &[value.into_datum()])
+            .expect("`pg_size_bytes()` should not return NULL")
+    }
+}
+
 fn get_layer_sizes(s: &str) -> impl Iterator<Item = u64> + use<'_> {
-    s.split(",").filter_map(|part| unsafe {
-        let size = u64::try_from(
-            direct_function_call::<i64>(pg_sys::pg_size_bytes, &[part.into_datum()])
-                .expect("`pg_size_bytes()` should not return NULL"),
-        )
-        .ok();
+    s.split(",").filter_map(|part| {
+        let size = u64::try_from(size_in_bytes(part)).ok();
 
         match size {
             Some(b) if b > 0 => Some(b),
@@ -246,7 +250,20 @@ extern "C-unwind" fn validate_s3_profile(value: *const c_char) {
     remote::profile(&name).unwrap_or_else(|e| pgrx::error!("{e}"));
 }
 
-const NUM_REL_OPTS: usize = 21;
+#[pg_guard]
+extern "C-unwind" fn validate_s3_min_segment_size(value: *const c_char) {
+    if value.is_null() {
+        return;
+    }
+    if !unsafe { pg_sys::superuser() } {
+        pgrx::error!("configuring s3_min_segment_size requires a superuser");
+    }
+    if size_in_bytes(&cstr_to_rust_str(value)) < 0 {
+        pgrx::error!("s3_min_segment_size must be non-negative");
+    }
+}
+
+const NUM_REL_OPTS: usize = 22;
 #[pg_guard]
 pub unsafe extern "C-unwind" fn amoptions(
     reloptions: pg_sys::Datum,
@@ -320,6 +337,13 @@ pub unsafe extern "C-unwind" fn amoptions(
             optname: "s3_profile".as_pg_cstr(),
             opttype: pg_sys::relopt_type::RELOPT_TYPE_STRING,
             offset: offset_of!(BM25IndexOptionsData, s3_profile_offset) as i32,
+            #[cfg(feature = "pg18")]
+            isset_offset: 0,
+        },
+        pg_sys::relopt_parse_elt {
+            optname: "s3_min_segment_size".as_pg_cstr(),
+            opttype: pg_sys::relopt_type::RELOPT_TYPE_STRING,
+            offset: offset_of!(BM25IndexOptionsData, s3_min_segment_size_offset) as i32,
             #[cfg(feature = "pg18")]
             isset_offset: 0,
         },
@@ -462,6 +486,15 @@ impl BM25IndexOptions {
     pub fn s3_profile(&self) -> Option<String> {
         let data = self.options_data();
         (data.s3_profile_offset != 0).then(|| data.get_str(data.s3_profile_offset, String::new()))
+    }
+
+    pub fn s3_min_segment_size(&self) -> u64 {
+        let data = self.options_data();
+        if data.s3_min_segment_size_offset == 0 {
+            return DEFAULT_S3_MIN_SEGMENT_SIZE;
+        }
+        let value = data.get_str(data.s3_min_segment_size_offset, String::new());
+        u64::try_from(size_in_bytes(&value)).expect("s3_min_segment_size must be non-negative")
     }
 
     pub fn foreground_layer_sizes(&self) -> Vec<u64> {
@@ -920,6 +953,7 @@ struct BM25IndexOptionsData {
     quantization_offset: i32,
     key_field_offset: i32, // Accepted for compatibility; never read.
     s3_profile_offset: i32,
+    s3_min_segment_size_offset: i32,
     layer_sizes_offset: i32,
     inet_fields_offset: i32,
     target_segment_count: i32,
@@ -945,6 +979,7 @@ static DEFAULT_INDEX_OPTIONS: BM25IndexOptionsData = BM25IndexOptionsData {
     quantization_offset: 0,
     key_field_offset: 0,
     s3_profile_offset: 0,
+    s3_min_segment_size_offset: 0,
     layer_sizes_offset: 0,
     inet_fields_offset: 0,
     target_segment_count: 0,
@@ -1140,6 +1175,14 @@ pub unsafe fn init() {
         "Administrator-managed S3 storage profile".as_pg_cstr(),
         null(),
         Some(validate_s3_profile),
+        pg_sys::AccessExclusiveLock as pg_sys::LOCKMODE,
+    );
+    pg_sys::add_string_reloption(
+        RELOPT_KIND_PDB,
+        "s3_min_segment_size".as_pg_cstr(),
+        "Minimum immutable segment size to store in S3".as_pg_cstr(),
+        null(),
+        Some(validate_s3_min_segment_size),
         pg_sys::AccessExclusiveLock as pg_sys::LOCKMODE,
     );
     pg_sys::add_string_reloption(

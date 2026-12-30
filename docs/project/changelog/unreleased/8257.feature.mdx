@@ -2,4 +2,4 @@
 header: features
 ---
 
-- Permanent, logged ParadeDB indexes for text, vectors or both can opt into experimental S3 segment storage with `s3_profile`. PostgreSQL keeps the index directory and mutable rows locally. A shared disk cache, S3 scan counters and `pdb.s3_storage` help monitor reads and retained object versions.
+- Permanent, logged ParadeDB indexes for text, vectors or both can opt into experimental S3 segment storage with `s3_profile`. PostgreSQL keeps the index directory, mutable rows and segments smaller than `s3_min_segment_size` (default `100kB`) locally. A shared disk cache, S3 scan counters and `pdb.s3_storage` help monitor reads and retained object versions.

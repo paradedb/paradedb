@@ -43,6 +43,8 @@ node benchmarks/s3/report.mjs path/to/local path/to/s3 > comparison.json
 
 The JSON records the two values and the percentage change from local. Positive latency changes mean slower queries. Positive QPS or TPS changes mean higher throughput. Missing or invalid samples, timeouts, missed recall targets and a zero denominator have no percentage. Inspect actual recall, probes and sample counts before drawing conclusions.
 
+The Stressgres S3 arm sets `s3_min_segment_size=0` so even small fixtures exercise remote storage. The other workflows use the index default.
+
 The storage probe runs after a restart. It checks the catalog and active remote bytes, executes a small key lookup on each searchable index and repeats it to check for cache hits. It compares returned IDs with the table. The synonym index is inspected through the catalog. Probe latency is separate from workload latency. The subsequent Stack Overflow cache-clearing steps affect OS and PostgreSQL caches. They leave the S3 cache intact. The k6 measurements follow warmup. Stressgres records per-job and per-server medians under concurrent writes. Its TPS excludes refresh sleeps.
 
 The remote configuration uses an 8 GiB cache per server and a shared 512 GiB scratch limit. HN alone has roughly 138 GiB of raw vectors. Scratch is a limit on concurrent staged writes. It does not reserve free disk. Verify available disk before large runs.

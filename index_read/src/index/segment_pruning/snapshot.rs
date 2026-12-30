@@ -19,7 +19,7 @@ use std::sync::{Arc, OnceLock};
 
 use crate::api::HashMap;
 use crate::index::directory::mvcc::MVCCDirectory;
-use crate::index::stats::{EmpiricalStats, PartitionSegments, SegmentInclusion, SegmentStats};
+use crate::index::stats::{EmpiricalStats, SegmentInclusion, SegmentStats};
 use crate::scan::range_partitioning::PartitionRange;
 use crate::schema::SearchField;
 use tantivy::index::SegmentId;
@@ -235,30 +235,6 @@ impl SegmentStatsSnapshot {
                     }
                 }
             }
-        }
-    }
-
-    /// Classify all execution segments for this partition into included, partially included,
-    /// and pruned lists.
-    pub fn classify_partition_segments(
-        &self,
-        field: &SearchField,
-        range: &PartitionRange,
-    ) -> PartitionSegments {
-        let mut included = Vec::new();
-        let mut partially_included = Vec::new();
-        let mut pruned = Vec::new();
-        for (ord, segment) in self.segments.iter().enumerate() {
-            match self.classify_partition_segment(ord, field, range) {
-                SegmentInclusion::FullyIncluded => included.push(segment.id),
-                SegmentInclusion::PartiallyIncluded => partially_included.push(segment.id),
-                SegmentInclusion::Excluded => pruned.push(segment.id),
-            }
-        }
-        PartitionSegments {
-            included,
-            partially_included,
-            pruned,
         }
     }
 

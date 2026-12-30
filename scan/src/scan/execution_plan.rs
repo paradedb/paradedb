@@ -1679,14 +1679,22 @@ fn strategy_name(strategy: tantivy::query::StrategyTag) -> &'static str {
 impl DisplayAs for PgSearchScanPlan {
     fn fmt_as(&self, t: DisplayFormatType, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         if let Some(ref partition_segments) = self.partition_segments {
-            write!(
-                f,
-                "PgSearchScan: table={}, segments={{partial={}, included={}, pruned={}}}",
-                self.table_alias,
-                partition_segments.partially_included.len(),
-                partition_segments.included.len(),
-                partition_segments.pruned.len()
-            )?;
+            let partial = partition_segments.partially_included.len();
+            let included = partition_segments.included.len();
+            let pruned = partition_segments.pruned.len();
+            if partial == 0 && pruned == 0 {
+                write!(
+                    f,
+                    "PgSearchScan: table={}, segments={included}",
+                    self.table_alias
+                )?;
+            } else {
+                write!(
+                    f,
+                    "PgSearchScan: table={}, segments={{partial={partial}, included={included}, pruned={pruned}}}",
+                    self.table_alias
+                )?;
+            }
         } else {
             let segment_pruning = self.segment_pruning();
             if segment_pruning.pruned_segments > 0 {
@@ -3193,6 +3201,52 @@ mod tests {
             pruned.contains("PgSearchScan: table=items, segments={included=1, pruned=3},"),
             "unexpected display when pruned_segments > 0: {pruned}"
         );
+    }
+
+    #[pg_test]
+    fn display_shows_partition_breakdown_only_when_needed() {
+        use crate::index::stats::PartitionSegments;
+        use tantivy::index::SegmentId;
+
+        let render = |included: usize, partial: usize, pruned: usize| {
+            let ids = |n: usize| (0..n).map(|_| SegmentId::generate_random()).collect();
+            let mut plan = PgSearchScanPlan::new(
+                None,
+                empty_schema(),
+                Arc::new(SearchQueryInput::All),
+                Vec::new(),
+                None,
+                0,
+                None,
+                1,
+                None,
+                None,
+            )
+            .with_table_alias("items");
+            plan.partition_segments = Some(PartitionSegments {
+                included: ids(included),
+                partially_included: ids(partial),
+                pruned: ids(pruned),
+            });
+            format!(
+                "{}",
+                datafusion::physical_plan::display::DisplayableExecutionPlan::new(&plan).one_line()
+            )
+        };
+
+        for (included, partial, pruned, expected) in [
+            (3, 0, 0, "segments=3,"),
+            (0, 0, 0, "segments=0,"),
+            (2, 1, 0, "segments={partial=1, included=2, pruned=0},"),
+            (2, 0, 1, "segments={partial=0, included=2, pruned=1},"),
+            (0, 0, 4, "segments={partial=0, included=0, pruned=4},"),
+        ] {
+            let display = render(included, partial, pruned);
+            assert!(
+                display.contains(&format!("PgSearchScan: table=items, {expected}")),
+                "unexpected display for included={included}, partial={partial}, pruned={pruned}: {display}"
+            );
+        }
     }
 
     #[pg_test]

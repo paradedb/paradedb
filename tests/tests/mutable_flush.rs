@@ -318,11 +318,12 @@ async fn periodic_sweep_continues_after_a_failing_index(
 
 /// Both background workers connect as a superuser but must run index functions as the table owner.
 #[rstest]
-#[case::merger(3)]
-#[case::sweeper(1)]
+#[case::merger("background merger%", 3)]
+#[case::sweeper("pg_search mutable sweep", 1)]
 #[async_std::test]
 async fn background_workers_run_index_functions_as_the_table_owner(
     database: Db,
+    #[case] worker: &str,
     #[case] inserts: usize,
 ) -> Result<()> {
     let mut conn = database.connection().await;
@@ -330,12 +331,18 @@ async fn background_workers_run_index_functions_as_the_table_owner(
     conn.execute(AssertSqlSafe(format!(
         "CREATE EXTENSION IF NOT EXISTS pg_search;
          CREATE ROLE {role};
+         GRANT pg_read_all_stats TO {role};
          GRANT CREATE ON SCHEMA public TO {role};
          SET ROLE {role};
          CREATE FUNCTION public.clean_name(t text) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
          BEGIN
              IF current_user <> '{role}' THEN
                  RAISE EXCEPTION 'index function ran as %', current_user;
+             END IF;
+             -- Otherwise the other worker could merge the rows and hide a failure of this one.
+             IF NOT EXISTS (SELECT FROM pg_stat_activity WHERE pid = pg_backend_pid()
+                 AND (backend_type = 'client backend' OR backend_type LIKE '{worker}')) THEN
+                 RAISE EXCEPTION 'index function ran in another worker';
              END IF;
              RETURN lower(t);
          END $$;
@@ -357,6 +364,6 @@ async fn background_workers_run_index_functions_as_the_table_owner(
          REVOKE CREATE ON SCHEMA public FROM {role}; DROP ROLE {role};"
     )))
     .await?;
-    assert!(merged, "the index function did not run as the table owner");
+    assert!(merged, "{worker} did not merge as the table owner");
     Ok(())
 }

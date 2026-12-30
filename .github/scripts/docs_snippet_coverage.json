@@ -23,8 +23,8 @@
         ["concepts/architecture.mdx::fence-001", "3ad111a976ba2bb4cbcca8bd66597520783e026fa1fd934d470cc5d781f739b5"],
         ["concepts/architecture.mdx::fence-002", "a93296d2eb0ded9f7cc246b424d6e4484b37e2c2eaa7ce3024471adad9376f5d"],
         ["concepts/architecture.mdx::fence-003", "7ebf59a945e5d8fe7b1d48c4de56b98d501c52a40412fb30c8fd6d37c2a790a9"],
-        ["operate/deploy/ci/github-actions.mdx::fence-001", "be57e9a9bb3db1aacf7aaed17469d4bc2cdbdf6a8b4baafff8cb6df00a4de31b"],
-        ["operate/deploy/ci/gitlab-pipelines.mdx::fence-001", "b5416898851d505c6a0027c06fa17cbc2acaae308cf6e5fd4c59529bf3b0420b"],
+        ["operate/deploy/ci/github-actions.mdx::fence-001", "59d73a9ad17718fd07fa284909f0d96d2862a3be6596d9111d6707c1828ec780"],
+        ["operate/deploy/ci/gitlab-pipelines.mdx::fence-001", "05cff1d5dc174f429015b218427d7ba03665a62f0cd8f75b2a51414550f53728"],
         ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-001", "b11861a9d1d54e2cabd2e008b1e4832780acd36850fcd15baf9d8581d2895740"],
         ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-002", "f42f8d4fa8e83aafb2cb3841eb208da40f39030666d1be7f2009250042d04dbd"],
         ["operate/deploy/cloud-platforms/digitalocean.mdx::fence-003", "7685de7376020511c3e35da99436c554bdca8ae832e7541693f2fb090ddaa30c"],
@@ -38,7 +38,7 @@
         ["operate/deploy/cloud-platforms/dokku.mdx::fence-007", "1a5bc25a0430e18fc5ce953cf41003639a956f88613eb715b171761a9c2211ec"],
         ["operate/deploy/cloud-platforms/fly.mdx::fence-001", "7ae9c0ab795d8d2423c1483d9a26c800a328a23e3383a724d4f779b0e38e3719"],
         ["operate/deploy/cloud-platforms/fly.mdx::fence-002", "40cd1d128ad0baa94e08203bb4d08b8d3855bba68c1ed57f5cb8f873a33d5b09"],
-        ["operate/deploy/cloud-platforms/fly.mdx::fence-003", "e106e4f8cb6c30a56151e265356b905f1c4ece81359efed06fe053d303974d8f"],
+        ["operate/deploy/cloud-platforms/fly.mdx::fence-003", "c64f8dcf57391380f561001fee269208baca6f860c6d800ad6dd93ebf7db30b1"],
         ["operate/deploy/cloud-platforms/fly.mdx::fence-005", "196a2f3c4f6879de5e67410947274ab5640892b687a22e10396d957f666c437e"],
         ["operate/deploy/cloud-platforms/fly.mdx::fence-006", "883d3c6d6f9bd235c67f8e2fe6df2bc55097b3554371691133b8f9b8489503ad"],
         ["operate/deploy/cloud-platforms/fly.mdx::fence-007", "ce6808b51c1f1c172add69f0ccbfb3ba95ec26031a16f4ad28cea27fc0cf2b71"],
@@ -49,7 +49,7 @@
         ["operate/deploy/cloud-platforms/render.mdx::fence-002", "d7b6d1c2101a983818f49c63a6c86ffd42be8661d1011b54975ad02b3c617e2e"],
         ["operate/deploy/logical-replication/bootstrapping.mdx::fence-001", "c6043f331f009660aa4a0fb8759c4c2f593debcc0204ae0196686fe2b7c5439c"],
         ["operate/deploy/logical-replication/bootstrapping.mdx::fence-002", "ef1925a59f7423296f0d16adfcfb018e33a4329b2d693167ae516c10d68f045c"],
-        ["operate/deploy/logical-replication/bootstrapping.mdx::fence-003", "a04a6508e444779c5f13bf347abd456d924792db07422b37e7f90b4623ea12e0"],
+        ["operate/deploy/logical-replication/bootstrapping.mdx::fence-003", "730f148940873a7d03f747ba1e1c7e6b7f79adc30a1002f2feba3cd38c1ceaf9"],
         ["operate/deploy/logical-replication/bootstrapping.mdx::fence-004", "dd3317b52de2b2857e346d7ca081f25b8862d4052d032d43ab18f26b3498c836"],
         ["operate/deploy/logical-replication/configuration.mdx::fence-001", "58abbfc3927c43c2a74e5f2ce959322c2036a45a7eba1594bec8f161935bc3f0"],
         ["operate/deploy/logical-replication/monitoring-and-troubleshooting.mdx::fence-001", "65067eb9611a96f91d36dea31ac535dfb96475654cde86edcc4847028d186229"],
@@ -138,12 +138,10 @@
         ["reference/configuration.mdx::fence-002", "6f7eb067b00187df539ff5ec9eaa79c4246e229c0e7bec5cc213b41a9268eaf0"],
         ["reference/configuration.mdx::fence-003", "197c5d83b3e3dd540271730e5c88ebfc3d0033f6bf027cf22279085b62b6fda1"],
         ["reference/full-text/match.mdx::fence-017", "4bf45207ccc14db6c92d7907b1d0aee1c83ee4b011cd5ca2a1fc71d4b4bbed23"],
-        ["reference/full-text/phrase.mdx::fence-001", "8d7db0ba81964840f29ec21781a090d662d531b080c6ac77d5628a12d083f745"],
-        ["reference/full-text/score.mdx::fence-050", "af827f5c3ba0f9b9679eb99ae37e1f98838db75d0f8e83f813a1838be7e8428d"],
+        ["reference/full-text/score.mdx::fence-037", "af827f5c3ba0f9b9679eb99ae37e1f98838db75d0f8e83f813a1838be7e8428d"],
         ["reference/filtering-and-sorting/top-k.mdx::fence-008", "58e614668b82d4bc3419a73563a6a246d43f82d7004be0984065ca2f6f5ad053"],
         ["reference/hybrid/rrf.mdx::fence-011", "925fd4cf677e4beb9b3a8e8e552cc0d702adeeba765e54d58a1544eace8d0a98"],
         ["reference/indexing/create-index.mdx::fence-008", "4e633b3ed3fabffbfc6b1714d556404f9d7e8b89373a835b68584eee19a5e0cf"],
-        ["reference/indexing/field-types/arrays.mdx::fence-019", "b7f546e2d477cd006794004ab8b9ee22cc93725b905d4a418eed3c3c580d1b86"],
         ["reference/indexing/field-types/vector.mdx::fence-015", "320d4fa038f8511d9a05155fbab1b01533deb822d1bdc45fbdb5915172d1c8d5"],
         ["reference/indexing/partition-by.mdx::fence-008", "5b50fbf20784a60b3e3564089a64a7db33bbd128fd768a6e56ee0e9efb71a978"],
         ["reference/indexing/partition-by.mdx::fence-009", "b748a0d0743d7a8eac1f5a433aab9a3bbe8d0cb5a2fdffaabbae251779ec1a36"],
@@ -157,25 +155,23 @@
         ["reference/sharding/citus.mdx::fence-005", "df3d9318d3f16a859ba3ddd46d375a6eb20fe6788c1f36fa3f53d6b8df2b3c84"],
         ["reference/sharding/citus.mdx::fence-006", "b4c6d691ed42cfd4ed1d2b940efd6da47e277c2ccadb98546b2672ada333ef68"],
         ["reference/tokenizers/available-tokenizers/ngrams.mdx::fence-007", "fe994273fb63f7d1b98f228cf0a60c083b9ac554bba5c6a21b0107c0cc8f6294"],
-        ["reference/tokenizers/search-tokenizer.mdx::fence-009", "a1398fa6d1f407b9330b4ec27e49993eb5fa15c968eafa1a255874981f5b18c9"],
-        ["reference/tokenizers/search-tokenizer.mdx::fence-010", "e8d01258b33128ac1f6884621f5c076f1ba6987826394b55940f4832db8f1230"],
-        ["reference/vector/querying.mdx::fence-028", "c74f2266a26fddadb0860e18a6c60ca5bf983f17831b849c8bca515d6476a476"],
+        ["reference/vector/querying.mdx::fence-046", "c74f2266a26fddadb0860e18a6c60ca5bf983f17831b849c8bca515d6476a476"],
         ["reference/vector/quickstart.mdx::fence-002", "df6eade63e1edc4c90126450c320cb909dca1b8a1f1ef50acae141966215013f"]
       ]
     },
     {
       "reason": "Illustrates an execution-plan limitation, an unsupported query, or a SQL fragment; runnable behavior is covered by the adjacent ORM CodeGroup.",
       "fences": [
-        ["reference/filtering-and-sorting/top-k.mdx::fence-026", "f971fd8bb5b4609798c160c3a663055fd12ee5fe836ea3f75ce46a05cf28af05"],
+        ["reference/filtering-and-sorting/top-k.mdx::fence-038", "f971fd8bb5b4609798c160c3a663055fd12ee5fe836ea3f75ce46a05cf28af05"],
         ["reference/hybrid/rrf.mdx::fence-009", "f7d8850178e0c2e2398089653f723c2022356835554e9379cabb3541d1d386f8"],
-        ["reference/indexing/32-plus-columns.mdx::fence-001", "3ff0eceda7cb4740a76765662103386f6b32ff5cbb5b6b5f7b987e8921576525"],
+        ["reference/indexing/32-plus-columns.mdx::fence-001", "6b42fa489ec50a32e7653fdddb53d79d9f3dcf4e232dadb1862d03016ef5c9b1"],
         ["reference/indexing/32-plus-columns.mdx::fence-004", "3b8be6bfbc1cbaecb130f779b294ef89388ff4ef2cb9d2247a64d71994c8770e"]
       ]
     },
     {
       "reason": "Requires the custom composite types defined earlier on this page; ordinary whole-row examples are covered by CodeGroups.",
       "fences": [
-        ["reference/indexing/32-plus-columns.mdx::fence-002", "2f77d66bad8f6bf96fbf59ea90174fadf8b6dc9e04d8c72f683cde433f715b42"],
+        ["reference/indexing/32-plus-columns.mdx::fence-002", "cf0bb40301d4d73d618c9c0d3f95c30347063be7c3a73f42e273910adb9b4263"],
         ["reference/indexing/32-plus-columns.mdx::fence-003", "6537a1157cc9ac7a69cfd124868b1b32101d1a36b372958b646a5582e9a12456"]
       ]
     },
@@ -204,13 +200,52 @@
       ]
     }
   ],
+  "group_setup": {
+    "guides__autocomplete__group-001": [
+      "guides/migrations/001-create-products.sql",
+      "guides/migrations/002-add-product-search.sql",
+      "guides/overview.mdx::fence-001"
+    ],
+    "guides__faceted-search__group-001": [
+      "guides/migrations/001-create-products.sql",
+      "guides/migrations/002-add-product-search.sql",
+      "guides/overview.mdx::fence-001"
+    ],
+    "guides__full-text-search__group-001": [
+      "guides/migrations/001-create-products.sql",
+      "guides/migrations/002-add-product-search.sql",
+      "guides/overview.mdx::fence-001"
+    ],
+    "reference__tokenizers__search-tokenizer__group-002": [
+      "reference__tokenizers__search-tokenizer__group-001"
+    ],
+    "reference__tokenizers__search-tokenizer__group-003": [
+      "reference__tokenizers__search-tokenizer__group-001"
+    ],
+    "reference__filtering-and-sorting__top-k__group-006": [
+      "reference/filtering-and-sorting/top-k.mdx::fence-038"
+    ]
+  },
   "group_warnings": {
+    "reference__filtering-and-sorting__top-k__group-005": "ORDER BY columns cannot be pushed down to the index",
+    "reference__filtering-and-sorting__top-k__group-007": "ORDER BY columns cannot be pushed down to the index",
     "reference__filtering-and-sorting__filtering__external-indexes__group-002": "table \"mock_items_geo\" has predicate not covered by the index",
     "reference__filtering-and-sorting__filtering__external-indexes__group-004": "table \"mock_items_paths\" has predicate not covered by the index",
     "reference__filtering-and-sorting__filtering__indexed__group-002": "table \"mock_items\" has predicate not covered by the index",
     "reference__filtering-and-sorting__filtering__indexed__group-003": "table \"mock_items\" has predicate not covered by the index"
   },
   "sql": {
+    "guides/migrations/002-add-product-search.sql": {
+      "setup": [
+        "guides/migrations/001-create-products.sql"
+      ]
+    },
+    "guides/overview.mdx::fence-001": {
+      "setup": [
+        "guides/migrations/001-create-products.sql",
+        "guides/migrations/002-add-product-search.sql"
+      ]
+    },
     "reference/indexing/field-types/vector.mdx::fence-022": {
       "extensions": ["vector"]
     },
@@ -222,19 +257,8 @@
         "reference/filtering-and-sorting/filtering/external-indexes.mdx::fence-022"
       ]
     },
-    "reference/filtering-and-sorting/top-k.mdx::fence-025": {
-      "warning": "ORDER BY columns cannot be pushed down to the index"
-    },
-    "reference/filtering-and-sorting/top-k.mdx::fence-027": {
-      "setup": [
-        "reference/filtering-and-sorting/top-k.mdx::fence-026"
-      ]
-    },
-    "reference/filtering-and-sorting/top-k.mdx::fence-030": {
+    "reference/filtering-and-sorting/top-k.mdx::fence-048": {
       "warning": "ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index"
-    },
-    "reference/filtering-and-sorting/top-k.mdx::fence-032": {
-      "warning": "ORDER BY columns cannot be pushed down to the index"
     },
     "reference/indexing/field-types/vector.mdx::fence-023": {
       "setup": [

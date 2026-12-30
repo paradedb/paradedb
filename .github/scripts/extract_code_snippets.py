@@ -60,10 +60,9 @@ MODEL_GROUPS = {
         "DocumentChunk",
         "document_chunks",
     ),
-    "reference__full-text__score__group-003": ("Order", "orders"),
+    "snippets__orders-setup__group-001": ("Order", "orders"),
     EXTERNAL + "group-001": ("MockItemGeo", "mock_items_geo"),
     EXTERNAL + "group-003": ("MockItemPath", "mock_items_paths"),
-    "reference__indexing__field-types__arrays__group-001": ("ArrayDemo", "array_demo"),
 }
 MODEL_PAGES = {
     name.split("__group-")[0].replace("__", "/") + ".mdx" for name in MODEL_GROUPS
@@ -77,7 +76,6 @@ ENVIRONMENT_PAGE = "start/configure-your-environment.mdx"
 INDEX_PAGE = "start/create-your-first-index.mdx"
 SETUP_PAGES = (ENVIRONMENT_PAGE, INDEX_PAGE)
 GUIDE_PAGE = "guides/orm-migrations.mdx"
-GUIDE_SEED = ("guides/overview.mdx", "sql seed.sql")
 GUIDE_MODELS = {
     "prisma": "ts REPL",
     "drizzle": "ts schema.ts",
@@ -191,6 +189,13 @@ def inventory(docs_root=DOCS_ROOT):
                 "body": body,
                 "sha256": fence_digest(info, body),
             }
+    for path in sorted((docs_root / "guides/migrations").glob("*.sql")):
+        body = path.read_text()
+        outside[path.relative_to(docs_root).as_posix()] = {
+            "info": "sql",
+            "body": body,
+            "sha256": fence_digest("sql", body),
+        }
     return groups, outside
 
 
@@ -220,10 +225,8 @@ def resolve_coverage(outside, exceptions):
         if key in coverage:
             continue
         page = key.partition("::")[0]
-        if (
-            page in SETUP_PAGES
-            or (page, fence["info"]) == GUIDE_SEED
-            or (page == GUIDE_PAGE and fence["info"] in GUIDE_MODELS.values())
+        if page in SETUP_PAGES or (
+            page == GUIDE_PAGE and fence["info"] in GUIDE_MODELS.values()
         ):
             mode = "setup"
         elif fence["info"].split()[0].lower() == "sql":
@@ -242,33 +245,29 @@ def resolve_coverage(outside, exceptions):
 
 
 def guide_fixtures(outside):
-    """Load the guide models, SQL migrations and development seed for query tests."""
+    """Load the model definitions from the migration guide for query tests."""
 
-    def source(page, label):
+    def source(label):
         matches = [
             fence["body"]
             for key, fence in outside.items()
-            if key.partition("::")[0] == page and fence["info"] == label
+            if key.partition("::")[0] == GUIDE_PAGE and fence["info"] == label
         ]
         if len(matches) != 1:
-            raise ValueError(f"Expected one {label} in {page}")
+            raise ValueError(f"Expected one {label} in {GUIDE_PAGE}")
         return matches[0]
 
-    models = {target: source(GUIDE_PAGE, info) for target, info in GUIDE_MODELS.items()}
+    models = {target: source(info) for target, info in GUIDE_MODELS.items()}
     fixtures = OUTPUT_ROOT / "fixtures"
     (fixtures / "Product.cs").write_text(models.pop("efcore"))
     (fixtures / "drizzle/schema.ts").write_text(models["drizzle"])
     models["drizzle"] = 'import { products } from "./schema.ts";'
-    migrations = DOCS_ROOT / "guides/migrations"
-    schema = "".join(path.read_text() for path in sorted(migrations.glob("*.sql")))
-    return schema + source(*GUIDE_SEED), models
+    return models
 
 
-def sql_sources(outside, setups, guide_sql):
+def sql_sources(outside, setups):
     """Read the tutorial setup and page-specific fixtures from the documentation."""
-    tables = {table: setups[name]["sql"] for name, (_, table) in MODEL_GROUPS.items()}
-    tables["guide_products"] = guide_sql
-    sources = {"tables": tables}
+    sources = {table: setups[name]["sql"] for name, (_, table) in MODEL_GROUPS.items()}
     for page in SETUP_PAGES:
         sources[page] = "".join(
             fence["body"]
@@ -277,14 +276,6 @@ def sql_sources(outside, setups, guide_sql):
         )
         if not sources[page]:
             raise ValueError(f"Missing SQL setup in {page}")
-    if not any(
-        key.startswith("reference/joins/overview.mdx::")
-        and fence["body"].strip() == tables["orders"].strip()
-        for key, fence in outside.items()
-    ):
-        raise ValueError(
-            "The joins and joined scores examples must use the same orders setup"
-        )
     return sources
 
 
@@ -294,12 +285,12 @@ def snippet_setup(sql, sources):
     setup += sources[ENVIRONMENT_PAGE]
     if not re.search(r"CREATE INDEX\b[^;]*\bON\s+mock_items\b", sql, re.IGNORECASE):
         setup += sources[INDEX_PAGE]
-    for table, schema in sources["tables"].items():
+    for _, table in MODEL_GROUPS.values():
         if (
             re.search(rf"\b{table}(?:_idx)?\b", sql, re.IGNORECASE)
-            and sql.strip() != schema.strip()
+            and sql.strip() != sources[table].strip()
         ):
-            setup += schema
+            setup += sources[table]
     return setup
 
 
@@ -326,7 +317,9 @@ def write_standalone_snippets(outputs, outside, coverage, sources):
                 + body
                 + "\nROLLBACK;\n"
             )
-        filename = key.replace("/", "__").replace(".mdx::", "__") + ".sql"
+        filename = (
+            key.removesuffix(".sql").replace("/", "__").replace(".mdx::", "__") + ".sql"
+        )
         setup = snippet_setup(body, sources)
         (outputs["sql"] / filename).write_text(setup + body + "\n")
         if entry.get("warning"):
@@ -349,8 +342,8 @@ def snippets_unchanged(base, head):
     paths = [path for path in paths if path]
     if not paths or any(not path.startswith(b"docs/") for path in paths):
         return False
-    # Release metadata and SQL migrations are inputs outside the MDX inventory.
-    if b"docs/docs.json" in paths or any(path.endswith(b".sql") for path in paths):
+    # The docs version is also an input to snippet classification and extraction.
+    if b"docs/docs.json" in paths:
         return False
     with tempfile.TemporaryDirectory() as temp:
         for name, ref in (("base", base), ("head", head)):
@@ -453,9 +446,7 @@ def setup_examples(groups):
                 raise ValueError(f"Duplicate {title} tab in {name}")
             (_, command), *mapping = FENCE_PATTERN.findall(content)
             commands[target] = command
-            if target == "sql" or (
-                model == "ArrayDemo" and target in {"rails", "prisma"}
-            ):
+            if target == "sql":
                 if mapping:
                     raise ValueError(f"Unexpected mapping in {name} ({title})")
                 continue
@@ -474,7 +465,6 @@ def setup_examples(groups):
 
 TYPESCRIPT_TABLES = {
     "Product": "products",
-    "ArrayDemo": "arrayDemo",
     "Order": "orders",
     "MockItemGeo": "mockItemsGeo",
     "MockItemPath": "mockItemsPaths",
@@ -489,7 +479,11 @@ def with_models(target, body, models):
         variable = (
             TYPESCRIPT_TABLES.get(model) if target in {"prisma", "drizzle"} else model
         )
-        if target in definitions and variable and re.search(rf"\b{variable}\b", body):
+        # Django reverse lookups reference a related model by its lowercase name.
+        reverse = target == "django" and re.search(rf"\b{model.lower()}__", body)
+        if target in definitions and (
+            reverse or (variable and re.search(rf"\b{variable}\b", body))
+        ):
             body = definitions[target] + "\n" + body
     return body
 
@@ -503,32 +497,56 @@ def prepare_outputs():
     return outputs
 
 
-def write_codegroups(groups, outside, outputs):
-    """Emit client examples and their shared SQL fixtures from the setup tabs."""
-    program = write_tutorial_fixtures()
-    setups, models = setup_examples(groups)
-    guide_sql, models["Product"] = guide_fixtures(outside)
-    sources = sql_sources(outside, setups, guide_sql)
-    counts = Counter()
+def codegroup_examples(groups, setups, models, guide_models):
+    """Resolve setup commands and query examples with their own model definitions."""
     for name, group in groups.items():
         if name in IGNORED_CODEGROUPS or not any(
             classify(info) for info, _ in FENCE_PATTERN.findall(group)
         ):
             continue
+        if name in setups:
+            yield name, setups[name]
+            continue
         try:
-            snippets = setups[name] if name in setups else extract_snippets(group)
+            snippets = extract_snippets(group)
         except ValueError as error:
             raise ValueError(f"{name}: {error}") from error
+        # Reference joins use product__ for a ForeignKey to MockItem in Django.
+        scope = guide_models if name.startswith("guides__") else models
+        yield (
+            name,
+            {
+                target: with_models(target, body, scope)
+                for target, body in snippets.items()
+            },
+        )
+
+
+def write_codegroups(groups, outside, outputs, group_setup):
+    """Emit client examples and their shared SQL fixtures from the setup tabs."""
+    program = write_tutorial_fixtures()
+    setups, models = setup_examples(groups)
+    guide_models = {"Product": guide_fixtures(outside)}
+    sources = sql_sources(outside, setups)
+    counts = Counter()
+    for name, snippets in codegroup_examples(groups, setups, models, guide_models):
+        setup = "".join(
+            (
+                extract_snippets(groups[key])["sql"]
+                if key in groups
+                else outside[key]["body"]
+            )
+            + "\n"
+            for key in group_setup.get(name, [])
+        )
         (OUTPUT_ROOT / "fixtures" / f"{name}.sql").write_text(
-            snippet_setup(snippets["sql"], sources)
+            snippet_setup(setup + snippets["sql"], sources) + setup
         )
         for target, body in snippets.items():
             if name.startswith(SYNONYMS):
                 body = body.replace(
                     "synonyms.txt", str(OUTPUT_ROOT / "fixtures/synonyms.txt")
                 )
-            if name not in setups:
-                body = with_models(target, body, models)
             if target == "efcore":
                 body = efcore_program(body, program)
             (outputs[target] / f"{name}.{TARGET_SUFFIXES[target]}").write_text(body)
@@ -543,8 +561,13 @@ def extract():
         raise ValueError("No documentation CodeGroups found")
     exceptions = json.loads(COVERAGE_PATH.read_text())
     coverage = resolve_coverage(outside, exceptions)
+    for name in exceptions["group_setup"]:
+        if name not in groups:
+            raise ValueError(f"Unknown setup target: {name}")
     outputs = prepare_outputs()
-    counts, sources = write_codegroups(groups, outside, outputs)
+    counts, sources = write_codegroups(
+        groups, outside, outputs, exceptions["group_setup"]
+    )
     for name, warning in exceptions["group_warnings"].items():
         if not (outputs["sql"] / f"{name}.sql").is_file():
             raise ValueError(f"Unknown SQL CodeGroup: {name}")

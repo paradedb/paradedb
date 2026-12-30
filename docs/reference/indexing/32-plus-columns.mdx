@@ -15,14 +15,14 @@ To index more than 32 columns in a single ParadeDB index, wrap columns in a `ROW
 First, define a composite type whose field names and types match the columns you want to index:
 
 ```sql
-CREATE TYPE item_fields AS (description TEXT, category TEXT, rating INTEGER);
+CREATE TYPE item_fields AS (description TEXT, rating INTEGER, category TEXT);
 ```
 
 Then reference the columns in a `ROW()` expression cast to the composite type:
 
 ```sql
 CREATE INDEX search_idx ON mock_items
-USING paradedb (id, (ROW(description, category, rating)::item_fields));
+USING paradedb (id, (ROW(description, rating, category)::item_fields));
 ```
 
 Each field in the composite type is indexed as if it were a standalone column. Queries use the field names directly with the standard operators:

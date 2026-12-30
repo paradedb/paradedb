@@ -15,7 +15,8 @@ There are two aggregate surfaces:
 
 Use standard SQL aggregate functions when you want ordinary Postgres-shaped results. ParadeDB can push these aggregates into the index when the query contains a ParadeDB predicate and the aggregate fields are in the ParadeDB index.
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT
   COUNT(*) AS count,
   AVG(rating) AS avg_rating,
@@ -25,9 +26,94 @@ FROM mock_items
 WHERE description ||| 'running shoes';
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select((f, fn) => ({
+      count: fn.count(),
+      avgRating: fn.avg(f.rating),
+      oldestItem: fn.min(f.created_at),
+      newestItem: fn.max(f.created_at),
+    }))
+    .where((f) => search.matchAny(f.description, "running shoes"))
+    .build(),
+);
+```
+
+```ts Drizzle
+const { avg, max } = await import("drizzle-orm");
+
+await db
+  .select({
+    count: count(),
+    avgRating: avg(mockItems.rating),
+    oldestItem: min(mockItems.createdAt),
+    newestItem: max(mockItems.createdAt),
+  })
+  .from(mockItems)
+  .where(search.matchAny(mockItems.description, "running shoes"));
+```
+
+```python Django
+from django.db.models import Avg, Count, Max, Min
+from paradedb import MatchAny, ParadeDB
+
+MockItem.objects.filter(
+    description=ParadeDB(MatchAny("running shoes"))
+).aggregate(
+    count=Count("*"),
+    avg_rating=Avg("rating"),
+    oldest_item=Min("created_at"),
+    newest_item=Max("created_at"),
+)
+```
+
+```python SQLAlchemy
+from sqlalchemy import func, select
+from paradedb.sqlalchemy import search
+
+stmt = (
+    select(
+        func.count().label("count"),
+        func.avg(MockItem.rating).label("avg_rating"),
+        func.min(MockItem.created_at).label("oldest_item"),
+        func.max(MockItem.created_at).label("newest_item"),
+    )
+    .where(search.match_any(MockItem.description, "running shoes"))
+)
+
+session.execute(stmt).one()
+```
+
+```ruby Rails
+items = MockItem.arel_table
+
+MockItem.search(:description)
+        .match_any("running shoes")
+        .pick(Arel.sql("COUNT(*)"), items[:rating].average,
+              items[:created_at].minimum, items[:created_at].maximum)
+```
+
+```cs EF Core
+PrintResults(await dbContext.MockItems
+    .Where(item => EF.Functions.MatchAny(item.Description, "running shoes"))
+    .GroupBy(item => 1)
+    .Select(group => new
+    {
+        Count = group.Count(),
+        AvgRating = group.Average(item => item.Rating),
+        OldestItem = group.Min(item => item.CreatedAt),
+        NewestItem = group.Max(item => item.CreatedAt)
+    })
+    .ToListAsync());
+```
+
+</CodeGroup>
+
 Grouped aggregates use normal `GROUP BY` syntax:
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT rating, COUNT(*) AS count
 FROM mock_items
 WHERE description ||| 'running shoes'
@@ -36,13 +122,129 @@ ORDER BY rating
 LIMIT 5;
 ```
 
+```ts Prisma
+await db.query(
+  items
+    .select((f, fn) => ({ rating: f.rating, count: fn.count() }))
+    .where((f) => search.matchAny(f.description, "running shoes"))
+    .groupBy("rating")
+    .orderBy("rating")
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+await db
+  .select({ rating: mockItems.rating, count: count() })
+  .from(mockItems)
+  .where(search.matchAny(mockItems.description, "running shoes"))
+  .groupBy(mockItems.rating)
+  .orderBy(mockItems.rating)
+  .limit(5);
+```
+
+```python Django
+from django.db.models import Count
+from paradedb import MatchAny, ParadeDB
+
+MockItem.objects.filter(
+    description=ParadeDB(MatchAny("running shoes"))
+).values('rating').annotate(
+    count=Count('*')
+).order_by('rating')[:5]
+```
+
+```python SQLAlchemy
+from sqlalchemy import func, select
+from paradedb.sqlalchemy import search
+
+stmt = (
+    select(MockItem.rating, func.count().label("count"))
+    .where(search.match_any(MockItem.description, "running shoes"))
+    .group_by(MockItem.rating)
+    .order_by(MockItem.rating)
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .match_any("running shoes")
+        .group(:rating)
+        .order(:rating)
+        .limit(5)
+        .count
+```
+
+```cs EF Core
+PrintResults(await dbContext
+    .MockItems.Where(item => EF.Functions.MatchAny(item.Description, "running shoes"))
+    .GroupBy(item => item.Rating)
+    .Select(group => new
+    {
+        Rating = group.Key,
+        Count = group.Count()
+    })
+    .OrderBy(result => result.Rating)
+    .Take(5)
+    .ToListAsync());
+```
+
+</CodeGroup>
+
 If a query does not otherwise need a full-text predicate, add [`pdb.all()`](/reference/full-text/all) to make the query eligible for aggregate pushdown:
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT COUNT(*)
 FROM mock_items
 WHERE id @@@ pdb.all();
 ```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f, fn) => ({ count: fn.count() }))
+    .where((f) => search.all(f.id))
+    .build(),
+);
+```
+
+```ts Drizzle
+await db
+  .select({ count: count() })
+  .from(mockItems)
+  .where(search.all(mockItems.id));
+```
+
+```python Django
+from paradedb import All, ParadeDB
+
+MockItem.objects.filter(id=ParadeDB(All())).count()
+```
+
+```python SQLAlchemy
+from sqlalchemy import func, select
+from paradedb.sqlalchemy import search
+
+stmt = select(func.count()).where(search.all(MockItem.id))
+session.scalar(stmt)
+```
+
+```ruby Rails
+MockItem.search(:id).match_all.count
+```
+
+```cs EF Core
+PrintResults(await dbContext.MockItems
+    .Where(item => EF.Functions.All(item.Id))
+    .CountAsync());
+```
+
+</CodeGroup>
 
 See [Limitations](/reference/aggregates/limitations) for the full list of supported aggregate shapes and fallback cases.
 

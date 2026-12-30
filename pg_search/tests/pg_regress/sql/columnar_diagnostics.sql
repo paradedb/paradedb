@@ -36,7 +36,7 @@ SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY body LIMIT 1;
 EXPLAIN (COSTS OFF)
 SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY id, body LIMIT 1;
 
--- A columnar column sorted by lower(). The warning does not ask for columnar storage.
+-- A columnar column sorted by lower(). The HINT adds the expression, not columnar storage.
 EXPLAIN (COSTS OFF)
 SELECT id FROM columnar_diag WHERE body ||| 'database' ORDER BY lower(category) LIMIT 1;
 
@@ -94,7 +94,8 @@ SELECT id FROM columnar_diag_expr WHERE columnar_diag_up(lt) @@@ pdb.exists();
 SELECT id FROM columnar_diag_expr WHERE ng @@@ pdb.exists();
 SELECT id FROM columnar_diag_expr WHERE (meta->'color') @@@ pdb.exists();
 RESET search_path;
--- A citext column has no tokenizer to add 'columnar=true' to, so the error has no HINT.
+-- A citext column has no tokenizer to add 'columnar=true' to, so the HINT asks for a feature
+-- request.
 SELECT id FROM columnar_diag_expr WHERE ci @@@ pdb.exists();
 
 -- Recreate the index as the HINTs show. The queries above then find the row.
@@ -114,7 +115,7 @@ DROP TABLE columnar_diag_expr;
 DROP FUNCTION columnar_diag_up;
 
 -- A field that the deprecated text_fields option configures. The error shows the field and the
--- index, but no HINT.
+-- index, but no tokenizer.
 CREATE TABLE columnar_diag_v1 (id int PRIMARY KEY, body text);
 INSERT INTO columnar_diag_v1 VALUES (1, 'running fast');
 SET client_min_messages = error;
@@ -124,7 +125,7 @@ RESET client_min_messages;
 SELECT id FROM columnar_diag_v1 WHERE body @@@ pdb.exists();
 DROP TABLE columnar_diag_v1;
 
--- pdb.json_dynamic takes no columnar option, so its fields get no HINT.
+-- pdb.json_dynamic takes no columnar option, so the HINT asks for a feature request.
 CREATE TABLE columnar_diag_dyn (id int PRIMARY KEY, c jsonb, tag text);
 INSERT INTO columnar_diag_dyn VALUES (1, '{"k": "Red"}', 'x');
 CREATE INDEX columnar_diag_dyn_idx ON columnar_diag_dyn

@@ -1673,7 +1673,7 @@ JOIN vsp_parents p ON p.id = c.parent_id
 WHERE c.id @@@ pdb.all() AND p.id @@@ pdb.all()
 ORDER BY c.vec <=> '[1,0,0]'::vector, c.id
 LIMIT 2;
-WARNING:  JoinScan not used: DISTINCT columns must be columnar indexed (tables: c, p)
+WARNING:  JoinScan not used: target list expression depends on 'c.vec' which is not columnar (tables: c, p)
  id | ?column? 
 ----+----------
  10 |        0

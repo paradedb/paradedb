@@ -24,7 +24,7 @@
 //! of [`super::targetlist::TargetList`] (which assumes a single base relation).
 
 use super::datafusion_build::{
-    FilterExprBuildContext, collect_join_agg_sources, not_columnar_field, resolve_source_field,
+    FilterExprBuildContext, collect_join_agg_sources, resolve_source_field,
 };
 use super::groupby::validate_grouping_casts;
 use super::pdb_agg::{PdbAggFieldRef, PdbAggRequest};
@@ -190,7 +190,7 @@ fn numeric_agg_field_type(
     agg_kind: &AggKind,
     field_refs: &[JoinAggColRef],
     has_distinct: bool,
-) -> Result<Option<SearchFieldType>, String> {
+) -> Result<Option<SearchFieldType>, CustomScanBuildError> {
     let Some(field_type) = field_refs.iter().find_map(|r| r.numeric) else {
         return Ok(None);
     };
@@ -201,17 +201,18 @@ fn numeric_agg_field_type(
             if has_distinct {
                 return Err(format!(
                     "{agg_kind} with DISTINCT is not supported on NUMERIC columns"
-                ));
+                )
+                .into());
             }
             if field_type.numeric_scale().is_none() {
-                return Err(format!(
+                return Err(CustomScanBuildError::Fixable(format!(
                     "{agg_kind} on an unbounded NUMERIC column is not supported; declare a \
                      precision and scale to enable aggregate pushdown"
-                ));
+                )));
             }
             Ok(Some(field_type))
         }
-        _ => Err(format!("{agg_kind} is not supported on NUMERIC columns")),
+        _ => Err(format!("{agg_kind} is not supported on NUMERIC columns").into()),
     }
 }
 
@@ -800,7 +801,9 @@ pub unsafe fn extract_aggregate_targetlist(
             .iter()
             .any(|agg| matches!(&agg.agg_kind, AggKind::PdbAgg(request) if request.is_count()))
     {
-        return Err(CountLimit::WITH_GROUP_BY.into());
+        return Err(CustomScanBuildError::Fixable(
+            CountLimit::WITH_GROUP_BY.into(),
+        ));
     }
 
     if group_columns.is_empty() && aggregates.is_empty() && window_aggregates.is_empty() {
@@ -1033,7 +1036,10 @@ unsafe fn resolve_var_source<'a>(
                 let what = format!("{what} {}", source.get_attname_for_display(attno, &alias));
                 match source.lacks_columnar(what.clone(), ResTarget::Attno(attno)) {
                     Some(field) => CustomScanBuildError::NotColumnar(field),
-                    None => format!("{what} is not columnar indexed").into(),
+                    None => source.unreadable(
+                        ResTarget::Attno(attno),
+                        format!("{what} is not columnar indexed"),
+                    ),
                 }
             })?,
     };
@@ -1180,12 +1186,12 @@ unsafe fn extract_raw_group_column(
         .map(|hf| {
             let field_type = hf.field.field_type();
             let scale = field_type.numeric_scale().ok_or_else(|| {
-                format!(
+                CustomScanBuildError::Fixable(format!(
                     "{label} {field_name} is an unbounded NUMERIC; declare a precision and \
                      scale to enable aggregate pushdown"
-                )
+                ))
             })?;
-            Ok::<_, String>((field_type, scale))
+            Ok::<_, CustomScanBuildError>((field_type, scale))
         })
         .transpose()?;
     let (numeric, numeric_scale) = match numeric_info {
@@ -1239,17 +1245,23 @@ unsafe fn extract_raw_window_entry(
     {
         let args = PgList::<pg_sys::Node>::from_pg((*wf).args);
         if args.len() != 1 {
-            return Err("`pdb.combine_agg()` requires a single `pdb.agg()` argument".into());
+            return Err(CustomScanBuildError::Fixable(
+                "`pdb.combine_agg()` requires a single `pdb.agg()` argument".into(),
+            ));
         }
         let arg = strip_relabel(args.get_ptr(0).unwrap());
         let Some(inner_aggref) = nodecast!(Aggref, arg) else {
-            return Err("`pdb.combine_agg()` argument must be a direct `pdb.agg()` call".into());
+            return Err(CustomScanBuildError::Fixable(
+                "`pdb.combine_agg()` argument must be a direct `pdb.agg()` call".into(),
+            ));
         };
         if !context
             .pdb_agg_funcoids
             .contains(&(*inner_aggref).aggfnoid.to_u32())
         {
-            return Err("`pdb.combine_agg()` argument must be a direct `pdb.agg()` call".into());
+            return Err(CustomScanBuildError::Fixable(
+                "`pdb.combine_agg()` argument must be a direct `pdb.agg()` call".into(),
+            ));
         }
         if !(*inner_aggref).aggdistinct.is_null() || !(*inner_aggref).aggorder.is_null() {
             return Err(
@@ -1547,10 +1559,12 @@ pub unsafe fn lower_pdb_agg_call(
         .and_then(|spec_arg| pdb_agg_spec(funcoid, spec_arg, visibility_arg))
         .ok_or("pdb.agg argument must be a constant for aggregate pushdown")?;
     // The lowering stops at the first field that doesn't resolve.
-    let not_columnar = Cell::new(None);
+    let unresolved = Cell::new(None);
     PdbAggRequest::lower(spec, visibility, &|field| {
-        let resolved = resolve_source_field(sources, field)
-            .inspect_err(|_| not_columnar.set(not_columnar_field(sources, field)))?;
+        let resolved = resolve_source_field(sources, field).map_err(|error| {
+            unresolved.set(Some(error));
+            format!("could not resolve field '{field}'")
+        })?;
         Ok(PdbAggFieldRef {
             rti: resolved.source_rti,
             attno: resolved.attno,
@@ -1560,10 +1574,7 @@ pub unsafe fn lower_pdb_agg_call(
             is_array: resolved.is_array,
         })
     })
-    .map_err(|reason| match not_columnar.take() {
-        Some(field) => CustomScanBuildError::NotColumnar(field),
-        None => reason.into(),
-    })
+    .map_err(|reason| unresolved.take().unwrap_or_else(|| reason.into()))
 }
 
 /// Extract the separator string from a STRING_AGG's second argument.

@@ -34,7 +34,7 @@ SELECT n FROM issue_5997
 WHERE title @@@ 'doc'
 ORDER BY n::text COLLATE "C"
 LIMIT 4;
-WARNING:  Query has LIMIT 4 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. (table: issue_5997)
+WARNING:  Query has LIMIT 4 but is not using Top K scan (using Normal instead). Reason: ORDER BY expression (n)::text is not a sortable field of index "issue_5997_idx". This may cause poor performance on large datasets. Add the expression to the index as shown in the HINT. (table: issue_5997)
                                                                         QUERY PLAN                                                                        
 ----------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -52,7 +52,7 @@ SELECT n FROM issue_5997
 WHERE title @@@ 'doc'
 ORDER BY n::text COLLATE "C"
 LIMIT 4;
-WARNING:  Query has LIMIT 4 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. (table: issue_5997)
+WARNING:  Query has LIMIT 4 but is not using Top K scan (using Normal instead). Reason: ORDER BY expression (n)::text is not a sortable field of index "issue_5997_idx". This may cause poor performance on large datasets. Add the expression to the index as shown in the HINT. (table: issue_5997)
   n  
 -----
    1
@@ -146,7 +146,7 @@ SELECT span FROM issue_5997
 WHERE title @@@ 'doc'
 ORDER BY span::text COLLATE "C"
 LIMIT 4;
-WARNING:  Query has LIMIT 4 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. (table: issue_5997)
+WARNING:  Query has LIMIT 4 but is not using Top K scan (using Normal instead). Reason: cannot sort by expression (span)::text. This may cause poor performance on large datasets. (table: issue_5997)
                                                                         QUERY PLAN                                                                        
 ----------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -164,7 +164,7 @@ SELECT span FROM issue_5997
 WHERE title @@@ 'doc'
 ORDER BY span::text COLLATE "C"
 LIMIT 4;
-WARNING:  Query has LIMIT 4 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. (table: issue_5997)
+WARNING:  Query has LIMIT 4 but is not using Top K scan (using Normal instead). Reason: cannot sort by expression (span)::text. This may cause poor performance on large datasets. (table: issue_5997)
    span    
 -----------
  [1,2)

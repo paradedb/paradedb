@@ -35,7 +35,7 @@ use crate::postgres::node::NodeExt;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::types::{ConstNode, TantivyValue};
 use crate::postgres::var::{VarContext, fieldname_from_var, find_one_fieldname};
-use crate::query::SearchQueryInput;
+use crate::query::{QueryError, SearchQueryInput};
 use crate::schema::{SearchFieldType, SearchIndexSchema};
 use anyhow::{Context, bail};
 use pgrx::PgList;
@@ -249,6 +249,9 @@ impl AggregateType {
         // aggregates over them route to the DataFusion backend at path
         // creation time and never reach this classifier.
         if !index.supports_tantivy_aggregate(&field).unwrap_or(false) {
+            if source_context.can_index(ResTarget::Field(&field)) {
+                return Err(QueryError::NonIndexedField(field).into());
+            }
             bail!("field '{}' does not support aggregate pushdown", field);
         }
 

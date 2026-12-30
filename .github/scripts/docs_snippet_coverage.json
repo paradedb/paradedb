@@ -208,7 +208,7 @@
       ]
     },
     "reference/filtering-and-sorting/top-k.mdx::fence-023": {
-      "warning": "ORDER BY columns cannot be pushed down to the index"
+      "warning": "cannot sort by expression"
     },
     "reference/filtering-and-sorting/top-k.mdx::fence-025": {
       "setup": [
@@ -219,7 +219,7 @@
       "warning": "ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index"
     },
     "reference/filtering-and-sorting/top-k.mdx::fence-030": {
-      "warning": "ORDER BY columns cannot be pushed down to the index"
+      "warning": "cannot sort by expression"
     },
     "reference/indexing/field-types/vector.mdx::fence-020": {
       "setup": [

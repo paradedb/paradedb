@@ -403,9 +403,9 @@ FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
 ERROR:  pdb.agg() must be handled by ParadeDB's custom scan. This error usually means the query syntax is not supported. Try adding '@@@ pdb.all()' to your WHERE clause to force custom scan usage, or file an issue at https://github.com/paradedb/paradedb/issues if this should be supported.
 SELECT id, pdb.agg('{"filter":"u:e4774cdd-a079-3f86-414e-8b9140bb6db4"}') OVER ()
 FROM bytes_uuid WHERE body @@@ 'body' ORDER BY id LIMIT 1;
- id |        agg        
-----+-------------------
-  1 | {"doc_count": 12}
+ id |       agg       
+----+-----------------
+  1 | {"value": 12.0}
 (1 row)
 
 SET paradedb.enable_custom_scan_without_operator = off;

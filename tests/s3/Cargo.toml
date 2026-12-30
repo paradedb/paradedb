@@ -18,6 +18,7 @@ serde_json.workspace = true
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync"] }
+tokio-stream.workspace = true
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 wait-timeout = "0.2"

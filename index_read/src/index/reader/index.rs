@@ -1718,27 +1718,6 @@ impl SearchIndexReader {
         self.searcher.segment_readers()
     }
 
-    /// JSON sub-fields in a columnar aggregate must have the text type in every segment.
-    pub fn check_json_sub_field_is_text(&self, field: &str) -> Result<(), String> {
-        for segment in self.segment_readers() {
-            let handles = segment
-                .fast_fields()
-                .dynamic_column_handles(field)
-                .map_err(|e| format!("could not inspect field '{field}': {e}"))?;
-            if let Some(handle) = handles
-                .iter()
-                .find(|handle| handle.column_type() != ColumnType::Str)
-            {
-                return Err(format!(
-                    "Field '{field}' is a JSON sub-field holding {} values; only a text sub-field \
-                     can be read as a column",
-                    handle.column_type()
-                ));
-            }
-        }
-        Ok(())
-    }
-
     pub fn schema(&self) -> &SearchIndexSchema {
         &self.schema
     }
@@ -4057,8 +4036,6 @@ impl SearchIndexReader {
     }
 }
 
-/// Shape-only inspection — never reads segment contents. The planning-time
-/// gate relies on this to use a one-segment (`LargestSegment`) reader.
 impl SearchIndexManifest {
     fn components(&self) -> &IndexComponents {
         &self.0.components
@@ -4069,6 +4046,23 @@ impl SearchIndexManifest {
         let components =
             SearchIndexReader::open_index_components(index_relation, mvcc_style, false, None)?;
         Ok(Self(Rc::new(SearchIndexManifestInner { components })))
+    }
+
+    /// A columnar aggregate can only read a JSON path with text values in every segment.
+    pub fn non_text_json_type(&self, field: &str) -> Result<Option<ColumnType>, String> {
+        for segment in self.components().searcher.segment_readers() {
+            let handles = segment
+                .fast_fields()
+                .dynamic_column_handles(field)
+                .map_err(|e| format!("could not inspect field '{field}': {e}"))?;
+            if let Some(handle) = handles
+                .iter()
+                .find(|handle| handle.column_type() != ColumnType::Str)
+            {
+                return Ok(Some(handle.column_type()));
+            }
+        }
+        Ok(None)
     }
 
     /// This manifest's segment metadata, without selecting a mutable representation.

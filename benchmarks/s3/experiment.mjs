@@ -364,8 +364,8 @@ function probe(mode, meta, expected) {
   return results;
 }
 
-const hnSQL =
-  "SELECT * FROM hn_items WHERE text ||| $1 ORDER BY pdb.score(id) DESC LIMIT 10";
+const hnSQL = (tieBreaker = "") =>
+  `SELECT * FROM hn_items WHERE text ||| $1 ORDER BY pdb.score(id) DESC${tieBreaker} LIMIT 10`;
 const termFiles = {
   paradedb_single: "search_terms_1.json",
   paradedb_two: "search_terms_2.json",
@@ -377,7 +377,7 @@ export function hnQueries(data) {
     Object.entries(record.queries).map(([id, q]) => {
       assert(
         Object.hasOwn(termFiles, id) &&
-          q.query.trim().replace(/\s+/g, " ") === hnSQL,
+          q.query.trim().replace(/\s+/g, " ") === hnSQL(),
         "Unknown HN query " + id,
       );
       return { run, id, query: q.query };
@@ -400,7 +400,7 @@ function hnResults(file, dir) {
     );
     const ids = query(
       "SET standard_conforming_strings=on; PREPARE topk(text) AS SELECT json_agg(t.id::text) FROM (" +
-        hnSQL +
+        hnSQL(", id") +
         ") t;\n" +
         statements.join("\n"),
     )

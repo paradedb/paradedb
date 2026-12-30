@@ -35,12 +35,13 @@
 //! planner estimates smallest first. DataFusion keeps that order.
 
 use super::join_targetlist::ExtractedDataFusionTarget;
+use super::pdb_agg::{PdbAggField, PdbAggFieldRef};
 use super::privdat::{ColumnRef as FilterColumnRef, CompareOp, FilterExpr};
 use crate::api::FieldName;
 use crate::api::operator::{SearchPredicate, expr_contains_search_predicate};
 use crate::index::fast_fields_helper::WhichFastField;
 use crate::index::mvcc::MvccSatisfies;
-use crate::index::reader::index::SearchIndexReader;
+use crate::index::reader::index::SearchIndexManifest;
 use crate::postgres::columnar_remedy::UnreadableField;
 use crate::postgres::customscan::aggregatescan::CustomScanBuildError;
 use crate::postgres::customscan::builders::custom_path::RestrictInfoType;
@@ -67,7 +68,6 @@ use crate::postgres::node::NodeExt;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::missing_partial_index_predicate;
 use crate::query::SearchQueryInput;
-use crate::schema::SearchFieldType;
 use bigdecimal::BigDecimal;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use pgrx::{PgList, pg_sys};
@@ -82,25 +82,12 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::sync::Arc;
 
-/// An index field name resolved to one of the join sources.
-pub struct ResolvedSourceField {
-    pub source_rti: pg_sys::Index,
-    pub attno: pg_sys::AttrNumber,
-    /// The name as the index knows it, without a table qualifier.
-    pub field_name: String,
-    pub field_type: SearchFieldType,
-    pub is_array: bool,
-}
-
 /// Resolve an index field name against the join sources.
 ///
 /// A bare name must match exactly one indexed table. `alias.field` picks the
 /// table when the same field name exists in several; the bare lookup runs first
 /// because an index field name can itself contain a dot (a JSON sub-field).
-pub fn resolve_source_field(
-    sources: &[SourceContext],
-    field: &str,
-) -> Result<ResolvedSourceField, String> {
+pub fn resolve_source_field(sources: &[SourceContext], field: &str) -> Result<PdbAggField, String> {
     let (mut candidates, mut reasons) = source_field_candidates(sources, field);
     let mut field_name = field.to_string();
     if candidates.is_empty()
@@ -117,32 +104,43 @@ pub fn resolve_source_field(
         reasons.extend(qualified_reasons);
         field_name = rest.to_string();
     }
-    match candidates.len() {
-        0 => Err(reasons.into_iter().next().unwrap_or_else(|| {
+    if candidates.is_empty() {
+        return Err(reasons.into_iter().next().unwrap_or_else(|| {
             format!(
                 "Aggregation references invalid field '{field}'. The field must be a fast \
                  field of an indexed table in the query."
             )
-        })),
-        1 => {
-            let (source, resolved) = candidates.remove(0);
-            Ok(ResolvedSourceField {
-                source_rti: source.heap_rti,
-                attno: resolved
-                    .attno
-                    .expect("source fields should always have an attno"),
-                field_name,
-                field_type: *resolved
-                    .field
-                    .field_type()
-                    .expect("source fields should always have a field type"),
-                is_array: resolved.field.is_array(),
-            })
-        }
-        _ => Err(format!(
-            "Aggregation field '{field}' exists in more than one table. Qualify it with the \
-             table alias, as in 'alias.{field}'."
-        )),
+        }));
+    }
+    let deferred = FieldName::from(field_name.as_str()).root() != field_name
+        && candidates.iter().any(|(source, _)| {
+            source
+                .indexrel
+                .as_ref()
+                .is_some_and(|index| index.uses_s3())
+        });
+    if !deferred && candidates.len() > 1 {
+        return Err(PdbAggField::ambiguous(field));
+    }
+    let mut fields = candidates
+        .into_iter()
+        .map(|(source, resolved)| PdbAggFieldRef {
+            rti: source.heap_rti,
+            plan_position: 0,
+            attno: resolved
+                .attno
+                .expect("source fields should always have an attno"),
+            field_name: field_name.clone(),
+            field_type: *resolved
+                .field
+                .field_type()
+                .expect("source fields should always have a field type"),
+            is_array: resolved.field.is_array(),
+        });
+    if deferred {
+        Ok(PdbAggField::DeferredJson(fields.collect()))
+    } else {
+        Ok(PdbAggField::Resolved(fields.next().expect("one candidate")))
     }
 }
 
@@ -224,13 +222,14 @@ fn validate_source_field_candidate(
         let Some(index) = context.indexrel.as_ref() else {
             return Ok(None);
         };
-        // For S3 the provider checks the executing scan's pinned segments instead.
-        if !index.uses_s3() {
-            SearchIndexReader::empty(index, MvccSatisfies::Snapshot)
+        if !index.uses_s3()
+            && let Some(ty) = SearchIndexManifest::capture(index, MvccSatisfies::Snapshot)
                 .map_err(|e| {
                     format!("could not open index to inspect field '{candidate_name}': {e}")
                 })?
-                .check_json_sub_field_is_text(candidate_name)?;
+                .non_text_json_type(candidate_name)?
+        {
+            return Err(PdbAggField::non_text(candidate_name, ty));
         }
     }
     Ok(Some(resolved))

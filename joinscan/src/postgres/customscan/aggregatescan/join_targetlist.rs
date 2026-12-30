@@ -479,6 +479,24 @@ impl JoinAggregateTargetList {
     pub fn pdb_agg_field_refs(&self) -> impl Iterator<Item = &PdbAggFieldRef> {
         self.pdb_agg_requests().flat_map(PdbAggRequest::fields)
     }
+
+    pub fn pdb_agg_requests_mut(&mut self) -> impl Iterator<Item = &mut PdbAggRequest> {
+        let per_group = self
+            .aggregates
+            .iter_mut()
+            .filter_map(|agg| match &mut agg.agg_kind {
+                AggKind::PdbAgg(request) => Some(request.as_mut()),
+                _ => None,
+            });
+        let across_groups =
+            self.window_aggregates
+                .iter_mut()
+                .filter_map(|win| match &mut win.kind {
+                    WindowAggKind::CombinePdbAgg(request) => Some(request.as_mut()),
+                    WindowAggKind::SqlAgg { .. } => None,
+                });
+        per_group.chain(across_groups)
+    }
 }
 
 /// Classify an aggregate function OID into an [`AggKind`].
@@ -1471,6 +1489,12 @@ pub struct PdbAggRoute {
 }
 
 impl PdbAggRoute {
+    pub fn has_deferred_json(&self) -> bool {
+        self.requests
+            .iter()
+            .any(|(_, request)| request.has_deferred_json())
+    }
+
     /// A spec reads a NUMERIC field, which only the DataFusion backend can
     /// aggregate.
     pub fn references_numeric(&self) -> bool {
@@ -1572,16 +1596,8 @@ pub unsafe fn lower_pdb_agg_call(
     // The lowering stops at the first field that doesn't resolve.
     let not_columnar = Cell::new(None);
     PdbAggRequest::lower(spec, visibility, &|field| {
-        let resolved = resolve_source_field(sources, field)
-            .inspect_err(|_| not_columnar.set(not_columnar_field(sources, field)))?;
-        Ok(PdbAggFieldRef {
-            rti: resolved.source_rti,
-            attno: resolved.attno,
-            field_name: resolved.field_name,
-            field_type: resolved.field_type,
-            plan_position: 0,
-            is_array: resolved.is_array,
-        })
+        resolve_source_field(sources, field)
+            .inspect_err(|_| not_columnar.set(not_columnar_field(sources, field)))
     })
     .map_err(|reason| match not_columnar.take() {
         Some(field) => CustomScanBuildError::NotColumnar(field),

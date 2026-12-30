@@ -9,10 +9,13 @@ use axum::http::{HeaderMap, Method, Response, Uri};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::watch;
+use tokio::task::yield_now;
+use tokio_stream::{StreamExt, once};
 use url::form_urlencoded;
 
 pub fn checksum(data: &[u8]) -> String {
@@ -40,6 +43,7 @@ pub enum GetFault {
     Version,
     Range,
     Length,
+    TruncatedBody,
 }
 
 #[derive(Default)]
@@ -352,11 +356,12 @@ async fn handle(
     let mut bucket = store.lock();
     let mut version = object.version;
     let mut range = format!("bytes {first}-{last}/{len}");
-    if let Some(fault) = bucket.malformed.pop_front() {
+    let fault = bucket.malformed.pop_front();
+    if let Some(fault) = fault {
         match fault {
             GetFault::Version => version.push_str("-wrong"),
             GetFault::Range => range = format!("bytes {first}-{last}/{}", len + 1),
-            GetFault::Length => data.truncate(data.len() - 1),
+            GetFault::Length | GetFault::TruncatedBody => data.truncate(data.len() - 1),
         }
     } else if bucket.corrupt
         || bucket.transient
@@ -370,10 +375,20 @@ async fn handle(
         data = bytes.into();
     }
     bucket.downloaded += data.len();
-    Response::builder()
-        .status(206)
+    let mut response = Response::builder().status(206);
+    let body = if matches!(fault, Some(GetFault::TruncatedBody)) {
+        response = response.header("content-length", last - first + 1);
+        let close = once(()).then(|_| async {
+            yield_now().await;
+            Err(io::Error::from(io::ErrorKind::UnexpectedEof))
+        });
+        Body::from_stream(once(Ok(data)).chain(close))
+    } else {
+        Body::from(data)
+    };
+    response
         .header("x-amz-version-id", version)
         .header("content-range", range)
-        .body(Body::from(data))
+        .body(body)
         .unwrap()
 }

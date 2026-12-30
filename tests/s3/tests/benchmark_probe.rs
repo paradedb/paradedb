@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 
 use s3_tests::*;
-use serde_json::{Value, from_slice};
+use serde_json::{Value, from_slice, json};
 use std::fs;
 use std::process::{Command, Output};
 
@@ -141,12 +141,17 @@ fn hacker_news_replays_dashboard_terms() {
     db.sql(
         "CREATE TABLE hn_items (id bigint, text text);
         INSERT INTO hn_items VALUES (1,'rust'),(2,'postgresql');
+        INSERT INTO hn_items SELECT i,'tied' FROM generate_series(14,3,-1) i;
         CREATE INDEX hn_items_idx ON hn_items USING paradedb(id,text)",
     );
     let root = db.root();
     let path = root.join("topk.json");
     fs::write(&path, r#"{"runs":{"paradedb (single_topk)":{"queries":{"paradedb_single":{"query":"SELECT * FROM hn_items WHERE text ||| $1 ORDER BY pdb.score(id) DESC LIMIT 10"}}}}}"#).unwrap();
-    fs::write(root.join("search_terms_1.json"), r#"["postgresql","rust"]"#).unwrap();
+    fs::write(
+        root.join("search_terms_1.json"),
+        r#"["postgresql","rust","tied"]"#,
+    )
+    .unwrap();
     run_experiment(
         &db,
         "local",
@@ -155,16 +160,17 @@ fn hacker_news_replays_dashboard_terms() {
     let answers: Value = from_slice(&fs::read(root.join("topk.answers.json")).unwrap()).unwrap();
     assert_eq!(answers[0]["ids"][0][0], "2");
     assert_eq!(answers[0]["ids"][1][0], "1");
+    assert_eq!(
+        answers[0]["ids"][2],
+        json!(["3", "4", "5", "6", "7", "8", "9", "10", "11", "12"])
+    );
 }
 
 #[test]
 fn stackoverflow_requires_active_synonym_storage() {
     let db = benchmark_cluster();
-    // The loopback store lists all versions regardless of prefix.
-    let (_server, endpoint) = Store::default().start();
     let mut profiles = db.json("SHOW paradedb.s3_profiles");
     profiles["bench_synonyms"] = profiles["bench"].clone();
-    profiles["bench_synonyms"]["endpoint"] = Value::from(endpoint);
     profiles["bench_synonyms"]["prefix"] = Value::from("synonyms");
     db.restart_with(&format!("paradedb.s3_profiles='{profiles}'"));
     for table in ["stackoverflow_posts", "users", "badges", "comments"] {

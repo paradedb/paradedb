@@ -17,12 +17,16 @@ fn remote_batches(db: &Cluster) {
     }
 }
 
-fn parallel_scan(db: &Cluster, buffers: &str, rounds: usize) -> Value {
-    let plan = db.json(&format!(
+fn parallel_scan(db: &Cluster, buffers: &str, rounds: usize) -> (Value, Vec<Vec<u64>>) {
+    let output = db.sql(&format!(
         "{PARALLEL} EXPLAIN (ANALYZE, BUFFERS {buffers}, FORMAT JSON)
-        SELECT n, (SELECT count(*) FROM ({QUERY}) s WHERE n > 0)
-        FROM generate_series(1, {rounds}) n"
+        CREATE TEMP TABLE scan_result AS
+        SELECT n, (SELECT array_agg(id) FROM ({QUERY}) s WHERE n > 0) AS ids
+        FROM generate_series(1, {rounds}) n;
+        SELECT jsonb_agg(ids ORDER BY n) FROM scan_result"
     ));
+    let (plan, ids) = output.rsplit_once('\n').unwrap();
+    let plan = serde_json::from_str(plan).unwrap();
     assert!(
         nodes(&plan)
             .iter()
@@ -33,7 +37,7 @@ fn parallel_scan(db: &Cluster, buffers: &str, rounds: usize) -> Value {
         .find(|n| n["Index"] == "idx" && n["Parallel Aware"] == true)
         .unwrap();
     assert!(scan["Actual Rows"].as_f64().unwrap() > 0.0);
-    scan["S3"].clone()
+    (scan["S3"].clone(), serde_json::from_str(ids).unwrap())
 }
 
 #[test]
@@ -60,7 +64,7 @@ fn parallel_scan_accounts_for_worker_downloads() {
     remote_batches(&db);
     for (buffers, rounds) in [("OFF", 1), ("ON", 2)] {
         db.bucket().clear();
-        let stats = parallel_scan(&db, buffers, rounds);
+        let (stats, _) = parallel_scan(&db, buffers, rounds);
         assert!(!db.gets().is_empty());
         assert_eq!(stats["Range Requests"], db.gets().len());
         assert_eq!(stats["Bytes Downloaded"], db.bucket().downloaded);
@@ -70,12 +74,12 @@ fn parallel_scan_accounts_for_worker_downloads() {
 
     db.restart_with(&format!("paradedb.s3_cache_size='{BUDGET}'"));
     db.bucket().clear();
-    let cold = parallel_scan(&db, "OFF", 1);
+    let (cold, _) = parallel_scan(&db, "OFF", 1);
     assert!(!db.gets().is_empty());
     assert_eq!(cold["Range Requests"], db.gets().len());
     assert_eq!(cold["Bytes Downloaded"], db.bucket().downloaded);
     db.offline();
-    let warm = parallel_scan(&db, "ON", 1);
+    let (warm, _) = parallel_scan(&db, "ON", 1);
     assert!(warm["Cache Hits"].as_u64().unwrap() > 0);
     assert_eq!(warm["Range Requests"], 0);
     assert_eq!(warm["Bytes Downloaded"], 0);
@@ -115,8 +119,9 @@ fn late_parallel_workers_replay_the_leaders_mask() {
         assert_ne!(replacement.version, original.version);
         db.bucket().clear();
         db.store.read.release();
-        scan.join().unwrap();
+        let (_, ids) = scan.join().unwrap();
         vacuum.join().unwrap();
+        assert_eq!(ids, [[3, 4, 5, 6]]);
         let gets = db.gets();
         assert!(gets.contains(&blocked));
         assert!(

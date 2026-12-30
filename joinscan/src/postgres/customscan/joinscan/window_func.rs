@@ -368,6 +368,12 @@ impl TryFrom<&str> for WindowAggColumn {
 #[serde(transparent)]
 pub struct WindowAggList(Vec<WindowAgg>);
 impl WindowAggList {
+    pub fn has_deferred_json(&self) -> bool {
+        self.iter()
+            .filter_map(|agg| agg.agg_def.pdb_agg())
+            .any(PdbAggRequest::has_deferred_json)
+    }
+
     pub fn new(aggs: Vec<WindowAgg>) -> Self {
         Self(aggs)
     }

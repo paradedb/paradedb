@@ -47,6 +47,31 @@ fn get_metadata_shares_checksum_budget() {
 }
 
 #[test]
+fn transient_truncated_get_body() {
+    let db = Cluster::new();
+    db.create(ROWS, true, 0);
+    db.bucket().malformed.push_back(GetFault::TruncatedBody);
+    assert_eq!(db.count(), ROWS);
+    let gets = db.gets();
+    assert_eq!(gets[0], gets[1]);
+}
+
+#[test]
+fn truncated_get_body_shares_verification_budget() {
+    let db = Cluster::new();
+    db.create(ROWS, true, 0);
+    for first in [GetFault::TruncatedBody, GetFault::Range] {
+        db.bucket().clear();
+        db.bucket().malformed = [first, GetFault::TruncatedBody].into();
+        let error = db.error(COUNT);
+        let gets = db.gets();
+        assert_eq!(gets.len(), VERIFY_ATTEMPTS, "{error}");
+        assert_eq!(gets[0], gets[1]);
+        assert!(error.contains("S3 response body"), "{error}");
+    }
+}
+
+#[test]
 fn storage_report_by_prefix_after_reset() {
     let db = Cluster::new();
     let mut profiles = db.json("SHOW paradedb.s3_profiles");

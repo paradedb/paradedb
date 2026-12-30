@@ -840,6 +840,17 @@ impl MVCCDirectory {
         }
     }
 
+    pub(crate) fn prepare_merge_reads(&self, segment_ids: &[SegmentId]) {
+        let entries = self.all_entries.lock();
+        self.remote
+            .prepare_merge(segment_ids.iter().filter_map(|id| {
+                let LoadedSegmentMetaEntry::Persisted { entry, .. } = entries.get(id)? else {
+                    return None;
+                };
+                entry.remote.base.then(|| entry.pintest_blockno())
+            }));
+    }
+
     /// Drop the pins that are held on the specified [`SegmentId`]s.
     ///
     /// This includes the pages that the cached readers of their files keep pinned.

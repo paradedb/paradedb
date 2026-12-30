@@ -92,9 +92,9 @@ pub struct PgSearchTableProvider {
     /// Never propagate this mode to execution workers through serialization.
     #[serde(skip)]
     explain_only: bool,
-    /// JSON types deferred until the aggregate leader opens its execution reader.
-    #[serde(skip)]
-    pub text_json_fields: Vec<String>,
+    /// A serial JoinScan with a JSON window must replay the view used for type checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial_manifest_position: Option<usize>,
     /// The visibility strategy for this source.
     ///
     /// `Deferred { plan_position }` means the scan emits packed DocAddresses in its
@@ -181,7 +181,7 @@ impl Clone for PgSearchTableProvider {
             parallel_state: self.parallel_state,
             expr_context: self.expr_context,
             explain_only: self.explain_only,
-            text_json_fields: self.text_json_fields.clone(),
+            serial_manifest_position: self.serial_manifest_position,
             visibility_mode: self.visibility_mode,
             late_materialization_active: std::sync::atomic::AtomicBool::new(
                 self.late_materialization_active
@@ -236,7 +236,7 @@ impl PgSearchTableProvider {
             parallel_state: None,
             expr_context: None,
             explain_only: false,
-            text_json_fields: Vec::new(),
+            serial_manifest_position: None,
             visibility_mode: VisibilityMode::Eager,
             late_materialization_active: AtomicBool::new(false),
             deferred_visibility_active: AtomicBool::new(false),
@@ -795,18 +795,19 @@ impl PgSearchTableProvider {
         let expr_ctx = expr_context.and_then(std::ptr::NonNull::new);
         let needs_tokenizer = scan_mode.needs_tokenizer();
         let query = scan_mode.query();
-        // A plain EXPLAIN needs index metadata to build the physical shape, but
-        // has no executor state with which to solve STABLE functions or Params.
-        // Open an unfiltered reader for metadata only and retain the original
-        // expression-bearing query on the display plan. Execution pre-solves
-        // the query before DataFusion physical planning and reaches here with
-        // the resolved runtime value.
-        let reader_query =
-            if self.explain_only && (query.has_postgres_expressions() || query.has_parameters()) {
-                Arc::new(SearchQueryInput::All)
-            } else {
-                query.clone()
-            };
+        // Keep the query on the display plan without solving runtime expressions,
+        // expanding remote synonyms or fetching remote pruning statistics.
+        let reader_query = if self.explain_only
+            && (has_runtime_expressions
+                || index_rel.uses_s3()
+                || scan_mode
+                    .queries()
+                    .any(SearchQueryInput::has_remote_synonyms))
+        {
+            Arc::new(SearchQueryInput::All)
+        } else {
+            query.clone()
+        };
         let reader = match self.manifest.as_ref() {
             Some(manifest) => {
                 assert_eq!(
@@ -835,14 +836,6 @@ impl PgSearchTableProvider {
             ),
         }
         .map_err(|e| DataFusionError::Internal(format!("Failed to open reader: {e}")))?;
-
-        if !self.text_json_fields.is_empty() && index_rel.uses_s3() {
-            for field in &self.text_json_fields {
-                reader
-                    .check_json_sub_field_is_text(field)
-                    .map_err(DataFusionError::Execution)?;
-            }
-        }
 
         let scan_ffhelper = Arc::new(FFHelper::with_fields(&reader, &projected_fields));
         // The aggregate optimizer can use its unknown-cardinality fallback in plain

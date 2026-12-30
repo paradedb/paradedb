@@ -23,14 +23,12 @@ const metric = (key, value, fields = {}) => ({
 export function dashboardMetrics(name, data, point) {
   const results = [];
   for (const [id, run] of Object.entries(data.runs)) {
+    assert(!Array.isArray(run.queries), "Missing dashboard query IDs");
     const queries = Object.entries(run.queries);
     assert(queries.length && id.trim(), "Missing dashboard queries");
     for (const [queryId, q] of queries) {
       const key = [name, id, queryId].join(" ");
-      assert(
-        queryId.trim() && (Array.isArray(run.queries) || q.query?.trim()),
-        "Missing query for " + key,
-      );
+      assert(queryId.trim() && q.query?.trim(), "Missing query for " + key);
       if (point?.sql)
         assert.equal(
           q.query,
@@ -45,15 +43,13 @@ export function dashboardMetrics(name, data, point) {
       );
       const times = q.timestamps;
       assert(times.length === n && times.every(Number.isFinite));
-      if (!Array.isArray(run.queries) || q.hitCounts !== undefined) {
-        assert.equal(q.hitCounts.length, n);
-        assert(q.hitCounts.every((v) => Number.isSafeInteger(v) && v >= 0));
-        if (point?.require_full_neighbors)
-          assert(
-            q.hitCounts.every((v) => v === point.neighbors),
-            "Incomplete neighbor set for " + key,
-          );
-      }
+      assert.equal(q.hitCounts?.length, n);
+      assert(q.hitCounts.every((v) => Number.isSafeInteger(v) && v >= 0));
+      if (point?.require_full_neighbors)
+        assert(
+          q.hitCounts.every((v) => v === point.neighbors),
+          "Incomplete neighbor set for " + key,
+        );
       const start = times.reduce(
         (min, t, i) => Math.min(min, t - q.latencies[i]),
         Infinity,
@@ -339,8 +335,8 @@ export function load(root) {
             Number.isFinite(point.target),
         );
       const data = json(path);
+      run.metrics.push(...dashboardMetrics(name, data, point));
       const queries = Object.entries(data.runs).flatMap(([runId, record]) => {
-        assert(!Array.isArray(record.queries), "Missing dashboard query IDs");
         return Object.entries(record.queries).map(([id, q]) =>
           JSON.stringify([
             runId,
@@ -360,7 +356,7 @@ export function load(root) {
           answers.map(({ run, id, query }) => ({ run, id, query })),
           hnQueries(data),
         );
-        for (const { terms, ids } of answers) {
+        for (const { run: runId, id, terms, ids } of answers) {
           assert(
             terms.length &&
               terms.length === ids.length &&
@@ -373,10 +369,14 @@ export function load(root) {
                 rows.every((id) => typeof id === "string" && id.length),
             ),
           );
+          const counts = new Set(ids.map((rows) => rows.length));
+          assert(
+            data.runs[runId].queries[id].hitCounts.every((n) => counts.has(n)),
+            "Unexpected HN hit count for " + runId + " " + id,
+          );
         }
         run.answers.push(...answers);
       }
-      run.metrics.push(...dashboardMetrics(name, data, point));
     }
     for (const path of named("index-metrics.json"))
       run.metrics.push(...queryMetrics(json(path)));

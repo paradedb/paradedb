@@ -211,6 +211,7 @@ use datafusion::logical_expr::LogicalPlan;
 
 use crate::postgres::ParallelScanArgs;
 use crate::postgres::customscan::aggregatescan::datafusion_build;
+use crate::postgres::customscan::aggregatescan::pdb_agg::PdbAggRequest;
 use crate::postgres::customscan::parameterized_value::ParameterizedValue;
 use crate::postgres::customscan::{CreateUpperPathsHookArgs, CustomScan};
 use crate::postgres::heap::VisibilityChecker;
@@ -1086,6 +1087,32 @@ impl JoinScan {
             }
         }
 
+        let rebound = if state
+            .custom_state()
+            .join_clause
+            .window_aggs
+            .has_deferred_json()
+        {
+            Self::ensure_source_manifests(state);
+            let JoinScanState {
+                join_clause,
+                source_manifests,
+                ..
+            } = state.custom_state_mut();
+            let requests =
+                join_clause
+                    .window_aggs
+                    .iter_mut()
+                    .filter_map(|agg| match &mut agg.agg_def {
+                        WindowAggDef::PdbAgg(request) => Some(request.as_mut()),
+                        WindowAggDef::Sql(_) => None,
+                    });
+            PdbAggRequest::resolve_json_fields(requests, source_manifests)
+                .unwrap_or_else(|e| pgrx::error!("Cannot execute pdb.agg: {e}"))
+        } else {
+            false
+        };
+
         // Evaluate MPP eligibility after solving/re-estimating (`ExecutePlan` has now set
         // `estate->es_use_parallel_mode`, which is still `false` during `ExecutorStart` and
         // remains `false` for partial portal fetches, cursors, and PL/pgSQL `FOR` loops). Leaving
@@ -1107,7 +1134,7 @@ impl JoinScan {
             LogicalPlanMode::Serial
         };
 
-        if needs_solve || state.custom_state().logical_plan_mode != target_mode {
+        if needs_solve || rebound || state.custom_state().logical_plan_mode != target_mode {
             let bytes = unsafe { Self::rebake_logical_plan(state, target_mode) };
             // Keep the leader's own execution in sync with what's dispatched to workers:
             // exec_custom_scan's build_plan closure deserializes this same field.

@@ -96,7 +96,7 @@ use crate::postgres::customscan::aggregatescan::join_targetlist::{
     AggKind, ExtractedDataFusionTarget, GroupingTransform, PdbAggRoute,
     extract_aggregate_targetlist, pdb_agg_route,
 };
-use crate::postgres::customscan::aggregatescan::pdb_agg::assemble_pdb_agg_rows;
+use crate::postgres::customscan::aggregatescan::pdb_agg::{PdbAggRequest, assemble_pdb_agg_rows};
 use crate::postgres::customscan::aggregatescan::privdat::PrivateData;
 use crate::postgres::customscan::aggregatescan::scan_state::{AggregateScanState, ExecutionState};
 use crate::postgres::customscan::bitmap_intersection::{self, BitmapPlanner};
@@ -801,8 +801,17 @@ impl CustomScan for AggregateScan {
                     .as_ref()
                     .is_some_and(PdbAggRoute::references_uuid_bytes)
                     || unsafe { reads_uuid_bytes(builder.args(), input_rel) };
-                // Tantivy can aggregate arrays unless the query also needs UUID bytes.
-                let pdb_route = pdb_route.filter(|route| uuid_bytes || !route.references_array());
+                // Tantivy can aggregate dynamic JSON types without assuming a text column.
+                let pdb_route = pdb_route.filter(|route| {
+                    uuid_bytes
+                        || (!route.references_array()
+                            && (!route.has_deferred_json()
+                                || route.references_numeric()
+                                || unsafe {
+                                    builder.args().has_numeric_aggregate()
+                                        || builder.args().has_int8_sum_aggregate()
+                                }))
+                });
                 // Tantivy aggregations cannot read UUID bytes. Only take queries the Tantivy
                 // backend would have taken.
                 let tantivy_candidate = has_paradedb_agg
@@ -1546,19 +1555,12 @@ impl AggregateScan {
         }
     }
 
-    /// Build the aggregate's DataFusion physical plan under `ctx`. `mpp_manifests` marks that
-    /// parallel execution is being attempted and stamps each provider's per-source dispatch
-    /// metadata (`is_parallel`, `mpp_source_idx`); the worker-bound stage encodes carry that
-    /// metadata, so it must be present on the plan the dispatch payload is derived from. It also
-    /// carries the views the providers replay, which are the same manifests `launch_mpp` puts in
-    /// the DSM. The serial fallback plans without it. An associated fn (not a closure) so the
-    /// `df_state` borrow it takes ends at each call site, freeing `state` for the MPP launch in
-    /// between.
+    /// Providers replay the same views used to check JSON types and populate the MPP DSM.
     fn build_agg_physical_plan(
         df_state: &mut scan_state::DataFusionAggState,
         runtime: &PgTokioRuntime,
         ctx: &datafusion::prelude::SessionContext,
-        mpp_manifests: Option<&[SearchIndexManifest]>,
+        source_manifests: Option<&[SearchIndexManifest]>,
         runtime_expr_context: Option<*mut pg_sys::ExprContext>,
         runtime_planstate: Option<*mut pg_sys::PlanState>,
     ) -> Arc<dyn ExecutionPlan> {
@@ -1574,7 +1576,7 @@ impl AggregateScan {
                 ctx,
                 runtime_expr_context,
                 runtime_planstate,
-                mpp_manifests,
+                source_manifests,
             )
             .await?;
             df_state.group_df_indices = built.group_df_indices;
@@ -2432,12 +2434,18 @@ impl AggregateScan {
             }
             // Capture before the `df_state` borrow below. The providers build their readers
             // from these manifests, and `launch_mpp` ships their views to the workers.
-            let mpp_manifests: Vec<SearchIndexManifest> = if is_mpp {
+            let check_json = state
+                .custom_state()
+                .datafusion_state
+                .as_ref()
+                .expect("DataFusion state must be initialized")
+                .targetlist
+                .pdb_agg_requests()
+                .any(PdbAggRequest::has_deferred_json);
+            let source_manifests = (is_mpp || check_json).then(|| {
                 Self::ensure_source_manifests(state);
                 state.custom_state().source_manifests.to_vec()
-            } else {
-                Vec::new()
-            };
+            });
 
             let t_plan = std::time::Instant::now();
             let physical_plan = {
@@ -2448,11 +2456,20 @@ impl AggregateScan {
                     .expect("DataFusion state must be initialized");
                 Self::resolve_visibility(df_state, estate);
                 Self::resolve_threshold_visibility(df_state);
+                if let Some(manifests) = &source_manifests
+                    && check_json
+                {
+                    PdbAggRequest::resolve_json_fields(
+                        df_state.targetlist.pdb_agg_requests_mut(),
+                        manifests,
+                    )
+                    .unwrap_or_else(|e| pgrx::error!("Cannot execute pdb.agg: {e}"));
+                }
                 Self::build_agg_physical_plan(
                     df_state,
                     &runtime,
                     &plan_ctx,
-                    is_mpp.then_some(mpp_manifests.as_slice()),
+                    source_manifests.as_deref(),
                     runtime_expr_context,
                     runtime_planstate,
                 )
@@ -2496,7 +2513,7 @@ impl AggregateScan {
                             df_state,
                             &runtime,
                             &serial_ctx,
-                            None,
+                            source_manifests.as_deref(),
                             runtime_expr_context,
                             runtime_planstate,
                         );

@@ -219,11 +219,12 @@ impl LogicalExtensionCodec for PgSearchExtensionCodec {
         let mut provider: PgSearchTableProvider = serde_json::from_slice(buf).map_err(|e| {
             DataFusionError::Internal(format!("Failed to deserialize PgSearchTableProvider: {e}"))
         })?;
-        if let Some(plan_position) = provider.source_idx() {
+        if provider.source_idx().is_some() {
             // MPP sources also call `checkout_segment_for_source` against
             // `parallel_state`, so inject the pointer for them too.
             provider.set_parallel_state(self.parallel_state);
-
+        }
+        if let Some(plan_position) = provider.source_idx().or(provider.serial_manifest_position) {
             // An empty list means this decode has no manifests to offer (plain EXPLAIN), but
             // a short list is a bug, and falling back to a snapshot open would silently break
             // the address exchange with the workers.

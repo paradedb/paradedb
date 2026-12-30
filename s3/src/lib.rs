@@ -70,11 +70,17 @@ impl Profile {
 }
 
 #[derive(Debug)]
-pub struct MalformedGet;
+pub enum MalformedGet {
+    Headers,
+    Body,
+}
 
 impl Display for MalformedGet {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str("S3 response has wrong version, length or range")
+        match self {
+            Self::Headers => f.write_str("S3 response has wrong version, length or range"),
+            Self::Body => f.write_str("incomplete S3 response body"),
+        }
     }
 }
 
@@ -303,10 +309,15 @@ impl Store {
                 response.version_id() == Some(&object.version)
                     && response.content_range() == Some(&expected)
                     && response.content_length() == Some(range.len() as i64),
-                MalformedGet
+                MalformedGet::Headers
             );
-            let data = response.body.collect().await?.into_bytes();
-            ensure!(data.len() == range.len(), MalformedGet);
+            let data = response
+                .body
+                .collect()
+                .await
+                .context(MalformedGet::Body)?
+                .into_bytes();
+            ensure!(data.len() == range.len(), MalformedGet::Body);
             Ok(data.to_vec())
         })
     }

@@ -713,7 +713,7 @@ fn delete_during_migration() {
     db.store.verify.pause();
     db.sql(OPT_IN);
     db.store.verify.wait();
-    db.sql("DELETE FROM docs WHERE id=1");
+    let deletion = db.sql("DELETE FROM docs WHERE id=1 RETURNING pg_current_xact_id()::xid");
     thread::scope(|s| {
         let vacuum = s.spawn(|| db.sql(VACUUM));
         wait_until(TIMEOUT, || {
@@ -722,6 +722,13 @@ fn delete_during_migration() {
         db.store.verify.release();
         vacuum.join().unwrap();
     });
+    // The migration's pre-DELETE snapshot can outlive upload verification.
+    let removable = format!(
+        "SELECT NOT EXISTS (SELECT FROM pg_stat_activity WHERE datname = current_database()
+         AND (age(backend_xid) >= age('{deletion}'::xid)
+           OR age(backend_xmin) >= age('{deletion}'::xid)))"
+    );
+    wait_until(TIMEOUT, || db.sql(&removable) == "t");
     db.sql(VACUUM);
     wait_until(TIMEOUT, || {
         db.bucket().clear();

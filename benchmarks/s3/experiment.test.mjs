@@ -1,5 +1,13 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 
 const source = (path) =>
@@ -167,7 +175,14 @@ test("compare wall-clock rates regardless of completed samples but require match
     meta: { measurement_seconds: 10 },
     runs: {
       one: {
-        queries: [{ latencies: [1, 2, 3], timestamps: [1001, 1002, 1003] }],
+        queries: {
+          search: {
+            query: "SELECT 1",
+            latencies: [1, 2, 3],
+            timestamps: [1001, 1002, 1003],
+            hitCounts: [1, 1, 1],
+          },
+        },
       },
     },
   };
@@ -282,12 +297,62 @@ test("the pdbench search profile matches the loader for HN and Cohere", async ()
   }
 });
 
-test("the composite action assumes the benchmark write role", () => {
+test("the composite action assumes the benchmark write role", async () => {
   const action = source(".github/actions/benchmark-segments/action.yml");
   assert.match(
     action,
     /role-to-assume: arn:aws:iam::858265286872:role[/]paradedb-benchmark-write$/m,
   );
+  const bucket = "paradedb-benchmark-segments";
+  const arn = "arn:aws:s3:::" + bucket;
+  const preflight = source("benchmarks/s3/preflight.sh");
+  assert.equal(preflight.match(/^bucket=(.+)$/m)[1], bucket);
+  const checks = [
+    ...preflight.matchAll(/^aws s3api (\S+) --bucket "\$bucket"/gm),
+  ].map(([, command]) => command);
+  assert.deepEqual(checks, [
+    "get-bucket-versioning",
+    "get-public-access-block",
+    "get-bucket-encryption",
+  ]);
+  assert(
+    action.includes(
+      'prefix="s3-segments/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$WORKLOAD/$(cat /proc/sys/kernel/random/uuid)"',
+    ),
+  );
+  assert(action.includes('echo "SEGMENT_PREFIX=$prefix"'));
+  const prefix = "s3-segments/123/1/stressgres-wide-table.toml/unique";
+  const policy = action
+    .split("inline-session-policy: >-")[1]
+    .split("\n\n")[0]
+    .replaceAll("${{ env.SEGMENT_PREFIX }}", prefix);
+  const { Statement } = JSON.parse(policy);
+  assert.deepEqual(
+    Statement.map((s) => s.Resource),
+    [arn, arn, arn + "/" + prefix + "/*"],
+  );
+  const [bucketChecks, listing, objects] = Statement;
+  assert.deepEqual(bucketChecks.Action, [
+    "s3:GetBucketVersioning",
+    "s3:GetBucketPublicAccessBlock",
+    "s3:GetEncryptionConfiguration",
+  ]);
+  assert.equal(listing.Action, "s3:ListBucketVersions");
+  assert.equal(listing.Condition.StringLike["s3:prefix"], prefix + "/*");
+  assert(objects.Action.includes("s3:PutObject"));
+  const { suite } = await api();
+  const { text } = suite(
+    source("stressgres/suites/wide-table.toml"),
+    "s3",
+    prefix,
+    "/tmp/bench",
+  );
+  const config = JSON.parse(
+    text.match(/^postgresql_conf = \{ Custom = (.+) \}$/m)[1],
+  );
+  const profiles = JSON.parse(config.match(/^paradedb\.s3_profiles=(.+)$/m)[1]);
+  assert.equal(profiles.bench.bucket, bucket);
+  assert.equal(profiles.bench.prefix, prefix + "/Primary");
 });
 
 test("Stressgres replication lag uses a quoted multiline job title", async () => {
@@ -330,6 +395,9 @@ test("dashboard rates require the same query IDs and SQL with valid samples", as
       runs: { run: { queries } },
     });
   const rates = metrics({ one, two }).filter((m) => m.key.endsWith("QPS"));
+  assert.throws(() => metrics([one]));
+  assert.throws(() => metrics({ one: { ...one, query: undefined } }));
+  assert.throws(() => metrics({ one: { ...one, hitCounts: undefined } }));
   assert.equal(rates.length, 2);
   assert.deepEqual(
     rates.map((m) => m.value),
@@ -391,6 +459,54 @@ test("HN comparisons require answers for every term even when probe IDs match", 
   );
   for (const answers of [undefined, []])
     assert.throws(() => pair({ ...a, answers }, { ...b, answers }));
+});
+
+test("HN timed hits must be possible for the replayed query", async (t) => {
+  const { load } = await import("./report.mjs");
+  const root = mkdtempSync(join(tmpdir(), "hn-dashboard-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, "results"));
+  const write = (file, value) =>
+    writeFileSync(join(root, file), JSON.stringify(value));
+  write("run.json", { mode: "local", workload: "hn-text" });
+  const name = "hn_items_idx";
+  const io = { requests: 0, bytes: 0, hits: 0 };
+  write("placement.json", {
+    meta: {
+      indexes: [{ name, root: name, tbl: "hn_items", profile: null }],
+      active_bytes: 0,
+    },
+    scans: [{ name, ids: "1", cold: io, warm: io }],
+  });
+  const query =
+    "SELECT * FROM hn_items WHERE text ||| $1 ORDER BY pdb.score(id) DESC LIMIT 10";
+  write("topk.answers.json", [
+    {
+      run: "hn",
+      id: "paradedb_single",
+      query,
+      terms: ["a", "b"],
+      ids: [["1"], ["2", "3", "4"]],
+    },
+    { run: "hn", id: "paradedb_two", query, terms: ["a b"], ids: [["1", "2"]] },
+  ]);
+  const sample = { query, latencies: [1, 2], timestamps: [10, 20] };
+  const read = (hitCounts) => {
+    write("results/topk.json", {
+      runs: {
+        hn: {
+          queries: {
+            paradedb_single: { ...sample, hitCounts },
+            paradedb_two: { ...sample, hitCounts: [2, 2] },
+          },
+        },
+      },
+    });
+    return load(root);
+  };
+  assert.equal(read([3, 1]).answers.length, 2);
+  for (const hits of [0, 2, 4])
+    assert.throws(() => read([1, hits]), /hit count/i);
 });
 
 test("Stressgres operations count completed work separately from CSV polls", async () => {

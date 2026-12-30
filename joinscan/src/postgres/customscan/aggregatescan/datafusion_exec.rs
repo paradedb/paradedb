@@ -38,7 +38,7 @@ use super::join_targetlist::{AggOrderByEntry, GroupingTransform};
 use super::pdb_agg::{
     PdbAggColumn, PdbAggFieldRef, PdbAggPlan, PdbAggRequest, PdbKeySpec, PdbMetricSpec, PdbStat,
 };
-use crate::api::{FieldName, HashMap};
+use crate::api::HashMap;
 use crate::index::fast_fields_helper::WhichFastField;
 use crate::index::reader::index::SearchIndexManifest;
 use crate::postgres::customscan::aggregatescan::join_targetlist::{
@@ -133,7 +133,7 @@ pub async fn build_join_aggregate_plan(
     ctx: &SessionContext,
     expr_context: Option<*mut pg_sys::ExprContext>,
     planstate: Option<*mut pg_sys::PlanState>,
-    mpp_manifests: Option<&[SearchIndexManifest]>,
+    source_manifests: Option<&[SearchIndexManifest]>,
 ) -> Result<JoinAggregatePlan> {
     // Step 1: Build the join DataFrame from the RelNode tree
     let df = build_relnode_df(
@@ -143,8 +143,8 @@ pub async fn build_join_aggregate_plan(
         custom_exprs,
         custom_scan_tlist,
         expr_context,
-        planstate.map(|_| targetlist),
-        mpp_manifests,
+        planstate.is_none(),
+        source_manifests,
     )
     .await?;
 
@@ -1155,8 +1155,8 @@ fn build_relnode_df<'a>(
     custom_exprs: &'a [*mut pg_sys::Node],
     custom_scan_tlist: *mut pg_sys::List,
     expr_context: Option<*mut pg_sys::ExprContext>,
-    execution_targets: Option<&'a JoinAggregateTargetList>,
-    mpp_manifests: Option<&'a [SearchIndexManifest]>,
+    explain_only: bool,
+    source_manifests: Option<&'a [SearchIndexManifest]>,
 ) -> LocalBoxFuture<'a, Result<DataFrame>> {
     async move {
         match node {
@@ -1168,8 +1168,8 @@ fn build_relnode_df<'a>(
                     top_level_plan,
                     plan_position,
                     expr_context,
-                    execution_targets,
-                    mpp_manifests,
+                    explain_only,
+                    source_manifests,
                 )
                 .await?;
                 let alias =
@@ -1184,8 +1184,8 @@ fn build_relnode_df<'a>(
                     custom_exprs,
                     custom_scan_tlist,
                     expr_context,
-                    execution_targets,
-                    mpp_manifests,
+                    explain_only,
+                    source_manifests,
                 )
                 .await?;
                 let right_df = build_relnode_df(
@@ -1195,8 +1195,8 @@ fn build_relnode_df<'a>(
                     custom_exprs,
                     custom_scan_tlist,
                     expr_context,
-                    execution_targets,
-                    mpp_manifests,
+                    explain_only,
+                    source_manifests,
                 )
                 .await?;
 
@@ -1212,8 +1212,8 @@ fn build_relnode_df<'a>(
                     custom_exprs,
                     custom_scan_tlist,
                     expr_context,
-                    execution_targets,
-                    mpp_manifests,
+                    explain_only,
+                    source_manifests,
                 )
                 .await?;
 
@@ -1265,8 +1265,8 @@ fn build_relnode_df<'a>(
                     custom_exprs,
                     custom_scan_tlist,
                     expr_context,
-                    execution_targets,
-                    mpp_manifests,
+                    explain_only,
+                    source_manifests,
                 )
                 .await?;
                 apply_relnode_unnest(df, unnest)
@@ -1516,8 +1516,8 @@ async fn build_source_df(
     plan: &RelNode,
     plan_position: usize,
     expr_context: Option<*mut pg_sys::ExprContext>,
-    execution_targets: Option<&JoinAggregateTargetList>,
-    mpp_manifests: Option<&[SearchIndexManifest]>,
+    explain_only: bool,
+    source_manifests: Option<&[SearchIndexManifest]>,
 ) -> Result<DataFrame> {
     let scan_info = source.scan_info.clone();
     let alias = RelationAlias::new(scan_info.alias.as_deref()).execution(plan_position);
@@ -1531,13 +1531,13 @@ async fn build_source_df(
     // MPP-aware provider setup. Every source gets its segments sliced across PG
     // parallel workers via `parallel_state.checkout_segment_for_source(plan_position)`
     // when this is an MPP plan.
-    let is_mpp = mpp_manifests.is_some() || ctx.state().config().target_partitions() > 1;
+    let is_mpp = ctx.state().config().target_partitions() > 1;
     let source_idx = is_mpp.then_some(plan_position);
     let mut provider = PgSearchTableProvider::new(scan_info, fields.clone(), source_idx);
     // The leader claims segments out of the DSM pool the same manifests populate, so its own
     // reader is built from the source's manifest. This plan never crosses the codec that
     // injects the manifest for JoinScan, so do it here.
-    if let Some(manifests) = mpp_manifests {
+    if let Some(manifests) = source_manifests {
         let manifest = manifests.get(plan_position).unwrap_or_else(|| {
             panic!(
                 "missing captured manifest for aggregate source at plan_position {plan_position}"
@@ -1553,17 +1553,7 @@ async fn build_source_df(
     // Thread `expr_context` for per-row HeapFilter evaluation. Runtime Postgres expressions
     // and parameters are pre-solved before `build_join_aggregate_plan` enters `block_on`.
     provider.set_expr_context(expr_context);
-    provider.set_explain_only(execution_targets.is_none());
-    if let Some(targets) = execution_targets {
-        provider.text_json_fields = targets
-            .pdb_agg_requests()
-            .flat_map(PdbAggRequest::fields)
-            .filter(|field| field.plan_position == plan_position)
-            .map(|field| &field.field_name)
-            .filter(|name| FieldName::from(name.as_str()).root() != **name)
-            .cloned()
-            .collect();
-    }
+    provider.set_explain_only(explain_only);
 
     // Strings leave the scan deferred, so the placement rule can put each half of their
     // lookup where it pays and the aggregate can group on term ordinals. Visibility stays in

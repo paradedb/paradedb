@@ -50,6 +50,7 @@ use std::ffi::{CString, c_char};
 use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use tantivy::directory::{FileHandle, FileSlice, OwnedBytes};
@@ -60,6 +61,8 @@ const FORMAT: u8 = 1;
 const RANGE_BLOCKS: usize = 32;
 const WINDOW_BYTES: usize = 8 * 1024 * 1024;
 const WINDOW_ENTRIES: usize = 64;
+// Merges interleave the dictionary, postings and positions for every active input.
+const STREAMS_PER_INPUT: usize = 3;
 const VERIFY_ATTEMPTS: usize = 2;
 const TRAILER: usize = size_of::<u64>();
 static PROFILES: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
@@ -478,12 +481,49 @@ impl<K: Eq, V> Window<K, V> {
     }
 }
 
-// Interleaved reads of terms, postings and positions share a single budget per directory.
-type StreamWindow = Arc<Mutex<Window<(DigestBytes, usize), Vec<u8>>>>;
+#[derive(Debug, Default)]
+struct Streams {
+    recent: Window<(DigestBytes, usize), Vec<u8>>,
+    merging: HashMap<pg_sys::BlockNumber, VecDeque<(usize, Vec<u8>)>>,
+}
+
+impl Streams {
+    fn get(&mut self, reader: &Reader, range: Range<usize>) -> Option<&[u8]> {
+        if let Some(buffers) = self.merging.get(&reader.block) {
+            return buffers.iter().find_map(|(base, bytes)| {
+                bytes.get(range.start.checked_sub(*base)?..range.end.checked_sub(*base)?)
+            });
+        }
+        let block = range.start / BLOCK_BYTES;
+        let base = block * BLOCK_BYTES;
+        self.recent
+            .get(&(reader.identity, block))?
+            .get(range.start - base..range.end - base)
+    }
+
+    fn insert(&mut self, reader: &Reader, base: usize, start: usize, data: &[u8]) {
+        let inputs = self.merging.len();
+        if let Some(buffers) = self.merging.get_mut(&reader.block) {
+            let len = data.len().min(WINDOW_BYTES / inputs / STREAMS_PER_INPUT);
+            let offset = start.saturating_sub(base).min(data.len() - len);
+            buffers.push_front((base + offset, data[offset..offset + len].to_vec()));
+            buffers.truncate(STREAMS_PER_INPUT);
+        } else if self.merging.is_empty() {
+            self.recent.insert(
+                (reader.identity, base / BLOCK_BYTES),
+                data.to_vec(),
+                data.len(),
+            );
+        }
+    }
+}
+
+type StreamWindow = Arc<Mutex<Streams>>;
 static FOOTERS: Mutex<Window<DigestBytes, Arc<Footer>>> = Mutex::new(Window::new());
 
 #[derive(Debug)]
 struct Reader {
+    block: pg_sys::BlockNumber,
     identity: DigestBytes,
     descriptor: Descriptor,
     store: Store,
@@ -500,8 +540,19 @@ pub(super) struct Readers {
 }
 
 impl Readers {
+    pub fn prepare_merge(&self, inputs: impl Iterator<Item = pg_sys::BlockNumber>) {
+        let active: HashMap<_, _> = inputs.map(|block| (block, VecDeque::new())).collect();
+        if active.len() > WINDOW_BYTES / BLOCK_BYTES / STREAMS_PER_INPUT {
+            // A shared LRU would evict every stream before the next common term.
+            let mut window = self.window.lock();
+            window.recent = Window::new();
+            window.merging = active;
+        }
+    }
+
     pub fn remove(&self, block: pg_sys::BlockNumber) {
         self.readers.lock().remove(&block);
+        self.window.lock().merging.remove(&block);
     }
 
     pub fn open(
@@ -534,6 +585,7 @@ impl Readers {
                 MvccSatisfies::Snapshot | MvccSatisfies::ParallelWorker(_)
             );
             slot.insert(Arc::new(Reader {
+                block,
                 identity,
                 descriptor,
                 store,
@@ -551,6 +603,7 @@ impl Readers {
                 .to_string_lossy()
                 .into_owned(),
             len: entry.total_bytes,
+            positions_end: AtomicUsize::new(0),
         }))
     }
 }
@@ -562,7 +615,12 @@ impl Reader {
         }
     }
 
-    fn download(&self, range: Range<usize>, expected: &[DigestBytes]) -> Result<Vec<u8>> {
+    fn download(
+        &self,
+        mut range: Range<usize>,
+        mut expected: &[DigestBytes],
+        required_end: usize,
+    ) -> Result<Vec<u8>> {
         for attempt in 1..=VERIFY_ATTEMPTS {
             ensure!(!interrupted(), "S3 request cancelled");
             let start = Instant::now();
@@ -583,11 +641,16 @@ impl Reader {
                     return Ok(data);
                 }
                 Ok(_) => anyhow!("S3 checksum mismatch"),
-                Err(error) if error.is::<MalformedGet>() => error,
+                Err(error) if range.end > required_end || error.is::<MalformedGet>() => error,
                 Err(error) => return Err(error),
             };
             if attempt == VERIFY_ATTEMPTS {
                 return Err(failure);
+            }
+            // Retry only the required range if the optional block failed.
+            if range.end > required_end {
+                range.end = required_end;
+                expected = &expected[..expected.len() - 1];
             }
         }
         unreachable!()
@@ -598,15 +661,18 @@ impl Reader {
         start: usize,
         limit: usize,
         hashes: &[DigestBytes],
+        read_ahead: bool,
         mut emit: impl FnMut(usize, &[u8]),
     ) -> Result<bool> {
         ensure!(
-            start <= limit && (limit - start).div_ceil(BLOCK_BYTES) == hashes.len(),
+            start <= limit
+                && (limit - start).div_ceil(BLOCK_BYTES) + usize::from(read_ahead) == hashes.len(),
             "invalid S3 block span"
         );
+        let required = hashes.len() - usize::from(read_ahead);
         let mut cacheable = self.admit;
         let mut i = 0;
-        while i < hashes.len() {
+        while i < required {
             ensure!(!interrupted(), "S3 read cancelled");
             let offset = start + i * BLOCK_BYTES;
             let mut pins = Vec::new();
@@ -648,8 +714,12 @@ impl Reader {
                 }
             }
             if !pins.is_empty() {
-                let stop = (offset + pins.len() * BLOCK_BYTES).min(limit);
-                let data = self.download(offset..stop, &hashes[i..i + pins.len()])?;
+                let stop = if i + pins.len() > required {
+                    limit + BLOCK_BYTES
+                } else {
+                    offset.saturating_add(pins.len() * BLOCK_BYTES).min(limit)
+                };
+                let data = self.download(offset..stop, &hashes[i..i + pins.len()], limit)?;
                 for (bytes, pin) in data.chunks(BLOCK_BYTES).zip(pins) {
                     if let Some(pin) = pin {
                         pin.publish(bytes);
@@ -672,6 +742,7 @@ impl Reader {
             d.footer_start,
             d.object.length,
             &d.footer_blocks,
+            false,
             |_, bytes| tail.extend_from_slice(bytes),
         )?;
         ensure!(digest(&tail) == d.footer_hash, "invalid S3 footer hash");
@@ -717,6 +788,7 @@ struct Handle {
     reader: Arc<Reader>,
     file: String,
     len: usize,
+    positions_end: AtomicUsize,
 }
 
 impl HasLen for Handle {
@@ -746,21 +818,31 @@ impl Handle {
         let mut result = Vec::with_capacity(range.len());
         let mut first = start / BLOCK_BYTES;
         let last = end.div_ceil(BLOCK_BYTES);
+        let sequential = self.reader.admit
+            && self.file == "pos"
+            && self.positions_end.swap(range.end, Ordering::Relaxed) == range.start
+            && range.start != 0
+            && range.len() == BLOCK_BYTES;
         ensure!(!interrupted(), "S3 read cancelled");
         // A logical file block can straddle two packed blocks. Reuse the preceding read's tail.
-        {
+        let read_ahead = {
             let mut window = self.reader.window.lock();
             while first < last {
-                let Some(bytes) = window.get(&(self.reader.identity, first)) else {
+                let base = first * BLOCK_BYTES;
+                let span = start.max(base)..end.min(base.saturating_add(BLOCK_BYTES));
+                let Some(bytes) = window.get(&self.reader, span) else {
                     break;
                 };
-                let base = first * BLOCK_BYTES;
-                result.extend_from_slice(
-                    &bytes[start.saturating_sub(base)..(end - base).min(bytes.len())],
-                );
+                result.extend_from_slice(bytes);
                 first += 1;
             }
-        }
+            sequential
+                && first < last
+                && last < (file.offset + file.length) / BLOCK_BYTES
+                && window
+                    .get(&self.reader, last * BLOCK_BYTES..(last + 1) * BLOCK_BYTES)
+                    .is_none()
+        };
         if first == last {
             return Ok(OwnedBytes::new(result));
         }
@@ -770,17 +852,19 @@ impl Handle {
         self.reader.blocks(
             first * BLOCK_BYTES,
             limit,
-            &footer.checksums[first..last],
+            &footer.checksums[first..last + usize::from(read_ahead)],
+            read_ahead,
             |base, data| {
-                result.extend_from_slice(
-                    &data[start.saturating_sub(base)..end.min(base + data.len()) - base],
-                );
-                if base + data.len() == limit {
-                    self.reader.window.lock().insert(
-                        (self.reader.identity, last - 1),
-                        data.to_vec(),
-                        BLOCK_BYTES,
+                if base < end {
+                    result.extend_from_slice(
+                        &data[start.saturating_sub(base)..end.min(base + data.len()) - base],
                     );
+                }
+                if base + data.len() >= limit {
+                    self.reader
+                        .window
+                        .lock()
+                        .insert(&self.reader, base, start, data);
                 }
             },
         )?;
@@ -923,7 +1007,8 @@ mod tests {
     #[pg_test]
     fn test_s3_read_window_limits() {
         let readers = Readers::default();
-        let mut window = readers.window.lock();
+        let mut streams = readers.window.lock();
+        let window = &mut streams.recent;
         let capacity = WINDOW_BYTES / BLOCK_BYTES;
         let key = |i: usize| (digest(&i.to_le_bytes()), 0);
         for i in 0..capacity {

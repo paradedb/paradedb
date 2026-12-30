@@ -2260,6 +2260,9 @@ fn build_source_df<'a>(
         };
         let mut provider =
             PgSearchTableProvider::new(scan_info.clone(), fields.clone(), source_idx);
+        if source_idx.is_none() && join_clause.window_aggs.has_deferred_json() {
+            provider.serial_manifest_position = Some(plan_position);
+        }
         if let crate::scan::ScanMode::Tagged { local_queries, .. } = &source.scan_info.mode {
             for tq in local_queries {
                 provider.add_match_tag_column(&tq.tag_name);

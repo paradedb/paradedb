@@ -1071,6 +1071,7 @@ impl Mergeable for SearchIndexMerger {
         // `MergeEntry` before unwinding (see https://github.com/paradedb/paradedb/issues/6962).
         // The block writers underneath do check for interrupts; an entry orphaned by such an
         // ERROR is retired by `MergeEntry::is_live` once its xmin is no longer in progress.
+        self.directory.prepare_merge_reads(segment_ids);
         let new_segment = writer.merge_foreground_with_progress(segment_ids, true, progress)?;
 
         if let Some(new_segment) = new_segment.as_ref() {

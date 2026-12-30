@@ -537,6 +537,39 @@ const LOWEST_COUNT: &str = r#"SELECT category,count(*),pdb.agg('{"terms":{"field
         FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY count(*) ASC LIMIT 1"#;
 
 #[test]
+fn grouped_limits_distinguish_grouped_and_projected_srfs() {
+    let db = Cluster::new();
+    array_products(&db);
+    db.sql(
+        "UPDATE products SET tags=ARRAY['one'] WHERE id=2;
+        INSERT INTO products SELECT 3,body,n,tags FROM products WHERE id=1;
+        REINDEX INDEX products_idx; ANALYZE products",
+    );
+    let grouping = r#"pdb.agg('{"value_count":{"field":"id"}}')
+        FROM products WHERE id @@@ pdb.all() GROUP BY UNNEST(tags) LIMIT 1 OFFSET 0"#;
+    let grouped = format!("SELECT UNNEST(tags),{grouping}");
+    let mixed = format!("SELECT UNNEST(tags),count(*),generate_series(count(*),1),{grouping}");
+    let run = |query: &str| db.sql(&format!("{AGG_SETTINGS}; {query}"));
+    let check = || {
+        let plan = run(&format!("EXPLAIN {mixed}"));
+        assert!(
+            plan.contains("ProjectSet") && !plan.contains("Limit: 1"),
+            "{plan}"
+        );
+        let row = run(&mixed);
+        assert!(row.starts_with("one|1|1|"), "{row}");
+        let plan = run(&format!("EXPLAIN {grouped}"));
+        assert!(
+            plan.contains("Limit: 1") && plan.contains("Offset: 0"),
+            "{plan}"
+        );
+    };
+    check();
+    db.sql(REMOTE_PRODUCTS);
+    check();
+}
+
+#[test]
 fn grouped_limits_wait_for_offset_and_project_set() {
     let db = Cluster::new();
     let settings = selective_products(&db);

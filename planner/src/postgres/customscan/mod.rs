@@ -325,13 +325,22 @@ impl CreateUpperPathsHookArgs {
     pub fn grouping_limit_offset(&self) -> Option<LimitOffset> {
         let parse = self.root().parse;
         let query = unsafe { parse.as_ref() }?;
-        if query.hasTargetSRFs
-            || (self.stage == pg_sys::UpperRelationKind::UPPERREL_GROUP_AGG
-                && (!query.distinctClause.is_null() || query.hasWindowFuncs))
+        if self.stage == pg_sys::UpperRelationKind::UPPERREL_GROUP_AGG
+            && (!query.distinctClause.is_null() || query.hasWindowFuncs)
         {
             return None;
         }
         let bounds = LimitOffset::from_parse(parse)?;
+        if query.hasTargetSRFs {
+            // Grouping keys run before aggregation. A later ProjectSet can still drop groups.
+            let targets = unsafe { PgList::<pg_sys::TargetEntry>::from_pg(query.targetList) };
+            if targets.iter_ptr().any(|target| unsafe {
+                pg_sys::expression_returns_set((*target).expr.cast())
+                    && !pg_sys::targetIsInSortList(target, pg_sys::InvalidOid, query.groupClause)
+            }) {
+                return None;
+            }
+        }
         // from_parse leaves both OFFSET NULL and unsupported expressions unset.
         if bounds.offset.is_none()
             && unsafe { LimitOffset::parse_bound(query.limitOffset, LimitClauseKind::Offset) }

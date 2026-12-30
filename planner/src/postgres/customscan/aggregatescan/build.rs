@@ -103,29 +103,19 @@ pub struct AggregateCSClause {
     pub(crate) check_group_count: bool,
 }
 
-trait CollectNested<Key: AggregationKey> {
-    fn iter_leaves(&self) -> Result<impl Iterator<Item = AggregationVariants>>;
-
-    fn collect(
-        &self,
-        mut aggregations: Aggregations,
-        children: Aggregations,
-    ) -> Result<Aggregations> {
-        let groupings: Vec<_> = self.iter_leaves()?.collect();
-
-        let nested = groupings.into_iter().rfold(children, |sub, leaf| {
-            Aggregations::from_iter([(
-                GroupedKey::NAME.to_string(),
-                Aggregation {
-                    agg: leaf,
-                    sub_aggregation: sub,
-                },
-            )])
-        });
-
-        aggregations.extend(nested);
-        Ok(aggregations)
-    }
+fn nest_groups(
+    terms: impl DoubleEndedIterator<Item = TermsAggregation>,
+    children: Aggregations,
+) -> Aggregations {
+    terms.rfold(children, |sub_aggregation, term| {
+        Aggregations::from_iter([(
+            GroupedKey::NAME.to_string(),
+            Aggregation {
+                agg: AggregationVariants::Terms(term),
+                sub_aggregation,
+            },
+        )])
+    })
 }
 
 trait CollectFlat<Leaf, Marker> {
@@ -217,17 +207,17 @@ impl CollectAggregations for AggregateCSClause {
                 Default::default(),
                 Default::default(),
             )?;
-            let term_aggs =
-                <Self as CollectNested<GroupedKey>>::collect(self, Default::default(), metrics)?;
+            let has_filter = self.has_filter();
+            let terms = self.grouping_terms(has_filter);
 
-            if self.has_filter() {
-                let metrics =
+            if has_filter {
+                let filter_metrics =
                     <Self as CollectFlat<AggregateType, MetricsWithoutGroupBy>>::iter_leaves(self)?;
                 let filters =
                     <Self as CollectFlat<FilterQuery, FiltersWithGroupBy>>::iter_leaves(self)?;
 
                 let mut aggs = filters
-                    .zip(metrics)
+                    .zip(filter_metrics)
                     .enumerate()
                     .map(|(idx, (filter, metric))| {
                         let metric_agg = Aggregations::from_iter([(
@@ -237,15 +227,9 @@ impl CollectAggregations for AggregateCSClause {
                                 sub_aggregation: Default::default(),
                             },
                         )]);
-                        let sub_agg = <Self as CollectNested<GroupedKey>>::collect(
-                            self,
-                            Default::default(),
-                            metric_agg,
-                        )
-                        .expect("should be able to collect nested aggregations");
                         let filter_agg = Aggregation {
                             agg: filter.into(),
-                            sub_aggregation: sub_agg,
+                            sub_aggregation: nest_groups(terms.iter().cloned(), metric_agg),
                         };
                         (idx.to_string(), filter_agg)
                     })
@@ -255,13 +239,13 @@ impl CollectAggregations for AggregateCSClause {
                     FilterSentinelKey::NAME.to_string(),
                     Aggregation {
                         agg: new_filter_query(&self.quals.query(), self.indexrelid)?.into(),
-                        sub_aggregation: term_aggs,
+                        sub_aggregation: nest_groups(terms.into_iter(), metrics),
                     },
                 );
 
                 aggs
             } else {
-                term_aggs
+                nest_groups(terms.into_iter(), metrics)
             }
         };
 
@@ -685,9 +669,9 @@ unsafe fn detect_aggregate_orderby(
     None
 }
 
-impl CollectNested<GroupedKey> for AggregateCSClause {
-    fn iter_leaves(&self) -> Result<impl Iterator<Item = AggregationVariants>> {
-        let pushed_orders = self.orderby.pushed_orders().to_vec();
+impl AggregateCSClause {
+    fn grouping_terms(&self, has_filter: bool) -> Vec<TermsAggregation> {
+        let pushed_orders = self.orderby.pushed_orders();
         let grouping_columns = self.targetlist.grouping_columns();
 
         let max_buckets = gucs::max_term_agg_buckets() as u32;
@@ -705,7 +689,7 @@ impl CollectNested<GroupedKey> for AggregateCSClause {
         let size = self
             .bucket_fetch(grouping_columns.len())
             .map_or(max_buckets, |fetch| fetch.min(max_buckets as usize) as u32);
-        let align_filtered_groups = self.check_group_count && self.has_filter();
+        let align_filtered_groups = self.check_group_count && has_filter;
 
         // Only apply aggregate ordering for single grouping column
         let aggregate_orderby = if grouping_columns.len() == 1 {
@@ -714,7 +698,7 @@ impl CollectNested<GroupedKey> for AggregateCSClause {
             None
         };
 
-        Ok(grouping_columns
+        grouping_columns
             .into_iter()
             .enumerate()
             .map(move |(idx, column)| {
@@ -724,7 +708,7 @@ impl CollectNested<GroupedKey> for AggregateCSClause {
                 }
 
                 let mut terms_agg = TermsAggregation {
-                    field: column.field_name.clone(),
+                    field: column.field_name,
                     size: Some(size),
                     // Always collect all buckets per segment for accurate counts.
                     // Only the final merge output is limited to `size`.
@@ -752,8 +736,9 @@ impl CollectNested<GroupedKey> for AggregateCSClause {
                     });
                 }
 
-                AggregationVariants::Terms(terms_agg)
-            }))
+                terms_agg
+            })
+            .collect()
     }
 }
 

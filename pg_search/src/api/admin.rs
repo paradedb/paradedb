@@ -22,6 +22,7 @@ use crate::index::fast_fields_helper::FFType;
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::SearchIndexReader;
 use crate::index::reader::open_vector_field;
+use crate::index::remote;
 use crate::postgres::access::{IndexAccess, IndexOid};
 use crate::postgres::index::{IndexKind, is_partitioned_index, leaf_partition_index_accesses};
 use crate::postgres::rel::PgSearchRelation;
@@ -43,6 +44,23 @@ use serde_json::Value;
 use std::sync::Arc;
 use tantivy::schema::FieldType;
 use tantivy::vector::diagnostics::VectorStorageFormat;
+
+#[allow(clippy::type_complexity)]
+#[pg_extern(schema = "pdb")]
+fn s3_storage(
+    profile: &str,
+) -> Result<
+    TableIterator<
+        'static,
+        (
+            name!(active_bytes, i64),
+            name!(unreferenced_bytes, i64),
+            name!(local_index_bytes, i64),
+        ),
+    >,
+> {
+    Ok(TableIterator::once(remote::usage(profile)?))
+}
 
 #[allow(clippy::type_complexity)]
 #[pg_extern(schema = "pdb")]

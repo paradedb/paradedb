@@ -19,7 +19,8 @@
 //! Without `vacuum_index_cleanup = on`, VACUUM skips `ambulkdelete` and the heap pass after it
 //! when fewer than 2% of the heap pages have dead items. Those pages cannot become all-visible.
 
-use crate::postgres::catalog::{PgClassRow, is_paradedb_am_name};
+use crate::index::remote;
+use crate::postgres::catalog::{OidExt, PgClassRow, is_paradedb_am_name};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::pg_search_extension_installed;
 use common::gucs;
@@ -75,6 +76,7 @@ unsafe extern "C-unwind" fn process_utility_hook(
     };
     let top_level = context == pg_sys::ProcessUtilityContext::PROCESS_UTILITY_TOPLEVEL;
     let new_partition = before_statement((*pstmt).utilityStmt, top_level);
+    let profile_index = changing_profile((*pstmt).utilityStmt);
 
     if let Some(prev_hook) = PREV_PROCESS_UTILITY_HOOK {
         prev_hook(pstmt, query_string, read_only_tree, context, params, query_env, dest, qc);
@@ -82,9 +84,42 @@ unsafe extern "C-unwind" fn process_utility_hook(
         pg_sys::standard_ProcessUtility(pstmt, query_string, read_only_tree, context, params, query_env, dest, qc);
     }
 
+    if let Some(oid) = profile_index {
+        remote::validate_index(&PgSearchRelation::open(oid)).unwrap_or_else(|e| panic!("{e:#}"));
+    }
     if let Some(new_partition) = new_partition {
         after_statement(new_partition);
     }
+}
+
+unsafe fn changing_profile(statement: *mut pg_sys::Node) -> Option<pg_sys::Oid> {
+    if statement.is_null() || (*statement).type_ != pg_sys::NodeTag::T_AlterTableStmt {
+        return None;
+    }
+    let stmt = &*statement.cast::<pg_sys::AlterTableStmt>();
+    if stmt.objtype != pg_sys::ObjectType::OBJECT_INDEX
+        || !PgList::<pg_sys::AlterTableCmd>::from_pg(stmt.cmds)
+            .iter_ptr()
+            .any(|cmd| {
+                matches!(
+                    (*cmd).subtype,
+                    pg_sys::AlterTableType::AT_SetRelOptions
+                        | pg_sys::AlterTableType::AT_ResetRelOptions
+                ) && PgList::<pg_sys::DefElem>::from_pg((*cmd).def.cast())
+                    .iter_ptr()
+                    .any(|opt| CStr::from_ptr((*opt).defname) == c"s3_profile")
+            })
+    {
+        return None;
+    }
+    let oid = resolve_relation(stmt.relation, pg_sys::AccessShareLock as _)?;
+    qualify(stmt.relation, oid);
+    let index = PgSearchRelation::open(oid);
+    if !(*index.rd_rel).relam.is_paradedb_am() {
+        return None;
+    }
+    remote::defer_profile_change(&index);
+    Some(oid)
 }
 
 unsafe fn may_change(stmt: *const pg_sys::Node) -> bool {

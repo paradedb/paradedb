@@ -52,7 +52,15 @@ pub unsafe extern "C-unwind" fn amcostestimate(
         indexrel.as_ptr(),
         pg_sys::ForkNumber::MAIN_FORKNUM,
     );
-    let unusable_scan_cost = PgSearchRelation::from_pg(indexrel.as_ptr()).unusable_scan_cost();
+    let index = PgSearchRelation::from_pg(indexrel.as_ptr());
+    let unusable_scan_cost = index.unusable_scan_cost().or_else(|| {
+        if index_clauses.is_empty() {
+            index.full_scan_cost()
+        } else {
+            None
+        }
+    });
+    drop(index);
     drop(indexrel);
 
     if let Some(cost) = unusable_scan_cost {

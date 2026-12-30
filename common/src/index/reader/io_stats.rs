@@ -58,7 +58,28 @@ const COMPONENT_NAMES: [(&str, &str); 16] = [
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy)]
+pub struct S3Stats {
+    pub hits: u64,
+    pub requests: u64,
+    pub bytes: u64,
+    pub download_us: u64,
+    pub wait_us: u64,
+}
+
+impl S3Stats {
+    fn merge(&mut self, other: Self) {
+        self.hits += other.hits;
+        self.requests += other.requests;
+        self.bytes += other.bytes;
+        self.download_us += other.download_us;
+        self.wait_us += other.wait_us;
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct SharedBufferHits {
+    s3: S3Stats,
     total: u64,
     components: [u64; COMPONENT_NAMES.len()],
     vectors: [u64; 3],
@@ -66,6 +87,7 @@ pub struct SharedBufferHits {
 
 impl SharedBufferHits {
     pub fn merge(&mut self, other: Self) {
+        self.s3.merge(other.s3);
         self.total += other.total;
         for (target, source) in self.components.iter_mut().zip(other.components) {
             *target += source;
@@ -168,6 +190,7 @@ fn json_key(component: &str) -> String {
 
 #[derive(Debug, Default)]
 struct Data {
+    s3: S3Stats,
     total: u64,
     components: BTreeMap<String, u64>,
     vector_hits: [u64; 3],
@@ -263,6 +286,14 @@ impl Drop for ScanInitGuard {
 }
 
 impl Trace {
+    pub fn record_s3(&self, stats: S3Stats) {
+        self.0.lock().s3.merge(stats);
+    }
+
+    pub fn s3(&self) -> S3Stats {
+        self.0.lock().s3
+    }
+
     pub fn enter(&self) -> Scope {
         self.0.lock().depth += 1;
         Scope {
@@ -352,6 +383,7 @@ impl Trace {
     pub fn shared_hits(&self) -> SharedBufferHits {
         let data = self.0.lock();
         SharedBufferHits {
+            s3: data.s3,
             total: data.total,
             components: COMPONENT_NAMES
                 .map(|(key, _)| data.components.get(key).copied().unwrap_or(0)),
@@ -361,6 +393,7 @@ impl Trace {
 
     pub fn merge_hits(&self, hits: SharedBufferHits) {
         let mut data = self.0.lock();
+        data.s3.merge(hits.s3);
         data.total += hits.total;
         for ((key, _), count) in COMPONENT_NAMES.iter().zip(hits.components) {
             if count > 0 {

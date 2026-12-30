@@ -16,6 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 use crate::api::{HashMap, HashSet};
+use crate::index::remote::upload_profile;
 use anyhow::Result;
 use common::dst;
 use pgrx::pg_sys;
@@ -181,6 +182,9 @@ impl DiskSpaceGuard {
     /// [`Self::check`] when `written_bytes` of the output being written are on the tablespace
     /// already and so are not required of its available space.
     fn check_written(&self, written_bytes: u64) -> Result<()> {
+        if upload_profile(&self.indexrel).is_some() {
+            return Ok(());
+        }
         self.check_required(
             self.indexrel.available_disk_bytes(),
             "index's tablespace",
@@ -352,7 +356,11 @@ impl SerialIndexWriter {
             index_relation.options(),
             writer.config.memory_budget.get(),
         );
-        let directory = BuildDirectory::new();
+        let directory = if upload_profile(index_relation).is_some() {
+            BuildDirectory::for_s3()
+        } else {
+            BuildDirectory::new()
+        };
         let mut index = writer.index.clone();
         *index.directory_mut() = ManagedDirectory::wrap(Box::new(directory.clone()))?;
         writer.build = Some(BuildSegments {

@@ -15,6 +15,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+use super::remote::Scratch;
 use crate::api::{HashMap, HashSet};
 use crate::index::directory::mvcc::PgTempFile;
 use crate::postgres::buffile::TempFileOwner;
@@ -40,6 +41,7 @@ type SharedFile = Arc<Mutex<BuildFile>>;
 /// Worker-local segment components. Only final build outputs enter the index relation.
 #[derive(Clone)]
 pub struct BuildDirectory {
+    remote: bool,
     files: Arc<Mutex<HashMap<PathBuf, SharedFile>>>,
     owner: ResourceOwnerStamp,
     #[cfg(unix)]
@@ -55,8 +57,16 @@ impl fmt::Debug for BuildDirectory {
 }
 
 impl BuildDirectory {
+    pub fn for_s3() -> Self {
+        Self {
+            remote: true,
+            ..Self::new()
+        }
+    }
+
     pub fn new() -> Self {
         Self {
+            remote: false,
             files: Default::default(),
             owner: ResourceOwnerStamp::current(),
             #[cfg(unix)]
@@ -138,10 +148,11 @@ impl Directory for BuildDirectory {
         let file = crate::postgres::customscan::mpp::run_on_main_thread(|_| {
             assert_eq!(self.owner, ResourceOwnerStamp::current());
             Arc::new(Mutex::new(BuildFile {
-                file: TempFileOwner::new(unsafe {
+                scratch: self.remote.then(Scratch::default),
+                file: StagedBytes::Disk(TempFileOwner::new(unsafe {
                     pg_sys::PrepareTempTablespaces();
                     pg_sys::OpenTemporaryFile(false)
-                }),
+                })),
                 len: 0,
             }))
         });
@@ -166,7 +177,7 @@ impl Directory for BuildDirectory {
     }
 
     fn open_temp_file(&self) -> io::Result<TempFilePtr> {
-        Ok(Box::new(PgTempFile::create()))
+        Ok(Box::new(PgTempFile::create(self.remote)))
     }
 
     fn atomic_read(&self, path: &Path) -> Result<Vec<u8>, OpenReadError> {
@@ -211,13 +222,32 @@ impl Directory for BuildDirectory {
     }
 }
 
+enum StagedBytes {
+    Disk(TempFileOwner<pg_sys::File>),
+    Inline(Box<[u8]>),
+}
+
+impl StagedBytes {
+    fn with<T>(&self, action: impl FnOnce(pg_sys::File) -> io::Result<T>) -> io::Result<T> {
+        match self {
+            Self::Disk(file) => file.with(action),
+            Self::Inline(_) => Err(io::Error::other("component already finalized")),
+        }
+    }
+}
+
 struct BuildFile {
-    file: TempFileOwner<pg_sys::File>,
+    scratch: Option<Scratch>,
+    file: StagedBytes,
     len: usize,
 }
 
 impl BuildFile {
     fn read_exact_at(&self, data: &mut [u8], offset: usize) -> io::Result<()> {
+        if let StagedBytes::Inline(bytes) = &self.file {
+            data.copy_from_slice(&bytes[offset..offset + data.len()]);
+            return Ok(());
+        }
         let mut offset: pg_sys::off_t = offset.try_into().map_err(io::Error::other)?;
         pgrx::check_for_interrupts();
         self.file.with(|file| {
@@ -264,6 +294,9 @@ impl Write for BuildFileWriter {
         })?;
         let _: pg_sys::off_t = new_len.try_into().map_err(io::Error::other)?;
         pgrx::check_for_interrupts();
+        if let Some(scratch) = &mut file.scratch {
+            scratch.reserve(data.len())?;
+        }
         file.file.with(|handle| {
             let mut offset = offset as pg_sys::off_t;
             let mut remaining = data;
@@ -300,7 +333,16 @@ impl Write for BuildFileWriter {
 
 impl TerminatingWrite for BuildFileWriter {
     fn terminate_ref(&mut self, _token: AntiCallToken) -> io::Result<()> {
-        self.flush()
+        const SMALL_COMPONENT_BYTES: usize = 512;
+        self.flush()?;
+        let mut file = self.0.lock();
+        if file.scratch.is_some() && file.len <= SMALL_COMPONENT_BYTES {
+            // Release the temporary file for small, finalized components but retain the reservation.
+            let mut data = vec![0; file.len];
+            file.read_exact_at(&mut data, 0)?;
+            file.file = StagedBytes::Inline(data.into_boxed_slice());
+        }
+        Ok(())
     }
 }
 

@@ -16,6 +16,8 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
+use super::build::BuildDirectory;
+use super::remote::{Prepared, Readers, Scratch, Target, prepare, upload_profile};
 use super::utils::{load_metas, save_new_metas, save_schema, save_settings};
 use crate::api::{HashMap, HashSet};
 use crate::index::reader::io_stats::Trace;
@@ -38,6 +40,7 @@ use crate::postgres::storage::buffer::{BufferManager, PinnedBuffer};
 use crate::postgres::storage::metadata::{CleanupAdmission, MetaPage};
 use crate::postgres::storage::mutable_cache::{self, MutableCacheKey};
 use crate::postgres::utils::ActiveSnapshotGuard;
+use bytemuck::{Pod, Zeroable};
 use common::dst;
 use parking_lot::Mutex;
 use pgrx::{PgTupleDesc, pg_sys};
@@ -47,6 +50,7 @@ use std::collections::hash_map::Entry;
 use std::error::Error;
 use std::fmt::{Debug, Display};
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::mem::take;
 use std::panic::panic_any;
 use std::path::Path;
 use std::path::PathBuf;
@@ -60,7 +64,7 @@ use tantivy::directory::{
     DirectoryLock, DirectoryPanicHandler, FileHandle, FileSlice, InnerWritePtr, Lock, RamDirectory,
     TempFilePtr, WatchCallback, WatchHandle,
 };
-use tantivy::index::{SegmentId, SegmentMetaInventory};
+use tantivy::index::{SegmentComponent, SegmentId, SegmentMetaInventory};
 use tantivy::{Directory, IndexMeta, SegmentMeta, TantivyError};
 
 /// By default Tantivy writes 8192 bytes at a time (the `BufWriter` default).
@@ -74,15 +78,17 @@ pub const BUFWRITER_CAPACITY: usize = bm25_max_free_space() * MAX_BUFFERS_TO_EXT
 /// owner and temporary-file accounting, so it is removed on normal close,
 /// transaction abort, backend exit, or process failure. It never enters the
 /// immutable segment-component map.
-pub(super) struct PgTempFile {
+pub struct PgTempFile {
     file: TempFileOwner<*mut pg_sys::BufFile>,
+    scratch: Option<Scratch>,
 }
 
 impl PgTempFile {
-    pub(super) fn create() -> Self {
+    pub fn create(remote: bool) -> Self {
         let file = unsafe { buffile::create_temp_buffile() };
         Self {
             file: TempFileOwner::new(file),
+            scratch: remote.then(Scratch::default),
         }
     }
 }
@@ -96,6 +102,9 @@ impl Read for PgTempFile {
 
 impl Write for PgTempFile {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(scratch) = &mut self.scratch {
+            scratch.reserve(buf.len())?;
+        }
         self.file.with(|file| {
             unsafe { buffile::buffile_write(file, buf) };
             Ok(buf.len())
@@ -124,9 +133,20 @@ impl Seek for PgTempFile {
 
 pub use crate::postgres::storage::block::{MutableChunkBounds, MutableSegmentVersion};
 
+#[repr(C)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Pod, Zeroable, serde::Serialize, serde::Deserialize,
+)]
+pub struct MaskView {
+    pub bytes: u64,
+    pub block: u32,
+    pub remote: u32,
+}
+
 /// One segment of a [`SegmentView`], in the origin reader's ordinal position.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SegmentViewEntry {
+    pub mask: MaskView,
     pub id: SegmentId,
     pub docs: SegmentViewDocs,
     /// Once prepared for parallel workers: `Some` pins a cache generation; `None` uses the query snapshot.
@@ -138,9 +158,7 @@ pub struct SegmentViewEntry {
 /// materialized per open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SegmentViewDocs {
-    /// Fixed on disk, so a replaying reader gets the same documents from the segment id alone.
-    /// The counts ride along only because `EXPLAIN ANALYZE` renders per-segment doc counts out
-    /// of the shared state rather than out of a reader.
+    /// The segment ID fixes the base. The pinned mask fixes its live documents.
     Immutable { max_doc: u32, num_deleted_docs: u32 },
     /// The whole mutable segment at the captured log version; every replaying reader
     /// must use the same version.
@@ -261,7 +279,19 @@ impl SegmentView {
                             num_deleted_docs: reader.num_deleted_docs(),
                         },
                     };
+                    let mask = match directory.all_entries.lock().get(&id) {
+                        Some(LoadedSegmentMetaEntry::Persisted { entry, .. }) => entry
+                            .delete
+                            .map(|delete| MaskView {
+                                bytes: delete.file_entry.total_bytes as u64,
+                                block: delete.file_entry.starting_block,
+                                remote: u32::from(entry.remote.mask),
+                            })
+                            .unwrap_or_default(),
+                        _ => MaskView::default(),
+                    };
                     SegmentViewEntry {
+                        mask,
                         id,
                         docs,
                         mutable_generation: None,
@@ -289,6 +319,7 @@ impl SegmentView {
             ids.into_iter()
                 .map(|id| SegmentViewEntry {
                     id,
+                    mask: MaskView::default(),
                     docs: SegmentViewDocs::IdOnly,
                     mutable_generation: None,
                 })
@@ -461,6 +492,9 @@ pub struct MVCCDirectory {
     // it's cloned a lot!
     readers: Arc<Mutex<HashMap<PathBuf, Arc<dyn FileHandle>>>>,
     new_files: Arc<Mutex<HashMap<PathBuf, NewFile>>>,
+    target: Arc<Target>,
+    stage: Option<Arc<OnceLock<BuildDirectory>>>,
+    remote: Arc<Readers>,
 
     // a lazily loaded [`IndexMeta`], which is only created once per MVCCDirectory instance
     // we cannot tolerate tantivy calling `load_metas()` multiple times and giving it a different
@@ -494,6 +528,9 @@ impl MVCCDirectory {
 
             readers: Default::default(),
             new_files: Default::default(),
+            target: Arc::new(Target::from(index_relation)),
+            stage: upload_profile(index_relation).map(|_| Default::default()),
+            remote: Default::default(),
             loaded_metas: Default::default(),
             pin_cushion: Default::default(),
             all_entries: Default::default(),
@@ -741,6 +778,23 @@ impl MVCCDirectory {
                         OpenDirectoryError::DoesNotExist(path.to_path_buf()),
                     ));
                 };
+                let remote = if path.component_type() == Some(SegmentComponent::Delete) {
+                    entry.remote.mask
+                } else {
+                    entry.remote.base
+                };
+                if remote {
+                    return self
+                        .remote
+                        .open(
+                            &self.indexrel,
+                            file_entry,
+                            path,
+                            &self.mvcc_style,
+                            self.io_stats.clone(),
+                        )
+                        .map_err(|e| TantivyError::SystemError(format!("{e:#}")));
+                }
                 Ok(Arc::new(unsafe {
                     SegmentComponentReader::new(
                         &self.indexrel,
@@ -802,7 +856,10 @@ impl MVCCDirectory {
             pin_cushion.remove(entry.pintest_blockno());
 
             match entry {
-                LoadedSegmentMetaEntry::Persisted { meta, .. } => {
+                LoadedSegmentMetaEntry::Persisted { meta, entry } => {
+                    if let Some(mask) = entry.delete {
+                        pin_cushion.remove(mask.file_entry.starting_block);
+                    }
                     for path in meta.get_component_paths() {
                         readers.remove(&path);
                     }
@@ -854,6 +911,11 @@ impl MVCCDirectory {
         let pin_cushion = pin_cushion.as_mut()?;
 
         pin_cushion.remove(pintest_blockno);
+        if let LoadedSegmentMetaEntry::Persisted { entry, .. } = all_entries.get(segment_id)?
+            && let Some(mask) = entry.delete
+        {
+            pin_cushion.remove(mask.file_entry.starting_block);
+        }
         Some(())
     }
 
@@ -912,6 +974,11 @@ impl Directory for MVCCDirectory {
                 Entry::Vacant(vacant) => match self.file_entry(path) {
                     Ok(file_handle) => Ok(vacant.insert(file_handle).clone()),
                     Err(err) => {
+                        if let Some(stage) = self.stage.as_ref().and_then(|s| s.get())
+                            && stage.exists(path)?
+                        {
+                            return stage.get_file_handle(path);
+                        }
                         let file_entry = if let Some(file) = self.new_files.lock().get(path) {
                             FileEntry {
                                 starting_block: file.entry.starting_block,
@@ -1012,6 +1079,11 @@ impl Directory for MVCCDirectory {
 
     /// Returns a segment writer that implements std::io::Write
     fn open_write_inner(&self, path: &Path) -> result::Result<InnerWritePtr, OpenWriteError> {
+        if let Some(stage) = &self.stage {
+            return stage
+                .get_or_init(BuildDirectory::for_s3)
+                .open_write_inner(path);
+        }
         let writer = unsafe { SegmentComponentWriter::new(&self.indexrel, path) };
         self.new_files.lock().insert(
             path.to_path_buf(),
@@ -1025,7 +1097,7 @@ impl Directory for MVCCDirectory {
     }
 
     fn open_temp_file(&self) -> io::Result<TempFilePtr> {
-        Ok(Box::new(PgTempFile::create()))
+        Ok(Box::new(PgTempFile::create(self.stage.is_some())))
     }
 
     /// atomic_read is used by Tantivy to read from managed.json and meta.json
@@ -1098,6 +1170,10 @@ impl Directory for MVCCDirectory {
         previous_meta: &IndexMeta,
         payload: &mut (dyn Any + '_),
     ) -> tantivy::Result<()> {
+        let mut pending = payload
+            .downcast_mut::<Prepared>()
+            .map(take)
+            .unwrap_or_default();
         let mut file_entries = HashMap::default();
         let payload = if let Some(payload) = payload.downcast_mut::<HashMap<PathBuf, FileEntry>>() {
             payload
@@ -1125,6 +1201,13 @@ impl Directory for MVCCDirectory {
         if meta.segments.is_empty() && previous_meta.segments.is_empty() {
             return Ok(());
         }
+
+        if let Some(stage) = self.stage.as_ref().and_then(|s| s.get()) {
+            prepare(&self.indexrel, stage, meta, &mut pending)
+                .map_err(|e| TantivyError::SystemError(format!("{e:#}")))?;
+        }
+
+        payload.extend(pending.files);
 
         // Only publication retires indexed content. Lazy reads and abandoned merges must
         // not cancel standby snapshots, and a multi-segment merge needs just one record.
@@ -1168,6 +1251,12 @@ impl Directory for MVCCDirectory {
                 previous_meta,
                 payload,
                 &deferred_ctids,
+                (&self.target, &pending.references),
+                &if self.stage.is_some() && !previous_meta.segments.is_empty() {
+                    self.all_entries()
+                } else {
+                    HashMap::default()
+                },
             )
             .map_err(|err| tantivy::TantivyError::InternalError(err.to_string()))?;
         }
@@ -1468,6 +1557,12 @@ impl PinCushion {
     pub fn push(&mut self, bman: &BufferManager, entry: &SegmentMetaEntry) {
         let blockno = entry.pintest_blockno();
         self.0.insert(blockno, bman.pinned_buffer(blockno));
+        if let SegmentMetaEntryContent::Immutable(content) = entry.content
+            && let Some(delete) = content.delete
+        {
+            let block = delete.file_entry.starting_block;
+            self.0.insert(block, bman.pinned_buffer(block));
+        }
     }
 
     pub fn remove(&mut self, blockno: pg_sys::BlockNumber) {
@@ -1647,7 +1742,7 @@ mod tests {
     #[should_panic(expected = "temporary file size exceeds")]
     fn test_temp_file_drop_preserves_write_error() {
         Spi::run("SET LOCAL temp_file_limit = '1kB'").unwrap();
-        let mut file = PgTempFile::create();
+        let mut file = PgTempFile::create(false);
         file.write_all(&[0u8; pg_sys::BLCKSZ as usize * 2]).unwrap();
     }
 

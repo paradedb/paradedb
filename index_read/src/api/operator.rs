@@ -99,6 +99,9 @@ fn open_and_estimate_docs(
         ));
     }
 
+    if reader.is_none() && (indexrel.uses_s3() || search_query_input.has_remote_synonyms()) {
+        return None;
+    }
     let heap_rel = indexrel
         .heap_relation()
         .expect("indexrel should be an index");

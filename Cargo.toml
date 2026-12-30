@@ -13,6 +13,7 @@ members = [
   "planner",
   "scan",
   "schemabot",
+  "s3",
   "storage",
   "stressgres",
   "tests",

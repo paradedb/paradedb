@@ -54,7 +54,7 @@ enum IndexType {
 }
 
 /// High enough that the planner picks any other path for a query on a synonym index's table.
-const SYNONYM_INDEX_SCAN_COST: f64 = 1.0e10;
+const DISCOURAGED_SCAN_COST: f64 = 1.0e10;
 
 /// Whether an index may serve after a promotion, as cached in [`AmCache`]. `Unknown` is zero
 /// because the cache is allocated zeroed.
@@ -609,6 +609,11 @@ impl PgSearchRelation {
             .collect()
     }
 
+    pub fn uses_s3(&self) -> bool {
+        self.options().s3_profile().is_some()
+            || (!is_partitioned_index(self.oid()) && MetaPage::open(self).has_s3_objects())
+    }
+
     pub fn options(&self) -> &BM25IndexOptions {
         unsafe {
             // SAFETY: self.0 is always Some
@@ -684,13 +689,17 @@ impl PgSearchRelation {
     /// The cost of a scan of an index that no scan can read, or `None` for any other index. The
     /// rule field of a synonym index holds the keys of rules, so it can't answer a query on its
     /// own table, and hot-standby or post-promotion blocked indexes cannot serve queries either.
+    pub fn full_scan_cost(&self) -> Option<f64> {
+        self.uses_s3().then_some(DISCOURAGED_SCAN_COST)
+    }
+
     pub fn unusable_scan_cost(&self) -> Option<f64> {
         if crate::postgres::utils::in_hot_standby() || self.blocked_after_promotion() {
-            return Some(SYNONYM_INDEX_SCAN_COST);
+            return Some(DISCOURAGED_SCAN_COST);
         }
         match self.index_type() {
             IndexType::Search => None,
-            IndexType::Synonym => Some(SYNONYM_INDEX_SCAN_COST),
+            IndexType::Synonym => Some(DISCOURAGED_SCAN_COST),
         }
     }
 

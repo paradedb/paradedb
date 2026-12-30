@@ -1,0 +1,434 @@
+// Copyright (c) 2023-2026 ParadeDB, Inc.
+//
+// This file is part of ParadeDB - Postgres for Search and Analytics
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program. If not, see <http://www.gnu.org/licenses/>.
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use aws_config::BehaviorVersion;
+use aws_sdk_s3::config::{Region, retry::RetryConfig, timeout::TimeoutConfig};
+use aws_sdk_s3::types::{
+    BucketVersioningStatus, ChecksumAlgorithm, ChecksumMode, CompletedMultipartUpload,
+    CompletedPart,
+};
+use aws_sdk_s3::{Client, Config};
+use base64::prelude::{BASE64_STANDARD, Engine};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::cell::RefCell;
+use std::future::Future;
+use std::ops::Range;
+use std::sync::{Arc, LazyLock, mpsc};
+use std::time::{Duration, Instant};
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::OnceCell;
+
+pub type DigestBytes = [u8; 32];
+pub const BLOCK_BYTES: usize = 256 * 1024;
+const PART_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PARTS: usize = 10_000;
+const POLL: Duration = Duration::from_millis(20);
+const STALL_WARNING: Duration = Duration::from_secs(5);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_ATTEMPTS: u32 = 3;
+
+pub fn digest(data: &[u8]) -> DigestBytes {
+    Sha256::digest(data).into()
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub bucket: String,
+    pub region: String,
+    #[serde(default)]
+    pub prefix: String,
+    pub endpoint: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Object {
+    pub key: String,
+    pub version: String,
+    pub length: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct Store {
+    profile: Profile,
+    client: Arc<OnceCell<Client>>,
+    cancelled: fn() -> bool,
+    stalled: fn(),
+}
+
+type CachedClient = (Profile, Arc<OnceCell<Client>>);
+thread_local! {
+    static LAST_CLIENT: RefCell<Option<CachedClient>> = const { RefCell::new(None) };
+}
+
+static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
+    Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("S3 runtime")
+});
+
+impl Store {
+    pub fn new(profile: Profile, cancelled: fn() -> bool, stalled: fn()) -> Self {
+        let client = LAST_CLIENT.with_borrow_mut(|last| {
+            if let Some((previous, client)) = last
+                && previous == &profile
+            {
+                return client.clone();
+            }
+            let client = Arc::new(OnceCell::new());
+            *last = Some((profile.clone(), client.clone()));
+            client
+        });
+        Self {
+            profile,
+            client,
+            cancelled,
+            stalled,
+        }
+    }
+
+    fn run<T, F, Fut>(&self, call: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Client, String) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
+        let store = self.clone();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let task = RUNTIME.spawn(async move {
+            let client = store
+                .client
+                .get_or_init(|| async {
+                    let shared = aws_config::defaults(BehaviorVersion::latest())
+                        .region(Region::new(store.profile.region.clone()))
+                        .retry_config(RetryConfig::standard().with_max_attempts(MAX_ATTEMPTS))
+                        .timeout_config(
+                            TimeoutConfig::builder()
+                                .operation_timeout(REQUEST_TIMEOUT)
+                                .build(),
+                        )
+                        .load()
+                        .await;
+                    let mut config = Config::from(&shared).to_builder();
+                    if let Some(url) = &store.profile.endpoint {
+                        config = config.endpoint_url(url).force_path_style(true);
+                    }
+                    Client::from_conf(config.build())
+                })
+                .await
+                .clone();
+            let result =
+                tokio::time::timeout(REQUEST_TIMEOUT, call(client, store.profile.bucket)).await;
+            let _ = tx.send(result.unwrap_or_else(|_| Err(anyhow!("S3 operation timed out"))));
+        });
+        let start = Instant::now();
+        let mut warned = false;
+        loop {
+            match rx.recv_timeout(POLL) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Disconnected) => bail!("S3 task stopped"),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if !warned && start.elapsed() >= STALL_WARNING {
+                        (self.stalled)();
+                        warned = true;
+                    }
+                    if start.elapsed() >= REQUEST_TIMEOUT {
+                        task.abort();
+                        bail!("S3 operation timed out");
+                    }
+                    if (self.cancelled)() {
+                        task.abort();
+                        bail!("S3 request cancelled");
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        self.run(|client, bucket| async move {
+            let versions = client
+                .get_bucket_versioning()
+                .bucket(&bucket)
+                .send()
+                .await
+                .context("checking S3 bucket versioning")?;
+            ensure!(
+                versions.status() == Some(&BucketVersioningStatus::Enabled),
+                "S3 bucket must have versioning enabled"
+            );
+            let public = client
+                .get_public_access_block()
+                .bucket(&bucket)
+                .send()
+                .await
+                .context("checking S3 public access")?;
+            let cfg = public
+                .public_access_block_configuration()
+                .context("S3 public access block missing")?;
+            ensure!(
+                [
+                    cfg.block_public_acls(),
+                    cfg.ignore_public_acls(),
+                    cfg.block_public_policy(),
+                    cfg.restrict_public_buckets()
+                ]
+                .iter()
+                .all(|flag| *flag == Some(true)),
+                "S3 bucket must block public access"
+            );
+            let encryption = client
+                .get_bucket_encryption()
+                .bucket(bucket)
+                .send()
+                .await
+                .context("checking S3 encryption")?;
+            ensure!(
+                encryption
+                    .server_side_encryption_configuration()
+                    .is_some_and(|cfg| cfg
+                        .rules()
+                        .iter()
+                        .any(|rule| rule.apply_server_side_encryption_by_default().is_some())),
+                "S3 bucket requires default encryption"
+            );
+            Ok(())
+        })
+    }
+
+    pub fn visit_versions(&self, mut visit: impl FnMut(String, String, i64)) -> Result<()> {
+        let prefix = self.profile.prefix.trim_matches('/');
+        let prefix = if prefix.is_empty() {
+            String::new()
+        } else {
+            format!("{prefix}/")
+        };
+        let mut marker = None;
+        let mut version = None;
+        loop {
+            let prefix = prefix.clone();
+            let page = self.run(move |client, bucket| async move {
+                client
+                    .list_object_versions()
+                    .bucket(bucket)
+                    .prefix(prefix)
+                    .set_key_marker(marker)
+                    .set_version_id_marker(version)
+                    .send()
+                    .await
+                    .context("listing S3 versions")
+            })?;
+            for item in page.versions() {
+                visit(
+                    item.key().context("missing S3 key")?.to_owned(),
+                    item.version_id().context("missing S3 version")?.to_owned(),
+                    item.size().context("missing S3 size")?,
+                );
+            }
+            if page.is_truncated() != Some(true) {
+                return Ok(());
+            }
+            marker = Some(page.next_key_marker.context("missing S3 marker")?);
+            version = page.next_version_id_marker;
+        }
+    }
+
+    pub fn read(&self, object: &Object, range: Range<usize>) -> Result<Vec<u8>> {
+        ensure!(
+            range.start <= range.end && range.end <= object.length,
+            "invalid S3 range"
+        );
+        if range.is_empty() {
+            return Ok(Vec::new());
+        }
+        let object = object.clone();
+        self.run(move |client, bucket| async move {
+            let span = format!("{}-{}", range.start, range.end - 1);
+            let response = client
+                .get_object()
+                .bucket(bucket)
+                .key(object.key)
+                .version_id(&object.version)
+                .range(format!("bytes={span}"))
+                .send()
+                .await
+                .context("S3 range GET failed")?;
+            let expected = format!("bytes {span}/{}", object.length);
+            ensure!(
+                response.version_id() == Some(&object.version)
+                    && response.content_range() == Some(&expected)
+                    && response.content_length() == Some(range.len() as i64),
+                "S3 response has wrong version or range"
+            );
+            let data = response.body.collect().await?.into_bytes();
+            ensure!(data.len() == range.len(), "short S3 read");
+            Ok(data.to_vec())
+        })
+    }
+
+    pub fn upload(
+        &self,
+        key: String,
+        length: usize,
+        mut read: impl FnMut(Range<usize>) -> Result<Vec<u8>>,
+    ) -> Result<Object> {
+        let parts = length.div_ceil(PART_BYTES);
+        ensure!((1..=MAX_PARTS).contains(&parts), "invalid S3 upload length");
+        let (version, checksum) = if parts == 1 {
+            let data = read(0..length)?;
+            let key = key.clone();
+            self.run(move |client, bucket| async move {
+                let checksum = BASE64_STANDARD.encode(digest(&data));
+                let response = client
+                    .put_object()
+                    .bucket(bucket)
+                    .key(key)
+                    .if_none_match("*")
+                    .checksum_sha256(&checksum)
+                    .body(data.into())
+                    .send()
+                    .await
+                    .context("S3 PUT failed")?;
+                Ok((response.version_id, checksum))
+            })?
+        } else {
+            let object_key = key.clone();
+            let upload = self.run(move |client, bucket| async move {
+                client
+                    .create_multipart_upload()
+                    .bucket(bucket)
+                    .key(object_key)
+                    .checksum_algorithm(ChecksumAlgorithm::Sha256)
+                    .send()
+                    .await
+                    .context("starting S3 multipart upload")?
+                    .upload_id
+                    .context("missing upload ID")
+            })?;
+            let result = self.multipart(&key, &upload, length, &mut read);
+            if result.is_err() {
+                let key = key.clone();
+                let _ = self.run(move |client, bucket| async move {
+                    client
+                        .abort_multipart_upload()
+                        .bucket(bucket)
+                        .key(key)
+                        .upload_id(upload)
+                        .send()
+                        .await?;
+                    Ok(())
+                });
+            }
+            result?
+        };
+        let version = version
+            .filter(|v| !v.is_empty() && v != "null")
+            .context("S3 returned no valid version ID")?;
+        let object = Object {
+            key,
+            version,
+            length,
+        };
+        let check = object.clone();
+        self.run(move |client, bucket| async move {
+            let response = client
+                .head_object()
+                .bucket(bucket)
+                .key(check.key)
+                .version_id(&check.version)
+                .checksum_mode(ChecksumMode::Enabled)
+                .send()
+                .await
+                .context("verifying S3 object")?;
+            ensure!(
+                response.version_id() == Some(&check.version)
+                    && response.content_length() == Some(length as i64)
+                    && response.checksum_sha256() == Some(&checksum),
+                "S3 upload verification failed"
+            );
+            Ok(())
+        })?;
+        Ok(object)
+    }
+
+    fn multipart(
+        &self,
+        key: &str,
+        upload: &str,
+        length: usize,
+        read: &mut impl FnMut(Range<usize>) -> Result<Vec<u8>>,
+    ) -> Result<(Option<String>, String)> {
+        let mut parts = Vec::new();
+        let mut composite = Sha256::new();
+        for start in (0..length).step_by(PART_BYTES) {
+            let bytes = read(start..(start + PART_BYTES).min(length))?;
+            let hash = digest(&bytes);
+            composite.update(hash);
+            let number = i32::try_from(parts.len() + 1)?;
+            let (key, upload) = (key.to_owned(), upload.to_owned());
+            parts.push(self.run(move |client, bucket| async move {
+                let sum = BASE64_STANDARD.encode(hash);
+                let part = client
+                    .upload_part()
+                    .bucket(bucket)
+                    .key(key)
+                    .upload_id(upload)
+                    .part_number(number)
+                    .checksum_sha256(&sum)
+                    .body(bytes.into())
+                    .send()
+                    .await
+                    .context("uploading S3 part")?;
+                ensure!(
+                    part.checksum_sha256() == Some(&sum),
+                    "S3 part checksum mismatch"
+                );
+                Ok(CompletedPart::builder()
+                    .checksum_sha256(sum)
+                    .part_number(number)
+                    .e_tag(part.e_tag.context("missing S3 ETag")?)
+                    .build())
+            })?);
+        }
+        let checksum = format!(
+            "{}-{}",
+            BASE64_STANDARD.encode(composite.finalize()),
+            parts.len()
+        );
+        let (key, upload) = (key.to_owned(), upload.to_owned());
+        self.run(move |client, bucket| async move {
+            let parts = CompletedMultipartUpload::builder()
+                .set_parts(Some(parts))
+                .build();
+            let response = client
+                .complete_multipart_upload()
+                .bucket(bucket)
+                .key(key)
+                .upload_id(upload)
+                .if_none_match("*")
+                .multipart_upload(parts)
+                .send()
+                .await
+                .context("completing S3 upload")?;
+            Ok((response.version_id, checksum))
+        })
+    }
+}

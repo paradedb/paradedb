@@ -30,7 +30,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::gucs;
 use crate::index::mvcc::{
-    MutableChunkBounds, MutableSegmentVersion, SegmentView, SegmentViewDocs, SegmentViewEntry,
+    MaskView, MutableChunkBounds, MutableSegmentVersion, SegmentView, SegmentViewDocs,
+    SegmentViewEntry,
 };
 use crate::index::reader::vector::VectorRoutingResults;
 use crate::postgres::condition_variable::ConditionVariable;
@@ -225,6 +226,7 @@ struct ParallelScanPayloadLayout {
     /// generation, so workers open the same mutable contents even after invalidation.
     /// Zero means no shared generation; mutable segments use the query snapshot instead.
     all_mutable_generations: Range<usize>,
+    all_masks: Range<usize>,
     /// One `i32` per segment in the partitioning source: which worker claimed it.
     /// Sized to `primary_nsegments` (the first source), so subsequent sources
     /// have no slot here. Read by [`ParallelScanState::explain_data`] to populate the "Parallel
@@ -291,6 +293,10 @@ impl ParallelScanPayloadLayout {
         let all_mutable_generations =
             generations_offset..(generations_offset + generations_layout.size());
 
+        let masks_layout = Layout::array::<MaskView>(total_segs)?;
+        let (layout, masks_offset) = layout.extend(masks_layout)?;
+        let all_masks = masks_offset..(masks_offset + masks_layout.size());
+
         // Claims for the partitioning source only: [i32; primary_nsegments].
         let claims_layout = Layout::array::<i32>(primary_nsegments)?;
         let (layout, claims_offset) = layout.extend(claims_layout)?;
@@ -340,6 +346,7 @@ impl ParallelScanPayloadLayout {
             all_deleted_docs: all_deleted_docs_range,
             all_docs_flags: all_docs_flags_range,
             all_mutable_generations,
+            all_masks,
             claims: claims_range,
             segment_info_lens,
             segment_info_data,
@@ -416,6 +423,11 @@ impl ParallelScanPayload {
         let flags_range = self.layout.all_docs_flags.clone();
         for ((flag, _, _), target) in encoded.iter().zip(self.data_mut()[flags_range].iter_mut()) {
             *target = *flag;
+        }
+        let masks_range = self.layout.all_masks.clone();
+        let masks: &mut [MaskView] = bytemuck::cast_slice_mut(&mut self.data_mut()[masks_range]);
+        for (entry, mask) in entries.iter().zip(masks) {
+            *mask = entry.mask;
         }
         let generations_range = self.layout.all_mutable_generations.clone();
         let generations: &mut [u64] =
@@ -514,9 +526,12 @@ impl ParallelScanPayload {
             bytemuck::try_cast_slice(&self.data()[self.layout.all_mutable_generations.clone()])
                 .unwrap();
         let generations = &generations[self.source_flat_offset(source_idx)..];
+        let masks: &[MaskView] = bytemuck::cast_slice(&self.data()[self.layout.all_masks.clone()]);
+        let masks = &masks[self.source_flat_offset(source_idx)..];
         SegmentView::new(
             (0..ids.len())
                 .map(|i| SegmentViewEntry {
+                    mask: masks[i],
                     id: SegmentId::from_bytes(ids[i]),
                     docs: decode_docs(flags[i], max_docs[i], deleted[i]),
                     mutable_generation: (generations[i] != 0).then_some(generations[i]),
@@ -1411,6 +1426,43 @@ mod tests {
     use pgrx::prelude::*;
     use std::sync::Arc;
     use std::sync::atomic::Ordering::Relaxed;
+
+    #[pg_test]
+    fn s3_mask_view_round_trip() {
+        let view = SegmentView::new(
+            [false, true]
+                .into_iter()
+                .enumerate()
+                .map(|(i, remote)| SegmentViewEntry {
+                    id: SegmentId::generate_random(),
+                    docs: SegmentViewDocs::Immutable {
+                        max_doc: 10,
+                        num_deleted_docs: 2,
+                    },
+                    mutable_generation: None,
+                    mask: MaskView {
+                        block: 40 + i as u32,
+                        bytes: 123,
+                        remote: u32::from(remote),
+                    },
+                })
+                .collect(),
+        );
+        let args = ParallelScanArgs {
+            all_sources: vec![SegmentView::default(), view.clone(), SegmentView::default()],
+            with_aggregates: false,
+            with_segment_info: false,
+        };
+        let size = ParallelScanState::size_of(&args.all_nsegments(), false, false);
+        unsafe {
+            let state = pg_sys::palloc0(size).cast::<ParallelScanState>();
+            (*state).create_and_populate(args);
+            assert_eq!((*state).segment_view_for_source(1), view);
+            (*state).reset();
+            assert_eq!((*state).segment_view_for_source(1), view);
+            assert_eq!((*state).segment_view_for_source(2), SegmentView::default());
+        }
+    }
 
     #[pg_test]
     fn vector_work_is_shared_per_source_and_reset_on_rescan() {

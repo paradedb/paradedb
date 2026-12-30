@@ -17,5 +17,6 @@
 
 pub mod build;
 pub mod mvcc;
+pub mod remote;
 pub mod utils;
 pub use utils::*;

@@ -16,6 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
+use crate::index::remote::upload_profile;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{FileEntry, SegmentFileDetails, bm25_max_free_space};
 use crate::postgres::storage::{LinkedBytesList, LinkedBytesListWriter, XLOG_FPI_BATCH_SIZE};
@@ -209,6 +210,10 @@ impl<W: Write> Drop for PanicSafeBufWriter<W> {
 
 impl InnerSegmentComponentWriter {
     pub unsafe fn new(indexrel: &PgSearchRelation) -> Self {
+        assert!(
+            upload_profile(indexrel).is_none(),
+            "S3 payload cannot enter relation storage"
+        );
         let segment_component = LinkedBytesList::create_with_fsm(indexrel);
 
         Self {

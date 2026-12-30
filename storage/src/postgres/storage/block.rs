@@ -323,6 +323,12 @@ impl SegmentMetaEntryMutable {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteFiles {
+    pub base: bool,
+    pub mask: bool,
+}
+
 /// Every trailing `Option` is written even as `None`. The decode in `From<PgItem>` tells the
 /// on-disk generations apart by the bytes left after the known prefix, so a field skipped on
 /// write would make a new entry read as an older one.
@@ -342,6 +348,8 @@ pub struct SegmentMetaEntryImmutable {
     pub ctid_map: Option<FileEntry>,
     pub posting_norms: Option<FileEntry>,
     pub posting_bitmaps: Option<FileEntry>,
+    #[serde(skip)]
+    pub remote: RemoteFiles,
 }
 
 /// The pre-vector on-disk layout of [`SegmentMetaEntryImmutable`]. Indexes built before vector
@@ -891,9 +899,16 @@ impl SegmentMetaEntry {
             }
             SegmentMetaEntryContent::Immutable(ref content) => {
                 // Free all files.
-                Box::new(content.file_entries().flat_map(move |(file_entry, _)| {
-                    LinkedBytesList::open(indexrel, file_entry.starting_block).freeable_blocks()
-                }))
+                let mut seen = HashSet::default();
+                Box::new(
+                    content
+                        .file_entries()
+                        .filter(move |(file, _)| seen.insert(file.starting_block))
+                        .flat_map(move |(file_entry, _)| {
+                            LinkedBytesList::open(indexrel, file_entry.starting_block)
+                                .freeable_blocks()
+                        }),
+                )
             }
             SegmentMetaEntryContent::Mutable(ref content) => {
                 // Free the content list.
@@ -933,6 +948,16 @@ impl From<SegmentMetaEntry> for PgItem {
             }
         };
 
+        if let SegmentMetaEntryContent::Immutable(content) = val.content
+            && content.remote != RemoteFiles::default()
+        {
+            len += bincode::serde::encode_into_std_write(
+                content.remote,
+                &mut buf,
+                bincode::config::legacy(),
+            )
+            .expect("valid S3 flags");
+        }
         PgItem(buf.into_char_ptr() as Item, len as pg_sys::Size)
     }
 }
@@ -1017,6 +1042,17 @@ impl From<PgItem> for SegmentMetaEntry {
                 } else {
                     None
                 };
+                let remote = if offset < content_bytes.len() {
+                    let (remote, len) = bincode::serde::decode_from_slice(
+                        &content_bytes[offset..],
+                        bincode::config::legacy(),
+                    )
+                    .expect("invalid S3 flags");
+                    offset += len;
+                    remote
+                } else {
+                    RemoteFiles::default()
+                };
                 debug_assert_eq!(offset, content_bytes.len());
 
                 SegmentMetaEntryContent::Immutable(SegmentMetaEntryImmutable {
@@ -1034,6 +1070,7 @@ impl From<PgItem> for SegmentMetaEntry {
                     ctid_map,
                     posting_norms,
                     posting_bitmaps,
+                    remote,
                 })
             }
             SegmentMetaEntryTag::Mutable => {
@@ -1089,6 +1126,9 @@ pub trait MVCCEntry {
 impl MVCCEntry for SegmentMetaEntry {
     fn pintest_blockno(&self) -> pg_sys::BlockNumber {
         match self.content {
+            SegmentMetaEntryContent::Immutable(ref content) if self.is_orphaned_delete() => {
+                content.delete.unwrap().file_entry.starting_block
+            }
             SegmentMetaEntryContent::Immutable(ref content) => content.pintest_blockno(),
             SegmentMetaEntryContent::Mutable(ref content) => content.pintest_blockno(),
         }
@@ -1102,6 +1142,14 @@ impl MVCCEntry for SegmentMetaEntry {
     unsafe fn recyclable(&self, bman: &mut BufferManager) -> bool {
         // recyclable if we've deleted it
         let is_recyclable = self.is_deleted()
+            && match &self.content {
+                SegmentMetaEntryContent::Immutable(content) if !self.is_orphaned_delete() => {
+                    content.delete.is_none_or(|delete| {
+                        bman.get_buffer_for_cleanup_conditional(delete.file_entry.starting_block).is_some()
+                    })
+                }
+                _ => true,
+            }
 
         // and there's no pin on our pintest buffer, assuming we have a valid buffer.
         //

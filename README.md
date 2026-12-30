@@ -76,6 +76,55 @@ ParadeDB integrates battle-tested Rust libraries for search and analytics inside
 
 For a deeper dive, see our [architecture docs](https://www.paradedb.com/docs/concepts/architecture) or [CMU Database Group talk](https://db.cs.cmu.edu/events/building-blocks-paradedb-philippe-noel/).
 
+## Experimental S3 segment storage
+
+You can store a ParadeDB index's finished segments in S3. A segment is a batch of searchable data. Your table stays in Postgres, and your application keeps using the same SQL.
+
+### Enable S3 on an index
+
+A database administrator defines a named destination in `postgresql.conf`. The profile tells ParadeDB where to store files. The Postgres server gets AWS credentials separately through the AWS SDK.
+
+```ini
+paradedb.s3_profiles = '{"archive":{"bucket":"example-search","region":"us-east-1","prefix":"prod/catalog"}}'
+```
+
+[Configure the bucket and server](docs/operate/index-maintenance/s3-segments.mdx) first. A superuser can then choose the profile when creating an index or adding S3 to an existing one. Run **one** of these commands.
+
+```sql
+CREATE INDEX products_search ON products
+USING paradedb (id, description, (category::pdb.literal))
+WITH (s3_profile = 'archive');
+```
+
+```sql
+ALTER INDEX products_search SET (s3_profile = 'archive');
+```
+
+### Which queries work?
+
+**S3 supports permanent, logged ParadeDB indexes without vector fields.** Existing searches on eligible indexes use the same operators and functions. For example, this query ranks matching products and filters by category.
+
+```sql
+SELECT id, pdb.score(id)
+FROM products
+WHERE description ||| 'wireless' AND category = 'Audio'
+ORDER BY pdb.score(id) DESC, id
+LIMIT 10;
+```
+
+We verified representative searches, exact filters, BM25 ranking, highlighting, grouped counts, joins, and parallel scans against a local S3 test server. We haven't verified every query or plan. Vector search and hybrid queries that require a vector field in the same index are outside this release.
+
+### What changes under the hood?
+
+- **Writes** upload each finished segment to S3. Postgres records the exact version after verifying the upload. Recent small writes can stay searchable locally until a segment is ready.
+- **Existing indexes** move to S3 in the background, largest segment first. Searches can read local and remote segments together.
+- **Reads** fetch the parts of each file the query needs. An optional shared disk cache lets later queries reuse those bytes. A query fails if required data is missing from the cache and S3 is unavailable.
+- **Deletes** take effect through Postgres. VACUUM records removed rows in a separate S3 file so it can leave the original segment intact.
+
+Use `EXPLAIN ANALYZE` to see S3 reads and cache hits on base scans. A superuser can run `SELECT * FROM pdb.s3_storage('archive');` to inspect storage usage.
+
+To move back to local storage, run `ALTER INDEX products_search RESET (s3_profile);` followed by `REINDEX INDEX products_search;`. **Keep all completed S3 object versions**, even after a rebuild or drop. Backups and older snapshots can still need them.
+
 ## Integrations
 
 ParadeDB integrates with the tools you already use, with more on the way.

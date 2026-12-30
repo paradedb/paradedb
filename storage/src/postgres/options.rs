@@ -16,9 +16,12 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
+use crate::index::remote;
 use std::cell::{Ref, RefCell};
-use std::ffi::CStr;
+use std::ffi::{CStr, c_char};
+use std::mem::offset_of;
 use std::num::NonZeroUsize;
+use std::ptr::null;
 use std::rc::Rc;
 
 use crate::api::{CTID_FIELD_NAME, FieldName, HashMap};
@@ -231,7 +234,19 @@ fn cstr_to_rust_str(value: *const std::os::raw::c_char) -> String {
         .to_string()
 }
 
-const NUM_REL_OPTS: usize = 20;
+#[pg_guard]
+extern "C-unwind" fn validate_s3_profile(value: *const c_char) {
+    if value.is_null() {
+        return;
+    }
+    if !unsafe { pg_sys::superuser() } {
+        pgrx::error!("configuring an S3 profile requires a superuser");
+    }
+    let name = cstr_to_rust_str(value);
+    remote::profile(&name).unwrap_or_else(|e| pgrx::error!("{e}"));
+}
+
+const NUM_REL_OPTS: usize = 21;
 #[pg_guard]
 pub unsafe extern "C-unwind" fn amoptions(
     reloptions: pg_sys::Datum,
@@ -298,6 +313,13 @@ pub unsafe extern "C-unwind" fn amoptions(
             optname: "key_field".as_pg_cstr(),
             opttype: pg_sys::relopt_type::RELOPT_TYPE_STRING,
             offset: std::mem::offset_of!(BM25IndexOptionsData, key_field_offset) as i32,
+            #[cfg(feature = "pg18")]
+            isset_offset: 0,
+        },
+        pg_sys::relopt_parse_elt {
+            optname: "s3_profile".as_pg_cstr(),
+            opttype: pg_sys::relopt_type::RELOPT_TYPE_STRING,
+            offset: offset_of!(BM25IndexOptionsData, s3_profile_offset) as i32,
             #[cfg(feature = "pg18")]
             isset_offset: 0,
         },
@@ -435,6 +457,11 @@ impl BM25IndexOptions {
             indexrel,
             lazy: LazyInfo::default(),
         }
+    }
+
+    pub fn s3_profile(&self) -> Option<String> {
+        let data = self.options_data();
+        (data.s3_profile_offset != 0).then(|| data.get_str(data.s3_profile_offset, String::new()))
     }
 
     pub fn foreground_layer_sizes(&self) -> Vec<u64> {
@@ -892,6 +919,7 @@ struct BM25IndexOptionsData {
     datetime_fields_offset: i32,
     quantization_offset: i32,
     key_field_offset: i32, // Accepted for compatibility; never read.
+    s3_profile_offset: i32,
     layer_sizes_offset: i32,
     inet_fields_offset: i32,
     target_segment_count: i32,
@@ -916,6 +944,7 @@ static DEFAULT_INDEX_OPTIONS: BM25IndexOptionsData = BM25IndexOptionsData {
     datetime_fields_offset: 0,
     quantization_offset: 0,
     key_field_offset: 0,
+    s3_profile_offset: 0,
     layer_sizes_offset: 0,
     inet_fields_offset: 0,
     target_segment_count: 0,
@@ -1104,6 +1133,15 @@ impl BM25IndexOptionsData {
 pub unsafe fn init() {
     // adding our own relopt type because zombodb does, but one of the built-in Postgres ones might be more appropriate
     RELOPT_KIND_PDB = pg_sys::add_reloption_kind();
+    remote::init();
+    pg_sys::add_string_reloption(
+        RELOPT_KIND_PDB,
+        "s3_profile".as_pg_cstr(),
+        "Administrator-managed S3 storage profile".as_pg_cstr(),
+        null(),
+        Some(validate_s3_profile),
+        pg_sys::AccessExclusiveLock as pg_sys::LOCKMODE,
+    );
     pg_sys::add_string_reloption(
         RELOPT_KIND_PDB,
         "text_fields".as_pg_cstr(),

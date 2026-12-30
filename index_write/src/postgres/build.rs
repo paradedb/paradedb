@@ -21,6 +21,7 @@ use crate::api::{CTID_FIELD_NAME, FieldName};
 use crate::gucs;
 use crate::index::index_settings;
 use crate::index::mvcc::MvccSatisfies;
+use crate::index::remote;
 use crate::index::synonym_index::rule_field_options;
 use crate::postgres::build_parallel::build_index;
 use crate::postgres::build_partitioning::{
@@ -183,6 +184,9 @@ unsafe fn build_empty(index_relation: &PgSearchRelation) {
 unsafe fn validate_index_config(index_relation: &PgSearchRelation) {
     let created_by_version = index_relation.created_by_version();
     let options = index_relation.options();
+    if options.s3_profile().is_some() {
+        remote::validate_index(index_relation).unwrap_or_else(|e| panic!("{e:#}"));
+    }
     let text_configs = options.text_config();
     for (field_name, config) in text_configs.iter().flatten() {
         validate_field_config(field_name, config, options, |t| {

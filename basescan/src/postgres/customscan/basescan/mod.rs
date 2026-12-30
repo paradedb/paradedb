@@ -51,6 +51,7 @@ use crate::gucs;
 use crate::index::fast_fields_helper::{FFHelper, WhichFastField};
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::{MAX_TOPK_FEATURES, SearchIndexReader};
+use crate::index::reader::io_stats::Trace;
 use crate::postgres::customscan::basescan::exec_methods::{
     ExecState, fast_fields, normal::NormalScanExecState,
 };
@@ -2015,6 +2016,22 @@ impl CustomScan for BaseScan {
                     }
                 }
             }
+            if let Some(trace) = &state.custom_state().io_trace {
+                let stats = trace.s3();
+                if stats.hits + stats.requests > 0 {
+                    explainer.add_group("S3", |explainer| {
+                        explainer.add_unsigned_integer("Cache Hits", stats.hits, None);
+                        explainer.add_unsigned_integer("Range Requests", stats.requests, None);
+                        explainer.add_unsigned_integer("Bytes Downloaded", stats.bytes, None);
+                        explainer.add_unsigned_integer(
+                            "Download Time (us)",
+                            stats.download_us,
+                            None,
+                        );
+                        explainer.add_unsigned_integer("Cache Wait (us)", stats.wait_us, None);
+                    });
+                }
+            }
             if explainer.is_buffers() {
                 explainer.add_group("Buffer Hits", |explainer| {
                     for (component, hits) in state
@@ -2086,7 +2103,16 @@ impl CustomScan for BaseScan {
             }
 
             // Show query with integrated estimates if GUC is enabled and verbose
-            if gucs::explain_recursive_estimates() && explainer.is_verbose() {
+            if gucs::explain_recursive_estimates()
+                && explainer.is_verbose()
+                && !base_query.has_remote_synonyms()
+                && (state.custom_state().search_reader.is_some()
+                    || !state
+                        .custom_state()
+                        .indexrel
+                        .as_ref()
+                        .is_some_and(|index| index.uses_s3()))
+            {
                 // Get or create a search reader for estimates.
                 // - EXPLAIN ANALYZE: search_reader is already initialized by begin_custom_scan
                 // - EXPLAIN (without ANALYZE): search_reader is None, so we create a temporary
@@ -2142,10 +2168,7 @@ impl CustomScan for BaseScan {
     ) {
         let begin_start = std::time::Instant::now();
         let explain_analyze = unsafe { (*estate).es_instrument != 0 };
-        state.custom_state_mut().io_trace = unsafe {
-            (*estate).es_instrument & pg_sys::InstrumentOption::INSTRUMENT_BUFFERS as i32 != 0
-        }
-        .then(crate::index::reader::io_stats::Trace::default);
+        state.custom_state_mut().io_trace = explain_analyze.then(Trace::default);
         state.custom_state_mut().explain_stage_accounting = explain_analyze;
         unsafe {
             // open the heap and index relations with the proper locks

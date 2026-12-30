@@ -641,11 +641,27 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
     /// then re-storing it from scratch to commit.
     ///
     pub unsafe fn atomically(&mut self) -> AtomicGuard<'_, T> {
+        self.atomically_checked(|_, _| Ok(()))
+            .expect("no preconditions")
+    }
+
+    pub unsafe fn atomically_checked(
+        &mut self,
+        check: impl FnOnce(&Self, BlockNumber) -> Result<()>,
+    ) -> Result<AtomicGuard<'_, T>> {
         // While we're operating on the List atomically, hold an exclusive lock on its header.
         let original_header_lock = {
             let header_blockno = self.header_blockno;
             self.bman_mut().get_buffer_mut(header_blockno)
         };
+
+        check(
+            self,
+            original_header_lock
+                .page()
+                .contents::<LinkedListData>()
+                .start_blockno,
+        )?;
 
         // We create the duplicate without a start page: it will be filled in in the first
         // iteration of the loop below.
@@ -707,10 +723,10 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
             previous_new_buffer = Some(new_buffer);
         }
 
-        AtomicGuard {
+        Ok(AtomicGuard {
             original: Some((self, original_header_lock)),
             cloned,
-        }
+        })
     }
 }
 
@@ -832,7 +848,7 @@ mod tests {
 
     use crate::postgres::rel::PgSearchRelation;
     use crate::postgres::storage::block::{
-        FileEntry, MutableSegmentEntry, SegmentMetaEntry, SegmentMetaEntryImmutable,
+        DeleteEntry, FileEntry, MutableSegmentEntry, SegmentMetaEntry, SegmentMetaEntryImmutable,
     };
 
     fn random_segment_id() -> SegmentId {
@@ -853,6 +869,45 @@ mod tests {
         }
 
         block_numbers
+    }
+
+    #[pg_test]
+    unsafe fn s3_stale_mask_does_not_publish() {
+        let relation = PgSearchRelation::open(init_paradedb_index());
+        let mut list = LinkedItemList::<SegmentMetaEntry>::create_with_fsm(&relation);
+        let id = random_segment_id();
+        let entry = |block| {
+            SegmentMetaEntry::new_immutable(
+                id,
+                10,
+                pg_sys::InvalidTransactionId,
+                SegmentMetaEntryImmutable {
+                    delete: Some(DeleteEntry {
+                        file_entry: FileEntry {
+                            starting_block: block,
+                            total_bytes: 100,
+                        },
+                        num_deleted_docs: 2,
+                    }),
+                    ..Default::default()
+                },
+            )
+        };
+        let current = entry(11);
+        let stale = entry(12);
+        list.add_items(&[current], None);
+        let before = linked_list_block_numbers(&list);
+        assert!(
+            list.atomically_checked(|locked, start| {
+                let (actual, _, _) = locked.lookup_ex(|s| s.segment_id() == id, Some(start))?;
+                anyhow::ensure!(actual == stale, "mask changed");
+                Ok(())
+            })
+            .is_err()
+        );
+        assert_eq!(before, linked_list_block_numbers(&list));
+        assert_eq!(list.list(None), vec![current]);
+        list.atomically().commit();
     }
 
     #[pg_test]

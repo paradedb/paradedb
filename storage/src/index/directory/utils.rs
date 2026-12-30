@@ -16,17 +16,18 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
+use super::remote::{Target, save_reference, upload_profile};
 use crate::api::{HashMap, HashSet};
-use crate::index::mvcc::{MvccSatisfies, PinCushion};
+use crate::index::mvcc::{MvccSatisfies, PinCushion, SegmentViewDocs};
 use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{
     CTID_MAP_EXT, DeleteEntry, FileEntry, LinkedList, MVCCEntry, MutableSegmentEntry, PgItem,
-    STATS_EXT, SegmentFileDetails, SegmentMetaEntry, SegmentMetaEntryImmutable,
-    SegmentMetaEntryMutable, VECTOR_CENTROIDS_EXT, VECTOR_VEC_EXT,
+    RemoteFiles, STATS_EXT, SegmentFileDetails, SegmentMetaEntry, SegmentMetaEntryContent,
+    SegmentMetaEntryImmutable, SegmentMetaEntryMutable, VECTOR_CENTROIDS_EXT, VECTOR_VEC_EXT,
 };
 use crate::postgres::storage::metadata::MetaPage;
-use anyhow::Result;
+use anyhow::{Result, anyhow, ensure};
 use pgrx::pg_sys;
 use std::path::PathBuf;
 use tantivy::index::SegmentComponent;
@@ -66,11 +67,18 @@ pub unsafe fn save_new_metas(
     prev_meta: &IndexMeta,
     directory_entries: &mut HashMap<PathBuf, FileEntry>,
     deferred_ctids: &[u64],
+    (target, references): (&Target, &[Vec<u8>]),
+    inputs: &HashMap<SegmentId, SegmentMetaEntry>,
 ) -> Result<()> {
     // in order to ensure that all of our mutations to the list of segments appear atomically on
     // physical replicas, we atomically operate on a deep copy of the list.
-    let mut segment_metas_linked_list = MetaPage::open(indexrel).segment_metas();
-    let mut linked_list = segment_metas_linked_list.atomically();
+    let mut metadata = MetaPage::open(indexrel);
+    if upload_profile(indexrel).is_some() && !directory_entries.is_empty() {
+        metadata.mark_s3();
+    }
+    let mut segment_metas_linked_list = metadata.segment_metas();
+
+    let remote = upload_profile(indexrel).is_some();
 
     let incoming_segments = new_meta
         .segments
@@ -126,7 +134,40 @@ pub unsafe fn save_new_metas(
         }
     });
 
-    //
+    let mut linked_list = segment_metas_linked_list.atomically_checked(|locked, start| {
+        ensure!(
+            *target == Target::from(indexrel),
+            "index changed during segment publication"
+        );
+        if remote {
+            for id in deleted_ids.iter().chain(&modified_ids) {
+                let expected = inputs
+                    .get(id)
+                    .ok_or_else(|| anyhow!("S3 input missing from captured view"))?;
+                let (actual, _, _) =
+                    locked.lookup_ex(|entry| entry.segment_id() == **id, Some(start))?;
+                ensure!(
+                    *expected == actual,
+                    "S3 publication rejected because segment {id} changed"
+                );
+            }
+            ensure!(
+                new_files
+                    .values()
+                    .flat_map(|group| group.values())
+                    .all(|(entry, _)| (entry.starting_block as usize) < references.len()),
+                "missing verified S3 reference"
+            );
+            let blocks = references
+                .iter()
+                .map(|bytes| save_reference(indexrel, bytes))
+                .collect::<Result<Vec<_>>>()?;
+            for (file, _) in new_files.values_mut().flat_map(|group| group.values_mut()) {
+                file.starting_block = blocks[file.starting_block as usize];
+            }
+        }
+        Ok(())
+    })?;
     // process the new segments
     //
     // these are added to the linked list as new items
@@ -144,6 +185,10 @@ pub unsafe fn save_new_metas(
                 created_segment.max_doc(),
                 pg_sys::InvalidTransactionId,
                 SegmentMetaEntryImmutable {
+                    remote: RemoteFiles {
+                        base: remote,
+                        mask: remote && files.contains_key(&SegmentComponent::Delete),
+                    },
                     postings: files.remove(&SegmentComponent::Postings).map(|e| e.0),
                     positions: files.remove(&SegmentComponent::Positions).map(|e| e.0),
                     fast_fields: files.remove(&SegmentComponent::FastFields).map(|e| e.0),
@@ -238,6 +283,9 @@ pub unsafe fn save_new_metas(
                 orphaned_deletes_files.push(old_entry);
             }
 
+            if let SegmentMetaEntryContent::Immutable(content) = &mut meta_entry.content {
+                content.remote.mask = remote;
+            }
             Some((meta_entry, blockno))
         })
         .collect::<Vec<_>>();
@@ -460,6 +508,25 @@ pub unsafe fn load_metas(
                 && entry.num_docs() == 0
             {
                 return;
+            }
+
+            if let MvccSatisfies::ParallelWorker(view) = solve_mvcc
+                && let Some(ordinal) = view.ordinal_of(&entry.segment_id())
+                && let captured = &view.entries()[ordinal]
+                && let SegmentViewDocs::Immutable { max_doc, num_deleted_docs } = captured.docs
+            {
+                assert_eq!(entry.max_doc(), max_doc);
+                let SegmentMetaEntryContent::Immutable(content) = &mut entry.content else {
+                    panic!("immutable parallel segment changed type");
+                };
+                content.remote.mask = captured.mask.remote != 0;
+                content.delete = (captured.mask.bytes != 0).then_some(DeleteEntry {
+                    file_entry: FileEntry {
+                        starting_block: captured.mask.block,
+                        total_bytes: captured.mask.bytes as usize,
+                    },
+                    num_deleted_docs,
+                });
             }
 
             let mut tantivy_meta = entry.as_tantivy();

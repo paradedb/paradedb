@@ -1,0 +1,77 @@
+---
+title: S3 segment storage
+description: Store immutable search segments in S3 while PostgreSQL owns queries and row visibility
+canonical: https://www.paradedb.com/docs/operate/index-maintenance/s3-segments
+---
+
+S3 storage is experimental and opt-in per index. It supports permanent, logged ParadeDB indexes without vector fields. The heap, visibility map, recent mutable CTIDs and index directory stay in PostgreSQL. Each finished segment goes into one immutable object. A separate object holds the current delete mask.
+
+Queries still execute in PostgreSQL. Planning uses local metadata. Executing a cold query, writing a finished segment, merging, and vacuuming can all require S3 access. Even a one-row immutable segment must finish uploading before the write can succeed. A small write to the mutable CTID log remains searchable before it is flushed.
+
+## Configure a profile
+
+Upgrade and restart **all** servers that can open the index, including standbys and restore hosts, before enabling uploads. Preload `pg_search`. Give the PostgreSQL service an AWS identity using the SDK credential chain, such as an instance role. Keep credentials out of SQL and profile JSON.
+
+Use a private bucket with versioning, all four S3 Block Public Access controls, and default encryption enabled. Allocate a separate prefix for each database and cluster. Grant the server permission to check bucket versioning, encryption, and public access settings, create and verify objects, abort incomplete multipart uploads, and read exact versions. The storage report also needs permission to list versions. For KMS encryption, grant the corresponding key permissions and retain those keys through the recovery window.
+
+Add the settings to `postgresql.conf` and restart PostgreSQL. The example assumes an existing directory owned by the server account with mode `0700`, outside the data directory and tablespaces.
+
+```ini
+shared_preload_libraries = 'pg_search'
+paradedb.s3_profiles = '{"archive":{"region":"us-east-1","bucket":"example-search","prefix":"prod/catalog"}}'
+paradedb.s3_cache_dir = '/mnt/ssd/paradedb'
+paradedb.s3_cache_size = '8GB'
+paradedb.s3_scratch_size = '16GB'
+```
+
+- `s3_profiles` is an administrator-managed JSON map. Reload PostgreSQL after editing it. Each object reference records a profile name, location, key and version. Keep the original name, region and bucket available for old references. Removing a profile prevents new readers from opening its objects, including cached ones.
+- `s3_cache_size` defaults to zero, disabling the disk cache. With caching enabled, backends and workers share one private file of 256 KiB slots. Restarting PostgreSQL starts a cold cache. A disk failure falls back to direct reads. Merges and VACUUM use existing hits without filling the cache on misses.
+- `s3_scratch_size` defaults to 16 GiB. It limits staged component and spill bytes across concurrent S3 writers. Leave room for PostgreSQL temporary file overhead and other workloads. A write exceeding the limit fails. Cache and scratch settings require restart.
+
+## Enable an index
+
+A superuser can choose the profile when creating an index.
+
+```sql
+CREATE INDEX products_search ON products
+USING paradedb (id, description)
+WITH (s3_profile = 'archive');
+```
+
+For an existing index, run the following command instead.
+
+```sql
+ALTER INDEX products_search SET (s3_profile = 'archive');
+```
+
+After commit, the background worker moves existing immutable segments, largest first. Local and remote segments remain searchable together. A failed move leaves the previous segment available for retry. PostgreSQL can reuse retired pages once readers release them. Rebuilding the index can shrink the relation.
+
+## Monitor reads and storage
+
+```sql
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT id FROM products WHERE description === 'wireless' LIMIT 10;
+
+SELECT * FROM pdb.index_info('products_search');
+SELECT * FROM pdb.merge_info('products_search');
+SELECT * FROM pdb.s3_storage('archive');
+```
+
+On a ParadeDB base scan, the S3 group reports verified shared cache hits, range requests, bytes downloaded, download time and time waiting for cache fills. The range counter counts calls to the SDK, which can retry a request internally. PostgreSQL buffer statistics are separate. A fully cached scan can run during an outage. A missing required block causes an error if the read cannot be verified. Check the PostgreSQL log for stalled S3 requests, particularly during VACUUM.
+
+The superuser-only storage report lists completed versions under the configured prefix. It separates bytes referenced by active indexes in the current database from unreferenced bytes and the main-fork size of associated local indexes. This is a point-in-time estimate. Concurrent publication, other databases, older snapshots, backups, and restored clusters may still need versions counted as unreferenced. An inventory can be expensive for a large prefix.
+
+## Recovery and rollback
+
+**Retain all completed versions.** DROP, REINDEX and unsuccessful transactions can leave objects behind. Configure lifecycle cleanup only for incomplete multipart uploads. Do not expire noncurrent versions or delete keys based on the storage report.
+
+WAL replay restores references without reading S3. Backups of PostgreSQL alone do not include object data. Preserve the profile configuration, object versions, AWS access and encryption keys separately. After a restore, verify searches against the restored snapshot. Existing standby access restrictions still apply.
+
+To exit S3 storage, budget enough local disk for a replacement index and plan for a pause in writes. Run a regular REINDEX from the heap. This works with S3 offline.
+
+```sql
+ALTER INDEX products_search RESET (s3_profile);
+REINDEX INDEX products_search;
+```
+
+RESET stops new uploads. Existing references may still require S3 until the rebuild succeeds. If the rebuild fails, the original index remains in place. Keep its profile available for retries and historical recovery.

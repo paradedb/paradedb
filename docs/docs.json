@@ -298,6 +298,7 @@
                 "group": "Index Maintenance",
                 "pages": [
                   "operate/index-maintenance/reindexing",
+                  "operate/index-maintenance/s3-segments",
                   "operate/index-maintenance/verify-index"
                 ]
               },

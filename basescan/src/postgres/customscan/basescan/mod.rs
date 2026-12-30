@@ -73,6 +73,7 @@ use crate::postgres::customscan::builders::custom_scan::CustomScanBuilder;
 use crate::postgres::customscan::builders::custom_state::{
     CustomScanStateBuilder, CustomScanStateWrapper,
 };
+use crate::postgres::customscan::collation_semantics::order_by_collation_text;
 use crate::postgres::customscan::explainer::{ExplainSegmentPruning, Explainer};
 use crate::postgres::customscan::mpp::MainThread;
 use crate::postgres::customscan::orderby::{
@@ -98,6 +99,7 @@ use crate::postgres::customscan::{
 use crate::postgres::customscan::{explain_score_funcoid, score_funcoids};
 use crate::postgres::heap::{HeapFetchState, VisibilityChecker};
 use crate::postgres::pgstat::{count_heap_fetch, count_index_scan, count_index_tuples};
+use crate::postgres::planner_warnings::WarningText;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::search_operator_relations;
@@ -115,6 +117,7 @@ use crate::{FULL_RELATION_SELECTIVITY, UNASSIGNED_SELECTIVITY};
 
 use crate::index::reader::vector::SharedVectorRouting;
 use crate::postgres::customscan::limit_offset::LimitOffset;
+use pgrx::pg_sys::tlist_same_exprs;
 use pgrx::{FromDatum, IntoDatum, PgList, PgMemoryContexts, pg_sys};
 
 use super::pullup::SourceContext;
@@ -1320,6 +1323,12 @@ impl CustomScan for BaseScan {
                 custom_private.set_query(query.clone());
             }
 
+            let topk_pathkey_info =
+                if limit_is_explicit && gucs::planner_warnings() != gucs::PlannerWarnings::Off {
+                    topk_pathkey_info.with_unsorted_expression(root, &source_context)
+                } else {
+                    topk_pathkey_info
+                };
             let exec_method_types = choose_exec_method(
                 &custom_private,
                 &topk_pathkey_info,
@@ -1622,6 +1631,8 @@ impl CustomScan for BaseScan {
                 .expect("range table index should have been set")
                 .try_into()
                 .expect("range table index should not be negative");
+            let needs_projection =
+                !tlist.is_empty() && !tlist_same_exprs(tlist.as_ptr(), processed_tlist);
             let processed_tlist = PgList::<pg_sys::TargetEntry>::from_pg(processed_tlist);
 
             let mut attname_lookup = HashMap::default();
@@ -1638,13 +1649,8 @@ impl CustomScan for BaseScan {
                     pullout_funcexprs(te.cast(), &funcoids, rti, builder.args().root);
 
                 for (funcexpr, var, attname) in func_vars_at_level {
-                    // if we have a tlist, then we need to add the specific function that uses
-                    // a Var at our level to that tlist.
-                    //
-                    // if we don't have a tlist (it's empty), then that means Postgres will later
-                    // give us everything we need
-
-                    if !tlist.is_empty() {
+                    // An eliminated self-join can leave the scan with the exact final target list.
+                    if needs_projection {
                         let te = pg_sys::copyObjectImpl(te.cast()).cast::<pg_sys::TargetEntry>();
                         (*te).resno = (tlist.len() + 1) as _;
                         (*te).expr = funcexpr.cast();
@@ -2694,7 +2700,6 @@ fn validate_topk_expectation(
              This may cause poor performance on large datasets."
         )
     };
-    // Only a change to the index keeps the query's results, so the other reasons get no HINT.
     if let Some(field) = topk_pathkey_info.fixable() {
         BaseScan::add_planner_warning(field.text(message), table_name);
         return;
@@ -2715,11 +2720,15 @@ fn validate_topk_expectation(
             return;
         }
         PathKeyInfo::Unusable(UnusableReason::UnsafeCollation) => {
-            "ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index"
-                .to_string()
+            let reason = "ORDER BY columns whose collation is not byte-ordered (C-like) cannot be \
+                          pushed down to the index";
+            let text = order_by_collation_text(&message(reason), false);
+            BaseScan::add_planner_warning(text, table_name);
+            return;
         }
         PathKeyInfo::Unusable(UnusableReason::UnsupportedScoreExpression) => {
-            "ORDER BY expressions containing pdb.score() cannot be evaluated in the index".to_string()
+            "ORDER BY expressions containing pdb.score() cannot be evaluated in the index"
+                .to_string()
         }
         PathKeyInfo::UsablePrefix(matched, _) => format!(
             "only partial prefix of ORDER BY can be pushed down ({} of {} columns)",
@@ -2733,7 +2742,8 @@ fn validate_topk_expectation(
         PathKeyInfo::None => "unknown reason (no pathkeys but should still use Top K)".to_string(),
         PathKeyInfo::UsableAll(_) => "unknown reason (pathkeys are usable)".to_string(),
     };
-    BaseScan::add_planner_warning(message(&reason), table_name);
+    let text = WarningText::from(message(&reason)).or_feature_request();
+    BaseScan::add_planner_warning(text, table_name);
 }
 
 ///

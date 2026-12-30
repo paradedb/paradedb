@@ -209,13 +209,12 @@ impl AggregateType {
                 if schema.search_field(field_name).is_some()
                     && !schema.supports_tantivy_aggregate(field_name)
                 {
+                    if is_uuid_bytes(&schema, field_name) {
+                        return Err(QueryError::uuid_has_no_text(&schema, field_name).into());
+                    }
                     bail!(
-                        uuid_aggregate_error(&schema, field_name).unwrap_or_else(|| {
-                            format!(
-                                "field '{}' does not support aggregate pushdown (NUMERIC)",
-                                field_name
-                            )
-                        })
+                        "field '{}' does not support aggregate pushdown (NUMERIC)",
+                        field_name
                     );
                 }
             }
@@ -253,6 +252,9 @@ impl AggregateType {
         // aggregates over them route to the DataFusion backend at path
         // creation time and never reach this classifier.
         if !index.supports_tantivy_aggregate(&field).unwrap_or(false) {
+            if source_context.can_index(ResTarget::Field(&field)) {
+                return Err(QueryError::NonIndexedField(field).into());
+            }
             bail!(uuid_argument_error(&schema, &field).unwrap_or_else(|| {
                 format!("field '{}' does not support aggregate pushdown", field)
             }));

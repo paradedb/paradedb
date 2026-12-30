@@ -1,0 +1,264 @@
+---
+title: Disjunction Max
+description: Rank results by the strongest match and optionally give weight to other matches
+canonical: https://www.paradedb.com/docs/reference/full-text/disjunction-max
+---
+
+<Note>Disjunction Max is available in ParadeDB `0.28.5` and later.</Note>
+
+By default, every search predicate contributes to the [BM25 score](/reference/full-text/score).
+Disjunction max allows only the highest-scoring predicate to contribute.
+
+To use this query, cast a parenthesized group of search predicates joined by `OR` to `pdb.dismax`.
+
+In this example, if an item matches both the description and the category, `pdb.score(id)`
+returns only the higher of the two scores.
+
+<CodeGroup>
+```sql SQL
+SELECT id, pdb.score(id), description, category
+FROM mock_items
+WHERE (description ||| 'shoes' OR category ||| 'Footwear')::pdb.dismax
+ORDER BY score DESC, id
+LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      score: search.score(f.id),
+      description: f.description,
+      category: f.category,
+    }))
+    .where((f) =>
+      search.dismax([
+        search.matchAny(f.description, "shoes"),
+        search.matchAny(f.category, "Footwear"),
+      ]),
+    )
+    .orderBy("score", { direction: "desc" })
+    .orderBy("id")
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+await db
+  .select({
+    id: mockItems.id,
+    score: search.score(mockItems.id),
+    description: mockItems.description,
+    category: mockItems.category,
+  })
+  .from(mockItems)
+  .where(
+    search.dismax([
+      search.matchAny(mockItems.description, "shoes"),
+      search.matchAny(mockItems.category, "Footwear"),
+    ]),
+  )
+  .orderBy(desc(search.score(mockItems.id)), mockItems.id)
+  .limit(5);
+```
+
+```python Django
+from django.db.models import Q
+from paradedb import DisMax, MatchAny, ParadeDB, Score
+
+MockItem.objects.filter(
+    DisMax(
+        Q(description=ParadeDB(MatchAny("shoes"))),
+        Q(category=ParadeDB(MatchAny("Footwear"))),
+    )
+).annotate(score=Score()).values(
+    "id", "score", "description", "category"
+).order_by("-score", "id")[:5]
+```
+
+```python SQLAlchemy
+from sqlalchemy import desc, select
+from paradedb.sqlalchemy import pdb, search
+
+stmt = (
+    select(MockItem.id, pdb.score(MockItem.id).label("score"), MockItem.description, MockItem.category)
+    .where(
+        search.dismax(
+            search.match_any(MockItem.description, "shoes"),
+            search.match_any(MockItem.category, "Footwear"),
+        )
+    )
+    .order_by(desc("score"), MockItem.id)
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+items = MockItem.search(:description)
+builder = items.builder
+matches = ParadeDB.dismax(
+  builder.match_any(:description, "shoes"),
+  builder.match_any(:category, "Footwear")
+)
+
+items.where(matches)
+     .select(:id, :description, :category)
+     .with_score
+     .order(search_score: :desc, id: :asc)
+     .limit(5)
+```
+
+```cs EF Core
+PrintResults(await dbContext.MockItems
+    .Where(item => Pdb.DisMax(
+        EF.Functions.MatchAny(item.Description, "shoes") ||
+        EF.Functions.MatchAny(item.Category, "Footwear")))
+    .Select(item => new { item.Id, Score = EF.Functions.Score(item.Id), item.Description, item.Category })
+    .OrderByDescending(item => item.Score)
+    .ThenBy(item => item.Id)
+    .Take(5)
+    .ToListAsync());
+```
+
+</CodeGroup>
+
+A group can contain a single search predicate. All predicates must use the same table alias.
+Put ordinary SQL filters outside the group.
+
+Inside a `pdb.dismax` group, [boost factors](/reference/full-text/boosting) (`pdb.boost`) and
+[constant scores](/reference/full-text/constant-scoring) (`pdb.const`) must be finite and nonnegative.
+
+## Add Weight to Additional Matches
+
+To give additional matches some weight, pass a tie breaker to `pdb.dismax`. The following query
+adds 10% of the lower score to the higher score when both predicates match.
+
+<CodeGroup>
+```sql SQL
+SELECT id, pdb.score(id), description, category
+FROM mock_items
+WHERE (description ||| 'shoes' OR category ||| 'Footwear')::pdb.dismax(0.1)
+ORDER BY score DESC, id
+LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      score: search.score(f.id),
+      description: f.description,
+      category: f.category,
+    }))
+    .where((f) =>
+      search.dismax(
+        [
+          search.matchAny(f.description, "shoes"),
+          search.matchAny(f.category, "Footwear"),
+        ],
+        0.1,
+      ),
+    )
+    .orderBy("score", { direction: "desc" })
+    .orderBy("id")
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+await db
+  .select({
+    id: mockItems.id,
+    score: search.score(mockItems.id),
+    description: mockItems.description,
+    category: mockItems.category,
+  })
+  .from(mockItems)
+  .where(
+    search.dismax(
+      [
+        search.matchAny(mockItems.description, "shoes"),
+        search.matchAny(mockItems.category, "Footwear"),
+      ],
+      0.1,
+    ),
+  )
+  .orderBy(desc(search.score(mockItems.id)), mockItems.id)
+  .limit(5);
+```
+
+```python Django
+from django.db.models import Q
+from paradedb import DisMax, MatchAny, ParadeDB, Score
+
+MockItem.objects.filter(
+    DisMax(
+        Q(description=ParadeDB(MatchAny("shoes"))),
+        Q(category=ParadeDB(MatchAny("Footwear"))),
+        tie_breaker=0.1,
+    )
+).annotate(score=Score()).values(
+    "id", "score", "description", "category"
+).order_by("-score", "id")[:5]
+```
+
+```python SQLAlchemy
+from sqlalchemy import desc, select
+from paradedb.sqlalchemy import pdb, search
+
+stmt = (
+    select(MockItem.id, pdb.score(MockItem.id).label("score"), MockItem.description, MockItem.category)
+    .where(
+        search.dismax(
+            search.match_any(MockItem.description, "shoes"),
+            search.match_any(MockItem.category, "Footwear"),
+            tie_breaker=0.1,
+        )
+    )
+    .order_by(desc("score"), MockItem.id)
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+items = MockItem.search(:description)
+builder = items.builder
+matches = ParadeDB.dismax(
+  builder.match_any(:description, "shoes"),
+  builder.match_any(:category, "Footwear"),
+  tie_breaker: 0.1
+)
+
+items.where(matches)
+     .select(:id, :description, :category)
+     .with_score
+     .order(search_score: :desc, id: :asc)
+     .limit(5)
+```
+
+```cs EF Core
+PrintResults(await dbContext.MockItems
+    .Where(item => Pdb.DisMax(
+        EF.Functions.MatchAny(item.Description, "shoes") ||
+        EF.Functions.MatchAny(item.Category, "Footwear"), 0.1f))
+    .Select(item => new { item.Id, Score = EF.Functions.Score(item.Id), item.Description, item.Category })
+    .OrderByDescending(item => item.Score)
+    .ThenBy(item => item.Id)
+    .Take(5)
+    .ToListAsync());
+```
+
+</CodeGroup>
+
+For example, if the two scores are 10 and 4, the result is `10 + 0.1 * 4 = 10.4`.
+With more than two matches, the tie breaker applies to the sum of all scores except the highest.
+
+The tie breaker must be a constant from `0` through `1`. The default is `0`.

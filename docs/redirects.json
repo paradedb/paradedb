@@ -249,11 +249,15 @@
   },
   {
     "source": "/documentation/sorting/boost",
-    "destination": "/reference/full-text/relevance-tuning"
+    "destination": "/reference/full-text/boosting"
+  },
+  {
+    "source": "/reference/full-text/relevance-tuning",
+    "destination": "/reference/full-text/boosting"
   },
   {
     "source": "/reference/full-text/boost",
-    "destination": "/reference/full-text/relevance-tuning"
+    "destination": "/reference/full-text/boosting"
   },
   {
     "source": "/documentation/full-text/highlight",
@@ -265,7 +269,11 @@
   },
   {
     "source": "/documentation/query-builder/overview",
-    "destination": "/reference/full-text/query-builder"
+    "destination": "/reference/sql-functions#query-builders"
+  },
+  {
+    "source": "/reference/full-text/query-builder",
+    "destination": "/reference/sql-functions#query-builders"
   },
   {
     "source": "/documentation/query-builder/compound/all",

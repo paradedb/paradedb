@@ -68,7 +68,8 @@ WHERE p.description ||| 'wireless'
 ORDER BY s.country LIMIT 10;
 RESET paradedb.planner_warnings;
 
--- JoinScan cannot sort by JSON, arrays or ranges, even if they are indexed. There is no HINT.
+-- JoinScan cannot sort by JSON, arrays or ranges, even if they are indexed. The HINT asks for a
+-- feature request.
 EXPLAIN (COSTS OFF)
 SELECT p.id FROM jod_products p
 JOIN jod_suppliers s ON p.supplier_id = s.id
@@ -111,7 +112,7 @@ EXPLAIN (COSTS OFF)
 SELECT id FROM jod_products WHERE id @@@ pdb.all() ORDER BY weights LIMIT 5;
 
 -- The tie-breaker of a vector distance can't be a null test or a column of another table.
--- Indexing the column doesn't help, so there is no HINT.
+-- Indexing the column doesn't help, so the HINT asks for a feature request.
 CREATE TABLE jod_vectors (id int PRIMARY KEY, v vector(2), n int);
 CREATE INDEX jod_vectors_idx ON jod_vectors USING paradedb (id, v vector_l2_ops);
 SELECT s.id FROM jod_suppliers s
@@ -182,7 +183,7 @@ ORDER BY p.name LIMIT 10;
 DROP TABLE jod_part;
 
 -- The field of the unaliased expression is already called "country". An index can't have two
--- fields with the same name, so there is no HINT.
+-- fields with the same name, so the HINT does not add the column.
 DROP INDEX jod_suppliers_idx;
 CREATE INDEX jod_suppliers_idx ON jod_suppliers USING paradedb (id, (lower(country)::pdb.simple));
 EXPLAIN (COSTS OFF)

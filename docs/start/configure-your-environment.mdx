@@ -44,7 +44,7 @@ To get started, create a TypeScript project with [Prisma](https://www.prisma.io/
 ```bash
 npm init -y
 npm pkg set type=module
-npm install pg @prisma/orm-postgres@8.0.1 @paradedb/prisma-paradedb@0.7.0
+npm install pg @prisma/orm-postgres@8.0.1 @paradedb/prisma-paradedb@0.8.0
 npm install -D @prisma/orm-family-sql@8.0.1 typescript@7.0.2 @types/node @types/pg
 ```
 
@@ -97,6 +97,7 @@ export const Item = model("Item", {
     created_at: field.column(columns.timestampStringColumn).optional(),
     weight_range: field.column(columns.rawColumn(sql`int4range`)).optional(),
     embedding: field.column(indexing.vector({ dimensions: 8 })).optional(),
+    tags: field.column(columns.textColumn).many().optional(),
   },
 }).sql({ table: "mock_items" });
 
@@ -156,7 +157,7 @@ To get started, create a TypeScript project with [Drizzle](https://orm.drizzle.t
 ```bash
 npm init -y
 npm pkg set type=module
-npm install postgres tsx drizzle-orm@1.0.0-rc.6 drizzle-kit@1.0.0-rc.6 @paradedb/drizzle-paradedb@0.15.0
+npm install postgres tsx drizzle-orm@1.0.0-rc.6 drizzle-kit@1.0.0-rc.6 @paradedb/drizzle-paradedb@0.16.0
 ```
 
 Map the sample table in `db.ts`:
@@ -188,12 +189,13 @@ export const mockItems = pgTable("mock_items", {
   rating: integer("rating"),
   category: varchar("category", { length: 255 }),
   inStock: boolean("in_stock"),
-  createdAt: timestamp("created_at"),
   metadata: jsonb("metadata"),
+  createdAt: timestamp("created_at"),
   weightRange: customType<{ data: string }>({
     dataType: () => "int4range",
   })("weight_range"),
   embedding: indexing.vector("embedding", { dimensions: 8 }),
+  tags: text("tags").array(),
 });
 ```
 
@@ -253,7 +255,7 @@ To get started, create a [Django](https://www.djangoproject.com/) project with [
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "django>=5.2" django-cte "psycopg[binary]" django-paradedb==0.23.0
+pip install "django>=5.2" django-cte "psycopg[binary]" django-paradedb==0.24.0
 python3 -m django startproject myproject .
 python3 manage.py startapp myapp
 ```
@@ -281,7 +283,7 @@ DATABASES = {
 Map the sample table in `myapp/models.py`. Set `managed = False` so Django leaves the table out of migrations.
 
 ```python myapp/models.py
-from django.contrib.postgres.fields import IntegerRangeField
+from django.contrib.postgres.fields import ArrayField, IntegerRangeField
 from django.db import models
 
 from paradedb.queryset import ParadeDBManager
@@ -294,10 +296,11 @@ class MockItem(models.Model):
     rating = models.IntegerField(null=True)
     category = models.CharField(max_length=255, null=True)
     in_stock = models.BooleanField(null=True)
-    created_at = models.DateTimeField(null=True)
     metadata = models.JSONField(null=True)
+    created_at = models.DateTimeField(null=True)
     weight_range = IntegerRangeField(null=True)
     embedding = VectorField(dimensions=8, null=True)
+    tags = ArrayField(models.TextField(), null=True)
 
     objects = ParadeDBManager()
 
@@ -336,7 +339,7 @@ To get started, install [SQLAlchemy](https://www.sqlalchemy.org/), [Psycopg](htt
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install "sqlalchemy>=2.1" "psycopg[binary]" sqlalchemy-paradedb==0.22.0
+pip install "sqlalchemy>=2.1" "psycopg[binary]" sqlalchemy-paradedb==0.23.0
 ```
 
 Map the sample table in `models.py`:
@@ -346,7 +349,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Boolean, Integer, String, Text
-from sqlalchemy.dialects.postgresql import INT4RANGE, JSONB, Range
+from sqlalchemy.dialects.postgresql import ARRAY, INT4RANGE, JSONB, Range
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from paradedb.sqlalchemy.vector import Vector
@@ -364,10 +367,11 @@ class MockItem(Base):
     rating: Mapped[int | None] = mapped_column(Integer)
     category: Mapped[str | None] = mapped_column(String(255))
     in_stock: Mapped[bool | None] = mapped_column(Boolean)
-    created_at: Mapped[datetime | None]
     metadata_: Mapped[dict[str, Any] | None] = mapped_column("metadata", JSONB)
+    created_at: Mapped[datetime | None]
     weight_range: Mapped[Range[int] | None] = mapped_column(INT4RANGE)
     embedding: Mapped[list[float] | None] = mapped_column(Vector(8))
+    tags: Mapped[list[str] | None] = mapped_column(ARRAY(Text))
 ```
 
 Run `python` and execute the following:
@@ -418,7 +422,7 @@ cd paradedb
 Add the [rails-paradedb](https://rubygems.org/gems/rails-paradedb) gem to your `Gemfile`:
 
 ```ruby Gemfile
-gem "rails-paradedb", "0.23.0", require: "parade_db"
+gem "rails-paradedb", "0.24.0", require: "parade_db"
 ```
 
 Then install it:
@@ -474,7 +478,7 @@ To get started, create a console app with [EF Core](https://learn.microsoft.com/
 ```bash
 dotnet new console --framework net11.0
 dotnet add package Npgsql.EntityFrameworkCore.PostgreSQL --version 11.0.0
-dotnet add package ParadeDB.EntityFrameworkCore --version 0.13.0
+dotnet add package ParadeDB.EntityFrameworkCore --version 0.14.0
 ```
 
 If you use Microsoft's `IVectorSearchable<TRecord>` interface, install the optional [ParadeDB.VectorData](https://www.nuget.org/packages/ParadeDB.VectorData) NuGet package.
@@ -526,10 +530,11 @@ public sealed partial class AppDbContext : DbContext
             entity.Property(item => item.Rating).HasColumnName("rating");
             entity.Property(item => item.Category).HasColumnName("category").HasColumnType("varchar(255)");
             entity.Property(item => item.InStock).HasColumnName("in_stock");
-            entity.Property(item => item.CreatedAt).HasColumnName("created_at");
             entity.Property(item => item.Metadata).HasColumnName("metadata").HasColumnType("jsonb");
+            entity.Property(item => item.CreatedAt).HasColumnName("created_at");
             entity.Property(item => item.WeightRange).HasColumnName("weight_range").HasColumnType("int4range");
             entity.Property(item => item.Embedding).HasColumnName("embedding").HasColumnType("pdb.vector(8)");
+            entity.Property(item => item.Tags).HasColumnName("tags").HasColumnType("text[]");
         });
     }
 }
@@ -541,10 +546,11 @@ public sealed class MockItem
     public int? Rating { get; set; }
     public string? Category { get; set; }
     public bool? InStock { get; set; }
-    public DateTime? CreatedAt { get; set; }
     public JsonDocument? Metadata { get; set; }
+    public DateTime? CreatedAt { get; set; }
     public NpgsqlRange<int>? WeightRange { get; set; }
     public float[]? Embedding { get; set; }
+    public string[]? Tags { get; set; }
 }
 ```
 

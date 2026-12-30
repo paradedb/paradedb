@@ -188,7 +188,7 @@ if has_target django; then
 
   echo "Installing Django ParadeDB client from PyPI..."
   PIP_DISABLE_PIP_VERSION_CHECK=1 "$DJANGO_PYTHON" -m pip install --quiet --upgrade \
-    "django-paradedb==0.23.0" \
+    "django-paradedb==0.24.0" \
     "django~=6.1.0" \
     "django-cte>=2.0" \
     "psycopg[binary]"
@@ -214,7 +214,7 @@ if has_target rails; then
   echo "Installing rails-paradedb from RubyGems..."
   GEM_HOME="$RUBY_GEM_HOME" GEM_PATH="$RUBY_GEM_HOME" \
     gem install --silent --no-document --install-dir "$RUBY_GEM_HOME" \
-    "rails-paradedb:0.23.0" \
+    "rails-paradedb:0.24.0" \
     "pg" \
     "json:<3"
 
@@ -242,7 +242,7 @@ if has_target sqlalchemy; then
 
   echo "Installing SQLAlchemy ParadeDB client from PyPI..."
   PIP_DISABLE_PIP_VERSION_CHECK=1 "$SQLALCHEMY_PYTHON" -m pip install --quiet --upgrade \
-    "sqlalchemy-paradedb==0.22.0" \
+    "sqlalchemy-paradedb==0.23.0" \
     "psycopg[binary]"
 
   while IFS= read -r snippet_file; do
@@ -268,7 +268,7 @@ if has_target efcore; then
   export DOCS_CONNECTION_STRING="Host=$PGHOST;Port=$PGPORT;Database=$PGDATABASE;Username=$PGUSER;Password=$PGPASSWORD"
   cp "$VERIFY_DIR"/fixtures/*.cs "$CSHARP_ENV_DIR/"
   dotnet add "$CSHARP_ENV_DIR" package ParadeDB.EntityFrameworkCore \
-    --version 0.13.0 \
+    --version 0.14.0 \
     >/dev/null
   dotnet restore "$CSHARP_ENV_DIR" -p:NuGetAudit=false >/dev/null
 

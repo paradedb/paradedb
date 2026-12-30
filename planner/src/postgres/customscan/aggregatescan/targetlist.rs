@@ -24,6 +24,7 @@ use crate::postgres::customscan::pullup::{ResTarget, SourceContext};
 use crate::postgres::customscan::qual_inspect::QualExtractState;
 use crate::postgres::node::{NodeExt, WalkControl};
 use crate::postgres::var::{VarContext, find_one_fieldname};
+use crate::query::QueryError;
 use pgrx::PgList;
 use pgrx::pg_sys;
 
@@ -164,10 +165,7 @@ impl ExtractedTantivyTarget {
                         {
                             // TODO: Support DISTINCT
                             if unsafe { !(*aggref).aggdistinct.is_null() } {
-                                walk_err = Some(
-                                    "DISTINCT is not supported (see https://github.com/paradedb/paradedb/issues/new/choose)"
-                                        .into(),
-                                );
+                                walk_err = Some("DISTINCT is not supported".into());
                                 return WalkControl::Break;
                             }
 
@@ -177,7 +175,12 @@ impl ExtractedTantivyTarget {
                             } {
                                 Ok(agg) => agg,
                                 Err(error) => {
-                                    walk_err = Some(error.to_string().into());
+                                    // These errors tell the user what to change.
+                                    walk_err = Some(if error.is::<QueryError>() {
+                                        CustomScanBuildError::Fixable(error.to_string())
+                                    } else {
+                                        error.to_string().into()
+                                    });
                                     return WalkControl::Break;
                                 }
                             };
@@ -197,7 +200,8 @@ impl ExtractedTantivyTarget {
                                     context.resolve_heap_field(ResTarget::Field(&field_name))
                                 {
                                     if !hf.field.is_fast() {
-                                        let what = format!("aggregate input field \"{field_name}\"");
+                                        let what =
+                                            format!("aggregate input field \"{field_name}\"");
                                         walk_err = Some(CustomScanBuildError::NotColumnar(
                                             context.not_columnar(what, &field_name),
                                         ));
@@ -218,12 +222,12 @@ impl ExtractedTantivyTarget {
                         WalkControl::SkipChildren
                     }
                     pg_sys::NodeTag::T_Var => {
-                        let msg = if let Some(name) = unsafe { find_one_fieldname(var_context, node) }
-                        {
-                            format!("Field '{}' is not a grouping column", name.into_inner())
-                        } else {
-                            "Column reference is not a grouping column".to_string()
-                        };
+                        let msg =
+                            if let Some(name) = unsafe { find_one_fieldname(var_context, node) } {
+                                format!("Field '{}' is not a grouping column", name.into_inner())
+                            } else {
+                                "Column reference is not a grouping column".to_string()
+                            };
                         walk_err = Some(msg.into());
                         WalkControl::Break
                     }

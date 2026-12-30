@@ -1,52 +1,46 @@
 ---
 title: Build an Autocomplete Endpoint
-description: Suggest up to five available products as users type the start of a word.
+description: Suggest up to five open roles as candidates type the start of a word.
 canonical: https://www.paradedb.com/docs/guides/autocomplete
 ---
 
-A shopper types `sh`. We want to suggest “Running shoes” and “Running shorts”, even though neither title starts with `sh`.
+A candidate types `eng`. We want to suggest both “Software Engineer” and “Engineering Manager”, even though “Engineer” is the second word in the first title.
 
-We’ll build a `GET /suggestions` endpoint that matches the start of any word in a product title and returns up to five suggestions as JSON.
+We’ll build a `GET /suggestions` endpoint that matches the start of any word in a job title and returns up to five suggestions as JSON.
 
 ## Before You Start
 
-[Migrate the product table and search index](/guides/orm-migrations) before running these queries. To reproduce the results, load the [sample products](/guides/overview#sample-products).
+[Migrate the jobs table and search index](/guides/orm-migrations) before running these queries. To reproduce the results, load the [sample jobs](/guides/orm-migrations#sample-jobs).
 
-Check that your index includes these fields.
-
-- `title` indexed with [`edge_ngram(2, 10)`](/reference/tokenizers/available-tokenizers/edge-ngrams) under the alias `title_prefix`
-- `in_stock` for filtering
-- `rating` and `id` for sorting
+The index stores title prefixes using [`edge_ngram(2, 10)`](/reference/tokenizers/available-tokenizers/edge-ngrams) under the alias `title_prefix`. We’ll also use `is_open` to hide closed roles and `salary` and `id` to order the suggestions.
 
 ## 1. Get Suggestions from ParadeDB
 
-We want suggestions to appear while the shopper is still typing. The index already stores the first 2 to 10 characters of each word under `title_prefix`. For “shoes”, it stores `sh`, `sho`, `shoe`, and `shoes`.
+For the word “Engineer”, the index stores `en`, `eng`, `engi`, and each longer prefix up to `engineer`. An [exact term lookup](/reference/full-text/term) for `eng` can therefore match the word before the candidate finishes typing it.
 
-That lets us use an [exact term lookup](/reference/full-text/term) for `sh` and return the full product title. Pass one lowercase prefix at a time. A phrase like `running sh` won’t match a single indexed prefix.
-
-We’ll return up to five in-stock products, highest rated first. If ratings are equal, the product with the lower ID comes first.
+Pass one lowercase prefix at a time. A phrase like `software eng` won’t match a single indexed prefix. We’ll return the highest-paying open roles first, using the job ID to break ties.
 
 <CodeGroup>
 ```sql SQL
 SELECT title
-FROM guide_products
-WHERE title::pdb.alias('title_prefix') === 'sh' AND in_stock
-ORDER BY rating DESC, id
+FROM guide_jobs
+WHERE title::pdb.alias('title_prefix') === 'eng' AND is_open
+ORDER BY salary DESC, id
 LIMIT 5;
 ```
 
 ```ts Prisma
 async function suggest(prefix = "") {
-  const rows = await catalog.query(
-    products
+  const rows = await jobBoard.query(
+    jobs
       .select("title")
       .where((f, fn) =>
         fn.and(
-          fn.eq(f.in_stock, true),
+          fn.eq(f.is_open, true),
           search.term(search.alias(f.title, "title_prefix"), prefix),
         ),
       )
-      .orderBy("rating", { direction: "desc" })
+      .orderBy("salary", { direction: "desc" })
       .orderBy("id")
       .limit(5)
       .build(),
@@ -54,26 +48,26 @@ async function suggest(prefix = "") {
   return rows.map((row) => row.title);
 }
 
-console.log(await suggest("sh"));
+console.log(await suggest("eng"));
 ```
 
 ```ts Drizzle
 async function suggest(prefix = "") {
   const rows = await db
-    .select({ title: products.title })
-    .from(products)
+    .select({ title: jobs.title })
+    .from(jobs)
     .where(
       and(
-        eq(products.inStock, true),
-        search.term(search.alias(products.title, "title_prefix"), prefix),
+        eq(jobs.isOpen, true),
+        search.term(search.alias(jobs.title, "title_prefix"), prefix),
       ),
     )
-    .orderBy(desc(products.rating), products.id)
+    .orderBy(desc(jobs.salary), jobs.id)
     .limit(5);
   return rows.map((row) => row.title);
 }
 
-console.log(await suggest("sh"));
+console.log(await suggest("eng"));
 ```
 
 ```python Django
@@ -81,15 +75,15 @@ from paradedb import ParadeDB, Term
 
 def suggest(prefix):
     return list(
-        Product.objects.filter(
-            in_stock=True,
+        Job.objects.filter(
+            is_open=True,
             title=ParadeDB(Term(prefix), field_alias="title_prefix"),
         )
-        .order_by("-rating", "id")
+        .order_by("-salary", "id")
         .values_list("title", flat=True)[:5]
     )
 
-print(suggest("sh"))
+print(suggest("eng"))
 ```
 
 ```python SQLAlchemy
@@ -99,44 +93,44 @@ from paradedb.sqlalchemy import pdb, search
 
 def suggest(prefix):
     stmt = (
-        select(Product.title)
+        select(Job.title)
         .where(
-            Product.in_stock.is_(True),
-            search.term(pdb.alias(Product.title, "title_prefix"), prefix),
+            Job.is_open.is_(True),
+            search.term(pdb.alias(Job.title, "title_prefix"), prefix),
         )
-        .order_by(Product.rating.desc(), Product.id)
+        .order_by(Job.salary.desc(), Job.id)
         .limit(5)
     )
     return session.scalars(stmt).all()
 
-print(suggest("sh"))
+print(suggest("eng"))
 ```
 
 ```ruby Rails
 def suggest(prefix)
-  Product.search(:title, field_alias: "title_prefix")
+  Job.search(:title, field_alias: "title_prefix")
     .term(prefix)
-    .where(in_stock: true)
-    .order(rating: :desc, id: :asc)
+    .where(is_open: true)
+    .order(salary: :desc, id: :asc)
     .limit(5)
     .pluck(:title)
 end
 
-puts suggest("sh")
+puts suggest("eng")
 ```
 
 ```cs EF Core
 Task<List<string>> Suggest(string prefix) =>
-    dbContext.Set<Product>()
-        .Where(p => p.InStock &&
+    dbContext.Set<Job>()
+        .Where(p => p.IsOpen &&
             EF.Functions.Term(EF.Functions.Alias(p.Title, "title_prefix"), prefix))
-        .OrderByDescending(p => p.Rating)
+        .OrderByDescending(p => p.Salary)
         .ThenBy(p => p.Id)
         .Select(p => p.Title)
         .Take(5)
         .ToListAsync();
 
-foreach (var title in await Suggest("sh")) Console.WriteLine(title);
+foreach (var title in await Suggest("eng")) Console.WriteLine(title);
 ```
 
 </CodeGroup>
@@ -147,36 +141,35 @@ Add a `GET /suggestions` route to your application. We’ll use the prefix from 
 
 1. Read the `prefix` query parameter. If it’s missing, return `[]`.
 2. Trim whitespace and lowercase the prefix. If fewer than two characters remain, return `[]` without querying the database.
-3. Run the suggestions query with that prefix. If you’re using SQL, bind it as a query parameter in place of `'sh'`.
+3. Run the suggestions query with that prefix. If you’re using SQL, bind it as a query parameter in place of `'eng'`.
 4. Return the matching titles in order as a JSON array, or `[]` if nothing matches.
 
 ## Check the Results
 
-Request `GET /suggestions?prefix=sh`. With the sample products, you should get this response.
+Request `GET /suggestions?prefix=eng`. With the sample jobs, you should get this response.
 
 ```json
-["Running shoes", "Running shorts"]
+["Software Engineer", "Engineering Manager"]
 ```
 
-Try the other prefixes below and compare the results.
+Try these prefixes to check the word boundaries and ordering.
 
-| Prefix                                  | Expected suggestions in order |
-| --------------------------------------- | ----------------------------- |
-| `r`                                     | No matches                    |
-| `ru`                                    | Running shoes, Running shorts |
-| `sh`                                    | Running shoes, Running shorts |
-| `shoe`                                  | Running shoes                 |
-| `shoel`                                 | No matches                    |
-| `train`                                 | Trail trainers                |
-| `unning`{/* codespell:ignore unning */} | No matches                    |
+| Prefix      | Expected suggestions in order                |
+| ----------- | -------------------------------------------- |
+| `e`         | No matches                                   |
+| `eng`       | Software Engineer, Engineering Manager       |
+| `engineeri` | Engineering Manager                          |
+| `soft`      | Software Engineer, Junior Software Developer |
+| `back`      | Backend Developer                            |
+| `ware`      | No matches                                   |
 
-The prefix `unning` starts in the middle of a word, so it won’t match “Running”. “Running shoes pro” never appears because it’s out of stock.{/* codespell:ignore unning */}
+The prefix `ware` starts in the middle of “Software”. “Senior Software Engineer” would match `eng` and `soft`, but applications are closed.
 
 ## Troubleshooting
 
-- **The endpoint returns no suggestions.** Try `/suggestions?prefix=sh`. If the request fails, check the route and the server logs. If it returns `[]`, check the `title_prefix` alias and confirm that a product in stock has a word starting with `sh` in its title.
-- **A suggested product is missing from the search results.** Compare the filters in both queries. For example, “Running shorts” matches `sh` but has a rating of 2. If the results page requires a rating of at least 3, apply that minimum to suggestions too.
+- **The endpoint returns no suggestions.** Try `/suggestions?prefix=eng`. If the request fails, check the route and server logs. If it returns `[]`, check the `title_prefix` alias and confirm that a matching job is open.
+- **A suggested job is missing from the search results.** Compare the filters. For example, “Junior Software Developer” matches `soft` but pays 85,000 USD. If a candidate sets a higher salary minimum, apply it to suggestions too.
 
 ## Next Steps
 
-Use [full-text search](/guides/full-text-search) to rank results for the complete query when the shopper submits a search.
+Use [full-text search](/guides/full-text-search) to rank listings when the candidate submits a search.

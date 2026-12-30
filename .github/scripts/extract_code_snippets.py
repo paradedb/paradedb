@@ -80,9 +80,9 @@ GUIDE_MODELS = {
     "prisma": "ts REPL",
     "drizzle": "ts schema.ts",
     "django": "python myapp/models.py",
-    "sqlalchemy": "python product.py",
-    "rails": "ruby app/models/product.rb",
-    "efcore": "cs Product.cs",
+    "sqlalchemy": "python job.py",
+    "rails": "ruby app/models/job.rb",
+    "efcore": "cs Job.cs",
 }
 
 
@@ -259,9 +259,9 @@ def guide_fixtures(outside):
 
     models = {target: source(info) for target, info in GUIDE_MODELS.items()}
     fixtures = OUTPUT_ROOT / "fixtures"
-    (fixtures / "Product.cs").write_text(models.pop("efcore"))
+    (fixtures / "Job.cs").write_text(models.pop("efcore"))
     (fixtures / "drizzle/schema.ts").write_text(models["drizzle"])
-    models["drizzle"] = 'import { products } from "./schema.ts";'
+    models["drizzle"] = 'import { jobs } from "./schema.ts";'
     return models
 
 
@@ -464,7 +464,7 @@ def setup_examples(groups):
 
 
 TYPESCRIPT_TABLES = {
-    "Product": "products",
+    "Job": "jobs",
     "Order": "orders",
     "MockItemGeo": "mockItemsGeo",
     "MockItemPath": "mockItemsPaths",
@@ -511,7 +511,7 @@ def codegroup_examples(groups, setups, models, guide_models):
             snippets = extract_snippets(group)
         except ValueError as error:
             raise ValueError(f"{name}: {error}") from error
-        # Reference joins use product__ for a ForeignKey to MockItem in Django.
+        # Guide models belong to the job board, separate from the tutorial models.
         scope = guide_models if name.startswith("guides__") else models
         yield (
             name,
@@ -526,7 +526,7 @@ def write_codegroups(groups, outside, outputs, group_setup):
     """Emit client examples and their shared SQL fixtures from the setup tabs."""
     program = write_tutorial_fixtures()
     setups, models = setup_examples(groups)
-    guide_models = {"Product": guide_fixtures(outside)}
+    guide_models = {"Job": guide_fixtures(outside)}
     sources = sql_sources(outside, setups)
     counts = Counter()
     for name, snippets in codegroup_examples(groups, setups, models, guide_models):

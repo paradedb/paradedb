@@ -1,70 +1,70 @@
 ---
 title: Build Faceted Navigation
-description: Return a page of results and category counts for all matching products in one query.
+description: Return a page of job listings and location counts for all matches in one query.
 canonical: https://www.paradedb.com/docs/guides/faceted-search
 ---
 
-We’ll build a category filter that shows shoppers how many products match their search in each category. With **faceting**, a single query returns the products on the current page and the category counts across all pages. This saves a second database round trip for the counts.
+A candidate searches for `software` and sees two jobs in New York. They want to work in Boston. How can we show them there’s a matching opening on the next page?
 
-For example, a shopper searching for `running` sees two pairs of shoes on the first page. The category filter also shows **Clothing (1)**, so they can select Clothing to see “Running shorts” without paging through the results.
+We’ll add a location filter beside the listings. With **faceting**, one query returns the jobs on the current page and the number of matches in each city across all pages. That saves a second database round trip for the counts.
 
 ## Before You Start
 
-[Migrate the product table and search index](/guides/orm-migrations) before running these queries. To reproduce the results, load the [sample products](/guides/overview#sample-products).
+[Migrate the jobs table and search index](/guides/orm-migrations) before running these queries. To reproduce the results, load the [sample jobs](/guides/orm-migrations#sample-jobs).
 
-The index uses [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode) to search the title and description. It uses [`literal`](/reference/tokenizers/available-tokenizers/literal) for `category` so a name like “Running Shoes” appears as one filter option.
+The index uses [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode) to search titles and descriptions. It uses [`literal`](/reference/tokenizers/available-tokenizers/literal) for `location` so “New York” appears as one filter option.
 
-## 1. Count Categories Across All Pages
+## 1. Count Jobs Across All Pages
 
-We’ll display two products per page. Counting just those two would leave Clothing out of the filter. To include it, we’ll have ParadeDB count categories before it paginates the results.
+We’ll show two openings per page. If we build the filter from those two jobs alone, Boston won’t appear. We’ll ask ParadeDB to count matches before pagination.
 
-1. **Find the products.** Search the title and description of in-stock products for `running`. Three products match, including “Trail trainers” because its description says “Running shoes for trails”.
-2. **Count the matches in each category.** Use [`pdb.agg(...) OVER ()`](/reference/aggregates/facets) with a `terms` aggregation on `category`. The `OVER ()` clause attaches the same counts to each matching row. We get **Footwear (2)** and **Clothing (1)**.
-3. **Return the first page.** Sort by rating, highest first, and take the first two rows. Each row still carries the counts for all three matches.
+1. **Find open jobs.** Search the title and description for `software`. Three jobs match, including “Backend Developer” because its description mentions a software engineer.
+2. **Count the matches in each city.** Use [`pdb.agg(...) OVER ()`](/reference/aggregates/facets) with a `terms` aggregation on `location`. The `OVER ()` clause attaches the same counts to each matching row. We get **New York (2)** and **Boston (1)**.
+3. **Return the first page.** Sort by salary, highest first, and take two rows. Each row carries the counts for all three matches.
 
-Use `LIMIT 2` to show two products per page and `size: 10` in the `terms` aggregation to show up to ten categories in the filter.
+Use `LIMIT 2` to show two listings per page and `size: 10` in the `terms` aggregation to show up to ten locations in the filter.
 
-Call `browse` once per page request. Each call runs **one search query** that returns both titles and counts. The example makes five calls to simulate the five actions in [Check the Results](#check-the-results).
+Call `browse` once per page request. Each call runs **one search query**. The example makes five calls to simulate the actions in [Check the Results](#check-the-results).
 
 <CodeGroup>
 ```sql SQL
 PREPARE browse(text, text, integer) AS
-SELECT title, pdb.agg('{"terms":{"field":"category","size":10}}') OVER () AS categories
-FROM guide_products
-WHERE in_stock AND (title ||| $1 OR description ||| $1)
-  AND ($2 IS NULL OR category = $2)
-ORDER BY rating DESC, id
+SELECT title, pdb.agg('{"terms":{"field":"location","size":10}}') OVER () AS locations
+FROM guide_jobs
+WHERE is_open AND (title ||| $1 OR description ||| $1)
+  AND ($2 IS NULL OR location = $2)
+ORDER BY salary DESC, id
 LIMIT 2 OFFSET (($3 - 1) * 2);
-EXECUTE browse('running', NULL, 1);
-EXECUTE browse('running', NULL, 2);
-EXECUTE browse('running', 'Clothing', 1);
-EXECUTE browse('running', 'Footwear', 1);
-EXECUTE browse('running', NULL, 1);
+EXECUTE browse('software', NULL, 1);
+EXECUTE browse('software', NULL, 2);
+EXECUTE browse('software', 'Boston', 1);
+EXECUTE browse('software', 'New York', 1);
+EXECUTE browse('software', NULL, 1);
 DEALLOCATE browse;
 ```
 
 ```ts Prisma
-async function browse(query = "", category = "", page = 1) {
-  const matches = products
+async function browse(query = "", location = "", page = 1) {
+  const matches = jobs
     .select((f) => ({
       title: f.title,
-      categories: facets.terms("category", 10).over(),
+      locations: facets.terms("location", 10).over(),
     }))
     .where((f, fn) =>
       fn.and(
-        fn.eq(f.in_stock, true),
+        fn.eq(f.is_open, true),
         fn.or(
           search.matchAny(f.title, query),
           search.matchAny(f.description, query),
         ),
       ),
     );
-  const filtered = category
-    ? matches.where((f, fn) => fn.eq(f.category, category))
+  const filtered = location
+    ? matches.where((f, fn) => fn.eq(f.location, location))
     : matches;
-  return catalog.query(
+  return jobBoard.query(
     filtered
-      .orderBy("rating", { direction: "desc" })
+      .orderBy("salary", { direction: "desc" })
       .orderBy("id")
       .limit(2)
       .offset((page - 1) * 2)
@@ -72,43 +72,43 @@ async function browse(query = "", category = "", page = 1) {
   );
 }
 
-const first = await browse("running");
-const second = await browse("running", undefined, 2);
-const clothing = await browse("running", "Clothing");
-const footwear = await browse("running", "Footwear");
-const cleared = await browse("running");
-console.dir([first, second, clothing, footwear, cleared], { depth: null });
+const first = await browse("software");
+const second = await browse("software", undefined, 2);
+const boston = await browse("software", "Boston");
+const nyc = await browse("software", "New York");
+const cleared = await browse("software");
+console.dir([first, second, boston, nyc, cleared], { depth: null });
 ```
 
 ```ts Drizzle
-async function browse(query = "", category = "", page = 1) {
+async function browse(query = "", location = "", page = 1) {
   return db
     .select({
-      title: products.title,
-      categories: search.agg({ terms: { field: "category", size: 10 } }).over(),
+      title: jobs.title,
+      locations: search.agg({ terms: { field: "location", size: 10 } }).over(),
     })
-    .from(products)
+    .from(jobs)
     .where(
       and(
-        eq(products.inStock, true),
+        eq(jobs.isOpen, true),
         or(
-          search.matchAny(products.title, query),
-          search.matchAny(products.description, query),
+          search.matchAny(jobs.title, query),
+          search.matchAny(jobs.description, query),
         ),
-        category ? eq(products.category, category) : undefined,
+        location ? eq(jobs.location, location) : undefined,
       ),
     )
-    .orderBy(desc(products.rating), products.id)
+    .orderBy(desc(jobs.salary), jobs.id)
     .limit(2)
     .offset((page - 1) * 2);
 }
 
-const first = await browse("running");
-const second = await browse("running", undefined, 2);
-const clothing = await browse("running", "Clothing");
-const footwear = await browse("running", "Footwear");
-const cleared = await browse("running");
-console.dir([first, second, clothing, footwear, cleared], { depth: null });
+const first = await browse("software");
+const second = await browse("software", undefined, 2);
+const boston = await browse("software", "Boston");
+const nyc = await browse("software", "New York");
+const cleared = await browse("software");
+console.dir([first, second, boston, nyc, cleared], { depth: null });
 ```
 
 ```python Django
@@ -116,35 +116,35 @@ from django.db.models import Q, Window
 from paradedb import Agg, MatchAny, ParadeDB
 
 
-def browse(query, category=None, page=1):
+def browse(query, location=None, page=1):
     term = ParadeDB(MatchAny(query))
-    matches = Product.objects.filter(
-        Q(title=term) | Q(description=term), in_stock=True
+    matches = Job.objects.filter(
+        Q(title=term) | Q(description=term), is_open=True
     )
-    if category is not None:
-        matches = matches.filter(category=category)
+    if location is not None:
+        matches = matches.filter(location=location)
 
     offset = (page - 1) * 2
     rows = list(
         matches.values("title")
-        .annotate(categories=Window(Agg('{"terms": {"field": "category", "size": 10}}')))
-        .order_by("-rating", "id")[offset : offset + 2]
+        .annotate(locations=Window(Agg('{"terms": {"field": "location", "size": 10}}')))
+        .order_by("-salary", "id")[offset : offset + 2]
     )
-    buckets = rows[0]["categories"]["buckets"] if rows else []
+    buckets = rows[0]["locations"]["buckets"] if rows else []
     return {
         "counts": {b["key"]: b["doc_count"] for b in buckets},
         "titles": [row["title"] for row in rows],
     }
 
 
-first = browse("running")
+first = browse("software")
 print(first)
 
-second = browse("running", page=2)
-clothing = browse("running", category="Clothing")
-footwear = browse("running", category="Footwear")
-cleared = browse("running")
-print(second, clothing, footwear, cleared)
+second = browse("software", page=2)
+boston = browse("software", location="Boston")
+nyc = browse("software", location="New York")
+cleared = browse("software")
+print(second, boston, nyc, cleared)
 ```
 
 ```python SQLAlchemy
@@ -152,20 +152,20 @@ from sqlalchemy import or_, select
 from paradedb.sqlalchemy import facets, search
 
 
-def browse(query, category=None, page=1):
-    stmt = select(Product.title).where(
-        Product.in_stock.is_(True),
+def browse(query, location=None, page=1):
+    stmt = select(Job.title).where(
+        Job.is_open.is_(True),
         or_(
-            search.match_any(Product.title, query),
-            search.match_any(Product.description, query),
+            search.match_any(Job.title, query),
+            search.match_any(Job.description, query),
         ),
     )
-    if category is not None:
-        stmt = stmt.where(Product.category == category)
+    if location is not None:
+        stmt = stmt.where(Job.location == location)
 
-    stmt = stmt.order_by(Product.rating.desc(), Product.id).limit(2).offset((page - 1) * 2)
+    stmt = stmt.order_by(Job.salary.desc(), Job.id).limit(2).offset((page - 1) * 2)
     stmt = facets.with_rows(
-        stmt, agg=facets.terms(field="category", size=10), field=Product.id
+        stmt, agg=facets.terms(field="location", size=10), field=Job.id
     )
     rows = session.execute(stmt).all()
     buckets = rows[0].facets["buckets"] if rows else []
@@ -174,66 +174,66 @@ def browse(query, category=None, page=1):
         "titles": [row.title for row in rows],
     }
 
-first = browse("running")
+first = browse("software")
 print(first)
 
-second = browse("running", page=2)
-clothing = browse("running", category="Clothing")
-footwear = browse("running", category="Footwear")
-cleared = browse("running")
-print(second, clothing, footwear, cleared)
+second = browse("software", page=2)
+boston = browse("software", location="Boston")
+nyc = browse("software", location="New York")
+cleared = browse("software")
+print(second, boston, nyc, cleared)
 ```
 
 ```ruby Rails
-def browse(query, category: nil, page: 1)
-  matches = Product.search(:title)
+def browse(query, location: nil, page: 1)
+  matches = Job.search(:title)
     .match_any(query)
-    .or(Product.search(:description).match_any(query))
-    .where(in_stock: true)
-  matches = matches.where(category: category) unless category.nil?
+    .or(Job.search(:description).match_any(query))
+    .where(is_open: true)
+  matches = matches.where(location: location) unless location.nil?
 
-  spec = { terms: { field: "category", size: 10 } }
-  categories = matches.builder.agg(spec.to_json).over.as("categories")
-  rows = matches.select(:title, categories)
-    .order(rating: :desc, id: :asc)
+  spec = { terms: { field: "location", size: 10 } }
+  locations = matches.builder.agg(spec.to_json).over.as("locations")
+  rows = matches.select(:title, locations)
+    .order(salary: :desc, id: :asc)
     .limit(2)
     .offset((page - 1) * 2)
     .to_a
 
-  buckets = rows.first&.categories&.fetch("buckets") || []
+  buckets = rows.first&.locations&.fetch("buckets") || []
   counts = buckets.to_h { |b| [b["key"], b["doc_count"]] }
   { counts: counts, titles: rows.map(&:title) }
 end
 
-first = browse("running")
+first = browse("software")
 p first
 
-second = browse("running", page: 2)
-clothing = browse("running", category: "Clothing")
-footwear = browse("running", category: "Footwear")
-cleared = browse("running")
-p second, clothing, footwear, cleared
+second = browse("software", page: 2)
+boston = browse("software", location: "Boston")
+nyc = browse("software", location: "New York")
+cleared = browse("software")
+p second, boston, nyc, cleared
 ```
 
 ```cs EF Core
 async Task<(Dictionary<string, long> Counts, List<string> Titles)> Browse(
-    string query, string? category = null, int page = 1)
+    string query, string? location = null, int page = 1)
 {
-    var matches = dbContext.Set<Product>()
-        .Where(p => p.InStock && (EF.Functions.MatchAny(p.Title, query) ||
+    var matches = dbContext.Set<Job>()
+        .Where(p => p.IsOpen && (EF.Functions.MatchAny(p.Title, query) ||
                                   EF.Functions.MatchAny(p.Description, query)));
-    if (category != null)
-        matches = matches.Where(p => p.Category == category);
+    if (location != null)
+        matches = matches.Where(p => p.Location == location);
 
     var rows = await matches
-        .OrderByDescending(p => p.Rating)
+        .OrderByDescending(p => p.Salary)
         .ThenBy(p => p.Id)
         .Select(p => new
         {
             p.Title,
-            Categories = EF.Functions.AggOver(new
+            Locations = EF.Functions.AggOver(new
             {
-                terms = new { field = "category", size = 10 }
+                terms = new { field = "location", size = 10 }
             })
         })
         .Skip((page - 1) * 2)
@@ -241,9 +241,9 @@ async Task<(Dictionary<string, long> Counts, List<string> Titles)> Browse(
         .ToListAsync();
 
     var counts = new Dictionary<string, long>();
-    if (rows.FirstOrDefault()?.Categories is { } categories)
+    if (rows.FirstOrDefault()?.Locations is { } locations)
     {
-        var buckets = categories.GetProperty("buckets");
+        var buckets = locations.GetProperty("buckets");
         foreach (var bucket in buckets.EnumerateArray())
             counts[bucket.GetProperty("key").GetString()!] =
                 bucket.GetProperty("doc_count").GetInt64();
@@ -251,15 +251,15 @@ async Task<(Dictionary<string, long> Counts, List<string> Titles)> Browse(
     return (counts, rows.Select(row => row.Title).ToList());
 }
 
-var first = await Browse("running");
+var first = await Browse("software");
 foreach (var count in first.Counts) Console.WriteLine(count);
 foreach (var title in first.Titles) Console.WriteLine(title);
 
-var second = await Browse("running", page: 2);
-var clothing = await Browse("running", category: "Clothing");
-var footwear = await Browse("running", category: "Footwear");
-var cleared = await Browse("running");
-foreach (var result in new[] { second, clothing, footwear, cleared })
+var second = await Browse("software", page: 2);
+var boston = await Browse("software", location: "Boston");
+var nyc = await Browse("software", location: "New York");
+var cleared = await Browse("software");
+foreach (var result in new[] { second, boston, nyc, cleared })
 {
     Console.WriteLine(string.Join(", ", result.Titles));
     foreach (var count in result.Counts) Console.WriteLine(count);
@@ -268,51 +268,53 @@ foreach (var result in new[] { second, clothing, footwear, cleared })
 
 </CodeGroup>
 
-## 2. Build the Category Filter from the First Response
+## 2. Build the Location Filter from the First Response
 
-For the first page of `running`, PostgreSQL returns two rows. Here are the product names and a summary of the category counts in each row.
+For the first page of `software`, PostgreSQL returns two rows. Here are the job titles and a summary of the counts in each row.
 
-| `title`        | `categories.buckets`   |
-| -------------- | ---------------------- |
-| Running shoes  | Footwear 2, Clothing 1 |
-| Trail trainers | Footwear 2, Clothing 1 |
+| `title`           | `locations.buckets`  |
+| ----------------- | -------------------- |
+| Software Engineer | New York 2, Boston 1 |
+| Backend Developer | New York 2, Boston 1 |
 
-The title belongs to **one product**. The counts describe **the entire search**. “Running shoes” and “Trail trainers” are both footwear. The Clothing count comes from “Running shorts” on page 2.
+The title belongs to **one listing**. The counts describe **the entire search**. Both jobs on page 1 are in New York. The Boston count comes from “Junior Software Developer” on page 2.
 
-- **Product list.** Render one product card per row, using `title` as the heading on each card.
-- **Category filter.** Build the filter once from `categories.buckets` in the first row. Each bucket gives you one option. For example, `{"key": "Clothing", "doc_count": 1}` becomes **Clothing (1)**. Adding the counts from both rows would double them.
+- **Job listings.** Render one card per row, using `title` as the heading on each card.
+- **Location filter.** Build the filter once from `locations.buckets` in the first row. Each bucket gives you one option. For example, `{"key": "Boston", "doc_count": 1}` becomes **Boston (1)**. Adding the counts from both rows would double them.
 
-The Django, SQLAlchemy, and Rails examples already split the response into `titles` for the product list and `counts` for the filter. EF Core returns `Titles` and `Counts`.
+The Django, SQLAlchemy, and Rails examples already split the response into `titles` for the listings and `counts` for the filter. EF Core returns `Titles` and `Counts`.
 
-## 3. Let the Shopper Switch Categories
+## 3. Let Candidates Switch Locations
 
-Go to page 2. The product list now contains only “Running shorts”. The category counts stay the same.
+Go to page 2. The only listing is “Junior Software Developer”. The location counts stay the same.
 
-Select **Clothing**. Keep `running` as the search term, pass `Clothing` as the category, and reset the page to 1. Only one product matches, so staying on page 2 would show an empty list.
+Select **Boston**. Keep `software` as the search term, pass `Boston` as the location, and reset the page to 1. Only one opening matches, so staying on page 2 would show an empty list.
 
-The query now returns “Running shorts” and a single category count, **Clothing (1)**. Update the product list and mark Clothing as selected. Keep the original filter options visible so the shopper can switch directly to **Footwear**.
+The query now returns “Junior Software Developer” and a single count, **Boston (1)**. Update the listings and mark Boston as selected. Keep the original options visible so the candidate can switch directly to **New York**.
 
-When the shopper clears the category, request page 1 with no category selected. When they change the search term or stock filter, fetch fresh counts and replace the saved options.
+When the candidate clears the location, request page 1 with no location selected. If they change the search term or salary range, fetch fresh counts and replace the saved options.
 
 ## Check the Results
 
-Try these actions in order. Keep **Footwear (2)** and **Clothing (1)** visible in the filter throughout. The last column shows the counts each query returns.
+Try these actions in order. Keep **New York (2)** and **Boston (1)** visible in the filter throughout. The last column shows the counts each query returns.
 
-| Action              | Products on the page          | Counts returned by the query |
-| ------------------- | ----------------------------- | ---------------------------- |
-| Open page 1         | Running shoes, Trail trainers | Footwear 2, Clothing 1       |
-| Open page 2         | Running shorts                | Footwear 2, Clothing 1       |
-| Select Clothing     | Running shorts                | Clothing 1                   |
-| Switch to Footwear  | Running shoes, Trail trainers | Footwear 2                   |
-| Clear the selection | Running shoes, Trail trainers | Footwear 2, Clothing 1       |
+| Action              | Jobs on the page                     | Counts returned by the query |
+| ------------------- | ------------------------------------ | ---------------------------- |
+| Open page 1         | Software Engineer, Backend Developer | New York 2, Boston 1         |
+| Open page 2         | Junior Software Developer            | New York 2, Boston 1         |
+| Select Boston       | Junior Software Developer            | Boston 1                     |
+| Switch to New York  | Software Engineer, Backend Developer | New York 2                   |
+| Clear the selection | Software Engineer, Backend Developer | New York 2, Boston 1         |
 
-“Running shoes pro” is out of stock, so it never appears in the results or counts.
+“Senior Software Engineer” is closed, so it never appears in the results or counts.
 
 ## Troubleshooting
 
-- **Clothing is missing on page 1.** Check that you count matches with the window aggregate before pagination. Remove any minimum rating filter carried over from ranked search.
-- **An empty page has no counts.** The query needs a row to carry the counts. If the first page of a new search is empty, clear the filter options. If a later page is empty, keep the options and let the user return to the previous page.
+- **Boston is missing on page 1.** Check that you count matches before pagination. The salary filter in the [ranked search guide](/guides/full-text-search) would exclude the Boston opening.
+- **An empty page has no counts.** The query needs a row to carry the counts. If a new search returns no matches, clear the filter options. If a later page is empty, keep the options and let the candidate return to the previous page.
 
 ## Next Steps
 
-Use [full-text search](/guides/full-text-search) to rank matches by relevance or [add autocomplete](/guides/autocomplete) to the search box.
+Try grouping by `department` or `employment_type`. Change both the `terms` field and the equality filter to the new column. For `software`, the same three jobs give you **Engineering (2)** and **Education (1)** by department, or **Full time (2)** and **Contract (1)** by employment type.
+
+Use [full-text search](/guides/full-text-search) to rank listings by relevance or [add autocomplete](/guides/autocomplete) to the search box.

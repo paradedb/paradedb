@@ -1,52 +1,54 @@
 ---
 title: Build a Search Index with ORM Migrations
 sidebarTitle: ORM Migrations
-description: Create a product table and add one ParadeDB index for ranked search, autocomplete, and category counts using your ORM.
+description: Create a job listings table and add one ParadeDB index for ranked search, autocomplete, and location counts using your ORM.
 canonical: https://www.paradedb.com/docs/guides/orm-migrations
 ---
 
-Create `guide_products` in one migration and add search in a later migration. When you apply the index migration, ParadeDB indexes the products already in the table. It keeps the index up to date as your application writes new products or changes existing ones.
+Create `guide_jobs` in one migration and add search in a later migration. When you apply the index migration, ParadeDB indexes the listings already in the table. As employers post new jobs, change salaries, or close positions, ParadeDB updates the index automatically.
 
 ## Before You Start
 
 [Install ParadeDB](/start/install) on the server and connect your ORM to a development database. Use your project’s usual migration configuration. [Configure Your Environment](/start/configure-your-environment) lists the client packages and query imports. You can skip the tutorial’s `mock_items` setup.
 
-- **New table.** Follow both steps for your ORM. The examples use application-supplied integer IDs so the [sample products](/guides/overview#sample-products) have the same IDs in every framework.
+- **New table.** Follow both steps for your ORM. The examples use application-supplied integer IDs so the [sample jobs](#sample-jobs) have the same IDs in every framework.
 - **Existing table.** Start at step 2. Keep your current model, primary key and column definitions. Substitute your table and field names in the index and queries. If the table already has a ParadeDB index, [update its definition](/operate/index-maintenance/reindexing#changing-the-schema).
 
 ## Migrate the Table and Index
 
-We want one index to support all three features. Your application still writes a single title for each product.
+We’ll use one index for all three features. Each listing has a title, description, location, department, employment type, annual salary in US dollars, and a flag indicating whether applications are open.
 
 - **Ranked search** needs whole words from the title and description. We enable [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on both fields to speed up BM25 scoring at the cost of extra index space.
 - **Autocomplete** needs word prefixes. We index the title a second time with [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams) under the alias `title_prefix`. This alias exists only in the index.
-- **Faceted navigation** needs one count per category. The [literal tokenizer](/reference/tokenizers/available-tokenizers/literal) keeps a name like “Running Shoes” together as one category.
+- **Faceted navigation** groups jobs by location, department, or employment type. The [literal tokenizer](/reference/tokenizers/available-tokenizers/literal) keeps “New York” together as one location.
 
 Review each generated migration before applying it. Commit the model changes and migrations together so the same schema can be deployed to other environments.
 
 <Tabs>
 <Tab title="Prisma">
 
-**1. Create the product table**
+**1. Create the jobs table**
 
 Start with a Prisma 8 project configured for PostgreSQL. The examples use `+postgres15` and `+postgresDriver`. Add this model to `prisma/schema.prisma`, keeping your existing capabilities.
 
 ```prisma
-model Product {
+model Job {
   id Int @id
   title String
   description String
-  category String
-  in_stock Boolean
-  rating Int
+  location String
+  department String
+  employment_type String
+  is_open Boolean
+  salary Int
 
-  @@map("guide_products")
+  @@map("guide_jobs")
 }
 ```
 
 ```bash
 npx prisma contract emit
-npx prisma migration plan --name create-products
+npx prisma migration plan --name create-jobs
 npx prisma db migrate
 ```
 
@@ -59,22 +61,26 @@ namespace paradedb {
   extension pg_search {}
 }
 
-model Product {
+model Job {
   id Int @id
   title String
   description String
-  category String
-  in_stock Boolean
-  rating Int
+  location String
+  department String
+  employment_type String
+  is_open Boolean
+  salary Int
 
-  @@map("guide_products")
-  @@index(name: "guide_products_idx", type: "paradedb", expression: sql`
+  @@map("guide_jobs")
+  @@index(name: "guide_jobs_idx", type: "paradedb", expression: sql`
     id,
     (title::pdb.unicode_words('pnorms=true')),
     (title::pdb.edge_ngram(2, 10, 'alias=title_prefix')),
     (description::pdb.unicode_words('pnorms=true')),
-    (category::pdb.literal),
-    in_stock, rating
+    (location::pdb.literal),
+    (department::pdb.literal),
+    (employment_type::pdb.literal),
+    is_open, salary
   `)
 }
 ```
@@ -83,7 +89,7 @@ Generate the updated contract and preview the migration.
 
 ```bash
 npx prisma contract emit
-npx prisma migration plan --name add-product-search
+npx prisma migration plan --name add-job-search
 npx prisma db migrate --dry-run
 ```
 
@@ -93,28 +99,30 @@ Check that the plan adds the index to the existing table, then apply it.
 npx prisma db migrate
 ```
 
-The feature guides call your configured Prisma client `catalog`. Set `const products = catalog.sql.public.guide_products` in your query module.
+The feature guides call your configured Prisma client `jobBoard`. Set `const jobs = jobBoard.sql.public.guide_jobs` in your query module.
 
 <Accordion title="Query the migrated table from the tutorial REPL">
 
 If you’re using the [interactive tutorial](/start/configure-your-environment#prisma), load this mapping in the REPL to use the same queries.
 
 ```ts REPL
-var catalog = postgres(
+var jobBoard = postgres(
   withModels({
-    Product: model("Product", {
+    Job: model("Job", {
       fields: {
         id: field.column(int4Column).id(),
         title: field.column(textColumn),
         description: field.column(textColumn),
-        category: field.column(textColumn),
-        in_stock: field.column(prisma.columns.boolColumn),
-        rating: field.column(int4Column),
+        location: field.column(textColumn),
+        department: field.column(textColumn),
+        employment_type: field.column(textColumn),
+        is_open: field.column(prisma.columns.boolColumn),
+        salary: field.column(int4Column),
       },
-    }).sql({ table: "guide_products" }),
+    }).sql({ table: "guide_jobs" }),
   }),
 );
-var products = catalog.sql.public.guide_products;
+var jobs = jobBoard.sql.public.guide_jobs;
 ```
 
 </Accordion>
@@ -123,29 +131,31 @@ var products = catalog.sql.public.guide_products;
 
 <Tab title="Drizzle">
 
-**1. Create the product table**
+**1. Create the jobs table**
 
-Add the table to the schema file tracked by Drizzle Kit and export `products` for your application queries.
+Add the table to the schema file tracked by Drizzle Kit and export `jobs` for your application queries.
 
 ```ts schema.ts
 import { boolean, integer, pgTable, text } from "drizzle-orm/pg-core";
 
-export const products = pgTable("guide_products", {
+export const jobs = pgTable("guide_jobs", {
   id: integer("id").primaryKey(),
   title: text("title").notNull(),
   description: text("description").notNull(),
-  category: text("category").notNull(),
-  inStock: boolean("in_stock").notNull(),
-  rating: integer("rating").notNull(),
+  location: text("location").notNull(),
+  department: text("department").notNull(),
+  employmentType: text("employment_type").notNull(),
+  isOpen: boolean("is_open").notNull(),
+  salary: integer("salary").notNull(),
 });
 ```
 
 ```bash
-npx drizzle-kit generate --name=create_products
+npx drizzle-kit generate --name=create_jobs
 npx drizzle-kit migrate
 ```
 
-Import `products` from your schema alongside the [query helpers](/start/configure-your-environment#drizzle).
+Import `jobs` from your schema alongside the [query helpers](/start/configure-your-environment#drizzle).
 
 **2. Add the search index**
 
@@ -163,19 +173,21 @@ Add the index as the third argument to `pgTable`. If you already have a callback
 import { boolean, integer, pgTable, text } from "drizzle-orm/pg-core";
 import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
 
-export const products = pgTable(
-  "guide_products",
+export const jobs = pgTable(
+  "guide_jobs",
   {
     id: integer("id").primaryKey(),
     title: text("title").notNull(),
     description: text("description").notNull(),
-    category: text("category").notNull(),
-    inStock: boolean("in_stock").notNull(),
-    rating: integer("rating").notNull(),
+    location: text("location").notNull(),
+    department: text("department").notNull(),
+    employmentType: text("employment_type").notNull(),
+    isOpen: boolean("is_open").notNull(),
+    salary: integer("salary").notNull(),
   },
   (table) => [
     indexing
-      .paradedbIndex("guide_products_idx")
+      .paradedbIndex("guide_jobs_idx")
       .on(
         table.id,
         indexing.paradedbField(
@@ -190,16 +202,18 @@ export const products = pgTable(
           table.description,
           tokenizer.unicodeWords({ pnorms: true }),
         ),
-        indexing.paradedbField(table.category, tokenizer.literal()),
-        table.inStock,
-        table.rating,
+        indexing.paradedbField(table.location, tokenizer.literal()),
+        indexing.paradedbField(table.department, tokenizer.literal()),
+        indexing.paradedbField(table.employmentType, tokenizer.literal()),
+        table.isOpen,
+        table.salary,
       ),
   ],
 );
 ```
 
 ```bash
-npx drizzle-kit generate --name=add_product_search
+npx drizzle-kit generate --name=add_job_search
 ```
 
 Check that the generated migration adds the index to the existing table. If it tries to recreate the table, check your schema path and migration snapshots before continuing.
@@ -212,26 +226,28 @@ npx drizzle-kit migrate
 
 <Tab title="Django">
 
-**1. Create the product table**
+**1. Create the jobs table**
 
-Add `Product` to `myapp/models.py` in your Django project. If you use another app name, update `app_label` and the migration command.
+Add `Job` to `myapp/models.py` in your Django project. If you use another app name, update `app_label` and the migration command.
 
 ```python myapp/models.py
 from django.db import models
 from paradedb.queryset import ParadeDBManager
 
-class Product(models.Model):
+class Job(models.Model):
     id = models.IntegerField(primary_key=True)
     title = models.TextField()
     description = models.TextField()
-    category = models.TextField()
-    in_stock = models.BooleanField()
-    rating = models.IntegerField()
+    location = models.TextField()
+    department = models.TextField()
+    employment_type = models.TextField()
+    is_open = models.BooleanField()
+    salary = models.IntegerField()
     objects = ParadeDBManager()
 
     class Meta:
         app_label = "myapp"
-        db_table = "guide_products"
+        db_table = "guide_jobs"
 ```
 
 ```bash
@@ -239,18 +255,18 @@ python manage.py makemigrations myapp
 python manage.py migrate
 ```
 
-Import `Product` from `myapp.models` in your search code.
+Import `Job` from `myapp.models` in your search code.
 
 **2. Add the search index**
 
-Define the index above `Product` in your models file. Use a managed model so Django can apply the change. Keep the existing fields, managers and other indexes.
+Define the index above `Job` in your models file. Use a managed model so Django can apply the change. Keep the existing fields, managers and other indexes.
 
 ```python
 from paradedb.indexes import ParadeDBIndex
 from paradedb.search import Tokenizer
 
-product_search = ParadeDBIndex(
-    name="guide_products_idx",
+job_search = ParadeDBIndex(
+    name="guide_jobs_idx",
     fields={
         "id": {},
         "title": {
@@ -260,14 +276,16 @@ product_search = ParadeDBIndex(
             ],
         },
         "description": {"tokenizer": Tokenizer.unicode_words(options={"pnorms": True})},
-        "category": {"tokenizer": Tokenizer.literal()},
-        "in_stock": {},
-        "rating": {},
+        "location": {"tokenizer": Tokenizer.literal()},
+        "department": {"tokenizer": Tokenizer.literal()},
+        "employment_type": {"tokenizer": Tokenizer.literal()},
+        "is_open": {},
+        "salary": {},
     },
 )
 ```
 
-Set `indexes = [product_search]` in `Product.Meta` or append `product_search` to the existing list.
+Set `indexes = [job_search]` in `Job.Meta` or append `job_search` to the existing list.
 
 ```bash
 python manage.py makemigrations
@@ -292,42 +310,44 @@ python manage.py migrate
 
 <Tab title="SQLAlchemy">
 
-**1. Create the product table**
+**1. Create the jobs table**
 
-Define `Product` in `product.py` using your application’s declarative `Base`. In Alembic’s `env.py`, import `Product` before setting `target_metadata = Base.metadata` so Alembic sees the table.
+Define `Job` in `job.py` using your application’s declarative `Base`. In Alembic’s `env.py`, import `Job` before setting `target_metadata = Base.metadata` so Alembic sees the table.
 
-```python product.py
+```python job.py
 from models import Base
 from sqlalchemy.orm import Mapped, mapped_column
 
-class Product(Base):
-    __tablename__ = "guide_products"
+class Job(Base):
+    __tablename__ = "guide_jobs"
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
     title: Mapped[str]
     description: Mapped[str]
-    category: Mapped[str]
-    in_stock: Mapped[bool]
-    rating: Mapped[int]
+    location: Mapped[str]
+    department: Mapped[str]
+    employment_type: Mapped[str]
+    is_open: Mapped[bool]
+    salary: Mapped[int]
 ```
 
 ```bash
-alembic revision --autogenerate -m "create products"
+alembic revision --autogenerate -m "create jobs"
 ```
 
-Check that the revision creates `guide_products`, then apply it.
+Check that the revision creates `guide_jobs`, then apply it.
 
 ```bash
 alembic upgrade head
 ```
 
-Use the same `Product` model and application session for the queries.
+Use the same `Job` model and application session for the queries.
 
 **2. Add the search index**
 
 Import `paradedb.sqlalchemy.alembic` in Alembic's `env.py` to register the ParadeDB operations.
 
 ```bash
-alembic revision -m "add product search"
+alembic revision -m "add job search"
 ```
 
 Keep the generated revision identifiers. Replace the upgrade and downgrade functions and keep a single import of `op`.
@@ -339,22 +359,24 @@ from alembic import op
 def upgrade():
     op.execute("CREATE EXTENSION IF NOT EXISTS pg_search")
     op.create_paradedb_index(
-        "guide_products_idx",
-        "guide_products",
+        "guide_jobs_idx",
+        "guide_jobs",
         [
             "id",
             "(title::pdb.unicode_words('pnorms=true'))",
             "(title::pdb.edge_ngram(2, 10, 'alias=title_prefix'))",
             "(description::pdb.unicode_words('pnorms=true'))",
-            "(category::pdb.literal)",
-            "in_stock",
-            "rating",
+            "(location::pdb.literal)",
+            "(department::pdb.literal)",
+            "(employment_type::pdb.literal)",
+            "is_open",
+            "salary",
         ],
     )
 
 
 def downgrade():
-    op.drop_paradedb_index("guide_products_idx")
+    op.drop_paradedb_index("guide_jobs_idx")
 ```
 
 Apply the revision. A downgrade removes the index and leaves `pg_search` enabled.
@@ -367,23 +389,25 @@ alembic upgrade head
 
 <Tab title="Rails">
 
-**1. Create the product table**
+**1. Create the jobs table**
 
 ```bash
-bin/rails generate migration CreateGuideProducts
+bin/rails generate migration CreateGuideJobs
 ```
 
 Use this `change` method in the generated migration.
 
 ```ruby
 def change
-  create_table :guide_products, id: false do |t|
+  create_table :guide_jobs, id: false do |t|
     t.integer :id, primary_key: true, null: false
     t.text :title, null: false
     t.text :description, null: false
-    t.text :category, null: false
-    t.boolean :in_stock, null: false
-    t.integer :rating, null: false
+    t.text :location, null: false
+    t.text :department, null: false
+    t.text :employment_type, null: false
+    t.boolean :is_open, null: false
+    t.integer :salary, null: false
   end
 end
 ```
@@ -394,19 +418,19 @@ Apply the migration.
 bin/rails db:migrate
 ```
 
-Map the table in `app/models/product.rb`.
+Map the table in `app/models/job.rb`.
 
-```ruby app/models/product.rb
-class Product < ApplicationRecord
+```ruby app/models/job.rb
+class Job < ApplicationRecord
   include ParadeDB::Model
-  self.table_name = "guide_products"
+  self.table_name = "guide_jobs"
 end
 ```
 
 **2. Add the search index**
 
 ```bash
-bin/rails generate migration AddProductSearch
+bin/rails generate migration AddJobSearch
 ```
 
 In the generated file, keep the migration class and replace `change` with these two methods.
@@ -414,8 +438,8 @@ In the generated file, keep the migration class and replace `change` with these 
 ```ruby
 def up
   enable_extension "pg_search" unless extension_enabled?("pg_search")
-  add_paradedb_index :guide_products,
-    name: :guide_products_idx,
+  add_paradedb_index :guide_jobs,
+    name: :guide_jobs_idx,
     fields: {
       id: {},
       title: {
@@ -427,14 +451,16 @@ def up
       description: {
         tokenizer: ParadeDB::Tokenizer.unicode_words(options: { pnorms: true })
       },
-      category: { tokenizer: ParadeDB::Tokenizer.literal },
-      in_stock: {},
-      rating: {}
+      location: { tokenizer: ParadeDB::Tokenizer.literal },
+      department: { tokenizer: ParadeDB::Tokenizer.literal },
+      employment_type: { tokenizer: ParadeDB::Tokenizer.literal },
+      is_open: {},
+      salary: {}
     }
 end
 
 def down
-  remove_paradedb_index :guide_products, name: :guide_products_idx
+  remove_paradedb_index :guide_jobs, name: :guide_jobs_idx
 end
 ```
 
@@ -442,27 +468,27 @@ end
 bin/rails db:migrate
 ```
 
-If you use the Ruby schema format, check that `db/schema.rb` includes `add_paradedb_index` for `guide_products`. Commit the updated schema with the migration.
+If you use the Ruby schema format, check that `db/schema.rb` includes `add_paradedb_index` for `guide_jobs`. Commit the updated schema with the migration.
 
 </Tab>
 
 <Tab title="EF Core">
 
-**1. Create the product table**
+**1. Create the jobs table**
 
-Install the `dotnet-ef` tool and `Microsoft.EntityFrameworkCore.Design` for your EF Core version. Add `Product.cs` to your project. The example extends the partial `AppDbContext` from [Configure Your Environment](/start/configure-your-environment#ef-core). If your context isn't partial, put the `DbSet` property in your existing context.
+Install the `dotnet-ef` tool and `Microsoft.EntityFrameworkCore.Design` for your EF Core version. Add `Job.cs` to your project. The example extends the partial `AppDbContext` from [Configure Your Environment](/start/configure-your-environment#ef-core). If your context isn't partial, put the `DbSet` property in your existing context.
 
-```cs Product.cs
+```cs Job.cs
 using System.ComponentModel.DataAnnotations.Schema;
 using Microsoft.EntityFrameworkCore;
 
 public sealed partial class AppDbContext
 {
-    public DbSet<Product> Products => Set<Product>();
+    public DbSet<Job> Jobs => Set<Job>();
 }
 
-[Table("guide_products")]
-public sealed class Product
+[Table("guide_jobs")]
+public sealed class Job
 {
     [Column("id"), DatabaseGenerated(DatabaseGeneratedOption.None)]
     public int Id { get; set; }
@@ -470,42 +496,48 @@ public sealed class Product
     public string Title { get; set; } = "";
     [Column("description")]
     public string Description { get; set; } = "";
-    [Column("category")]
-    public string Category { get; set; } = "";
-    [Column("in_stock")]
-    public bool InStock { get; set; }
-    [Column("rating")]
-    public int Rating { get; set; }
+    [Column("location")]
+    public string Location { get; set; } = "";
+    [Column("department")]
+    public string Department { get; set; } = "";
+    [Column("employment_type")]
+    public string EmploymentType { get; set; } = "";
+    [Column("is_open")]
+    public bool IsOpen { get; set; }
+    [Column("salary")]
+    public int Salary { get; set; }
 }
 ```
 
 Configure `UseParadeDb()` on the Npgsql options for your application and design-time context.
 
 ```bash
-dotnet ef migrations add CreateProducts
+dotnet ef migrations add CreateJobs
 dotnet ef database update
 ```
 
 **2. Add the search index**
 
-Check that `UseParadeDb()` is configured for both `dotnet ef` and your application. The provider registers `pg_search`. Import `ParadeDB.EntityFrameworkCore` and `ParadeDB.EntityFrameworkCore.Extensions`, then add the following to `OnModelCreating` after the existing `Product` mapping.
+Check that `UseParadeDb()` is configured for both `dotnet ef` and your application. The provider registers `pg_search`. Import `ParadeDB.EntityFrameworkCore` and `ParadeDB.EntityFrameworkCore.Extensions`, then add the following to `OnModelCreating` after the existing `Job` mapping.
 
 ```cs
-modelBuilder.Entity<Product>()
-    .HasParadeDbIndex("guide_products_idx", p => p.Id)
+modelBuilder.Entity<Job>()
+    .HasParadeDbIndex("guide_jobs_idx", p => p.Id)
     .HasField(p => p.Title, Tokenizer.Unicode(new() { ["pnorms"] = true }))
     .HasField(p => p.Title, Tokenizer.EdgeNgram(2, 10, new() { ["alias"] = "title_prefix" }))
     .HasField(p => p.Description, Tokenizer.Unicode(new() { ["pnorms"] = true }))
-    .HasField(p => p.Category, Tokenizer.Literal())
-    .HasField(p => p.InStock)
-    .HasField(p => p.Rating);
+    .HasField(p => p.Location, Tokenizer.Literal())
+    .HasField(p => p.Department, Tokenizer.Literal())
+    .HasField(p => p.EmploymentType, Tokenizer.Literal())
+    .HasField(p => p.IsOpen)
+    .HasField(p => p.Salary);
 ```
 
 ```bash
-dotnet ef migrations add AddProductSearch
+dotnet ef migrations add AddJobSearch
 ```
 
-Inspect the generated migration for `guide_products_idx`. If it’s missing, check that the design-time context uses `UseParadeDb()`.
+Inspect the generated migration for `guide_jobs_idx`. If it’s missing, check that the design-time context uses `UseParadeDb()`.
 
 ```bash
 dotnet ef database update
@@ -518,12 +550,120 @@ In the tutorial project, replace the query block in `Program.cs` with each featu
 
 ## Verify the Migration
 
-In your database client, inspect the new index on `guide_products`. Prisma can append a suffix to `guide_products_idx`, and Django can reorder the fields. Check that the access method is `paradedb` and the index includes `id`, `in_stock` and `rating`. Then check the tokenizer settings for each feature.
+In your database client, inspect the new index on `guide_jobs`. Prisma can append a suffix to `guide_jobs_idx`, and Django can reorder the fields. Check that the access method is `paradedb` and the index includes `id`, `is_open` and `salary`. Then check the tokenizer settings for each feature.
 
 | Feature                                      | What to check                                                                  |
 | -------------------------------------------- | ------------------------------------------------------------------------------ |
 | [Ranked search](/guides/full-text-search)    | `title` and `description` use `unicode_words` with `pnorms=true`.              |
 | [Autocomplete](/guides/autocomplete)         | A second entry for `title` uses `edge_ngram(2, 10)` with `alias=title_prefix`. |
-| [Faceted navigation](/guides/faceted-search) | `category` uses `literal` so multiword labels stay together.                   |
+| [Faceted navigation](/guides/faceted-search) | `location`, `department`, and `employment_type` use `literal`.                 |
 
-Try the feature guides with your own products. Choose a word that appears in one product’s title and another’s description, and include an out-of-stock match to check the filter. The expected titles and counts in those guides come from the [five sample products](/guides/overview#sample-products).
+## Sample Jobs
+
+Run the example for your ORM to insert five job listings into `guide_jobs`. You’ll use these listings throughout the search guides.
+
+Use your application's existing connection or the one from [Configure Your Environment](/start/configure-your-environment). If you named your Prisma client `jobBoard` as in the feature guides, use `jobBoard` in place of `db`.
+
+<CodeGroup>
+```sql SQL
+INSERT INTO guide_jobs
+  (id, title, description, location, department, employment_type, is_open, salary)
+VALUES
+  (1, 'Software Engineer', 'Build a search engine', 'New York', 'Engineering', 'Full time', true, 160000),
+  (2, 'Backend Developer', 'Join our team as a software engineer', 'New York', 'Engineering', 'Contract', true, 130000),
+  (3, 'Junior Software Developer', 'Build tools for teachers', 'Boston', 'Education', 'Full time', true, 85000),
+  (4, 'Senior Software Engineer', 'Design distributed systems', 'Boston', 'Engineering', 'Full time', false, 190000),
+  (5, 'Engineering Manager', 'Lead a platform team', 'Boston', 'Engineering', 'Full time', true, 150000);
+```
+
+```ts Prisma
+await db.execute(
+  db.raw.sql`
+    INSERT INTO guide_jobs
+      (id, title, description, location, department, employment_type, is_open, salary)
+    VALUES
+      (1, 'Software Engineer', 'Build a search engine', 'New York', 'Engineering', 'Full time', true, 160000),
+      (2, 'Backend Developer', 'Join our team as a software engineer', 'New York', 'Engineering', 'Contract', true, 130000),
+      (3, 'Junior Software Developer', 'Build tools for teachers', 'Boston', 'Education', 'Full time', true, 85000),
+      (4, 'Senior Software Engineer', 'Design distributed systems', 'Boston', 'Engineering', 'Full time', false, 190000),
+      (5, 'Engineering Manager', 'Lead a platform team', 'Boston', 'Engineering', 'Full time', true, 150000);
+  `
+    .affectedCount()
+    .build(),
+);
+```
+
+```ts Drizzle
+await db.execute(sql`
+  INSERT INTO guide_jobs
+    (id, title, description, location, department, employment_type, is_open, salary)
+  VALUES
+    (1, 'Software Engineer', 'Build a search engine', 'New York', 'Engineering', 'Full time', true, 160000),
+    (2, 'Backend Developer', 'Join our team as a software engineer', 'New York', 'Engineering', 'Contract', true, 130000),
+    (3, 'Junior Software Developer', 'Build tools for teachers', 'Boston', 'Education', 'Full time', true, 85000),
+    (4, 'Senior Software Engineer', 'Design distributed systems', 'Boston', 'Engineering', 'Full time', false, 190000),
+    (5, 'Engineering Manager', 'Lead a platform team', 'Boston', 'Engineering', 'Full time', true, 150000);
+`);
+```
+
+```python Django
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("""
+        INSERT INTO guide_jobs
+          (id, title, description, location, department, employment_type, is_open, salary)
+        VALUES
+          (1, 'Software Engineer', 'Build a search engine', 'New York', 'Engineering', 'Full time', true, 160000),
+          (2, 'Backend Developer', 'Join our team as a software engineer', 'New York', 'Engineering', 'Contract', true, 130000),
+          (3, 'Junior Software Developer', 'Build tools for teachers', 'Boston', 'Education', 'Full time', true, 85000),
+          (4, 'Senior Software Engineer', 'Design distributed systems', 'Boston', 'Engineering', 'Full time', false, 190000),
+          (5, 'Engineering Manager', 'Lead a platform team', 'Boston', 'Engineering', 'Full time', true, 150000);
+    """)
+```
+
+```python SQLAlchemy
+with engine.begin() as conn:
+    conn.exec_driver_sql("""
+        INSERT INTO guide_jobs
+          (id, title, description, location, department, employment_type, is_open, salary)
+        VALUES
+          (1, 'Software Engineer', 'Build a search engine', 'New York', 'Engineering', 'Full time', true, 160000),
+          (2, 'Backend Developer', 'Join our team as a software engineer', 'New York', 'Engineering', 'Contract', true, 130000),
+          (3, 'Junior Software Developer', 'Build tools for teachers', 'Boston', 'Education', 'Full time', true, 85000),
+          (4, 'Senior Software Engineer', 'Design distributed systems', 'Boston', 'Engineering', 'Full time', false, 190000),
+          (5, 'Engineering Manager', 'Lead a platform team', 'Boston', 'Engineering', 'Full time', true, 150000);
+    """)
+```
+
+```ruby Rails
+ActiveRecord::Base.connection.execute(<<~SQL)
+  INSERT INTO guide_jobs
+    (id, title, description, location, department, employment_type, is_open, salary)
+  VALUES
+    (1, 'Software Engineer', 'Build a search engine', 'New York', 'Engineering', 'Full time', true, 160000),
+    (2, 'Backend Developer', 'Join our team as a software engineer', 'New York', 'Engineering', 'Contract', true, 130000),
+    (3, 'Junior Software Developer', 'Build tools for teachers', 'Boston', 'Education', 'Full time', true, 85000),
+    (4, 'Senior Software Engineer', 'Design distributed systems', 'Boston', 'Engineering', 'Full time', false, 190000),
+    (5, 'Engineering Manager', 'Lead a platform team', 'Boston', 'Engineering', 'Full time', true, 150000);
+SQL
+```
+
+```cs EF Core
+await dbContext.Database.ExecuteSqlRawAsync(
+    """
+    INSERT INTO guide_jobs
+      (id, title, description, location, department, employment_type, is_open, salary)
+    VALUES
+      (1, 'Software Engineer', 'Build a search engine', 'New York', 'Engineering', 'Full time', true, 160000),
+      (2, 'Backend Developer', 'Join our team as a software engineer', 'New York', 'Engineering', 'Contract', true, 130000),
+      (3, 'Junior Software Developer', 'Build tools for teachers', 'Boston', 'Education', 'Full time', true, 85000),
+      (4, 'Senior Software Engineer', 'Design distributed systems', 'Boston', 'Engineering', 'Full time', false, 190000),
+      (5, 'Engineering Manager', 'Lead a platform team', 'Boston', 'Engineering', 'Full time', true, 150000);
+    """
+);
+```
+
+</CodeGroup>
+
+You’re ready to [build search features](/guides/overview#build-search-features).

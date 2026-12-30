@@ -3,33 +3,33 @@
     {
       "reason": "ORM migration examples require project-specific schemas, migration history or a DbContext outside the tutorial query runner.",
       "fences": [
-        ["guides/orm-migrations.mdx::fence-002", "6ac0d5454a08b9b35dad629c404e838ecd1e42cfcc60e140dae045a36c5a0c01"],
-        ["guides/orm-migrations.mdx::fence-004", "a2f99318173b37093d7984c1e1bab0a4ca48242e661c8b4c6710974d166cc3b1"],
+        ["guides/orm-migrations.mdx::fence-002", "d7a930068b7534c1747dbbda653a0d92804c88ac35cc0de01d2e912c1ff2ee7f"],
+        ["guides/orm-migrations.mdx::fence-004", "7d9eb129f3b9444d2d5f25172399c561d9ac5235af1c5b1c3b0fa464dbedc54b"],
         ["guides/orm-migrations.mdx::fence-005", "0e8d9fb844b1b16df0379d5ecd1e0c4e3187f98c4b2af0dd5a8837510682c36e"],
-        ["guides/orm-migrations.mdx::fence-008", "330f6f3e2049ba42e158b1c1377288fc4bf519e61865f7c97760dd246c127b11"],
+        ["guides/orm-migrations.mdx::fence-008", "2b1d94465e4462d1298fb093b0ab271c0476e857e203824c482a5a5da9973338"],
         ["guides/orm-migrations.mdx::fence-009", "be3a7f0a96f4e2d69b2ab29fd686a6e899e90bcbb30684620b7ce68a8c0f0c6b"],
-        ["guides/orm-migrations.mdx::fence-010", "5d8d329e590092cdd74f7dcfcc9b573e7de8fbeef732ed473e4082e2459a1769"],
-        ["guides/orm-migrations.mdx::fence-011", "780547ae99a706810197a42e79bfacbac18d6dbe72e100a169e948349d15dc45"],
+        ["guides/orm-migrations.mdx::fence-010", "2bc90dae14f87e84607551ca68b6ef1824745bf1d6b149781ad806f20cf3a1ea"],
+        ["guides/orm-migrations.mdx::fence-011", "e366421dd4de64abc10a2d696f3131942564412d7b07e9e56f0ba4db915b03bd"],
         ["guides/orm-migrations.mdx::fence-012", "8983b579072b22e93f1cc43589778a704ae4c27914d086f82a80b1b7a3517438"],
         ["guides/orm-migrations.mdx::fence-014", "47e98f7f5f9b43228e3fb4f4271f5bbae80fb9f367abf4e888bc05f7ee2ee955"],
-        ["guides/orm-migrations.mdx::fence-015", "682d37e7c77aa01a6d0ca1e14f7932c8eaf8586c83ff59abbe07403af94a0539"],
+        ["guides/orm-migrations.mdx::fence-015", "a2d88911fa4e42af25702e7d55ea6361273ca87f26bb40ec7cd0756c80c9d525"],
         ["guides/orm-migrations.mdx::fence-016", "6788b9a03a86dadd4304d9f002b077b1c163fac4df17857a779417bf4ee9d40c"],
         ["guides/orm-migrations.mdx::fence-017", "e77c1af01f2a87578709b22c27e763326f1aab19a4da23f69fa467d48c490d77"],
         ["guides/orm-migrations.mdx::fence-018", "4f8c18fc024d05670760145b32d886cd28247eb44eac00fbe0aa11800e780900"],
-        ["guides/orm-migrations.mdx::fence-020", "6b71e3f9992b14da9109d503ac572764fef7829c7823bf0c1bb862be80e0e436"],
+        ["guides/orm-migrations.mdx::fence-020", "1a3097fb99b258abf6381d5bb196977dc26ac9cc0ad1703af0099287e9f931dc"],
         ["guides/orm-migrations.mdx::fence-021", "ecddddb50fc78ba7a233f985357769c98344eda0a9dcfb282be2572eb19dec5b"],
-        ["guides/orm-migrations.mdx::fence-022", "c80627b2da54f5e1783cf0ab29a4f0512e9bcf59b36f89dfd085c48f7dea4f72"],
-        ["guides/orm-migrations.mdx::fence-023", "a60713b872808e994205abd10a6e0b0f1b0e2da4568f0df5c88f5ed4f09101ff"],
+        ["guides/orm-migrations.mdx::fence-022", "97cfb1fe4cf9b343b88d33deccd1bfee4cbefebde1d23a920befed65024999b8"],
+        ["guides/orm-migrations.mdx::fence-023", "5f2e8c26d5263bd7a9c5730c733bb74ac750252fcc83ef8ee1002fe72b26a148"],
         ["guides/orm-migrations.mdx::fence-024", "ecddddb50fc78ba7a233f985357769c98344eda0a9dcfb282be2572eb19dec5b"],
-        ["guides/orm-migrations.mdx::fence-025", "4e636e1d85ffa5a22f55a9f880b5ab3165d4dd4a89dd8e1ae03e9b1a4d63299c"],
-        ["guides/orm-migrations.mdx::fence-026", "705fe25ac0e7a2efa312cac9415d020affec2db05270ddb522cab3b5726123f0"],
+        ["guides/orm-migrations.mdx::fence-025", "513535753b6ba78fea43afa1bd18ca349ff785096461b7a55cb15e74538b8977"],
+        ["guides/orm-migrations.mdx::fence-026", "4f6bbafe66c520deec6ad88c3b8042b074e482c3548385081b45f448e544457d"],
         ["guides/orm-migrations.mdx::fence-027", "151ea1e6cd22a81afd30397ebea9ebb50e08255ead8b39eac729de221930593e"],
-        ["guides/orm-migrations.mdx::fence-029", "be6e212cc1ac2d08422323d5fbff4544f41cc9172fb3c87cf54858c67dee086c"],
-        ["guides/orm-migrations.mdx::fence-030", "08fb273a7ab54d2d337da43fa7331233a0fc48051b3aca2fd4c2a6574f59e7a3"],
+        ["guides/orm-migrations.mdx::fence-029", "60b010585f04f0b6a0b8723aea5bba98f3b49394bb7a70406e5d8f10dd03efdb"],
+        ["guides/orm-migrations.mdx::fence-030", "f812035a58d5de2809bf52c6967a7a95a4a9a765a16c7b66075c1727f37ea63b"],
         ["guides/orm-migrations.mdx::fence-031", "151ea1e6cd22a81afd30397ebea9ebb50e08255ead8b39eac729de221930593e"],
-        ["guides/orm-migrations.mdx::fence-033", "7cad92a1fc8295357023172bae781c311a60c4094e4fd6aea094a17ec43deacb"],
-        ["guides/orm-migrations.mdx::fence-034", "6e2e407ef5853f3c47b92953c3d46e754688d09322ae0e4041a0d6f8195ef61a"],
-        ["guides/orm-migrations.mdx::fence-035", "5be9f106eb0f9f33fcd8a99a7d939100612a92fe6ff3c5beaf03d55b42b5c059"],
+        ["guides/orm-migrations.mdx::fence-033", "6c40b8a3a69a707f57dfdb40105de67cbffab1f7f66b68316ce4f01f396dd880"],
+        ["guides/orm-migrations.mdx::fence-034", "a998ca28ed4cfcf1a761ba946aedcd8ebf2796ec4af39c57c00cb23007430951"],
+        ["guides/orm-migrations.mdx::fence-035", "3ac8eb489d66b079141f537154ead4b610eba0a4c620c11261b4ee1abfeac54e"],
         ["guides/orm-migrations.mdx::fence-036", "6f23af095abb3e16b4c9d135de7ab2875f33fa2c89f1a9f657c7a6dc3b9ee2f8"],
         ["start/migrations.mdx::fence-002", "facc96ec5cf74130bc24e0ecf2d46b834c39a47734f4d17f45096d0e8388dd97"],
         ["start/migrations.mdx::fence-003", "387942c23b6f054b2acb05d4ff663bce4a2b3c142f03b683df3da603e856e57e"],
@@ -222,24 +222,29 @@
     }
   ],
   "group_setup": {
-    "guides__overview__group-001": [
-      "guides/migrations/001-create-products.sql",
-      "guides/migrations/002-add-product-search.sql"
+    "guides__orm-migrations__group-001": [
+      "guides/migrations/001-create-jobs.sql",
+      "guides/migrations/002-add-job-search.sql"
     ],
     "guides__autocomplete__group-001": [
-      "guides/migrations/001-create-products.sql",
-      "guides/migrations/002-add-product-search.sql",
-      "guides__overview__group-001"
+      "guides/migrations/001-create-jobs.sql",
+      "guides/migrations/002-add-job-search.sql",
+      "guides__orm-migrations__group-001"
     ],
     "guides__faceted-search__group-001": [
-      "guides/migrations/001-create-products.sql",
-      "guides/migrations/002-add-product-search.sql",
-      "guides__overview__group-001"
+      "guides/migrations/001-create-jobs.sql",
+      "guides/migrations/002-add-job-search.sql",
+      "guides__orm-migrations__group-001"
     ],
     "guides__full-text-search__group-001": [
-      "guides/migrations/001-create-products.sql",
-      "guides/migrations/002-add-product-search.sql",
-      "guides__overview__group-001"
+      "guides/migrations/001-create-jobs.sql",
+      "guides/migrations/002-add-job-search.sql",
+      "guides__orm-migrations__group-001"
+    ],
+    "guides__full-text-search__group-002": [
+      "guides/migrations/001-create-jobs.sql",
+      "guides/migrations/002-add-job-search.sql",
+      "guides__orm-migrations__group-001"
     ],
     "reference__tokenizers__search-tokenizer__group-002": [
       "reference__tokenizers__search-tokenizer__group-001"
@@ -260,9 +265,9 @@
     "reference__filtering-and-sorting__filtering__indexed__group-003": "table \"mock_items\" has predicate not covered by the index"
   },
   "sql": {
-    "guides/migrations/002-add-product-search.sql": {
+    "guides/migrations/002-add-job-search.sql": {
       "setup": [
-        "guides/migrations/001-create-products.sql"
+        "guides/migrations/001-create-jobs.sql"
       ]
     },
     "reference/indexing/field-types/vector.mdx::fence-022": {

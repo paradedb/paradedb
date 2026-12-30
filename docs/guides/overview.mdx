@@ -1,124 +1,24 @@
 ---
-title: Product Search Guides
+title: Job Search Guides
 sidebarTitle: Overview
-description: Build ranked search, autocomplete, and category filters with SQL or your ORM.
+description: Build a job board with ranked search, autocomplete, and location filters using SQL or your ORM.
 canonical: https://www.paradedb.com/docs/guides/overview
 ---
 
-Build a product search that suggests titles as you type, ranks matches, and shows how many results each category contains. Each feature guide includes SQL, Prisma, Drizzle, Django, SQLAlchemy, Rails, and EF Core examples.
+A candidate starts typing `eng` and sees “Software Engineer” and “Engineering Manager”. When they search for `software`, they can see how many openings are in each city before they choose a location.
+
+We’ll build these features on one job listings table. Each guide includes SQL, Prisma, Drizzle, Django, SQLAlchemy, Rails, and EF Core examples.
 
 ## Set Up Your Application
 
-[Use ORM migrations](/guides/orm-migrations) to create the product table and then add the search index. If your application already manages the table, start with the index migration. The same index powers all three features.
+[Use ORM migrations](/guides/orm-migrations) to create the jobs table and add a search index. If your application already manages a jobs table, start with the index migration.
 
-Use your own products or [load five sample products](#sample-products) in development. Then follow the guides in any order.
+Use your own listings or [load five sample jobs](/guides/orm-migrations#sample-jobs) in development. Then follow the guides in any order.
 
 ## Build Search Features
 
-| Guide                                                  | What you’ll build                                                                        |
-| ------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
-| [Advanced Full-Text Search](/guides/full-text-search)  | Rank title matches above description matches and handle misspellings.                    |
-| [Build an Autocomplete Endpoint](/guides/autocomplete) | Suggest available products as a user types the start of a word.                          |
-| [Build Faceted Navigation](/guides/faceted-search)     | Show category counts across all pages and update results when a user selects a category. |
-
-## Sample Products
-
-After applying the migrations, run the example for your client once to add five products to an empty `guide_products` table in your development database.
-
-Use your application's existing connection or the one from [Configure Your Environment](/start/configure-your-environment). If you named your Prisma client `catalog` as in the feature guides, use `catalog` in place of `db`.
-
-<CodeGroup>
-```sql SQL
-INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
-  (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
-  (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
-  (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
-  (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
-  (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
-```
-
-```ts Prisma
-await db.execute(
-  db.raw.sql`
-    INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
-      (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
-      (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
-      (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
-      (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
-      (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
-  `
-    .affectedCount()
-    .build(),
-);
-```
-
-```ts Drizzle
-await db.execute(sql`
-  INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
-    (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
-    (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
-    (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
-    (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
-    (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
-`);
-```
-
-```python Django
-from django.db import connection
-
-with connection.cursor() as cursor:
-    cursor.execute("""
-        INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
-          (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
-          (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
-          (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
-          (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
-          (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
-    """)
-```
-
-```python SQLAlchemy
-with engine.begin() as conn:
-    conn.exec_driver_sql("""
-        INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
-          (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
-          (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
-          (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
-          (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
-          (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
-    """)
-```
-
-```ruby Rails
-ActiveRecord::Base.connection.execute(<<~SQL)
-  INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
-    (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
-    (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
-    (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
-    (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
-    (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
-SQL
-```
-
-```cs EF Core
-await dbContext.Database.ExecuteSqlRawAsync(
-    """
-    INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
-      (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
-      (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
-      (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
-      (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
-      (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
-    """
-);
-```
-
-</CodeGroup>
-
-| Product           | What to check in the feature guides                                                                       |
-| ----------------- | --------------------------------------------------------------------------------------------------------- |
-| Running shoes     | A title match for `running shoes` ranks first.                                                            |
-| Trail trainers    | The query matches both words in the description and ranks this product second.                            |
-| Running shorts    | Its rating of 2 excludes it from ranked search. It contributes to **Clothing (1)** in faceted navigation. |
-| Running shoes pro | Autocomplete excludes this out-of-stock product even though `sh` matches its title.                       |
-| Rain jacket       | This product belongs to Clothing but doesn’t count toward the results for `running`.                      |
+| Guide                                                  | What you’ll build                                                         |
+| ------------------------------------------------------ | ------------------------------------------------------------------------- |
+| [Advanced Full-Text Search](/guides/full-text-search)  | Rank job title matches above description matches and handle misspellings. |
+| [Build an Autocomplete Endpoint](/guides/autocomplete) | Suggest titles for open positions as a candidate types.                   |
+| [Build Faceted Navigation](/guides/faceted-search)     | Show job counts by location and let candidates narrow their search.       |

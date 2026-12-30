@@ -38,9 +38,9 @@ Set `PARADEDB_HOST`, `PARADEDB_PORT`, `PARADEDB_DATABASE`, `PARADEDB_USER` and
 ```
 
 Omit the arguments to run SQL and all six ORMs. Each feature query runs against
-a fresh database fixture built from the [table migration](guides/migrations/001-create-products.sql),
-[index migration](guides/migrations/002-add-product-search.sql) and
-[development seed](guides/overview.mdx#sample-products). The runner loads the
+a fresh database fixture built from the [table migration](guides/migrations/001-create-jobs.sql),
+[index migration](guides/migrations/002-add-job-search.sql) and
+[development seed](guides/orm-migrations.mdx#sample-jobs). The runner loads the
 client mappings from the [ORM migration guide](guides/orm-migrations.mdx).
 
 The query runner does not run framework migration tools. When changing the schema,

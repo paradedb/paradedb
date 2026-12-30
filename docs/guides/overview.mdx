@@ -5,14 +5,19 @@ description: Build ranked search, autocomplete, and category filters with SQL or
 canonical: https://www.paradedb.com/docs/guides/overview
 ---
 
-Build a product search that suggests titles as you type, ranks matches, and shows how many results each category contains. The examples work with SQL, Prisma, Drizzle, Django, SQLAlchemy, Rails, and EF Core.
+Build a product search that suggests titles as you type, ranks matches, and shows how many results each category contains. Each feature guide includes SQL, Prisma, Drizzle, Django, SQLAlchemy, Rails, and EF Core examples.
 
-Start by [setting up the sample catalog](/guides/product-catalog) in the environment you configured in [Getting Started](/start/configure-your-environment). All three guides use the same five products and index. You can follow them in any order.
+## Choose a Setup
+
+- **Trying the examples?** [Set up the sample catalog](/guides/product-catalog) with SQL or your ORM to reproduce the results with five products.
+- **Adding search to an application?** [Build the index with ORM migrations](/guides/orm-migrations) on your existing product table. For SQL migrations, see [Manage Migrations](/start/migrations#sql).
+
+## Build Search Features
+
+Both paths index the same fields. Follow the guides in any order.
 
 | Guide                                                  | What you’ll build                                                                        |
 | ------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
 | [Advanced Full-Text Search](/guides/full-text-search)  | Rank title matches above description matches and handle misspellings.                    |
 | [Build an Autocomplete Dropdown](/guides/autocomplete) | Suggest available products as a user types the start of a word.                          |
 | [Build Faceted Navigation](/guides/faceted-search)     | Show category counts across all pages and update results when a user selects a category. |
-
-For an existing application, [manage the index in a migration](/start/migrations) and substitute your table and column names.

@@ -8,7 +8,9 @@ This guide shows how to build a category filter that includes matches on later p
 
 ## Before You Start
 
-Use the [sample catalog](/guides/product-catalog) and keep the model and imports from that session. In EF Core, replace the query block in `Program.cs` and run `dotnet run`. For your own catalog, check that the index includes these fields.
+To reproduce the results, use the [sample catalog](/guides/product-catalog) and keep the model and imports from that session. In EF Core, replace the query block in `Program.cs` and run `dotnet run`.
+
+For an existing application, [add the index with an ORM migration](/guides/orm-migrations) and use your own model and data. Check that the index includes these fields.
 
 - `category` indexed with [`literal`](/reference/tokenizers/available-tokenizers/literal) to count and filter by whole category labels
 - `title` and `description` indexed with [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode)

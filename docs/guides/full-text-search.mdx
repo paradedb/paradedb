@@ -8,7 +8,9 @@ This guide shows how to give title matches more weight while still finding produ
 
 ## Before You Start
 
-Use the [sample catalog](/guides/product-catalog) and keep the model and imports from that session. In EF Core, replace the query block in `Program.cs` and run `dotnet run`. For your own catalog, check that the index includes these fields.
+To reproduce the results, use the [sample catalog](/guides/product-catalog) and keep the model and imports from that session. In EF Core, replace the query block in `Program.cs` and run `dotnet run`.
+
+For an existing application, [add the index with an ORM migration](/guides/orm-migrations) and use your own model and data. Check that the index includes these fields.
 
 - `title` and `description` indexed separately with [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode)
 - `in_stock` and `rating` for filtering

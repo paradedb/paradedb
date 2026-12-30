@@ -19,9 +19,10 @@ mint dev
 
 ## Test the Search Guides
 
-The [docs workflow](../.github/workflows/test-paradedb-docs.yml) runs the guides
-alongside the reference examples. From the repository root, validate all seven
-variants and compare each client’s catalog setup SQL with the SQL example.
+The [docs workflow](../.github/workflows/test-paradedb-docs.yml) runs the product
+catalog and feature guides alongside the reference examples. From the repository
+root, validate all seven variants and compare each client’s catalog setup SQL
+with the SQL example.
 
 ```bash
 python3 .github/scripts/extract_code_snippets.py
@@ -29,7 +30,8 @@ python3 .github/scripts/extract_code_snippets.py
 
 To execute the examples, use a **disposable database** with ParadeDB installed.
 The runner drops sample tables and creates temporary databases for Getting Started.
-Unset `DATABASE_URL` if it points to another database. Set `PARADEDB_HOST`, `PARADEDB_PORT`, `PARADEDB_DATABASE`, `PARADEDB_USER` and
+Unset `DATABASE_URL` if it points to another database.
+Set `PARADEDB_HOST`, `PARADEDB_PORT`, `PARADEDB_DATABASE`, `PARADEDB_USER` and
 `PARADEDB_PASSWORD` for a role with those privileges.
 
 ```bash
@@ -38,7 +40,13 @@ Unset `DATABASE_URL` if it points to another database. Set `PARADEDB_HOST`, `PAR
 
 Omit the arguments to run SQL and all six ORMs. The extractor uses the
 [product catalog](guides/product-catalog.mdx) to prepare a fresh table, index
-and model for each guide example.
+and model for each feature example.
+
+The [ORM migration guide](guides/orm-migrations.mdx) assumes an application with
+an existing model and migration history. The snippet runner excludes these
+examples and those in [Manage Migrations](start/migrations.mdx). To check a change, apply
+the migration to a development copy of the table, inspect the index and run
+the three feature queries against the sample rows.
 
 ## 😎 Publishing Changes
 

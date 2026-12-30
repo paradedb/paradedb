@@ -11,7 +11,7 @@ The search guides use a small catalog so you can see how a change to the query a
 
 [Configure your environment](/start/configure-your-environment) and keep the same database connection and imports. Run the setup once in a development database. In EF Core, replace the query block in `Program.cs` and run `dotnet run`.
 
-If you already have a product table, adapt the index definition to your columns and [manage it in a migration](/start/migrations). Skip the sample table and inserts in that case.
+If you already have a product table, skip this setup and [add the index with an ORM migration](/guides/orm-migrations) or [use a SQL migration](/start/migrations#sql).
 
 <Tabs>
 <Tab title="SQL">
@@ -26,7 +26,7 @@ CREATE TABLE guide_products (
   rating integer NOT NULL
 );
 
-INSERT INTO guide_products VALUES
+INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
   (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
   (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
   (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
@@ -65,7 +65,7 @@ await db.execute(
 
 await db.execute(
   db.raw.sql`
-    INSERT INTO guide_products VALUES
+    INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
       (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
       (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
       (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
@@ -129,7 +129,7 @@ await db.execute(sql`
 `);
 
 await db.execute(sql`
-  INSERT INTO guide_products VALUES
+  INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
     (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
     (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
     (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
@@ -181,7 +181,7 @@ with connection.cursor() as cursor:
           rating integer NOT NULL
         );
 
-        INSERT INTO guide_products VALUES
+        INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
           (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
           (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
           (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
@@ -236,7 +236,7 @@ with engine.begin() as conn:
           rating integer NOT NULL
         );
 
-        INSERT INTO guide_products VALUES
+        INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
           (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
           (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
           (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
@@ -285,7 +285,7 @@ ActiveRecord::Base.connection.execute(<<~SQL)
     rating integer NOT NULL
   );
 
-  INSERT INTO guide_products VALUES
+  INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
     (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
     (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
     (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
@@ -328,7 +328,7 @@ await dbContext.Database.ExecuteSqlRawAsync(
       rating integer NOT NULL
     );
 
-    INSERT INTO guide_products VALUES
+    INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
       (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
       (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
       (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),

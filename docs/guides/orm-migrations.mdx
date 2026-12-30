@@ -1,0 +1,248 @@
+---
+title: Build a Search Index with ORM Migrations
+sidebarTitle: ORM Migrations
+description: Add ranked search, autocomplete, and category counts to an existing product table in one ParadeDB index.
+canonical: https://www.paradedb.com/docs/guides/orm-migrations
+---
+
+Use a migration to add search to an existing product catalog. Your application keeps writing one `title` per product. The index stores both the words in that title for ranked search and the start of each word for autocomplete.
+
+If you want to try the queries on five sample products, [set up the sample catalog](/guides/product-catalog) instead. Choose one setup path per table.
+
+## Before You Start
+
+- [Install ParadeDB](/start/install) on the server and [configure your ORM](/start/configure-your-environment). See [Manage Migrations](/start/migrations) for the basic extension setup.
+- Start with a table that your ORM already tracks in its migration history. The examples use `guide_products` with an integer primary key `id`, text fields `title`, `description` and `category`, a boolean `in_stock` and an integer `rating`. Substitute your existing names and keep your column definitions.
+- Check for an existing ParadeDB index on the table. If you already have one, [update its definition](/operate/index-maintenance/reindexing#changing-the-schema) to include the fields below.
+
+## Define and Apply the Index
+
+Index `title` twice. Keep the whole words under `title` and give the [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams) the alias `title_prefix`. The alias exists only in the index. Enable [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on `title` and `description` to speed up BM25 scoring at the cost of extra index space. The [literal tokenizer](/reference/tokenizers/available-tokenizers/literal) keeps a category like “Running Shoes” in one bucket.
+
+Choose your ORM and run the migration against a development database first.
+
+<Tabs>
+<Tab title="Prisma">
+
+In a Prisma 8 project, register `@paradedb/prisma-paradedb/control` in your PostgreSQL config and `@paradedb/prisma-paradedb/runtime` in your client. Add the extension declaration once and add the `@@index` attribute to your existing model. Keep your current capabilities and table mapping.
+
+```prisma
+namespace paradedb {
+  extension pg_search {}
+}
+
+model Product {
+  id Int @id
+  title String
+  description String
+  category String
+  in_stock Boolean
+  rating Int
+
+  @@map("guide_products")
+  @@index(name: "guide_products_idx", type: "paradedb", expression: sql`
+    id,
+    (title::pdb.unicode_words('pnorms=true')),
+    (title::pdb.edge_ngram(2, 10, 'alias=title_prefix')),
+    (description::pdb.unicode_words('pnorms=true')),
+    (category::pdb.literal),
+    in_stock, rating
+  `)
+}
+```
+
+Run `npx prisma contract emit` and then `npx prisma migration plan --name add-product-search`. Review the plan with `npx prisma db migrate --dry-run`. Apply it with `npx prisma db migrate`.
+
+In the feature guides, use your configured Prisma client in place of `catalog` and its `sql.public.guide_products` table in place of `products`.
+
+</Tab>
+
+<Tab title="Drizzle">
+
+If `pg_search` is missing, run `npx drizzle-kit generate --custom` and put `CREATE EXTENSION IF NOT EXISTS pg_search;` in the generated migration. Generate this migration before the index migration.
+
+Add the index to the existing `pgTable` callback. Keep any other entries in the callback.
+
+```ts
+import { boolean, integer, pgTable, text } from "drizzle-orm/pg-core";
+import { indexing, tokenizer } from "@paradedb/drizzle-paradedb";
+
+export const products = pgTable(
+  "guide_products",
+  {
+    id: integer("id").primaryKey(),
+    title: text("title").notNull(),
+    description: text("description").notNull(),
+    category: text("category").notNull(),
+    inStock: boolean("in_stock").notNull(),
+    rating: integer("rating").notNull(),
+  },
+  (table) => [
+    indexing
+      .paradedbIndex("guide_products_idx")
+      .on(
+        table.id,
+        indexing.paradedbField(
+          table.title,
+          tokenizer.unicodeWords({ pnorms: true }),
+        ),
+        indexing.paradedbField(
+          table.title,
+          tokenizer.edgeNgram(2, 10, { alias: "title_prefix" }),
+        ),
+        indexing.paradedbField(
+          table.description,
+          tokenizer.unicodeWords({ pnorms: true }),
+        ),
+        indexing.paradedbField(table.category, tokenizer.literal()),
+        table.inStock,
+        table.rating,
+      ),
+  ],
+);
+```
+
+Run `npx drizzle-kit generate --name=add_product_search`. Check that the generated migration adds the index to your existing table. If it tries to recreate the table, check your schema path and migration snapshots before continuing. Run `npx drizzle-kit migrate`.
+
+</Tab>
+
+<Tab title="Django">
+
+Define the index above `Product` in your models file. Use a managed model so Django can apply the change. Keep the existing fields, managers and other indexes.
+
+```python
+from paradedb.indexes import ParadeDBIndex
+from paradedb.search import Tokenizer
+
+product_search = ParadeDBIndex(
+    name="guide_products_idx",
+    fields={
+        "id": {},
+        "title": {
+            "tokenizers": [
+                {"tokenizer": Tokenizer.unicode_words(options={"pnorms": True})},
+                {"tokenizer": Tokenizer.edge_ngram(2, 10, options={"alias": "title_prefix"})},
+            ],
+        },
+        "description": {"tokenizer": Tokenizer.unicode_words(options={"pnorms": True})},
+        "category": {"tokenizer": Tokenizer.literal()},
+        "in_stock": {},
+        "rating": {},
+    },
+)
+```
+
+Set `indexes = [product_search]` in `Product.Meta` or append `product_search` to the existing list. Run `python manage.py makemigrations`.
+
+If this is your first ParadeDB migration, add the following operation before `migrations.AddIndex` in the generated `operations` list. The reverse operation leaves the extension available to other tables.
+
+```python
+migrations.RunSQL(
+    "CREATE EXTENSION IF NOT EXISTS pg_search;",
+    reverse_sql=migrations.RunSQL.noop,
+),
+```
+
+Run `python manage.py migrate`.
+
+</Tab>
+
+<Tab title="SQLAlchemy">
+
+Import `paradedb.sqlalchemy.alembic` in Alembic's `env.py` to register the ParadeDB operations. Run `alembic revision -m "add product search"`. Keep the generated revision identifiers and replace the upgrade and downgrade functions.
+
+```python
+from alembic import op
+
+
+def upgrade():
+    op.execute("CREATE EXTENSION IF NOT EXISTS pg_search")
+    op.create_paradedb_index(
+        "guide_products_idx",
+        "guide_products",
+        [
+            "id",
+            "(title::pdb.unicode_words('pnorms=true'))",
+            "(title::pdb.edge_ngram(2, 10, 'alias=title_prefix'))",
+            "(description::pdb.unicode_words('pnorms=true'))",
+            "(category::pdb.literal)",
+            "in_stock",
+            "rating",
+        ],
+    )
+
+
+def downgrade():
+    op.drop_paradedb_index("guide_products_idx")
+```
+
+Run `alembic upgrade head`. A downgrade removes the index and leaves `pg_search` enabled.
+
+</Tab>
+
+<Tab title="Rails">
+
+Run `bin/rails generate migration AddProductSearch`. In the generated file, keep the migration class and replace `change` with these two methods.
+
+```ruby
+def up
+  enable_extension "pg_search" unless extension_enabled?("pg_search")
+  add_paradedb_index :guide_products,
+    name: :guide_products_idx,
+    fields: {
+      id: {},
+      title: {
+        tokenizers: [
+          ParadeDB::Tokenizer.unicode_words(options: { pnorms: true }),
+          ParadeDB::Tokenizer.edge_ngram(2, 10, options: { alias: "title_prefix" })
+        ]
+      },
+      description: {
+        tokenizer: ParadeDB::Tokenizer.unicode_words(options: { pnorms: true })
+      },
+      category: { tokenizer: ParadeDB::Tokenizer.literal },
+      in_stock: {},
+      rating: {}
+    }
+end
+
+def down
+  remove_paradedb_index :guide_products, name: :guide_products_idx
+end
+```
+
+Run `bin/rails db:migrate`. If you use the Ruby schema format, check that `db/schema.rb` includes `add_paradedb_index` for `guide_products`. Commit the updated schema with the migration.
+
+</Tab>
+
+<Tab title="EF Core">
+
+Configure `UseParadeDb()` on the Npgsql options used by both `dotnet ef` and your application. The provider registers `pg_search`. Import `ParadeDB.EntityFrameworkCore` and `ParadeDB.EntityFrameworkCore.Extensions`, then add the following to `OnModelCreating` after the existing `Product` mapping.
+
+```cs
+modelBuilder.Entity<Product>()
+    .HasParadeDbIndex("guide_products_idx", p => p.Id)
+    .HasField(p => p.Title, Tokenizer.Unicode(new() { ["pnorms"] = true }))
+    .HasField(p => p.Title, Tokenizer.EdgeNgram(2, 10, new() { ["alias"] = "title_prefix" }))
+    .HasField(p => p.Description, Tokenizer.Unicode(new() { ["pnorms"] = true }))
+    .HasField(p => p.Category, Tokenizer.Literal())
+    .HasField(p => p.InStock)
+    .HasField(p => p.Rating);
+```
+
+Run `dotnet ef migrations add AddProductSearch`. Inspect the generated migration for `guide_products_idx`. If it’s missing, check that the design-time context uses `UseParadeDb()`. Run `dotnet ef database update`.
+
+</Tab>
+</Tabs>
+
+## Verify the Migration
+
+In your database client, inspect the new index on `guide_products`. Prisma can append a suffix to `guide_products_idx`, and Django can reorder the fields. Check that the access method is `paradedb` and the index includes `id`, `in_stock` and `rating`. Then check the tokenizer settings for each feature.
+
+| Feature                                      | What to check                                                                  |
+| -------------------------------------------- | ------------------------------------------------------------------------------ |
+| [Ranked search](/guides/full-text-search)    | `title` and `description` use `unicode_words` with `pnorms=true`.              |
+| [Autocomplete](/guides/autocomplete)         | A second entry for `title` uses `edge_ngram(2, 10)` with `alias=title_prefix`. |
+| [Faceted navigation](/guides/faceted-search) | `category` uses `literal` so multiword labels stay together.                   |
+
+Try the feature guides with your own products. Choose a word that appears in one product’s title and another’s description, and include an out-of-stock match to check the filter. The expected titles and counts in those guides come from the [sample catalog](/guides/product-catalog#check-the-results).

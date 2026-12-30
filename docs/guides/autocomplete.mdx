@@ -8,7 +8,9 @@ This guide shows how to connect a search box to a ParadeDB query that matches th
 
 ## Before You Start
 
-Use the [sample catalog](/guides/product-catalog) and keep the model and imports from that session. In EF Core, replace the query block in `Program.cs` and run `dotnet run`. For your own catalog, check that the index includes these fields.
+To reproduce the results, use the [sample catalog](/guides/product-catalog) and keep the model and imports from that session. In EF Core, replace the query block in `Program.cs` and run `dotnet run`.
+
+For an existing application, [add the index with an ORM migration](/guides/orm-migrations) and use your own model and data. Check that the index includes these fields.
 
 - `title` indexed with [`edge_ngram(2, 10)`](/reference/tokenizers/available-tokenizers/edge-ngrams) under the alias `title_prefix`
 - `in_stock` for filtering

@@ -222,20 +222,24 @@
     }
   ],
   "group_setup": {
+    "guides__overview__group-001": [
+      "guides/migrations/001-create-products.sql",
+      "guides/migrations/002-add-product-search.sql"
+    ],
     "guides__autocomplete__group-001": [
       "guides/migrations/001-create-products.sql",
       "guides/migrations/002-add-product-search.sql",
-      "guides/overview.mdx::fence-001"
+      "guides__overview__group-001"
     ],
     "guides__faceted-search__group-001": [
       "guides/migrations/001-create-products.sql",
       "guides/migrations/002-add-product-search.sql",
-      "guides/overview.mdx::fence-001"
+      "guides__overview__group-001"
     ],
     "guides__full-text-search__group-001": [
       "guides/migrations/001-create-products.sql",
       "guides/migrations/002-add-product-search.sql",
-      "guides/overview.mdx::fence-001"
+      "guides__overview__group-001"
     ],
     "reference__tokenizers__search-tokenizer__group-002": [
       "reference__tokenizers__search-tokenizer__group-001"
@@ -259,12 +263,6 @@
     "guides/migrations/002-add-product-search.sql": {
       "setup": [
         "guides/migrations/001-create-products.sql"
-      ]
-    },
-    "guides/overview.mdx::fence-001": {
-      "setup": [
-        "guides/migrations/001-create-products.sql",
-        "guides/migrations/002-add-product-search.sql"
       ]
     },
     "reference/indexing/field-types/vector.mdx::fence-022": {

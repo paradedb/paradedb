@@ -23,9 +23,12 @@ Use your own products or [load five sample products](#sample-products) in develo
 
 ## Sample Products
 
-After migrating an empty development database, save these rows as `seed.sql` outside your migrations directory. Run `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f seed.sql` once against the development database, or paste the statement into your SQL client.
+After applying the migrations, run the example for your client once to add five products to an empty `guide_products` table in your development database.
 
-```sql seed.sql
+Use your application's existing connection or the one from [Configure Your Environment](/start/configure-your-environment). If you named your Prisma client `catalog` as in the feature guides, use `catalog` in place of `db`.
+
+<CodeGroup>
+```sql SQL
 INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
   (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
   (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
@@ -33,6 +36,84 @@ INSERT INTO guide_products (id, title, description, category, in_stock, rating) 
   (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
   (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
 ```
+
+```ts Prisma
+await db.execute(
+  db.raw.sql`
+    INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
+      (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+      (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+      (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
+      (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+      (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+  `
+    .affectedCount()
+    .build(),
+);
+```
+
+```ts Drizzle
+await db.execute(sql`
+  INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
+    (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+    (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+    (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
+    (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+    (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+`);
+```
+
+```python Django
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("""
+        INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
+          (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+          (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+          (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
+          (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+          (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+    """)
+```
+
+```python SQLAlchemy
+with engine.begin() as conn:
+    conn.exec_driver_sql("""
+        INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
+          (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+          (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+          (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
+          (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+          (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+    """)
+```
+
+```ruby Rails
+ActiveRecord::Base.connection.execute(<<~SQL)
+  INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
+    (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+    (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+    (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
+    (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+    (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+SQL
+```
+
+```cs EF Core
+await dbContext.Database.ExecuteSqlRawAsync(
+    """
+    INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
+      (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+      (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+      (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
+      (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+      (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+    """
+);
+```
+
+</CodeGroup>
 
 | Product           | What to check in the feature guides                                                                       |
 | ----------------- | --------------------------------------------------------------------------------------------------------- |

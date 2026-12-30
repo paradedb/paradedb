@@ -140,6 +140,7 @@ pub(super) struct BuildStatus {
     merge: Option<&'static str>,
     segments: Vec<SegmentRow>,
     reltuples: f64,
+    broken_hot_chain: bool,
     nmerges: usize,
     /// The row counts at which the row loops next read the clock. Never, for a process that writes
     /// no line.
@@ -182,6 +183,7 @@ impl BuildStatus {
             merge: None,
             segments: Vec::new(),
             reltuples: 0.0,
+            broken_hot_chain: false,
             nmerges: 0,
             next_scan_read: first_read,
             next_index_read: first_read,
@@ -290,10 +292,9 @@ impl BuildStatus {
         self.segment = None;
     }
 
-    /// Records what this process's share of the build came to: the heap tuples its scan counted
-    /// and the merges of staged segments it ran.
-    pub fn record_share(&mut self, reltuples: f64, nmerges: usize) {
+    pub fn record_share(&mut self, reltuples: f64, nmerges: usize, broken_hot_chain: bool) {
         self.reltuples = reltuples;
+        self.broken_hot_chain = broken_hot_chain;
         self.nmerges = nmerges;
     }
 
@@ -309,6 +310,7 @@ impl BuildStatus {
             phases: self.clock.spent,
             segments: self.segments,
             reltuples: self.reltuples,
+            broken_hot_chain: self.broken_hot_chain,
             nmerges: self.nmerges,
         }
     }
@@ -394,6 +396,7 @@ pub(super) struct ParticipantReport {
     pub segments: Vec<SegmentRow>,
     /// Heap tuples the scan counted.
     pub reltuples: f64,
+    broken_hot_chain: bool,
     /// Merges of staged segments.
     pub nmerges: usize,
 }
@@ -446,6 +449,11 @@ pub(super) struct IndexBuild {
 }
 
 impl IndexBuild {
+    /// Did any heap scan skip an older HOT version that a snapshot could still see?
+    pub fn broken_hot_chain(&self) -> bool {
+        self.leader.broken_hot_chain || self.workers.iter().any(|worker| worker.broken_hot_chain)
+    }
+
     /// Heap tuples the participants' scans counted.
     pub fn reltuples(&self) -> f64 {
         self.leader.reltuples + self.workers.iter().map(|w| w.reltuples).sum::<f64>()
@@ -983,6 +991,7 @@ mod tests {
                 phases: phases(times),
                 segments,
                 reltuples: indexed as f64,
+                broken_hot_chain: false,
                 nmerges: 0,
             };
         let summary = BuildSummary {
@@ -1053,6 +1062,7 @@ mod tests {
                     3 << 20,
                 )],
                 reltuples: 450.0,
+                broken_hot_chain: false,
                 nmerges: 0,
             },
         };

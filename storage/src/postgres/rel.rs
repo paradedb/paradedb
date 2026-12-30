@@ -347,6 +347,43 @@ impl PgSearchRelation {
         self.is_valid() && self.is_ready() && self.is_live()
     }
 
+    /// An index that skipped HOT versions is safe once the query sees its build.
+    pub fn snapshot_too_old(&self) -> bool {
+        unsafe {
+            if self.rd_index.is_null() || !(*self.rd_index).indcheckxmin {
+                return false;
+            }
+
+            let header = (*self.rd_indextuple).t_data;
+            let xmin = pg_sys::HeapTupleHeaderGetXmin!(header).get().into();
+            if pg_sys::TransactionIdPrecedes(xmin, pg_sys::TransactionXmin) {
+                return false;
+            }
+
+            // An unrelated transaction can hold back TransactionXmin even for a fresh query.
+            if !pg_sys::ActiveSnapshotSet() {
+                return true;
+            }
+            let snapshot = pg_sys::GetActiveSnapshot();
+            if (*snapshot).snapshot_type != pg_sys::SnapshotType::SNAPSHOT_MVCC {
+                return true;
+            }
+            if pg_sys::TransactionIdIsCurrentTransactionId(xmin) {
+                // SPI can plan with the outer command's snapshot. For a table created
+                // here, no other transaction could have changed rows before the build.
+                if self
+                    .heap_relation()
+                    .is_some_and(|heap| heap.rd_createSubid != pg_sys::InvalidSubTransactionId)
+                {
+                    return false;
+                }
+                return pg_sys::XactIsoLevel >= pg_sys::XACT_REPEATABLE_READ as i32
+                    || pg_sys::HeapTupleHeaderGetCmin(header) >= (*snapshot).curcid;
+            }
+            pg_sys::XidInMVCCSnapshot(xmin, snapshot)
+        }
+    }
+
     /// Returns true when Postgres is actively validating this index during
     /// `CREATE INDEX CONCURRENTLY` or `REINDEX INDEX CONCURRENTLY`.
     pub fn is_validating(&self) -> bool {

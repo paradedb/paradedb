@@ -145,6 +145,8 @@ pub extern "C-unwind" fn ambuild(
 
     let mut build = build_index(heap_relation, index_relation.clone(), is_concurrent)
         .unwrap_or_else(|e| panic!("{e}"));
+    // Each participant scans with its own IndexInfo. Postgres only checks the original.
+    unsafe { (*index_info).ii_BrokenHotChain |= build.broken_hot_chain() };
     let heap_tuples = build.reltuples();
 
     build.leader.enter(BuildPhase::Finalizing);

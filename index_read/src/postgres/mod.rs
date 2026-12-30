@@ -79,6 +79,8 @@ pub enum ParadeDbIndexLookup {
     HotStandby,
     /// The index reached this server through replication before it was promoted.
     BlockedAfterPromotion(PgSearchRelation),
+    /// The caller may still see HOT versions omitted by the build.
+    SnapshotTooOld(PgSearchRelation),
 }
 
 impl ParadeDbIndexLookup {
@@ -93,6 +95,10 @@ impl ParadeDbIndexLookup {
             Self::Missing => pgrx::error!("{}", missing()),
             Self::HotStandby => crate::postgres::utils::report_hot_standby(),
             Self::BlockedAfterPromotion(index) => index.report_blocked_after_promotion(),
+            Self::SnapshotTooOld(index) => pgrx::error!(
+                "index \"{}\" cannot be used with this transaction snapshot because the build skipped older row versions",
+                index.name()
+            ),
         }
     }
 }
@@ -112,6 +118,7 @@ pub fn lookup_paradedb_index(relid: pg_sys::Oid) -> ParadeDbIndexLookup {
         Some(index) if index.blocked_after_promotion() => {
             ParadeDbIndexLookup::BlockedAfterPromotion(index)
         }
+        Some(index) if index.snapshot_too_old() => ParadeDbIndexLookup::SnapshotTooOld(index),
         Some(index) => ParadeDbIndexLookup::Found { table, index },
         None => ParadeDbIndexLookup::Missing,
     }

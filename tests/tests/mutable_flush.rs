@@ -382,3 +382,98 @@ async fn background_workers_run_index_functions_as_the_table_owner(
     assert!(merged, "{worker} did not merge as the table owner");
     Ok(())
 }
+
+/// A concurrent index build by a superuser merges rows that arrived meanwhile. On PostgreSQL 15 and
+/// 16 that happens after PostgreSQL has switched back from the table owner.
+#[rstest]
+#[async_std::test]
+async fn concurrent_build_runs_index_functions_as_the_table_owner(database: Db) -> Result<()> {
+    async fn wait_for_build(conn: &mut PgConnection, pause: i64) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let paused: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+                 WHERE d.datname = current_database() AND l.locktype = 'advisory'
+                   AND l.objid::bigint = $1 AND NOT l.granted)",
+            )
+            .bind(pause)
+            .fetch_one(&mut *conn)
+            .await?;
+            if paused {
+                return Ok(());
+            }
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "the build never reached pause {pause}"
+            );
+            async_std::task::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    let mut conn = database.connection().await;
+    let role = format!("build_owner_{}", rand::random::<u32>());
+    // The build pauses at the rows `1` and `2` until this session releases the lock.
+    conn.execute(AssertSqlSafe(format!(
+        "CREATE EXTENSION IF NOT EXISTS pg_search;
+         CREATE ROLE {role};
+         GRANT CREATE ON SCHEMA public TO {role};
+         SET ROLE {role};
+         CREATE FUNCTION public.clean_name(t text) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
+         BEGIN
+             IF current_user <> '{role}' THEN
+                 RAISE EXCEPTION 'index function ran as %', current_user;
+             END IF;
+             IF t IN ('1', '2') AND current_setting('application_name') = 'concurrent_build' THEN
+                 PERFORM pg_advisory_lock_shared(t::bigint), pg_advisory_unlock_shared(t::bigint);
+             END IF;
+             RETURN lower(t);
+         END $$;
+         CREATE TABLE built (id serial, name text);
+         INSERT INTO built (name) VALUES ('1');
+         SELECT pg_advisory_lock(1), pg_advisory_lock(2);"
+    )))
+    .await?;
+    let mut builder = database.connection().await;
+    builder
+        .execute(
+            "SET application_name = 'concurrent_build'; SET max_parallel_maintenance_workers = 0",
+        )
+        .await?;
+    let build = async_std::task::spawn(async move {
+        builder
+            .execute(
+                "CREATE INDEX CONCURRENTLY built_idx ON built
+                 USING paradedb (id, (public.clean_name(name)::pdb.simple('alias=clean_name')))
+                 WITH (mutable_segment_rows = 10, target_segment_count = 1,
+                       background_layer_sizes = '0')",
+            )
+            .await
+    });
+
+    // The build has its snapshot, so it only finds these rows when it validates the index.
+    wait_for_build(&mut conn, 1).await?;
+    conn.execute("INSERT INTO built (name) VALUES ('2'), ('missed')")
+        .await?;
+    conn.execute("SELECT pg_advisory_unlock(1)").await?;
+
+    // Enough new segments for the build to merge them before it commits.
+    wait_for_build(&mut conn, 2).await?;
+    for _ in 0..6 {
+        conn.execute("INSERT INTO built (name) SELECT 'during' FROM generate_series(1, 10)")
+            .await?;
+    }
+    conn.execute("SELECT pg_advisory_unlock(2)").await?;
+    let built = build.await;
+
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM built")
+        .fetch_one(&mut conn)
+        .await?;
+    conn.execute(AssertSqlSafe(format!(
+        "RESET ROLE; DROP TABLE built; DROP FUNCTION public.clean_name;
+         REVOKE CREATE ON SCHEMA public FROM {role}; DROP ROLE {role};"
+    )))
+    .await?;
+    built?;
+    assert_eq!(count, 63);
+    Ok(())
+}

@@ -24,6 +24,7 @@ use pgrx::pg_sys;
 /// from the locked index so we don't need another lock in reverse order.
 #[must_use]
 pub struct IndexOwnerGuard {
+    index: pg_sys::Oid,
     /// `None` when the owner already was the current user.
     caller: Option<Caller>,
 }
@@ -60,6 +61,7 @@ impl IndexOwnerGuard {
             false,
         );
         Self {
+            index: index.oid(),
             caller: Some(Caller {
                 user,
                 context,
@@ -72,10 +74,18 @@ impl IndexOwnerGuard {
     /// An owner gains no rights, so they keep their `search_path`.
     pub unsafe fn enter_if_needed(index: &PgSearchRelation) -> Self {
         if pg_sys::GetUserId() == (*index.rd_rel).relowner {
-            Self { caller: None }
+            Self {
+                index: index.oid(),
+                caller: None,
+            }
         } else {
             Self::enter(index)
         }
+    }
+
+    /// The index whose expressions can run under this guard.
+    pub fn index(&self) -> pg_sys::Oid {
+        self.index
     }
 }
 

@@ -309,6 +309,7 @@ impl Drop for HeapFetchState {
 /// [`IndexOwnerGuard`] of the same index.
 #[derive(Debug)]
 pub struct ExpressionState {
+    index: pg_sys::Oid,
     econtext: *mut pg_sys::ExprContext,
     expr_states: Vec<*mut pg_sys::ExprState>,
 }
@@ -328,9 +329,10 @@ impl ExpressionState {
     /// The memory context must outlive the returned expression state.
     pub unsafe fn new_in_context(
         indexrel: &PgSearchRelation,
-        _owner: &IndexOwnerGuard,
+        owner: &IndexOwnerGuard,
         memory_context: &mut pgrx::PgMemoryContexts,
     ) -> Self {
+        assert_eq!(owner.index(), indexrel.oid(), "guard of another index");
         memory_context.switch_to(|_| {
             let index_exprs = pg_sys::RelationGetIndexExpressions(indexrel.as_ptr());
             let mut econtext = std::ptr::null_mut();
@@ -346,6 +348,7 @@ impl ExpressionState {
             };
 
             Self {
+                index: indexrel.oid(),
                 econtext,
                 expr_states,
             }
@@ -364,9 +367,10 @@ impl ExpressionState {
     pub fn evaluate_selected(
         &self,
         slot: *mut pg_sys::TupleTableSlot,
-        _owner: &IndexOwnerGuard,
+        owner: &IndexOwnerGuard,
         mut required: impl FnMut(usize) -> bool,
     ) -> Vec<(pg_sys::Datum, bool)> {
+        assert_eq!(owner.index(), self.index, "guard of another index");
         let mut expr_results = Vec::new();
         if !self.econtext.is_null() {
             unsafe {

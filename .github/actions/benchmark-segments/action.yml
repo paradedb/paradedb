@@ -51,7 +51,7 @@ runs:
       id: segments
       uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
       with:
-        role-to-assume: arn:aws:iam::858265286872:role/paradedb-benchmark-segments
+        role-to-assume: arn:aws:iam::858265286872:role/paradedb-benchmark-write
         role-duration-seconds: 43200
         role-session-name: segments-${{ github.run_id }}-${{ github.run_attempt }}
         aws-region: us-east-1

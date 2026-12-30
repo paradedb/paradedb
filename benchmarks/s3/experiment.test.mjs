@@ -282,10 +282,10 @@ test("the pdbench search profile matches the loader for HN and Cohere", async ()
   }
 });
 
-test("the composite action assumes the dedicated segment role", () => {
+test("the composite action assumes the benchmark write role", () => {
   const action = source(".github/actions/benchmark-segments/action.yml");
   assert.match(
     action,
-    /role-to-assume: arn:aws:iam::858265286872:role[/]paradedb-benchmark-segments$/m,
+    /role-to-assume: arn:aws:iam::858265286872:role[/]paradedb-benchmark-write$/m,
   );
 });

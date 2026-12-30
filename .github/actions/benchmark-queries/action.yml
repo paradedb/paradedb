@@ -92,7 +92,7 @@ runs:
         BACKFILL: ${{ inputs.backfill }}
         # paradedb-benchmark-write only trusts refs/heads/main; gate publishing on main until a
         # dedicated index-cache/*-only IAM role exists for PR runs.
-        CAN_PUBLISH: ${{ github.ref == 'refs/heads/main' }}
+        CAN_PUBLISH: ${{ env.SEGMENT_MODE == '' && github.ref == 'refs/heads/main' }}
       run: |
         set -euo pipefail
         REPO_ROOT="$(realpath "$SOURCE_DIR")"
@@ -111,7 +111,7 @@ runs:
           --build-setting "max_parallel_maintenance_workers=8"
           --state-file "$state_file"
         )
-        if [ "$REBUILD_INDEX" = "true" ]; then restore_args+=(--force-rebuild); fi
+        if [[ -n "${SEGMENT_MODE:-}" || "$REBUILD_INDEX" == true ]]; then restore_args+=(--force-rebuild); fi
         if [ "$BACKFILL" = "true" ]; then restore_args+=(--backfill); fi
 
         (cd "${REPO_ROOT}/pg_search" && cargo pgrx stop "pg${PG_VERSION}")
@@ -124,6 +124,10 @@ runs:
         fingerprint="$(jq -r '.fingerprint' "$state_file")"
         builder_commit="$(jq -r '.builder_commit // ""' "$state_file")"
 
+        if [[ "$cache_hit" == true && -n "${SEGMENT_MODE:-}" ]]; then
+          echo "::error::Comparison restored an indexed snapshot"
+          exit 1
+        fi
         if [ "$cache_hit" = "true" ]; then
           if ! (cd "${REPO_ROOT}/benchmarks" && cargo run --release -- refresh-extension --mode index --url "$POSTGRES_URL"); then
             echo "::warning::Restored index snapshot failed extension verification; falling back to heap restore and rebuild."
@@ -140,10 +144,30 @@ runs:
 
         if [ "$cache_hit" != "true" ]; then
           (cd "${REPO_ROOT}/benchmarks" && cargo run --release -- refresh-extension --mode heap --url "$POSTGRES_URL")
+          if [[ -n "${SEGMENT_MODE:-}" ]]; then
+            [[ "$cache_active" == true ]]
+            export BENCH_URL="$POSTGRES_URL" SEGMENT_PREFIX="$SEGMENT_PREFIX/$SIZE"
+            export SEGMENT_OUTPUT="$SEGMENT_OUTPUT/$SIZE"
+            mkdir -p "$SEGMENT_OUTPUT"
+            jq -e '.manifest.heap_id' "$state_file" > "$SEGMENT_OUTPUT/heap.json"
+            fixtures="$REPO_ROOT/benchmarks/datasets/$DATASET"
+            if [[ ! -f "$SEGMENT_WORK/rendered" ]]; then
+              node "$SEGMENT_SCRIPT" indexes "$fixtures/indexes/$INDEX.sql"
+              node "$SEGMENT_SCRIPT" indexes "$fixtures/after_create_index.sql"
+              touch "$SEGMENT_WORK/rendered"
+            fi
+            node "$SEGMENT_SCRIPT" config "$(mktemp -d)"
+            bash "$GITHUB_WORKSPACE/benchmarks/s3/restart.sh"
+          fi
           if [ "$cache_active" = "true" ]; then
             (cd "${REPO_ROOT}/benchmarks" && cargo run --release -- benchmark \
               --url "$POSTGRES_URL" --dataset "$DATASET" --index "$INDEX" --size "$SIZE" \
               --build-only --build-metrics-out "$build_metrics_file")
+            if [[ -n "${SEGMENT_MODE:-}" ]]; then
+              cp "$build_metrics_file" "$SEGMENT_OUTPUT/build.json"
+              bash "$GITHUB_WORKSPACE/benchmarks/s3/restart.sh"
+              node "$SEGMENT_SCRIPT" probe
+            fi
             if [ "$CAN_PUBLISH" = "true" ]; then
               (cd "${REPO_ROOT}/pg_search" && cargo pgrx stop "pg${PG_VERSION}")
             fi
@@ -257,6 +281,9 @@ runs:
           --results "benchmarks/results_${DATASET}_${INDEX}_${SIZE}.json"
         if [ -f "$output/operating_points.md" ]; then
           cat "$output/operating_points.md" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "${SEGMENT_MODE:-}" ]]; then
+            cp "$output/operating_points.md" "$SEGMENT_OUTPUT/$SIZE/operating_points.md"
+          fi
         fi
 
     - name: Upload Query Benchmark Results
@@ -289,7 +316,7 @@ runs:
       run: ./.github/scripts/render_crashdump.sh
 
     - name: Stage Results for Publication
-      if: steps.select.outputs.skip != 'true'
+      if: env.SEGMENT_MODE == '' && steps.select.outputs.skip != 'true'
       uses: ./.github/actions/stage-benchmark-results
       with:
         benchmark_type: queries

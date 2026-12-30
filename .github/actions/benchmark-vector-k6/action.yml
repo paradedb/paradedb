@@ -25,6 +25,11 @@ runs:
         shopt -s nullglob
         root="$PWD"
         mkdir -p benchmarker/results
+        if [[ -n "${SEGMENT_MODE:-}" ]]; then
+          export DURATION_SECONDS=50
+          BENCHMARKER_META="$(jq -c --argjson seconds "$DURATION_SECONDS" '.measurement_seconds = $seconds' <<< "$BENCHMARKER_META")"
+          export BENCHMARKER_META
+        fi
         printf '\nPublished k6 latency and QPS are measured without perf. PostgreSQL profiles come from a separate, shorter pass and do not contribute to published timings.\n' \
           >> benchmark-artifacts/result-context.md
         while IFS= read -r point; do
@@ -32,6 +37,7 @@ runs:
             cd benchmarker/results
             taskset -c 64-67 "$root/benchmarker/k6" run --out dashboard=json,html \
               -e PARADEDB_URL="$PARADEDB_URL" \
+              -e DURATION_SECONDS="${DURATION_SECONDS:-}" \
               -e OPERATING_POINTS="$root/benchmark-artifacts/operating_points.json" \
               -e OPERATING_POINT="$point" \
               -e QUERY_VECTORS="$root/benchmark-artifacts/query_vectors.json" \

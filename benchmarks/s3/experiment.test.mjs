@@ -1,0 +1,283 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+const source = (path) =>
+  readFileSync(new URL("../../" + path, import.meta.url), "utf8");
+const workflows = [
+  "queries",
+  "benchmarker",
+  "benchmarker-hn",
+  "benchmarker-cohere",
+  "stressgres",
+];
+const workflow = (name) =>
+  source(".github/workflows/benchmark-pg_search-" + name + ".yml");
+const api = () => import("./experiment.mjs");
+
+test("manual storage comparisons rebuild and never publish", () => {
+  for (const name of workflows) {
+    const file = workflow(name);
+    assert.match(file, /segment_storage:\n/, name);
+    assert.match(file, /options: \[standard, local, s3\]/);
+    assert.match(
+      file,
+      /publish-results:[\s\S]*?if: [^\n]*!inputs.segment_storage/,
+    );
+    assert.match(file, /uses: \.\/\.github\/actions\/benchmark-segments/);
+    if (name.endsWith("-hn") || name.endsWith("-cohere")) {
+      assert.match(file, /force_rebuild_index: .*SEGMENT_MODE/);
+      assert.match(file, /if: .*SEGMENT_MODE.*needs_snapshot/);
+    }
+  }
+  const so = source(".github/actions/benchmark-queries/action.yml");
+  assert.match(so, /CAN_PUBLISH: .*SEGMENT_MODE/);
+  assert.match(so, /if .*SEGMENT_MODE.*--force-rebuild/);
+  assert.match(so, /cache_hit.*SEGMENT_MODE/);
+});
+
+test("all Stack Overflow layouts, native controls and synonym SQL", async () => {
+  const { indexes } = await api();
+  const root = "benchmarks/datasets/stackoverflow/";
+  for (const name of [
+    "bm25",
+    "vector_by_join_key",
+    "vector_by_embedding",
+    "vector_unpartitioned",
+  ]) {
+    const sql = source(root + "indexes/" + name + ".sql");
+    assert.equal(indexes(sql, "local"), sql);
+    const remote = indexes(sql, "s3");
+    assert.equal(remote.match(/s3_profile/g).length, name === "bm25" ? 4 : 3);
+    assert.equal(
+      remote
+        .replaceAll("s3_profile='bench', ", "")
+        .replaceAll(" WITH (s3_profile='bench')", ""),
+      sql,
+    );
+    assert.throws(() => indexes(remote, "s3"));
+  }
+  assert.match(
+    indexes(source(root + "after_create_index.sql"), "s3"),
+    /bench_synonyms_idx .* WITH \(s3_profile=''bench''\)';/,
+  );
+  assert.throws(() => indexes("CREATE INDEX i ON t USING gin (body);", "s3"));
+});
+
+test("HN text plus both vector loaders preserve options", async () => {
+  const { indexes, vectorConfig } = await api();
+  const text =
+    "CREATE INDEX hn_items_idx ON hn_items\nUSING bm25 (id, title, (by::pdb.literal))\nWITH (key_field='id');";
+  assert.equal(
+    indexes(text, "s3"),
+    text.replace("key_field", "s3_profile='bench', key_field"),
+  );
+  const yaml =
+    '    with_options: "target_segment_count = 8, vector_router_quantization = true"';
+  assert.equal(
+    vectorConfig(yaml, "s3"),
+    yaml.replace('true"', "true, s3_profile='bench'\""),
+  );
+  assert.equal(vectorConfig(yaml, "local"), yaml);
+  assert.throws(() => vectorConfig("", "s3"));
+});
+
+test("Stressgres covers each server, including both subscribers, before teardown", async () => {
+  const { suite } = await api();
+  let count = 0;
+  const names = [
+    ...workflow("stressgres").matchAll(/^ +\- ([\w-]+\.toml)$/gm),
+  ].map((m) => m[1]);
+  assert.equal(names.length, 8);
+  for (const name of names) {
+    const sql = source("stressgres/suites/" + name);
+    const result = suite(sql, "s3", "experiment/a", "/tmp/bench");
+    count += result.text.match(/s3_profile='bench'/g).length;
+    assert.match(result.text, /pdb.s3_storage/);
+    assert.match(result.text, /shared_preload_libraries|paradedb.s3_profiles/);
+    if (name.includes("multi-subscriber")) {
+      assert.match(result.text, /experiment\/a\/SubscriberA/);
+      assert.match(result.text, /experiment\/a\/SubscriberB/);
+      assert.equal(result.servers.length, 2);
+      assert.equal(result.text.match(/wal_level=replica/g).length, 2);
+    }
+    assert.equal(
+      suite(sql, "local", "experiment/a", "/tmp/bench").text.includes(
+        "s3_profile=",
+      ),
+      false,
+    );
+  }
+  assert.equal(count, 13);
+});
+
+test("placement requires every index, remote bytes, evidence of cold transfer and repeat hits", async () => {
+  const { validate } = await api();
+  const meta = {
+    indexes: [
+      { name: "i", profile: "bench" },
+      { name: "j", profile: "bench" },
+    ],
+    active_bytes: 1,
+  };
+  const cold = { requests: 1, bytes: 5, hits: 0 },
+    warm = { requests: 0, bytes: 0, hits: 1 };
+  validate("s3", meta, cold, warm);
+  for (const bad of [
+    { ...meta, indexes: [] },
+    { ...meta, indexes: [meta.indexes[0], { name: "j", profile: null }] },
+    { ...meta, active_bytes: 0 },
+  ])
+    assert.throws(() => validate("s3", bad, cold, warm));
+  assert.throws(() => validate("s3", meta, warm, warm));
+  assert.throws(() => validate("s3", meta, cold, cold));
+  assert.throws(() => validate("local", meta, cold, warm));
+  assert.throws(() => validate("invalid", meta, cold, warm));
+});
+
+test("compare only matching successful results and achieved recall", async () => {
+  const { compare } = await api();
+  const sample = {
+    key: "hn/R95",
+    value: 10,
+    recall: 0.96,
+    target: 0.95,
+    errors: 0,
+    samples: 100,
+  };
+  assert.equal(compare(sample, { ...sample, value: 12 }).delta, 20);
+  for (const change of [
+    { recall: 0.94 },
+    { recall: null },
+    { samples: 0 },
+    { samples: 99 },
+    { value: NaN },
+    { errors: 1 },
+    { key: "hn/R99" },
+  ])
+    assert.equal(compare(sample, { ...sample, ...change }).delta, null);
+  assert.equal(compare(sample, undefined).delta, null);
+});
+
+test("compare wall-clock rates regardless of completed samples but require matching recall and duration", async () => {
+  const { dashboardMetrics, queryMetrics, stressMetrics } =
+    await import("./report.mjs");
+  const { compare } = await api();
+  const fixture = {
+    meta: { measurement_seconds: 10 },
+    runs: {
+      one: {
+        queries: [{ latencies: [1, 2, 3], timestamps: [1001, 1002, 1003] }],
+      },
+    },
+  };
+  const point = { reached: true, recall: 0.97, target: 0.95, probe: 12 };
+  const samples = dashboardMetrics("hn", fixture, point);
+  const qps = samples.find((m) => m.key.endsWith("QPS"));
+  assert.equal(qps.value, 0.3);
+  assert.equal(qps.probe, 12);
+  assert.equal(samples.find((m) => m.key.endsWith("p50")).value, 2);
+  assert.throws(() =>
+    dashboardMetrics("hn", { runs: { a: { queries: [] } } }, point),
+  );
+  const rows = queryMetrics([
+    {
+      name: "q",
+      value: 2,
+      unit: "mean ms",
+      extra: "n=10; p50=1.25; timed_out=true; query=foo",
+    },
+  ]);
+  assert.equal(rows[0].errors, 1);
+  assert.equal(rows[0].samples, 10);
+  assert.equal(compare(rows[0], rows[0]).delta, null);
+  const metrics = stressMetrics(
+    'job_title,server_name,metric_name,min,avg,median,max,count\n"read,one",a,tps,1,2,3,4,5\n',
+  );
+  assert.equal(metrics[0].value, 3);
+  assert.match(metrics[0].key, /read,one.*a.*tps/);
+  assert.throws(() => stressMetrics(""));
+});
+
+test("snapshot, run status and results must agree before comparing", async () => {
+  const { pair } = await import("./report.mjs");
+  const a = {
+    sha: "abc",
+    workload: "hn",
+    mode: "local",
+    heaps: ["h"],
+    ids: ["10"],
+    ok: true,
+    metrics: [],
+  };
+  const b = { ...a, mode: "s3" };
+  assert.deepEqual(pair(a, b), []);
+  for (const change of [
+    { sha: "def" },
+    { workload: "cohere" },
+    { heaps: [] },
+    { ids: [] },
+    { mode: "local" },
+    { ok: false },
+  ])
+    assert.throws(() => pair(a, { ...b, ...change }));
+});
+
+test("use the unmodified Stressgres workflow workload in the S3 prefix", async () => {
+  const { suite } = await api();
+  const input = source("stressgres/suites/wide-table.toml");
+  const prefix = "s3-segments/100/1/stressgres-wide-table.toml/unique";
+  const { text } = suite(input, "s3", prefix, "/tmp/tmp.dir");
+  assert(text.includes(prefix + "/Primary"));
+  for (const bad of ["/", "", "..", "s3-segments/../datasets", "a//b"]) {
+    assert.throws(() => suite(input, "s3", bad, "/tmp/tmp.dir"));
+  }
+});
+
+test("duration, fixture revision and missed target accounting", async () => {
+  const { compare } = await api();
+  const { pair, omitted } = await import("./report.mjs");
+  const rate = {
+    key: "query QPS",
+    value: 10,
+    samples: 100,
+    seconds: 10,
+    errors: 0,
+  };
+  assert.equal(compare(rate, { ...rate, value: 5, seconds: 20 }).delta, null);
+  assert.equal(compare(rate, { ...rate, value: 12, samples: 120 }).delta, 20);
+  const fixture = {
+    mode: "local",
+    sha: "abc",
+    ok: true,
+    workload: "hn",
+    inputs: { pg: 19, query: "q", pdbench: "a" },
+    metrics: [],
+  };
+  for (const diff of [{ pg: 18 }, { query: "x" }, { pdbench: "b" }]) {
+    assert.throws(() =>
+      pair(fixture, {
+        ...fixture,
+        mode: "s3",
+        inputs: { ...fixture.inputs, ...diff },
+      }),
+    );
+  }
+  const gaps = omitted(
+    "| `a` | No ground truth for this heap and SQL | — | — |\n| `q@r95` | Not reached | — | — |\n| `b@r90` | 2 | 98% | 1 ms |",
+  );
+  assert.equal(gaps.length, 2);
+  assert.equal(compare(gaps[0], gaps[0]).delta, null);
+});
+
+test("the pdbench search profile matches the loader for HN and Cohere", async () => {
+  const { searchConfig } = await api();
+  for (const path of ["hn/28m", "cohere/1m", "cohere/10m"]) {
+    const text = source("benchmarks/" + path + ".toml");
+    assert.equal(searchConfig(text, "local"), text);
+    assert.equal(
+      searchConfig(text, "s3"),
+      text.replace("[index]", '[index]\ns3_profile = "bench"'),
+    );
+  }
+});

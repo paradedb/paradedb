@@ -13,6 +13,11 @@ on:
     types: [labeled]
   workflow_dispatch:
     inputs:
+      segment_storage:
+        description: "Run a private comparison from the dispatched ref without publishing."
+        type: choice
+        options: [standard, local, s3]
+        default: standard
       size:
         description: "Cohere corpus size"
         type: choice
@@ -86,15 +91,17 @@ jobs:
       - image=ubuntu26-full-arm64
       - extras=s3-cache+git-cache+apt-cache+real-fsync # Keep PostgreSQL disk flushes enabled. Cache docs: https://runs-on.com/caching/magic-cache/
     env:
+      SEGMENT_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.segment_storage != 'standard' && inputs.segment_storage || '' }}
       COHERE_SIZE: ${{ matrix.size }}
       RESULTS_DATASET: cohere-${{ matrix.size }}-8cpu-32gb
       POSTGRES_VERSION: ${{ inputs.postgres_version || '19' }}
       PDBENCH_REF: >-
-        ${{ inputs.pdbench_ref
+        ${{ (inputs.segment_storage && inputs.segment_storage != 'standard' && 'c8e10bf19a2f4f8d6baf742d42f1e6b51a5509b9')
+        || inputs.pdbench_ref
         || (inputs.postgres_version != '18' && 'c8e10bf19a2f4f8d6baf742d42f1e6b51a5509b9')
         || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
-      BENCHMARKER_REF: ${{ inputs.benchmarker_ref || 'ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3' }}
-      BENCHMARK_REF: ${{ inputs.commit || github.sha }}
+      BENCHMARKER_REF: ${{ (!inputs.segment_storage || inputs.segment_storage == 'standard') && inputs.benchmarker_ref || 'ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3' }}
+      BENCHMARK_REF: ${{ inputs.segment_storage && inputs.segment_storage != 'standard' && github.sha || inputs.commit || github.sha }}
       # The router-quality section runs on the daily main run, with the
       # benchmark-cohere-pg-search-router-quality label, and on manual runs that set router_quality.
       ROUTER_QUALITY: ${{ github.event_name == 'schedule' || github.event.label.name == 'benchmark-cohere-pg-search-router-quality' || github.event.label.name == 'benchmark-cohere-router-quality' || (github.event_name == 'workflow_dispatch' && inputs.router_quality) }}
@@ -175,7 +182,7 @@ jobs:
           max_parallel_maintenance_workers: "7"
           max_parallel_workers_per_gather: "4"
           index_name: pg_search
-          force_rebuild_index: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_index }}
+          force_rebuild_index: ${{ env.SEGMENT_MODE != '' || (github.event_name == 'workflow_dispatch' && inputs.rebuild_index) }}
           backfill: ${{ inputs.commit != '' }}
           index_inputs: |
             pdbench/configs/load/cohere-${{ matrix.size }}-paradedb.yaml
@@ -193,6 +200,26 @@ jobs:
       - name: Refresh pg_search
         if: steps.cluster.outputs.cache_hit != 'true'
         run: (cd benchmarks && cargo run --release -- refresh-extension --mode heap --url "$PARADEDB_URL")
+
+      - name: Check heap identity for segment comparison
+        if: env.SEGMENT_MODE != ''
+        env:
+          CACHE_HIT: ${{ steps.cluster.outputs.cache_hit }}
+          CACHE_STATE: ${{ steps.cluster.outputs.cache_state_file }}
+        run: |
+          [[ "$CACHE_HIT" == false ]]
+          jq -e '.manifest.heap_id' "$CACHE_STATE" > benchmark-artifacts/heap.json
+
+      - name: Prepare segment comparison
+        if: env.SEGMENT_MODE != ''
+        uses: ./.github/actions/benchmark-segments
+        with:
+          workload: cohere-${{ matrix.size }}
+          docker: "true"
+
+      - name: Match pdbench search to the built index
+        if: env.SEGMENT_MODE != ''
+        run: node "$SEGMENT_SCRIPT" search "benchmarks/cohere/$COHERE_SIZE.toml"
 
       - name: Build Index and Report Metrics
         if: steps.cluster.outputs.cache_hit != 'true'
@@ -214,8 +241,12 @@ jobs:
           (cd benchmarks && cargo run --release -- check-visibility-map \
             --url "$PARADEDB_URL" --dataset cohere --level all-frozen --fail-on-stale)
 
+      - name: Check cold and warm reads
+        if: env.SEGMENT_MODE != ''
+        run: bash benchmarks/s3/container.sh probe
+
       - name: Publish Index Snapshot to S3 Cache
-        if: steps.cluster.outputs.needs_snapshot == 'true'
+        if: env.SEGMENT_MODE == '' && steps.cluster.outputs.needs_snapshot == 'true'
         uses: ./.github/actions/publish-index-snapshot
         with:
           state_file: ${{ steps.cluster.outputs.cache_state_file }}
@@ -483,7 +514,25 @@ jobs:
             cat benchmark-artifacts/router/router_quality.md >> benchmark-artifacts/context.md
           fi
 
+      - name: Mark completed segment run
+        if: success() && env.SEGMENT_MODE != ''
+        run: touch "$SEGMENT_OUTPUT/success"
+
+      - name: Save segment benchmark
+        if: always() && env.SEGMENT_MODE != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: segments-cohere-${{ matrix.size }}-${{ env.SEGMENT_MODE }}
+          path: |
+            segment-results/
+            benchmarker/results/
+            benchmark-artifacts/operating_points.*
+            benchmark-artifacts/index-metrics.json
+            benchmark-artifacts/heap.json
+          if-no-files-found: error
+
       - name: Stage Benchmarker Results
+        if: env.SEGMENT_MODE == ''
         uses: ./.github/actions/stage-benchmark-results
         with:
           benchmark_type: benchmarker
@@ -512,7 +561,7 @@ jobs:
       contents: read
       id-token: write
     name: Cohere 10m (${{ matrix.engine }}${{ matrix.engine == 'vectorchord' && format(', prefilter {0}', matrix.prefilter) || '' }})
-    if: github.event_name == 'workflow_dispatch' && inputs.engine != 'pg_search' && inputs.engine != ''
+    if: (!inputs.segment_storage || inputs.segment_storage == 'standard') && github.event_name == 'workflow_dispatch' && inputs.engine != 'pg_search' && inputs.engine != ''
     timeout-minutes: 720
     strategy:
       matrix:
@@ -888,7 +937,7 @@ jobs:
   publish-results:
     name: Publish Benchmark Results
     needs: [cohere, cohere-comparison]
-    if: always() && !cancelled() && (needs.cohere.result == 'success' || needs.cohere.result == 'failure' || needs.cohere-comparison.result == 'success' || needs.cohere-comparison.result == 'failure')
+    if: always() && (!inputs.segment_storage || inputs.segment_storage == 'standard') && !cancelled() && (needs.cohere.result == 'success' || needs.cohere.result == 'failure' || needs.cohere-comparison.result == 'success' || needs.cohere-comparison.result == 'failure')
     uses: ./.github/workflows/publish-benchmark-results.yml
     secrets: inherit
 

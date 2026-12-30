@@ -16,6 +16,11 @@ on:
     types: [labeled] # Opt in with `benchmark-benchmarker-all`, or `benchmark-benchmarker-{hackernews,stackexchange,wikipedia}`.
   workflow_dispatch:
     inputs:
+      segment_storage:
+        description: "Run a private comparison from the dispatched ref without publishing."
+        type: choice
+        options: [standard, local, s3]
+        default: standard
       runner_type:
         description: "Runner availability"
         type: choice
@@ -56,6 +61,10 @@ permissions:
 
 jobs:
   benchmark-hackernews:
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
     name: Benchmarker (hackernews)
     runs-on:
       - runs-on=${{ github.run_id }}
@@ -70,6 +79,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' && (inputs.dataset == 'all' || inputs.dataset == 'hackernews' || inputs.dataset == '')) ||
       (github.event_name == 'pull_request' && (github.event.label.name == 'benchmark-benchmarker-all' || github.event.label.name == 'benchmark-benchmarker' || github.event.label.name == 'benchmark-benchmarker-hackernews'))
     env:
+      SEGMENT_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.segment_storage != 'standard' && inputs.segment_storage || '' }}
       DATASET: hackernews
       DATASET_S3: s3://paradedb-benchmark/benchmarker/hn/ci/
       IMAGE_TAG: paradedb-source:ci
@@ -87,7 +97,7 @@ jobs:
       - name: Determine Ref to Benchmark
         id: determine-ref
         env:
-          INPUTS_COMMIT: ${{ inputs.commit }}
+          INPUTS_COMMIT: ${{ env.SEGMENT_MODE != '' && github.sha || inputs.commit }}
         run: |
           # Use workflow_dispatch `commit` when set. Otherwise use github.sha (the PR merge
           # commit, or the commit pushed to main).
@@ -111,13 +121,13 @@ jobs:
         uses: ./.github/actions/build-paradedb-image
         with:
           ref: ${{ steps.determine-ref.outputs.ref }}
-          base_image: ${{ inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg19' }}
+          base_image: ${{ env.SEGMENT_MODE == '' && inputs.base_paradedb_image || 'paradedb/paradedb:latest-pg19' }}
           image_tag: ${{ env.IMAGE_TAG }}
 
       - name: Set Up Benchmarker
         uses: ./.github/actions/setup-benchmarker
         with:
-          ref: ${{ inputs.benchmarker_hackernews_ref || 'main' }}
+          ref: ${{ env.SEGMENT_MODE != '' && 'fe4ccb1c677071bef372a2408d5c4d4a9ad94a0f' || inputs.benchmarker_hackernews_ref || 'main' }}
 
       - name: Pull ${{ env.DATASET }} Dataset
         working-directory: benchmarker
@@ -129,6 +139,20 @@ jobs:
           PARADEDB_IMAGE: ${{ env.IMAGE_TAG }}
           COMPOSE_PROFILES: paradedb
         run: docker compose up -d --wait
+
+      - name: Prepare segment comparison
+        if: env.SEGMENT_MODE != ''
+        uses: ./.github/actions/benchmark-segments
+        with:
+          workload: hn-text
+          docker: "true"
+
+      - name: Prepare HN index
+        if: env.SEGMENT_MODE != ''
+        run: |
+          cd benchmarker/datasets/hackernews
+          find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | jq -R 'split(" ")[0]' > "$SEGMENT_OUTPUT/heap.json"
+          node "$SEGMENT_SCRIPT" indexes paradedb/post.sql
 
       - name: Load Data (paradedb)
         working-directory: benchmarker
@@ -142,6 +166,10 @@ jobs:
         run: |
           docker restart paradedb
           docker compose up -d --wait
+
+      - name: Check cold and warm reads
+        if: env.SEGMENT_MODE != ''
+        run: bash benchmarks/s3/container.sh probe
 
       - name: Run k6 Scripts
         working-directory: benchmarker
@@ -186,8 +214,22 @@ jobs:
           echo "== Kernel dmesg (OOM / Segfault) =="
           sudo dmesg -T | grep -i -E 'killed process|oom|segfault|out of memory' | tail -n 50 || true
 
+      - name: Mark completed segment run
+        if: success() && env.SEGMENT_MODE != ''
+        run: touch "$SEGMENT_OUTPUT/success"
+
+      - name: Save segment benchmark
+        if: always() && env.SEGMENT_MODE != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: segments-hn-text-${{ env.SEGMENT_MODE }}
+          path: |
+            segment-results/
+            benchmarker/results/
+          if-no-files-found: error
+
       - name: Stage Benchmarker Results
-        if: success()
+        if: success() && env.SEGMENT_MODE == ''
         uses: ./.github/actions/stage-benchmark-results
         with:
           benchmark_type: benchmarker
@@ -208,7 +250,7 @@ jobs:
       # No EBS volume: on-machine NVMe avoids run-to-run variance.
     if: >-
       github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && (inputs.dataset == 'all' || inputs.dataset == 'stackexchange' || inputs.dataset == 'wikipedia' || inputs.dataset == '')) ||
+      (github.event_name == 'workflow_dispatch' && (!inputs.segment_storage || inputs.segment_storage == 'standard') && (inputs.dataset == 'all' || inputs.dataset == 'stackexchange' || inputs.dataset == 'wikipedia' || inputs.dataset == '')) ||
       (github.event_name == 'pull_request' && (github.event.label.name == 'benchmark-benchmarker-all' || github.event.label.name == 'benchmark-benchmarker' || github.event.label.name == 'benchmark-benchmarker-stackexchange' || github.event.label.name == 'benchmark-benchmarker-wikipedia'))
     strategy:
       fail-fast: false
@@ -389,7 +431,7 @@ jobs:
   publish-results:
     name: Publish Benchmark Results
     needs: [benchmark-hackernews, benchmark-datasets]
-    if: always() && !cancelled() && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure'))
+    if: always() && (!inputs.segment_storage || inputs.segment_storage == 'standard') && !cancelled() && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure'))
     uses: ./.github/workflows/publish-benchmark-results.yml
     secrets: inherit
 

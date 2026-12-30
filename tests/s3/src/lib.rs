@@ -63,7 +63,7 @@ fn capture(mut child: Child, timeout: Duration) -> io::Result<Output> {
     })
 }
 
-fn output(command: &mut Command) -> io::Result<Output> {
+pub fn output(command: &mut Command) -> io::Result<Output> {
     let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

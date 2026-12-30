@@ -1,6 +1,6 @@
 # S3 segment tests
 
-Use a private PostgreSQL 18 installation with pgvector, pageinspect and pg_walinspect available. Set `PG_CONFIG` to the absolute path of its `pg_config`. Run from the workspace root as an unprivileged user with the project's cargo-pgrx version.
+The benchmark probe uses Node.js 24 or later. Use a private PostgreSQL 18 installation with pgvector, pageinspect and pg_walinspect available. Set `PG_CONFIG` to the absolute path of its `pg_config`. Run from the workspace root as an unprivileged user with the project's cargo-pgrx version.
 
 ```sh
 cargo pgrx install -p pg_search --release --pg-config "$PG_CONFIG" --no-default-features --features pg18,pg_test

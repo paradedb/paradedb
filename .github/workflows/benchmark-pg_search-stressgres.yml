@@ -15,6 +15,11 @@ on:
     types: [labeled]
   workflow_dispatch:
     inputs:
+      segment_storage:
+        description: "Run a private comparison from the dispatched ref without publishing."
+        type: choice
+        options: [standard, local, s3]
+        default: standard
       runner_type:
         description: "Runner availability"
         type: choice
@@ -40,6 +45,10 @@ permissions:
 
 jobs:
   benchmark-pg_search-stressgres:
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
     name: Stressgres (${{ matrix.suite }})
     strategy:
       fail-fast: false
@@ -66,6 +75,7 @@ jobs:
       # using EBS would cause
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.label.name == 'benchmark-stressgres')
     env:
+      SEGMENT_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.segment_storage != 'standard' && inputs.segment_storage || '' }}
       pg_version: 19
 
     steps:
@@ -82,7 +92,7 @@ jobs:
       - name: Determine Ref to Benchmark
         id: determine-ref
         env:
-          INPUTS_COMMIT: ${{ inputs.commit }}
+          INPUTS_COMMIT: ${{ env.SEGMENT_MODE != '' && github.sha || inputs.commit }}
         run: |
           # If a specific commit was provided via workflow_dispatch, use that.
           # For pull_request events, benchmark the PR merge commit (github.sha),
@@ -125,7 +135,7 @@ jobs:
         uses: runs-on/action@4a3bfc79f21a9b97e972e2ba75a2b0b1e9688670 # v2
 
       - name: Fetch Latest Benchmark Code, Suites
-        if: ${{ !inputs.use_benchmarks_from_ref && github.event.label.name != 'benchmark-stressgres' }}
+        if: ${{ env.SEGMENT_MODE == '' && !inputs.use_benchmarks_from_ref && github.event.label.name != 'benchmark-stressgres' }}
         uses: ./.github/actions/benchmarks-from-main
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -270,6 +280,12 @@ jobs:
         run: CARGO_TARGET_DIR=../target/ cargo install --path .
 
       # Each suite is its own matrix job, so a failure never skips later topologies.
+      - name: Prepare segment comparison
+        if: env.SEGMENT_MODE != ''
+        uses: ./.github/actions/benchmark-segments
+        with:
+          workload: stressgres-${{ matrix.suite }}
+
       - name: Benchmark ${{ matrix.suite }}
         uses: ./.github/actions/benchmark-stressgres
         with:
@@ -283,10 +299,24 @@ jobs:
           PG_VERSION: ${{ env.pg_version }}
         run: ./.github/scripts/render_crashdump.sh
 
+      - name: Mark completed segment run
+        if: success() && env.SEGMENT_MODE != ''
+        run: touch "$SEGMENT_OUTPUT/success"
+
+      - name: Save segment benchmark
+        if: always() && env.SEGMENT_MODE != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: segments-stressgres-${{ matrix.suite }}-${{ env.SEGMENT_MODE }}
+          path: |
+            segment-results/
+            output.csv
+          if-no-files-found: error
+
   publish-results:
     name: Publish Benchmark Results
     needs: [benchmark-pg_search-stressgres]
-    if: always() && !cancelled() && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure'))
+    if: always() && (!inputs.segment_storage || inputs.segment_storage == 'standard') && !cancelled() && (contains(needs.*.result, 'success') || contains(needs.*.result, 'failure'))
     uses: ./.github/workflows/publish-benchmark-results.yml
     secrets: inherit
 

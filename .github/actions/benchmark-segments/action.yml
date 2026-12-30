@@ -1,0 +1,91 @@
+name: Prepare segment benchmarks
+description: Configure an isolated local or S3 benchmark run
+inputs:
+  workload:
+    description: Dataset and layout for this job
+    required: true
+  query_filter:
+    description: Selected query filter
+    default: ""
+  docker:
+    description: Install the segment profile in the benchmark container
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      with:
+        node-version: "24"
+        package-manager-cache: false
+
+    - name: Identify this comparison
+      shell: bash
+      env:
+        WORKLOAD: ${{ inputs.workload }}
+        ROLE: ${{ vars.S3_BENCHMARK_ROLE_ARN }}
+        QUERY_FILTER: ${{ inputs.query_filter || '' }}
+      run: |
+        set -euo pipefail
+        [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$SEGMENT_MODE" =~ ^(local|s3)$ ]]
+        [[ "$WORKLOAD" =~ ^[a-zA-Z0-9._-]+$ ]]
+        [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+        if [[ -d source/.git ]]; then [[ "$(git -C source rev-parse HEAD)" == "$GITHUB_SHA" ]]; fi
+        if [[ "$SEGMENT_MODE" == s3 && -z "$ROLE" ]]; then
+          echo "::error::Set S3_BENCHMARK_ROLE_ARN to the CI role for versioned benchmark segments."
+          exit 1
+        fi
+        work=$(mktemp -d)
+        prefix="s3-segments/$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT/$WORKLOAD/$(cat /proc/sys/kernel/random/uuid)"
+        output="$GITHUB_WORKSPACE/segment-results/$WORKLOAD"
+        mkdir -p "$output"
+        pdbench=$(git -C pdbench rev-parse HEAD 2>/dev/null || true)
+        benchmarker=$(git -C benchmarker rev-parse HEAD 2>/dev/null || true)
+        jq -n --arg sha "$GITHUB_SHA" --arg workload "$WORKLOAD" --arg mode "$SEGMENT_MODE" --arg prefix "$prefix" \
+          --arg pg "${POSTGRES_VERSION:-${pg_version:-19}}" --arg query "$QUERY_FILTER" \
+          --arg pdbench "$pdbench" --arg benchmarker "$benchmarker" \
+          '{sha:$sha, workload:$workload, mode:$mode, prefix:$prefix, inputs:{$pg,$query,$pdbench,$benchmarker}}' > "$output/run.json"
+        {
+          echo "SEGMENT_PREFIX=$prefix"
+          echo "SEGMENT_WORK=$work"
+          echo "SEGMENT_OUTPUT=$output"
+          echo "SEGMENT_SCRIPT=$GITHUB_WORKSPACE/benchmarks/s3/experiment.mjs"
+        } >> "$GITHUB_ENV"
+
+    - name: Get credentials for this prefix only
+      if: env.SEGMENT_MODE == 's3'
+      id: segments
+      uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
+      with:
+        role-to-assume: ${{ vars.S3_BENCHMARK_ROLE_ARN }}
+        role-duration-seconds: 43200
+        role-session-name: segments-${{ github.run_id }}-${{ github.run_attempt }}
+        aws-region: us-east-1
+        allowed-account-ids: "858265286872"
+        output-credentials: true
+        output-env-credentials: false
+        inline-session-policy: >-
+          {"Version":"2012-10-17","Statement":[
+            {"Effect":"Allow","Action":["s3:GetBucketVersioning","s3:GetBucketPublicAccessBlock","s3:GetEncryptionConfiguration"],"Resource":"arn:aws:s3:::paradedb-benchmark"},
+            {"Effect":"Allow","Action":"s3:ListBucketVersions","Resource":"arn:aws:s3:::paradedb-benchmark","Condition":{"StringLike":{"s3:prefix":"${{ env.SEGMENT_PREFIX }}/*"}}},
+            {"Effect":"Allow","Action":["s3:PutObject","s3:GetObject","s3:GetObjectVersion","s3:AbortMultipartUpload"],"Resource":"arn:aws:s3:::paradedb-benchmark/${{ env.SEGMENT_PREFIX }}/*"}
+          ]}
+
+    - name: Verify bucket and isolate server credentials
+      if: env.SEGMENT_MODE == 's3'
+      shell: bash
+      env:
+        AWS_ACCESS_KEY_ID: ${{ steps.segments.outputs.aws-access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ steps.segments.outputs.aws-secret-access-key }}
+        AWS_SESSION_TOKEN: ${{ steps.segments.outputs.aws-session-token }}
+        AWS_REGION: us-east-1
+      run: |
+        set -euo pipefail
+        bash benchmarks/s3/preflight.sh
+        umask 077
+        printf '[default]\naws_access_key_id=%s\naws_secret_access_key=%s\naws_session_token=%s\n' \
+          "$AWS_ACCESS_KEY_ID" "$AWS_SECRET_ACCESS_KEY" "$AWS_SESSION_TOKEN" > "$SEGMENT_WORK/credentials"
+
+    - name: Configure container
+      if: inputs.docker == 'true'
+      shell: bash
+      run: bash benchmarks/s3/container.sh prepare

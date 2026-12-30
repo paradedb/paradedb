@@ -13,6 +13,11 @@ on:
     types: [labeled]
   workflow_dispatch:
     inputs:
+      segment_storage:
+        description: "Run a private comparison from the dispatched ref without publishing."
+        type: choice
+        options: [standard, local, s3]
+        default: standard
       postgres_version:
         description: "PostgreSQL major version (pg_vectorsearch only supports PG18)."
         type: choice
@@ -60,8 +65,9 @@ jobs:
       id-token: write
     name: HN vector 28m (${{ matrix.engine }}${{ matrix.engine == 'vectorchord' && format(', prefilter {0}', matrix.prefilter) || '' }})
     if: >-
-      github.event_name != 'pull_request' ||
-      contains(fromJSON('["benchmark-hn-pg-search", "benchmark-hn-vector", "benchmark-hn-pg-vectorsearch", "benchmark-hn-pg_vectorsearch", "benchmark-hn-vectorchord", "benchmark-hn-vectorchord-prefilter"]'), github.event.label.name)
+      (!inputs.segment_storage || inputs.segment_storage == 'standard' || inputs.engine == 'pg_search') &&
+      (github.event_name != 'pull_request' ||
+      contains(fromJSON('["benchmark-hn-pg-search", "benchmark-hn-vector", "benchmark-hn-pg-vectorsearch", "benchmark-hn-pg_vectorsearch", "benchmark-hn-vectorchord", "benchmark-hn-vectorchord-prefilter"]'), github.event.label.name))
     timeout-minutes: ${{ matrix.engine != 'pg_search' && 1440 || 720 }}
     strategy:
       matrix:
@@ -77,15 +83,17 @@ jobs:
       - image=ubuntu26-full-arm64
       - extras=s3-cache+git-cache+apt-cache+real-fsync # Keep PostgreSQL disk flushes enabled.
     env:
+      SEGMENT_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.segment_storage != 'standard' && inputs.segment_storage || '' }}
       HN_SIZE: 28m
       POSTGRES_VERSION: ${{ matrix.engine == 'pg_vectorsearch' && '18' || inputs.postgres_version || '19' }}
       PDBENCH_REF: >-
-        ${{ inputs.pdbench_ref
+        ${{ (inputs.segment_storage && inputs.segment_storage != 'standard' && 'c8e10bf19a2f4f8d6baf742d42f1e6b51a5509b9')
+        || inputs.pdbench_ref
         || (matrix.engine != 'pg_vectorsearch' && inputs.postgres_version != '18' && 'c8e10bf19a2f4f8d6baf742d42f1e6b51a5509b9')
         || (github.event_name == 'workflow_dispatch' && '9372a7d18d8f24046808c512231b0ac9173047a4')
         || '83bfe76f157a2fb282860e62ed9ee116ba8c40fb' }}
-      BENCHMARKER_REF: ${{ inputs.benchmarker_ref || 'ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3' }}
-      BENCHMARK_REF: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
+      BENCHMARKER_REF: ${{ (!inputs.segment_storage || inputs.segment_storage == 'standard') && inputs.benchmarker_ref || 'ecdca03f4da6e6e2d66ed01df2e5c33d4062d0d3' }}
+      BENCHMARK_REF: ${{ inputs.segment_storage && inputs.segment_storage != 'standard' && github.sha || inputs.commit || github.event.pull_request.head.sha || github.sha }}
       BENCHMARK_ENGINE: ${{ matrix.engine }}
       PG_VECTORSEARCH_REF: 93567fd1a10096a28f11a247151fe5acae8ee2d9
       VECTORCHORD_PREFILTER: ${{ matrix.prefilter }}
@@ -183,7 +191,7 @@ jobs:
           vectorchord_ref: ${{ env.VECTORCHORD_REF }}
           use_paradedb_closure: ${{ matrix.engine == 'pg_search' }}
           backfill: ${{ inputs.commit != '' }}
-          force_rebuild_index: ${{ github.event_name == 'workflow_dispatch' && inputs.rebuild_index }}
+          force_rebuild_index: ${{ env.SEGMENT_MODE != '' || (github.event_name == 'workflow_dispatch' && inputs.rebuild_index) }}
           index_inputs: |
             pdbench/datasets/hn/docker-compose.yml
             ${{ matrix.engine == 'pg_search' && 'pdbench/configs/load/hn-full-paradedb.yaml' || matrix.engine == 'pg_vectorsearch' && 'benchmarks/hn/28m-pgvectorsearch.toml' || 'benchmarks/hn/28m-vectorchord.toml' }}
@@ -248,6 +256,26 @@ jobs:
         if: matrix.engine == 'pg_search' && steps.cluster.outputs.cache_hit != 'true'
         run: (cd benchmarks && cargo run --release -- refresh-extension --mode heap --url "$PARADEDB_URL")
 
+      - name: Check heap identity for segment comparison
+        if: env.SEGMENT_MODE != ''
+        env:
+          CACHE_HIT: ${{ steps.cluster.outputs.cache_hit }}
+          CACHE_STATE: ${{ steps.cluster.outputs.cache_state_file }}
+        run: |
+          [[ "$CACHE_HIT" == false ]]
+          jq -e '.manifest.heap_id' "$CACHE_STATE" > benchmark-artifacts/heap.json
+
+      - name: Prepare segment comparison
+        if: env.SEGMENT_MODE != ''
+        uses: ./.github/actions/benchmark-segments
+        with:
+          workload: hn-28m
+          docker: "true"
+
+      - name: Match pdbench search to the built index
+        if: env.SEGMENT_MODE != ''
+        run: node "$SEGMENT_SCRIPT" search "$HN_CONFIG"
+
       - name: Build pg_search Index and Report Metrics
         if: matrix.engine == 'pg_search' && steps.cluster.outputs.cache_hit != 'true'
         uses: ./.github/actions/build-vector-benchmark-index
@@ -293,8 +321,12 @@ jobs:
           (cd benchmarks && cargo run --release -- check-visibility-map \
             --url "$PARADEDB_URL" --dataset hackernews/vector --level all-frozen --fail-on-stale)
 
+      - name: Check cold and warm reads
+        if: env.SEGMENT_MODE != ''
+        run: bash benchmarks/s3/container.sh probe
+
       - name: Publish Index Snapshot to S3 Cache
-        if: steps.cluster.outputs.needs_snapshot == 'true'
+        if: env.SEGMENT_MODE == '' && steps.cluster.outputs.needs_snapshot == 'true'
         uses: ./.github/actions/publish-index-snapshot
         with:
           state_file: ${{ steps.cluster.outputs.cache_state_file }}
@@ -442,7 +474,25 @@ jobs:
           BENCHMARKER_META: >-
             {"commit":"${{ steps.commit_info.outputs.commit_sha }}","ref":"${{ env.BENCHMARK_REF }}","pdbench":"${{ env.PDBENCH_REF }}","benchmarker":"${{ env.BENCHMARKER_REF }}","engine":"${{ matrix.engine }}","pg_vectorsearch":"${{ matrix.engine == 'pg_vectorsearch' && env.PG_VECTORSEARCH_REF || '' }}","vectorchord":"${{ matrix.engine == 'vectorchord' && env.VECTORCHORD_REF || '' }}","vectorchord_prefilter":"${{ matrix.engine == 'vectorchord' && matrix.prefilter || '' }}","tantivy":"${{ steps.commit_info.outputs.tantivy_sha }}"}
 
+      - name: Mark completed segment run
+        if: success() && env.SEGMENT_MODE != ''
+        run: touch "$SEGMENT_OUTPUT/success"
+
+      - name: Save segment benchmark
+        if: always() && env.SEGMENT_MODE != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: segments-hn-28m-${{ env.SEGMENT_MODE }}
+          path: |
+            segment-results/
+            benchmarker/results/
+            benchmark-artifacts/operating_points.*
+            benchmark-artifacts/index-metrics.json
+            benchmark-artifacts/heap.json
+          if-no-files-found: error
+
       - name: Stage Benchmarker Results
+        if: env.SEGMENT_MODE == ''
         uses: ./.github/actions/stage-benchmark-results
         with:
           benchmark_type: benchmarker
@@ -482,7 +532,7 @@ jobs:
   publish-results:
     name: Publish Benchmark Results
     needs: hn
-    if: always() && !cancelled() && (needs.hn.result == 'success' || needs.hn.result == 'failure')
+    if: always() && (!inputs.segment_storage || inputs.segment_storage == 'standard') && !cancelled() && (needs.hn.result == 'success' || needs.hn.result == 'failure')
     permissions:
       actions: read
       contents: write

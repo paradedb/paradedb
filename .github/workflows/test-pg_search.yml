@@ -18,6 +18,7 @@ on:
       - ".github/scripts/setup_crashdumps.sh"
       - ".github/workflows/test-pg_search.yml"
       - "basescan/**"
+      - "benchmarks/s3/**"
       - "common/**"
       - "docs/operate/index-maintenance/s3-segments.mdx"
       - "dst/**"
@@ -297,6 +298,13 @@ jobs:
             cargo llvm-cov report --lcov --output-path ../coverage-unit-${{ matrix.pg_version }}-${{ matrix.pg_impl }}-${{ matrix.arch }}.lcov
           fi
 
+      - name: Set up Node for the benchmark probe
+        if: matrix.pg_impl == 'system' && matrix.pg_version == 18
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
       - name: Run Rust S3 storage and vector tests
         if: matrix.pg_impl == 'system' && matrix.pg_version == 18
         env:
@@ -305,6 +313,7 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
           CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
         run: |
+          node --test benchmarks/s3/experiment.test.mjs
           cargo pgrx install -p pg_search --release --pg-config "$PG_CONFIG" --no-default-features --features pg18,pg_test
           cargo test -p s3-tests --locked -- --test-threads=1
           cargo run -p s3-tests --locked --example s3_benchmark

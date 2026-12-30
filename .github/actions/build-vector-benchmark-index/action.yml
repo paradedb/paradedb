@@ -42,6 +42,9 @@ runs:
         # The load config owns index definitions and PostgreSQL settings.
         (
           cd pdbench
+          if [[ -n "${SEGMENT_MODE:-}" ]]; then
+            node "$SEGMENT_SCRIPT" vector "$LOAD_CONFIG"
+          fi
           overrides=()
           if [ -n "$MAX_PARALLEL_WORKERS" ]; then
             overrides+=(--set "datastore.settings.max_parallel_workers=$MAX_PARALLEL_WORKERS")

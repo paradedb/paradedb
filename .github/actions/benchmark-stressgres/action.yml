@@ -37,11 +37,21 @@ runs:
         COMMIT_SHA: ${{ inputs.ref }}
       run: |
         sudo chmod a+rwx /var/run/postgresql/
-        stressgres headless \
-          "${SOURCE_DIRECTORY}/stressgres/suites/${TEST_FILE}" \
+        suite="$SOURCE_DIRECTORY/stressgres/suites/$TEST_FILE"
+        if [[ -n "${SEGMENT_MODE:-}" ]]; then
+          node "$SEGMENT_SCRIPT" suite "$suite" "$SEGMENT_WORK"
+          suite="$SEGMENT_WORK/suite.toml"
+          if [[ "$SEGMENT_MODE" == s3 ]]; then
+            export AWS_SHARED_CREDENTIALS_FILE="$SEGMENT_WORK/credentials"
+          fi
+        fi
+        stressgres headless "$suite" \
           --log-file "stressgres-${JOB_NAME}-${COMMIT_SHA}.log" \
           --pgversion pg19 \
           --runtime "${DURATION}"
+        if [[ -n "${SEGMENT_MODE:-}" ]]; then
+          node "$SEGMENT_SCRIPT" verify-suite "$SEGMENT_WORK"
+        fi
 
     - name: Generate CSV
       shell: bash
@@ -56,6 +66,7 @@ runs:
       # TPS values are pulled out separately as they're "bigger-is-better" whereas
       # everything else is "smaller-is-better"
     - name: Generate Continuous Benchmarking Metrics
+      if: env.SEGMENT_MODE == ''
       shell: python {0}
       run: |
         import csv, json, os
@@ -79,6 +90,7 @@ runs:
         with open(f"pg_search_other.json", "w") as o: json.dump(other, o)
 
     - name: Stage Results for Publication
+      if: env.SEGMENT_MODE == ''
       uses: ./.github/actions/stage-benchmark-results
       with:
         benchmark_type: stressgres

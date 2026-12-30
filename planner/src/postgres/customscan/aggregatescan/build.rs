@@ -320,7 +320,7 @@ impl AggregateCSClause {
         }
     }
 
-    pub fn guard_fallback_limit(&mut self) {
+    pub fn guard_grouping_limit(&mut self) {
         if self.orderby.has_pushed_orders() || self.limit_offset.is_none() {
             return;
         }

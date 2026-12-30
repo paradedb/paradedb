@@ -563,6 +563,56 @@ fn grouped_limits_distinguish_grouped_and_projected_srfs() {
             plan.contains("Limit: 1") && plan.contains("Offset: 0"),
             "{plan}"
         );
+        let row = run(&grouped);
+        let (tag, count) = row.split_once('|').unwrap();
+        let count = count.parse::<Value>().unwrap()["value"].as_f64().unwrap();
+        assert!(matches!((tag, count), ("7", 2.0) | ("one", 1.0)), "{row}");
+    };
+    check();
+    db.sql(REMOTE_PRODUCTS);
+    check();
+}
+
+fn skewed_array_groups(db: &Cluster) {
+    db.sql("CREATE TABLE products(id int PRIMARY KEY, tags text[]);
+        INSERT INTO products SELECT id, ARRAY[CASE WHEN id <= 3 THEN 'z' ELSE 'a' END]
+            FROM generate_series(1,5) id;
+        CREATE INDEX products_idx ON products USING paradedb(id,(tags::pdb.literal)) WITH(mutable_segment_rows=0);
+        ANALYZE products");
+}
+
+#[test]
+fn grouped_limits_keep_filtered_srf_counts() {
+    let db = Cluster::new();
+    skewed_array_groups(&db);
+    let query = r#"SELECT UNNEST(tags),count(*) FILTER (WHERE id >= 3),pdb.agg('{"value_count":{"field":"id"}}')
+        FROM products WHERE id @@@ pdb.all() GROUP BY UNNEST(tags) LIMIT 1"#;
+    let run = || db.sql(&format!("{AGG_SETTINGS}; {query}"));
+    let local = run();
+    db.sql(REMOTE_PRODUCTS);
+    for row in [local, run()] {
+        let (counts, total) = row.rsplit_once('|').unwrap();
+        let total = total.parse::<Value>().unwrap()["value"].as_f64().unwrap();
+        assert!(
+            matches!((counts, total), ("z|1", 3.0) | ("a|2", 2.0)),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn grouped_limits_reject_truncated_srf_groups() {
+    let db = Cluster::new();
+    skewed_array_groups(&db);
+    let check = || {
+        for (field, order) in [("id", "ORDER BY 1"), ("tags", "")] {
+            let error = db.error(&format!(
+                r#"{AGG_SETTINGS}; SET paradedb.max_term_agg_buckets=1;
+                SELECT UNNEST(tags),pdb.agg('{{"value_count":{{"field":"{field}"}}}}')
+                FROM products WHERE id @@@ pdb.all() GROUP BY UNNEST(tags) {order} LIMIT 1"#
+            ));
+            assert!(error.contains("max_term_agg_buckets"), "{error}");
+        }
     };
     check();
     db.sql(REMOTE_PRODUCTS);

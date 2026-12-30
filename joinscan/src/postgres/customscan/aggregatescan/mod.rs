@@ -1808,8 +1808,11 @@ impl AggregateScan {
         );
         match AggregateCSClause::build_with_scan_tlist(builder, &source_context) {
             Ok((builder, mut aggregate_clause, raw_scan_tlist)) => {
-                if is_fallback {
-                    aggregate_clause.guard_fallback_limit();
+                if is_fallback
+                    || unsafe { builder.args().root().parse.as_ref() }
+                        .is_some_and(|query| query.hasTargetSRFs)
+                {
+                    aggregate_clause.guard_grouping_limit();
                 }
                 Self::mark_contexts_successful(unsafe { rte_alias_or_unknown(heap_rte) });
 
@@ -2300,7 +2303,7 @@ impl AggregateScan {
                 AggregateCSClause::from_pg_with_scan_tlist(builder.args(), source)
             && unsafe { pg_sys::equal(raw.as_ptr().cast(), raw_scan_tlist.as_ptr().cast()) }
         {
-            clause.guard_fallback_limit();
+            clause.guard_grouping_limit();
             Some(Box::new(clause))
         } else {
             None

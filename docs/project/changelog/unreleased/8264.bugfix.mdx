@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Fixed queries that select an indexed PostgreSQL enum column through a columnar scan. These queries could fail with `Unsupported OID for Float64 Arrow type`.

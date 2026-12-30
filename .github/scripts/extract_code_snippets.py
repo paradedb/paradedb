@@ -55,7 +55,6 @@ SYNONYMS = "reference__full-text__synonyms__"
 EXTERNAL = "reference__filtering-and-sorting__filtering__external-indexes__"
 # Setup tabs create the tables and define mappings used by later examples.
 MODEL_GROUPS = {
-    "guides__product-catalog__group-001": ("Product", "guide_products"),
     SYNONYMS + "getting-started__group-001": ("ShopSynonym", "shop_synonyms"),
     "reference__vector__chunked-search__group-001": (
         "DocumentChunk",
@@ -77,6 +76,16 @@ DOCS_JSON_PATH = DOCS_ROOT / "docs.json"
 ENVIRONMENT_PAGE = "start/configure-your-environment.mdx"
 INDEX_PAGE = "start/create-your-first-index.mdx"
 SETUP_PAGES = (ENVIRONMENT_PAGE, INDEX_PAGE)
+GUIDE_PAGE = "guides/orm-migrations.mdx"
+GUIDE_SEED = ("guides/overview.mdx", "sql seed.sql")
+GUIDE_MODELS = {
+    "prisma": "ts REPL",
+    "drizzle": "ts schema.ts",
+    "django": "python myapp/models.py",
+    "sqlalchemy": "python product.py",
+    "rails": "ruby app/models/product.rb",
+    "efcore": "cs Product.cs",
+}
 
 
 @cache
@@ -210,7 +219,12 @@ def resolve_coverage(outside, exceptions):
     for key, fence in outside.items():
         if key in coverage:
             continue
-        if key.partition("::")[0] in SETUP_PAGES:
+        page = key.partition("::")[0]
+        if (
+            page in SETUP_PAGES
+            or (page, fence["info"]) == GUIDE_SEED
+            or (page == GUIDE_PAGE and fence["info"] in GUIDE_MODELS.values())
+        ):
             mode = "setup"
         elif fence["info"].split()[0].lower() == "sql":
             mode = "sql"
@@ -227,9 +241,34 @@ def resolve_coverage(outside, exceptions):
     return coverage
 
 
-def sql_sources(outside, setups):
+def guide_fixtures(outside):
+    """Load the guide models, SQL migrations and development seed for query tests."""
+
+    def source(page, label):
+        matches = [
+            fence["body"]
+            for key, fence in outside.items()
+            if key.partition("::")[0] == page and fence["info"] == label
+        ]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one {label} in {page}")
+        return matches[0]
+
+    models = {target: source(GUIDE_PAGE, info) for target, info in GUIDE_MODELS.items()}
+    fixtures = OUTPUT_ROOT / "fixtures"
+    (fixtures / "Product.cs").write_text(models.pop("efcore"))
+    (fixtures / "drizzle/schema.ts").write_text(models["drizzle"])
+    models["drizzle"] = 'import { products } from "./schema.ts";'
+    migrations = DOCS_ROOT / "guides/migrations"
+    schema = "".join(path.read_text() for path in sorted(migrations.glob("*.sql")))
+    return schema + source(*GUIDE_SEED), models
+
+
+def sql_sources(outside, setups, guide_sql):
     """Read the tutorial setup and page-specific fixtures from the documentation."""
-    sources = {table: setups[name]["sql"] for name, (_, table) in MODEL_GROUPS.items()}
+    tables = {table: setups[name]["sql"] for name, (_, table) in MODEL_GROUPS.items()}
+    tables["guide_products"] = guide_sql
+    sources = {"tables": tables}
     for page in SETUP_PAGES:
         sources[page] = "".join(
             fence["body"]
@@ -240,7 +279,7 @@ def sql_sources(outside, setups):
             raise ValueError(f"Missing SQL setup in {page}")
     if not any(
         key.startswith("reference/joins/overview.mdx::")
-        and fence["body"].strip() == sources["orders"].strip()
+        and fence["body"].strip() == tables["orders"].strip()
         for key, fence in outside.items()
     ):
         raise ValueError(
@@ -255,12 +294,12 @@ def snippet_setup(sql, sources):
     setup += sources[ENVIRONMENT_PAGE]
     if not re.search(r"CREATE INDEX\b[^;]*\bON\s+mock_items\b", sql, re.IGNORECASE):
         setup += sources[INDEX_PAGE]
-    for _, table in MODEL_GROUPS.values():
+    for table, schema in sources["tables"].items():
         if (
             re.search(rf"\b{table}(?:_idx)?\b", sql, re.IGNORECASE)
-            and sql.strip() != sources[table].strip()
+            and sql.strip() != schema.strip()
         ):
-            setup += sources[table]
+            setup += schema
     return setup
 
 
@@ -310,8 +349,8 @@ def snippets_unchanged(base, head):
     paths = [path for path in paths if path]
     if not paths or any(not path.startswith(b"docs/") for path in paths):
         return False
-    # The docs version is also an input to snippet classification and extraction.
-    if b"docs/docs.json" in paths:
+    # Release metadata and SQL migrations are inputs outside the MDX inventory.
+    if b"docs/docs.json" in paths or any(path.endswith(b".sql") for path in paths):
         return False
     with tempfile.TemporaryDirectory() as temp:
         for name, ref in (("base", base), ("head", head)):
@@ -468,7 +507,8 @@ def write_codegroups(groups, outside, outputs):
     """Emit client examples and their shared SQL fixtures from the setup tabs."""
     program = write_tutorial_fixtures()
     setups, models = setup_examples(groups)
-    sources = sql_sources(outside, setups)
+    guide_sql, models["Product"] = guide_fixtures(outside)
+    sources = sql_sources(outside, setups, guide_sql)
     counts = Counter()
     for name, group in groups.items():
         if name in IGNORED_CODEGROUPS or not any(

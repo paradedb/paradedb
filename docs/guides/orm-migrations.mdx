@@ -1,30 +1,50 @@
 ---
 title: Build a Search Index with ORM Migrations
 sidebarTitle: ORM Migrations
-description: Add ranked search, autocomplete, and category counts to an existing product table in one ParadeDB index.
+description: Create a product table and add one ParadeDB index for ranked search, autocomplete, and category counts using your ORM.
 canonical: https://www.paradedb.com/docs/guides/orm-migrations
 ---
 
-Use a migration to add search to an existing product catalog. Your application keeps writing one `title` per product. The index stores both the words in that title for ranked search and the start of each word for autocomplete.
-
-If you want to try the queries on five sample products, [set up the sample catalog](/guides/product-catalog) instead. Choose one setup path per table.
+Create `guide_products` in one migration and add search in a later migration. When you apply the index migration, ParadeDB indexes the products already in the table. It keeps the index up to date as your application writes new products or changes existing ones.
 
 ## Before You Start
 
-- [Install ParadeDB](/start/install) on the server and [configure your ORM](/start/configure-your-environment). See [Manage Migrations](/start/migrations) for the basic extension setup.
-- Start with a table that your ORM already tracks in its migration history. The examples use `guide_products` with an integer primary key `id`, text fields `title`, `description` and `category`, a boolean `in_stock` and an integer `rating`. Substitute your existing names and keep your column definitions.
-- Check for an existing ParadeDB index on the table. If you already have one, [update its definition](/operate/index-maintenance/reindexing#changing-the-schema) to include the fields below.
+[Install ParadeDB](/start/install) on the server and connect your ORM to a development database. Use your project’s usual migration configuration. [Configure Your Environment](/start/configure-your-environment) lists the client packages and query imports. You can skip the tutorial’s `mock_items` setup.
 
-## Define and Apply the Index
+- **New table.** Follow both steps for your ORM. The examples use application-supplied integer IDs so the [sample products](/guides/overview#sample-products) have the same IDs in every framework.
+- **Existing table.** Start at step 2. Keep your current model, primary key and column definitions. Substitute your table and field names in the index and queries. If the table already has a ParadeDB index, [update its definition](/operate/index-maintenance/reindexing#changing-the-schema).
+
+## Migrate the Table and Index
 
 Index `title` twice. Keep the whole words under `title` and give the [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams) the alias `title_prefix`. The alias exists only in the index. Enable [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on `title` and `description` to speed up BM25 scoring at the cost of extra index space. The [literal tokenizer](/reference/tokenizers/available-tokenizers/literal) keeps a category like “Running Shoes” in one bucket.
 
-Choose your ORM and run the migration against a development database first.
+Review each generated migration before applying it. Commit the model changes and migrations together so the same schema can be deployed to other environments.
 
 <Tabs>
 <Tab title="Prisma">
 
-In a Prisma 8 project, register `@paradedb/prisma-paradedb/control` in your PostgreSQL config and `@paradedb/prisma-paradedb/runtime` in your client. Add the extension declaration once and add the `@@index` attribute to your existing model. Keep your current capabilities and table mapping.
+**1. Create the product table**
+
+Start with a Prisma 8 project configured for PostgreSQL. The examples use `+postgres15` and `+postgresDriver`. Add this model to `prisma/schema.prisma`, keeping your existing capabilities.
+
+```prisma
+model Product {
+  id Int @id
+  title String
+  description String
+  category String
+  in_stock Boolean
+  rating Int
+
+  @@map("guide_products")
+}
+```
+
+Run `npx prisma contract emit`, `npx prisma migration plan --name create-products` and `npx prisma db migrate`.
+
+**2. Add the search index**
+
+Register `@paradedb/prisma-paradedb/control` in your Prisma config and `@paradedb/prisma-paradedb/runtime` in your client. Add the extension declaration once and add the `@@index` attribute to your existing model. Keep your current capabilities and table mapping.
 
 ```prisma
 namespace paradedb {
@@ -53,15 +73,60 @@ model Product {
 
 Run `npx prisma contract emit` and then `npx prisma migration plan --name add-product-search`. Review the plan with `npx prisma db migrate --dry-run`. Apply it with `npx prisma db migrate`.
 
-In the feature guides, use your configured Prisma client in place of `catalog` and its `sql.public.guide_products` table in place of `products`.
+The feature guides call your configured Prisma client `catalog`. Set `const products = catalog.sql.public.guide_products` in your query module.
+
+<Accordion title="Query the migrated table from the tutorial REPL">
+
+If you’re using the [interactive tutorial](/start/configure-your-environment#prisma), load this mapping in the REPL to use the same queries.
+
+```ts REPL
+var catalog = postgres(
+  withModels({
+    Product: model("Product", {
+      fields: {
+        id: field.column(int4Column).id(),
+        title: field.column(textColumn),
+        description: field.column(textColumn),
+        category: field.column(textColumn),
+        in_stock: field.column(prisma.columns.boolColumn),
+        rating: field.column(int4Column),
+      },
+    }).sql({ table: "guide_products" }),
+  }),
+);
+var products = catalog.sql.public.guide_products;
+```
+
+</Accordion>
 
 </Tab>
 
 <Tab title="Drizzle">
 
-If `pg_search` is missing, run `npx drizzle-kit generate --custom` and put `CREATE EXTENSION IF NOT EXISTS pg_search;` in the generated migration. Generate this migration before the index migration.
+**1. Create the product table**
 
-Add the index to the existing `pgTable` callback. Keep any other entries in the callback.
+Add the table to the schema file tracked by Drizzle Kit and export `products` for your application queries.
+
+```ts schema.ts
+import { boolean, integer, pgTable, text } from "drizzle-orm/pg-core";
+
+export const products = pgTable("guide_products", {
+  id: integer("id").primaryKey(),
+  title: text("title").notNull(),
+  description: text("description").notNull(),
+  category: text("category").notNull(),
+  inStock: boolean("in_stock").notNull(),
+  rating: integer("rating").notNull(),
+});
+```
+
+Run `npx drizzle-kit generate --name=create_products` and `npx drizzle-kit migrate`. Import `products` from your schema alongside the [query helpers](/start/configure-your-environment#drizzle).
+
+**2. Add the search index**
+
+If `pg_search` is missing, run `npx drizzle-kit generate --custom --name=enable_search` and put `CREATE EXTENSION IF NOT EXISTS pg_search;` in the generated migration. This gives Drizzle Kit a separate extension migration to apply before the index migration.
+
+Add the index as the third argument to `pgTable`. If you already have a callback, append the index to the array it returns.
 
 ```ts
 import { boolean, integer, pgTable, text } from "drizzle-orm/pg-core";
@@ -108,6 +173,32 @@ Run `npx drizzle-kit generate --name=add_product_search`. Check that the generat
 
 <Tab title="Django">
 
+**1. Create the product table**
+
+Add `Product` to `myapp/models.py` in your Django project. If you use another app name, update `app_label` and the migration command.
+
+```python myapp/models.py
+from django.db import models
+from paradedb.queryset import ParadeDBManager
+
+class Product(models.Model):
+    id = models.IntegerField(primary_key=True)
+    title = models.TextField()
+    description = models.TextField()
+    category = models.TextField()
+    in_stock = models.BooleanField()
+    rating = models.IntegerField()
+    objects = ParadeDBManager()
+
+    class Meta:
+        app_label = "myapp"
+        db_table = "guide_products"
+```
+
+Run `python manage.py makemigrations myapp` and `python manage.py migrate`. Import `Product` from `myapp.models` in your search code.
+
+**2. Add the search index**
+
 Define the index above `Product` in your models file. Use a managed model so Django can apply the change. Keep the existing fields, managers and other indexes.
 
 ```python
@@ -149,7 +240,29 @@ Run `python manage.py migrate`.
 
 <Tab title="SQLAlchemy">
 
-Import `paradedb.sqlalchemy.alembic` in Alembic's `env.py` to register the ParadeDB operations. Run `alembic revision -m "add product search"`. Keep the generated revision identifiers and replace the upgrade and downgrade functions.
+**1. Create the product table**
+
+Define `Product` in `product.py` using your application’s declarative `Base`. In Alembic’s `env.py`, import `Product` before setting `target_metadata = Base.metadata` so Alembic sees the table.
+
+```python product.py
+from models import Base
+from sqlalchemy.orm import Mapped, mapped_column
+
+class Product(Base):
+    __tablename__ = "guide_products"
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False)
+    title: Mapped[str]
+    description: Mapped[str]
+    category: Mapped[str]
+    in_stock: Mapped[bool]
+    rating: Mapped[int]
+```
+
+Run `alembic revision --autogenerate -m "create products"`. Check that the revision creates `guide_products` and run `alembic upgrade head`. Use the same `Product` model and application session for the queries.
+
+**2. Add the search index**
+
+Import `paradedb.sqlalchemy.alembic` in Alembic's `env.py` to register the ParadeDB operations. Run `alembic revision -m "add product search"`. Keep the generated revision identifiers. Replace the upgrade and downgrade functions and keep a single import of `op`.
 
 ```python
 from alembic import op
@@ -181,6 +294,34 @@ Run `alembic upgrade head`. A downgrade removes the index and leaves `pg_search`
 </Tab>
 
 <Tab title="Rails">
+
+**1. Create the product table**
+
+Run `bin/rails generate migration CreateGuideProducts`. Use this `change` method in the generated migration.
+
+```ruby
+def change
+  create_table :guide_products, id: false do |t|
+    t.integer :id, primary_key: true, null: false
+    t.text :title, null: false
+    t.text :description, null: false
+    t.text :category, null: false
+    t.boolean :in_stock, null: false
+    t.integer :rating, null: false
+  end
+end
+```
+
+Run `bin/rails db:migrate`. Map the table in `app/models/product.rb`.
+
+```ruby app/models/product.rb
+class Product < ApplicationRecord
+  include ParadeDB::Model
+  self.table_name = "guide_products"
+end
+```
+
+**2. Add the search index**
 
 Run `bin/rails generate migration AddProductSearch`. In the generated file, keep the migration class and replace `change` with these two methods.
 
@@ -217,7 +358,42 @@ Run `bin/rails db:migrate`. If you use the Ruby schema format, check that `db/sc
 
 <Tab title="EF Core">
 
-Configure `UseParadeDb()` on the Npgsql options used by both `dotnet ef` and your application. The provider registers `pg_search`. Import `ParadeDB.EntityFrameworkCore` and `ParadeDB.EntityFrameworkCore.Extensions`, then add the following to `OnModelCreating` after the existing `Product` mapping.
+**1. Create the product table**
+
+Install the `dotnet-ef` tool and `Microsoft.EntityFrameworkCore.Design` for your EF Core version. Add `Product.cs` to your project. The example extends the partial `AppDbContext` from [Configure Your Environment](/start/configure-your-environment#ef-core). If your context isn't partial, put the `DbSet` property in your existing context.
+
+```cs Product.cs
+using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+
+public sealed partial class AppDbContext
+{
+    public DbSet<Product> Products => Set<Product>();
+}
+
+[Table("guide_products")]
+public sealed class Product
+{
+    [Column("id"), DatabaseGenerated(DatabaseGeneratedOption.None)]
+    public int Id { get; set; }
+    [Column("title")]
+    public string Title { get; set; } = "";
+    [Column("description")]
+    public string Description { get; set; } = "";
+    [Column("category")]
+    public string Category { get; set; } = "";
+    [Column("in_stock")]
+    public bool InStock { get; set; }
+    [Column("rating")]
+    public int Rating { get; set; }
+}
+```
+
+Configure `UseParadeDb()` on the Npgsql options for your application and design-time context. Run `dotnet ef migrations add CreateProducts` and `dotnet ef database update`.
+
+**2. Add the search index**
+
+Check that `UseParadeDb()` is configured for both `dotnet ef` and your application. The provider registers `pg_search`. Import `ParadeDB.EntityFrameworkCore` and `ParadeDB.EntityFrameworkCore.Extensions`, then add the following to `OnModelCreating` after the existing `Product` mapping.
 
 ```cs
 modelBuilder.Entity<Product>()
@@ -230,7 +406,7 @@ modelBuilder.Entity<Product>()
     .HasField(p => p.Rating);
 ```
 
-Run `dotnet ef migrations add AddProductSearch`. Inspect the generated migration for `guide_products_idx`. If it’s missing, check that the design-time context uses `UseParadeDb()`. Run `dotnet ef database update`.
+Run `dotnet ef migrations add AddProductSearch`. Inspect the generated migration for `guide_products_idx`. If it’s missing, check that the design-time context uses `UseParadeDb()`. Run `dotnet ef database update`. In the tutorial project, replace the query block in `Program.cs` with each feature query and run `dotnet run`.
 
 </Tab>
 </Tabs>
@@ -245,4 +421,4 @@ In your database client, inspect the new index on `guide_products`. Prisma can a
 | [Autocomplete](/guides/autocomplete)         | A second entry for `title` uses `edge_ngram(2, 10)` with `alias=title_prefix`. |
 | [Faceted navigation](/guides/faceted-search) | `category` uses `literal` so multiword labels stay together.                   |
 
-Try the feature guides with your own products. Choose a word that appears in one product’s title and another’s description, and include an out-of-stock match to check the filter. The expected titles and counts in those guides come from the [sample catalog](/guides/product-catalog#check-the-results).
+Try the feature guides with your own products. Choose a word that appears in one product’s title and another’s description, and include an out-of-stock match to check the filter. The expected titles and counts in those guides come from the [five sample products](/guides/overview#sample-products).

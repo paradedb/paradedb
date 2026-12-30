@@ -54,7 +54,6 @@
     "/start/create-your-first-index",
     "/start/run-queries",
     "/start/migrations",
-    "/guides/product-catalog",
     "/guides/orm-migrations",
     "/guides/full-text-search",
     "/guides/autocomplete",

@@ -19,10 +19,9 @@ mint dev
 
 ## Test the Search Guides
 
-The [docs workflow](../.github/workflows/test-paradedb-docs.yml) runs the product
-catalog and feature guides alongside the reference examples. From the repository
-root, validate all seven variants and compare each client’s catalog setup SQL
-with the SQL example.
+The [docs workflow](../.github/workflows/test-paradedb-docs.yml) runs the feature
+queries alongside the reference examples. From the repository root, check that
+each query includes SQL and all six ORM variants.
 
 ```bash
 python3 .github/scripts/extract_code_snippets.py
@@ -38,15 +37,17 @@ Set `PARADEDB_HOST`, `PARADEDB_PORT`, `PARADEDB_DATABASE`, `PARADEDB_USER` and
 .github/scripts/smoke_test_code_snippets.sh sql django
 ```
 
-Omit the arguments to run SQL and all six ORMs. The extractor uses the
-[product catalog](guides/product-catalog.mdx) to prepare a fresh table, index
-and model for each feature example.
+Omit the arguments to run SQL and all six ORMs. Each feature query runs against
+a fresh database fixture built from the [table migration](guides/migrations/001-create-products.sql),
+[index migration](guides/migrations/002-add-product-search.sql) and
+[development seed](guides/overview.mdx#sample-products). The runner loads the
+client mappings from the [ORM migration guide](guides/orm-migrations.mdx).
 
-The [ORM migration guide](guides/orm-migrations.mdx) assumes an application with
-an existing model and migration history. The snippet runner excludes these
-examples and those in [Manage Migrations](start/migrations.mdx). To check a change, apply
-the migration to a development copy of the table, inspect the index and run
-the three feature queries against the sample rows.
+The query runner does not run framework migration tools. When changing the schema,
+apply the documented migrations in a development project. Start with an empty
+database, apply the table migration, load the sample rows and then add the index.
+Check the index definition and compare the three feature queries with the SQL
+results. Keep the SQL migration files in sync with the ORM examples.
 
 ## 😎 Publishing Changes
 

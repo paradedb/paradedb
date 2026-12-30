@@ -7,17 +7,37 @@ canonical: https://www.paradedb.com/docs/guides/overview
 
 Build a product search that suggests titles as you type, ranks matches, and shows how many results each category contains. Each feature guide includes SQL, Prisma, Drizzle, Django, SQLAlchemy, Rails, and EF Core examples.
 
-## Choose a Setup
+## Set Up Your Application
 
-- **Trying the examples?** [Set up the sample catalog](/guides/product-catalog) with SQL or your ORM to reproduce the results with five products.
-- **Adding search to an application?** [Build the index with ORM migrations](/guides/orm-migrations) on your existing product table. For SQL migrations, see [Manage Migrations](/start/migrations#sql).
+[Use ORM migrations](/guides/orm-migrations) to create the product table and then add the search index. If your application already manages the table, start with the index migration. The same index powers all three features.
+
+Use your own products or [load five sample products](#sample-products) in development. Then follow the guides in any order.
 
 ## Build Search Features
-
-Both paths index the same fields. Follow the guides in any order.
 
 | Guide                                                  | What you’ll build                                                                        |
 | ------------------------------------------------------ | ---------------------------------------------------------------------------------------- |
 | [Advanced Full-Text Search](/guides/full-text-search)  | Rank title matches above description matches and handle misspellings.                    |
 | [Build an Autocomplete Dropdown](/guides/autocomplete) | Suggest available products as a user types the start of a word.                          |
 | [Build Faceted Navigation](/guides/faceted-search)     | Show category counts across all pages and update results when a user selects a category. |
+
+## Sample Products
+
+After migrating an empty development database, save these rows as `seed.sql` outside your migrations directory. Run `psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f seed.sql` once against the development database, or paste the statement into your SQL client.
+
+```sql seed.sql
+INSERT INTO guide_products (id, title, description, category, in_stock, rating) VALUES
+  (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+  (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+  (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
+  (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+  (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+```
+
+| Product           | What to check in the feature guides                                                                       |
+| ----------------- | --------------------------------------------------------------------------------------------------------- |
+| Running shoes     | A title match for `running shoes` ranks first.                                                            |
+| Trail trainers    | The query matches both words in the description and ranks this product second.                            |
+| Running shorts    | Its rating of 2 excludes it from ranked search. It contributes to **Clothing (1)** in faceted navigation. |
+| Running shoes pro | Autocomplete excludes this out-of-stock product even though `sh` matches its title.                       |
+| Rain jacket       | This product belongs to Clothing but doesn’t count toward the results for `running`.                      |

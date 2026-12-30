@@ -49,7 +49,6 @@
             "icon": "book",
             "pages": [
               "guides/overview",
-              "guides/product-catalog",
               "guides/orm-migrations",
               "guides/full-text-search",
               "guides/autocomplete",

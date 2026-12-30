@@ -617,11 +617,14 @@ fn grouped_limits_bound_filtered_srf_buckets() {
         let ordered = query
             .replace(r#""field":"id""#, r#""field":"tags""#)
             .replace("LIMIT 1", "ORDER BY 2 DESC LIMIT 1");
-        let row = db.sql(&format!("{AGG_SETTINGS}; {ordered}"));
-        assert!(row.starts_with("z|3|"), "{row}");
-        let ordered = ordered.replace("id < 5", "id >= 3");
-        let row = db.sql(&format!("{AGG_SETTINGS}; {ordered}"));
-        assert!(row.starts_with("a|2|"), "{row}");
+        for (predicate, expected) in [("id < 5", ("z|3", 3.0)), ("id >= 3", ("a|2", 2.0))] {
+            let ordered = ordered.replace("id < 5", predicate);
+            let row = db.sql(&format!("{AGG_SETTINGS}; {ordered}"));
+            assert_eq!(row.lines().count(), 1, "{row}");
+            let (counts, total) = row.rsplit_once('|').unwrap();
+            let total = total.parse::<Value>().unwrap()["value"].as_f64().unwrap();
+            assert_eq!((counts, total), expected, "{row}");
+        }
         let offset = db.sql(&format!("{AGG_SETTINGS}; {query} OFFSET 1"));
         let bounded = db.sql(&format!(
             "{AGG_SETTINGS}; SET paradedb.max_term_agg_buckets={TIGHT_BUCKET_LIMIT}; {query}"

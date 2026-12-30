@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Fixed a top-K join bug where an `OR` across tables combined with a single-table filter could change scores and return the wrong rows. These queries now use a hash join when a rank join would discard the filter’s score.

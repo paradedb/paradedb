@@ -122,7 +122,9 @@ WITH (s3_profile = 'archive');
 
 We've checked representative text searches, exact filters, BM25 ranking, highlighting, grouped counts, joins, parallel scans, nearest neighbors, filtered vector search and hybrid ranking. We haven't verified every query or plan. Plans can change because the planner skips estimates that would require reading S3.
 
-For both local and S3 indexes, run `SUM(bigint)` and `pdb.agg` separately when grouping a numeric JSON field, using a numeric `missing` value for a text array, or grouping by the same array twice in nested terms. ParadeDB rejects these combinations to keep sums exact and groups distinct.
+For single-table queries on local or S3 indexes, run `SUM(bigint)` and `pdb.agg` separately if your terms aggregation uses a numeric JSON field, a numeric `missing` value for a text array, or the same array twice in nested terms. ParadeDB rejects these combinations to keep sums exact and groups distinct.
+
+In joins, `pdb.agg` converts `missing` to the column's type. For a text array, `7` and `"7"` land in the same bucket. Choose a placeholder that doesn't appear in your data if you need a separate bucket for missing values.
 
 ### What changes under the hood?
 

@@ -531,6 +531,81 @@ fn s3_fallback_checks_truncation_after_json_resolution() {
     assert!(error.contains("max_term_agg_buckets"), "{error}");
 }
 
+const LOWEST_COUNT: &str = r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.qty"}}')
+        FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY count(*) ASC LIMIT 1"#;
+
+#[test]
+fn grouped_limits_wait_for_offset_and_project_set() {
+    let db = Cluster::new();
+    let settings = selective_products(&db);
+    db.sql(
+        "UPDATE products SET body='laptop' WHERE id=2;
+        INSERT INTO products SELECT -id,body,category,metadata,n,k FROM products WHERE id=2;
+        REINDEX INDEX products_idx; ANALYZE products",
+    );
+    let run = |query: &str| db.sql(&format!("{settings}; {query}"));
+    let offset = format!("{LOWEST_COUNT} OFFSET (SELECT 1)");
+    let series = LOWEST_COUNT.replace("pdb.agg", "generate_series(2,count(*)),pdb.agg");
+    let second = run(&format!("{LOWEST_COUNT} OFFSET 1"));
+    let expanded = run(series.strip_suffix(" LIMIT 1").unwrap());
+    assert!(second.starts_with("group2|2|"), "{second}");
+    assert!(expanded.starts_with("group2|2|2|"), "{expanded}");
+    let results = || {
+        assert_eq!(
+            run(&format!("{LOWEST_COUNT} OFFSET NULL")),
+            run(LOWEST_COUNT)
+        );
+        assert_eq!(run(&format!("{LOWEST_COUNT} OFFSET 1")), second);
+        [run(&offset), run(&series)]
+    };
+    let local = results();
+    db.sql(REMOTE_PRODUCTS);
+    db.offline();
+    for query in [&offset, &series] {
+        let plan = run(&format!("EXPLAIN (VERBOSE) {query}"));
+        assert!(plan.contains("DataFusion"), "{plan}");
+    }
+    assert!(db.bucket().requests.is_empty());
+    db.bucket().offline = false;
+    let remote = results();
+    let expected = [second, expanded];
+    assert_eq!([local, remote], [expected.clone(), expected]);
+}
+
+#[test]
+fn grouped_limits_check_merged_bucket_boundary() {
+    const FIRST_GROUPS: usize = BUCKET_CAP / 2;
+    const SEGMENTS: &str = "SELECT count(*) FROM pdb.index_info('products_idx') WHERE visible";
+    let db = Cluster::new();
+    let settings = selective_products(&db);
+    db.sql(&format!("UPDATE products SET body='laptop' WHERE id <= {FIRST_GROUPS};
+        INSERT INTO products SELECT -id,body,category,metadata,n,k FROM products WHERE id=1;
+        ALTER INDEX products_idx SET(target_segment_count=1,layer_sizes='0',background_layer_sizes='0')"));
+    db.sql(REMOTE_PRODUCTS);
+    db.sql(&format!(
+        "INSERT INTO products SELECT -id,'laptop',category,metadata,n,k FROM products
+        WHERE id > {FIRST_GROUPS} AND id <= {BUCKET_CAP}"
+    ));
+    assert_eq!(db.number(SEGMENTS), 2);
+    let query = LOWEST_COUNT.replace("ASC", "DESC");
+    let plan = db.sql(&format!("{settings}; EXPLAIN (VERBOSE) {query}"));
+    assert!(plan.contains("DataFusion"), "{plan}");
+    let sql = format!("{settings}; {query}");
+    let winner = db.sql(&sql);
+    assert!(winner.starts_with("group1|2|"), "{winner}");
+    db.sql(&format!(
+        "INSERT INTO products SELECT -id,'laptop',category,metadata,n,k FROM products
+        WHERE id={}",
+        BUCKET_CAP + 1
+    ));
+    assert_eq!(db.number(SEGMENTS), 3);
+    let error = db.error(&sql);
+    assert!(
+        error.contains("GROUP BY produced more than paradedb.max_term_agg_buckets"),
+        "{error}"
+    );
+}
+
 #[test]
 fn s3_fallback_keeps_topk_when_all_groups_fit() {
     const MATCHING_GROUPS: usize = BUCKET_CAP / 2 + 1;
@@ -542,8 +617,7 @@ fn s3_fallback_keeps_topk_when_all_groups_fit() {
         WHERE id BETWEEN 2 AND {MATCHING_GROUPS};
         REINDEX INDEX products_idx; ANALYZE products"
     ));
-    let query = r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.qty"}}')
-        FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY count(*) ASC LIMIT 1"#;
+    let query = LOWEST_COUNT;
     let expected = db.sql(&format!("{settings}; {query}"));
     let terms = expected
         .strip_prefix("group1|1|")
@@ -567,9 +641,7 @@ fn s3_fallback_counts_all_buckets_before_taking_topk() {
     let db = Cluster::new();
     let settings = skewed_categories(&db);
     db.sql(REMOTE_PRODUCTS);
-    let query = r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.qty"}}')
-        FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY count(*) ASC LIMIT 1"#;
-    let error = db.error(&format!("{settings}; {query}"));
+    let error = db.error(&format!("{settings}; {LOWEST_COUNT}"));
     assert!(
         error.contains("max_term_agg_buckets") || error.contains("bucket limit"),
         "{error}"

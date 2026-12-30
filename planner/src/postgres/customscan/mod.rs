@@ -62,7 +62,7 @@ use crate::postgres::customscan::builders::custom_state::{
     CustomScanStateBuilder, CustomScanStateWrapper,
 };
 pub use crate::postgres::customscan::explainer::Explainer;
-use crate::postgres::customscan::limit_offset::LimitOffset;
+use crate::postgres::customscan::limit_offset::{LimitClauseKind, LimitOffset};
 use crate::postgres::customscan::path::{plan_custom_path, reparameterize_custom_path_by_child};
 use crate::postgres::customscan::scan::create_custom_scan_state;
 
@@ -324,15 +324,22 @@ impl CreateUpperPathsHookArgs {
 
     pub fn grouping_limit_offset(&self) -> Option<LimitOffset> {
         let parse = self.root().parse;
-        if parse.is_null() {
+        let query = unsafe { parse.as_ref() }?;
+        if query.hasTargetSRFs
+            || (self.stage == pg_sys::UpperRelationKind::UPPERREL_GROUP_AGG
+                && (!query.distinctClause.is_null() || query.hasWindowFuncs))
+        {
             return None;
         }
-        let has_stage_above = self.stage == pg_sys::UpperRelationKind::UPPERREL_GROUP_AGG
-            && unsafe { !(*parse).distinctClause.is_null() || (*parse).hasWindowFuncs };
-        if has_stage_above {
+        let bounds = LimitOffset::from_parse(parse)?;
+        // from_parse leaves both OFFSET NULL and unsupported expressions unset.
+        if bounds.offset.is_none()
+            && unsafe { LimitOffset::parse_bound(query.limitOffset, LimitClauseKind::Offset) }
+                .is_err()
+        {
             return None;
         }
-        LimitOffset::from_parse(parse)
+        Some(bounds)
     }
 
     pub fn limit_plus_offset(&self) -> Option<usize> {

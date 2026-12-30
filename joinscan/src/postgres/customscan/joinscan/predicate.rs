@@ -30,12 +30,14 @@
 
 use super::build::{JoinLevelExpr, JoinSource, PlannerRootId, RelNode, ScanInfo};
 use crate::api::operator::{SearchPredicate, expr_contains_search_predicate};
+use crate::nodecast;
+use crate::postgres::customscan::aggregatescan::CustomScanBuildError;
 use crate::postgres::customscan::builders::custom_path::RestrictInfoType;
 use crate::postgres::customscan::datafusion::translator::PredicateTranslator;
 use crate::postgres::customscan::node::CustomScanNodeExt;
-use crate::postgres::customscan::pullup::{Access, ResTarget};
+use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
 use crate::postgres::customscan::qual_inspect::{PlannerContext, QualExtractState, extract_quals};
-use crate::postgres::node::NodeExt;
+use crate::postgres::node::{NodeExt, WalkControl};
 use crate::postgres::rel_get_paradedb_index;
 use crate::query::SearchQueryInput;
 use pgrx::{PgList, pg_sys};
@@ -295,6 +297,37 @@ pub unsafe fn all_vars_are_fast_fields_recursive(
     }
 
     true
+}
+
+/// The error for a `node` that a scan can't evaluate. It asks for a feature request, unless an
+/// index change lets the scan read all columns of `node`.
+pub unsafe fn unreadable_expr(
+    node: *mut pg_sys::Node,
+    sources: &[SourceContext],
+    reason: &str,
+) -> CustomScanBuildError {
+    let mut can_index = Vec::new();
+    node.walk(|node| {
+        // A search operator reads its column from the inverted index.
+        if SearchPredicate::from_node(node).is_some() {
+            return WalkControl::SkipChildren;
+        }
+        if let Some(var) = nodecast!(Var, node)
+            && let rti = (*var).varno as pg_sys::Index
+            && let Some(source) = sources.iter().find(|source| source.heap_rti == rti)
+            && source
+                .resolve_fast_field(ResTarget::Attno((*var).varattno), Access::Scalar)
+                .is_none()
+        {
+            can_index.push(source.can_index(ResTarget::Attno((*var).varattno)));
+        }
+        WalkControl::Continue
+    });
+    if !can_index.is_empty() && can_index.iter().all(|&can_index| can_index) {
+        CustomScanBuildError::Fixable(reason.into())
+    } else {
+        reason.into()
+    }
 }
 
 /// The outcome of validating and absorbing conditions for a join node.

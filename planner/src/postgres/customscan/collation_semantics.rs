@@ -25,6 +25,7 @@
 use crate::postgres::catalog::{
     CollationLocale, CollationProvider, lookup_collation_locale, lookup_database_collation_locale,
 };
+use crate::postgres::planner_warnings::WarningText;
 use pgrx::pg_sys;
 
 /// The text semantic a custom execution engine must preserve.
@@ -97,6 +98,27 @@ pub unsafe fn assess_collation(
 /// catalog state.
 pub unsafe fn collation_supports(collation: pg_sys::Oid, operation: CollationOperation) -> bool {
     unsafe { assess_collation(collation, operation) }.is_safe()
+}
+
+/// `message` for an ORDER BY that a scan can't sort because of its collation. The HINT shows how to
+/// change the collation.
+pub fn order_by_collation_text(message: &str, has_distinct: bool) -> WarningText {
+    // Postgres rejects a SELECT DISTINCT when only its ORDER BY has the COLLATE.
+    let place = if has_distinct {
+        "the ORDER BY and the SELECT DISTINCT list"
+    } else {
+        "the ORDER BY"
+    };
+    WarningText {
+        message: format!(
+            "{}. Change the collation as shown in the HINT.",
+            message.trim_end_matches('.')
+        ),
+        hint: Some(format!(
+            "Use COLLATE \"C\" for the text columns in {place}. The sort order can change, because \
+             \"C\" sorts text by its bytes."
+        )),
+    }
 }
 
 /// Normalize a collation name for case- and hyphen-insensitive comparison.

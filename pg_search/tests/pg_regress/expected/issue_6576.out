@@ -279,7 +279,7 @@ SELECT s.id, 'x/' || s.path AS url
 FROM issue_6576_s s JOIN issue_6576_e e ON e.s_id = s.id
 WHERE s.title ||| 'dragon' AND e.u === 'u1'
 ORDER BY 'x/' || s.path, s.id LIMIT 5;
-WARNING:  JoinScan not used: unsupported ORDER BY expression shape; expressions must be columnar fields, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>) (tables: e, s)
+WARNING:  JoinScan not used: ORDER BY expression ('x/'::text || path) is not a sortable field of index "issue_6576_s_idx". Add the expression to the index as shown in the HINT. (tables: e, s)
                                                                                                    QUERY PLAN                                                                                                   
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -309,7 +309,7 @@ SELECT DISTINCT 'x/' || s.path AS url
 FROM issue_6576_s s JOIN issue_6576_e e ON e.s_id = s.id
 WHERE s.title ||| 'dragon' AND e.u === 'u1'
 LIMIT 5;
-WARNING:  JoinScan not used: DISTINCT columns must be columnar indexed (tables: e, s)
+WARNING:  JoinScan not used: target list expression depends on 's.path' which is not columnar (tables: e, s)
                                                                                                    QUERY PLAN                                                                                                   
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit

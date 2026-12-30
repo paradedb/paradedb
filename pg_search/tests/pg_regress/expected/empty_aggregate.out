@@ -288,7 +288,7 @@ SELECT
 FROM empty_test
 WHERE id @@@ pdb.all()
 GROUP BY category;
-WARNING:  Aggregate Scan not used: DISTINCT is not supported (see https://github.com/paradedb/paradedb/issues/new/choose). To disable this warning: SET paradedb.planner_warnings = 'off' (table: empty_test)
+WARNING:  Aggregate Scan not used: DISTINCT is not supported. To disable this warning: SET paradedb.planner_warnings = 'off' (table: empty_test)
  category | total_count | distinct_values | high_values | doubled_avg 
 ----------+-------------+-----------------+-------------+-------------
 (0 rows)

@@ -1,5 +1,7 @@
--- A tagless rank join can discard a zero-scoring policy. A user filter
--- that contributes to pdb.score must keep its score, even when constant.
+-- A top-K scored join whose leaves carry a single-table filter (a row-level security policy
+-- or a plain WHERE on an indexed column) must still plan RankJoinExec, apply the filter on
+-- both the sorted-access stream and the point lookups, and return the rows the hash join
+-- path returns.
 CREATE EXTENSION IF NOT EXISTS pg_search;
 SET max_parallel_workers_per_gather = 0;
 SET paradedb.enable_custom_scan = on;
@@ -222,7 +224,7 @@ LIMIT 10;
 
 RESET ROLE;
 -- ============================================================
--- Test 3: a user-written constant list contributes to the score.
+-- Test 3: a plain single-table WHERE with a constant list keeps RankJoinExec.
 -- ============================================================
 SELECT explain_redact_oid($$
 SELECT j.id, c.id
@@ -231,7 +233,6 @@ WHERE (j.body @@@ 'zebra' OR c.name @@@ 'zebra') AND j.division = ANY ('{2}'::in
 ORDER BY pdb.score(j.id) + pdb.score(c.id) DESC, j.id
 LIMIT 10
 $$);
-WARNING:  RankJoinExec not used: table "j" combines a cross-table OR predicate with a scored or disjunctive per-table predicate. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                   explain_redact_oid                                                                                                                                  
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
@@ -242,13 +243,13 @@ WARNING:  RankJoinExec not used: table "j" combines a cross-table OR predicate w
    Order By: pdb.score(j) + pdb.score(c) desc, j.id asc
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(j)@0 + pdb.score(c)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
-     :   SortExec: TopK(fetch=10), expr=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], preserve_partitioning=[false]
+     :   GlobalLimitExec: skip=0, fetch=10
      :     VisibilityFilterExec: tables=[j, c]
-     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@2, client_id@2)], filter=__j_0_tag_0@0 OR __c_1_tag_0@1, projection=[pdb.score(j)@4, ctid_0@5, id@7, pdb.score(c)@0, ctid_1@1, id@2]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], filter=__j_0_tag_0@0 OR __c_1_tag_0@1, projection=[pdb.score(j)@4, ctid_0@5, id@7, pdb.score(c)@0, ctid_1@1, id@2]
      :         CooperativeExec
-     :           PgSearchScan: table=c, segments=1, tag_0={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=c, segments=1, lazy_sort=26, dynamic_filters=1, tag_0={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=j, segments=1, dynamic_filters=1, query={"term_set":{"termset":{"division":[2]}}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=j, segments=1, lazy_sort=20, dynamic_filters=1, query={"term_set":{"termset":{"division":[2]}}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
 (15 rows)
 
 SELECT j.id AS job, c.id AS client, pdb.score(j.id) AS job_score, pdb.score(c.id) AS client_score
@@ -449,7 +450,7 @@ WARNING:  RankJoinExec not used: table "j" has a non-indexed filter alongside a 
 (15 rows)
 
 -- ============================================================
--- Test 7: scalar equality on an untokenized column also contributes to the score.
+-- Test 7: scalar equality on an untokenized column is a filter like a one-element list.
 -- ============================================================
 SELECT explain_redact_oid($$
 SELECT j.id, c.id
@@ -458,7 +459,6 @@ WHERE (j.body @@@ 'zebra' OR c.name @@@ 'zebra') AND j.division = 2
 ORDER BY pdb.score(j.id) + pdb.score(c.id) DESC, j.id
 LIMIT 10
 $$);
-WARNING:  RankJoinExec not used: table "j" combines a cross-table OR predicate with a scored or disjunctive per-table predicate. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                   explain_redact_oid                                                                                                                                  
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
@@ -469,13 +469,13 @@ WARNING:  RankJoinExec not used: table "j" combines a cross-table OR predicate w
    Order By: pdb.score(j) + pdb.score(c) desc, j.id asc
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(j)@0 + pdb.score(c)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
-     :   SortExec: TopK(fetch=10), expr=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], preserve_partitioning=[false]
+     :   GlobalLimitExec: skip=0, fetch=10
      :     VisibilityFilterExec: tables=[j, c]
-     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(client_id@2, id@2)], filter=__j_0_tag_0@0 OR __c_1_tag_0@1, projection=[pdb.score(j)@0, ctid_0@1, id@3, pdb.score(c)@5, ctid_1@6, id@7]
+     :       RankJoinExec: mode=CollectLeft, on=[(client_id@2, id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], filter=__j_0_tag_0@0 OR __c_1_tag_0@1, projection=[pdb.score(j)@0, ctid_0@1, id@3, pdb.score(c)@5, ctid_1@6, id@7]
      :         CooperativeExec
-     :           PgSearchScan: table=j, segments=1, query={"term":{"field":"division","value":2}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=j, segments=1, lazy_sort=20, dynamic_filters=1, query={"term":{"field":"division","value":2}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=c, segments=1, dynamic_filters=1, tag_0={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=c, segments=1, lazy_sort=40, dynamic_filters=1, tag_0={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
 (15 rows)
 
 SELECT j.id AS job, c.id AS client, pdb.score(j.id) AS job_score, pdb.score(c.id) AS client_score
@@ -666,7 +666,10 @@ SELECT id, pdb.score(id) AS score FROM rjf_jobs WHERE body @@@ 'zebra' AND divis
 (2 rows)
 
 -- ============================================================
--- Test 12: a range written with @@@ contributes to the score, as does an OR of ranges.
+-- Test 12: a @@@ query whose score is constant (pdb.range, pdb.term_set, pdb.exists) is a
+-- filter the user wrote with the search operator. It keeps RankJoinExec like the plain SQL
+-- range it is equivalent to. An OR of two such ranges scores per matching branch and declines,
+-- as in Test 5.
 -- ============================================================
 SELECT explain_redact_oid($$
 SELECT j.id, c.id
@@ -676,9 +679,8 @@ WHERE (j.body @@@ 'zebra' OR c.name @@@ 'zebra')
 ORDER BY pdb.score(j.id) + pdb.score(c.id) DESC, j.id
 LIMIT 10
 $$);
-WARNING:  RankJoinExec not used: table "j" combines a cross-table OR predicate with a scored or disjunctive per-table predicate. To disable this warning: SET paradedb.planner_warnings = 'off'
-                                                                                                                                               explain_redact_oid                                                                                                                                               
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                               explain_redact_oid                                                                                                                                                                
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: j INNER c
    Join Cond: c.id = j.client_id
@@ -687,13 +689,13 @@ WARNING:  RankJoinExec not used: table "j" combines a cross-table OR predicate w
    Order By: pdb.score(j) + pdb.score(c) desc, j.id asc
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(j)@0 + pdb.score(c)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
-     :   SortExec: TopK(fetch=10), expr=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], preserve_partitioning=[false]
+     :   GlobalLimitExec: skip=0, fetch=10
      :     VisibilityFilterExec: tables=[j, c]
-     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(client_id@2, id@2)], filter=__j_0_tag_0@0 OR __c_1_tag_0@1, projection=[pdb.score(j)@0, ctid_0@1, id@3, pdb.score(c)@5, ctid_1@6, id@7]
+     :       RankJoinExec: mode=CollectLeft, on=[(client_id@2, id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], filter=__j_0_tag_0@0 OR __c_1_tag_0@1, projection=[pdb.score(j)@0, ctid_0@1, id@3, pdb.score(c)@5, ctid_1@6, id@7]
      :         CooperativeExec
-     :           PgSearchScan: table=j, segments=1, query={"with_index":{"query":{"range":{"field":"division","lower_bound":{"included":2},"upper_bound":{"excluded":3}}}}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=j, segments=1, lazy_sort=20, dynamic_filters=1, query={"with_index":{"query":{"range":{"field":"division","lower_bound":{"included":2},"upper_bound":{"excluded":3}}}}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=c, segments=1, dynamic_filters=1, tag_0={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=c, segments=1, lazy_sort=40, dynamic_filters=1, tag_0={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
 (15 rows)
 
 SELECT j.id AS job, c.id AS client, pdb.score(j.id) AS job_score, pdb.score(c.id) AS client_score
@@ -709,7 +711,7 @@ LIMIT 10;
    2 |      2 | 1.9873607 |            0
 (3 rows)
 
--- Disabling rank join must leave the scores unchanged.
+-- Both plans must return the same scores as well as the same rows.
 SET paradedb.enable_rank_join = off;
 SELECT j.id AS job, c.id AS client, pdb.score(j.id) AS job_score, pdb.score(c.id) AS client_score
 FROM rjf_jobs j JOIN rjf_clients c ON c.id = j.client_id

@@ -538,19 +538,66 @@ impl SearchQueryInput {
         }
     }
 
-    /// Tagless rank joins discard the base score. Even a constant offset can
-    /// change which sums tie after floating-point rounding.
-    pub fn is_zero_constant(&self) -> bool {
+    /// Whether the rank join can use this as a base filter. A constant nonzero score
+    /// still participates in ranking because it can change floating-point ties.
+    /// Eligible filters include a pushed SQL
+    /// restriction (`=`, `= ANY`, a range, `IS NOT NULL`, `<>`), an explicit `@@@` of a
+    /// constant-score shape (a range, a term set, `exists`), an AND or NOT of those, or a
+    /// `0.0` constant over anything without a score condition, which is how a row-level
+    /// security policy and a `::pdb.const(0)` arrive. An OR is admitted only when every branch
+    /// already scores `0.0`: a row matching two branches of a scored OR outranks a row matching
+    /// one, which the rank join cannot reproduce. A term counts only on a field
+    /// `term_is_filter` accepts. A `PostgresExpression` is accepted for plain `EXPLAIN` (before
+    /// `solve_postgres_expressions` resolves it at execution). A text search, a boost, and a
+    /// non-zero constant score are refused.
+    pub fn is_pushdown_filter(&self, term_is_filter: &dyn Fn(&FieldName) -> bool) -> bool {
         match self {
-            Self::ConstScore { query, score } => *score == 0.0 && !query.has_score_filter(),
-            Self::WithIndex { query, .. } => query.is_zero_constant(),
+            SearchQueryInput::All
+            | SearchQueryInput::Empty
+            | SearchQueryInput::Null
+            | SearchQueryInput::TermSet { .. }
+            | SearchQueryInput::PostgresExpression { .. } => true,
+            SearchQueryInput::ConstScore { .. } => self.is_zero_constant(),
+            SearchQueryInput::WithIndex { query, .. } => query.is_pushdown_filter(term_is_filter),
+            // An excluded clause adds no score, but deciding what it excludes may need one.
+            SearchQueryInput::Boolean {
+                must,
+                should,
+                must_not,
+                ..
+            } => {
+                must.iter()
+                    .chain(must_not)
+                    .all(|q| q.is_pushdown_filter(term_is_filter))
+                    && should.iter().all(Self::is_zero_constant)
+            }
+            SearchQueryInput::FieldedQuery { field, query } => {
+                query.is_pushdown_filter(field, term_is_filter)
+            }
+            _ => false,
+        }
+    }
+
+    /// A bare All is the placeholder for an absent base. An explicit pdb.all()
+    /// inside a search expression can contribute a score.
+    pub fn rank_join_base_has_score(&self) -> bool {
+        !matches!(self, Self::All) && !self.is_zero_constant()
+    }
+
+    /// Every row this query matches scores exactly `0.0` in every plan. A policy, a
+    /// `::pdb.const(0)` and the match-all inside a negation arrive this way.
+    fn is_zero_constant(&self) -> bool {
+        match self {
+            SearchQueryInput::ConstScore { query, score } => {
+                *score == 0.0 && !query.has_score_filter()
+            }
+            SearchQueryInput::WithIndex { query, .. } => query.is_zero_constant(),
             Self::Boolean {
                 must,
                 should,
                 must_not,
                 ..
             } => {
-                // Excluded clauses do not contribute to the score.
                 (!must.is_empty() || !should.is_empty())
                     && must.iter().chain(should).all(Self::is_zero_constant)
                     && !must_not.iter().any(Self::has_score_filter)
@@ -2505,7 +2552,9 @@ mod tests {
     use pgrx::prelude::*;
 
     #[pg_test]
-    fn tag_elision_requires_zero_base_score() {
+    fn pushdown_filter_admits_sql_restrictions_only() {
+        let filter = |_: &crate::api::FieldName| true;
+        let no_filter = |_: &crate::api::FieldName| false;
         let term_set = create_term_query();
         let term = SearchQueryInput::FieldedQuery {
             field: "test".into(),
@@ -2627,34 +2676,44 @@ mod tests {
             minimum_should_match: None,
         };
 
-        for scored in [
-            SearchQueryInput::All,
-            term_set,
-            term,
-            and,
-            or,
-            score_filter,
-            not_score_filter,
-            not_term,
-            explicit_term,
-            explicit_term_set,
-            explicit_or_of_filters,
-            explicit_text,
-            const_over_filter,
-            const_over_text,
-            or_with_one_scored_branch,
-            zero_const_over_score_filter,
-        ] {
-            assert!(!scored.is_zero_constant());
-        }
-        for zero in [
-            zero_const_over_filter,
-            zero_const_over_text,
-            zero_const_over_or,
-            or_of_zero_consts,
-        ] {
-            assert!(zero.is_zero_constant());
-        }
+        let pg_expr =
+            SearchQueryInput::postgres_expression(std::ptr::null_mut(), "expr".to_string());
+        let and_pg_expr = SearchQueryInput::Boolean {
+            must: vec![pg_expr.clone(), term.clone()],
+            should: vec![],
+            must_not: vec![],
+            minimum_should_match: None,
+        };
+
+        assert!(SearchQueryInput::All.is_pushdown_filter(&no_filter));
+        assert!(SearchQueryInput::Empty.is_pushdown_filter(&no_filter));
+        assert!(SearchQueryInput::Null.is_pushdown_filter(&no_filter));
+        assert!(pg_expr.is_pushdown_filter(&no_filter));
+        assert!(and_pg_expr.is_pushdown_filter(&filter));
+        assert!(!and_pg_expr.is_pushdown_filter(&no_filter));
+        assert!(term_set.is_pushdown_filter(&no_filter));
+        assert!(term.is_pushdown_filter(&filter));
+        assert!(!term.is_pushdown_filter(&no_filter));
+        assert!(and.is_pushdown_filter(&filter));
+        assert!(!and.is_pushdown_filter(&no_filter));
+        assert!(!or.is_pushdown_filter(&filter));
+        assert!(or_of_zero_consts.is_pushdown_filter(&no_filter));
+        assert!(!or_with_one_scored_branch.is_pushdown_filter(&no_filter));
+        assert!(!score_filter.is_pushdown_filter(&filter));
+        assert!(!not_score_filter.is_pushdown_filter(&filter));
+        assert!(not_term.is_pushdown_filter(&filter));
+        assert!(!not_term.is_pushdown_filter(&no_filter));
+        assert!(explicit_term.is_pushdown_filter(&filter));
+        assert!(!explicit_term.is_pushdown_filter(&no_filter));
+        assert!(explicit_term_set.is_pushdown_filter(&no_filter));
+        assert!(!explicit_or_of_filters.is_pushdown_filter(&no_filter));
+        assert!(!explicit_text.is_pushdown_filter(&filter));
+        assert!(!const_over_filter.is_pushdown_filter(&no_filter));
+        assert!(zero_const_over_filter.is_pushdown_filter(&no_filter));
+        assert!(zero_const_over_text.is_pushdown_filter(&no_filter));
+        assert!(zero_const_over_or.is_pushdown_filter(&no_filter));
+        assert!(!zero_const_over_score_filter.is_pushdown_filter(&filter));
+        assert!(!const_over_text.is_pushdown_filter(&no_filter));
     }
 
     fn create_term_query() -> SearchQueryInput {

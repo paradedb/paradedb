@@ -851,8 +851,10 @@ LIMIT 5;
 
 -- 6g: Disjunctive (cross-table OR) two-sided score join with a per-table pushdown filter.
 --
--- Both the term set and the range contribute to the base score. Keep the
--- hash join so those scores are included when ranking the results.
+-- When a cross-table OR (`u.bio @@@ 'rust' OR p.title @@@ 'bm25'`) is combined with a
+-- single-table pushdown filter on one input (e.g. `p.user_id = ANY(...)` or `p.views >= 0`),
+-- `with_elided_disjunctive_tags` preserves `base_query` on `ScanMode::Disjunctive` so
+-- `RankJoinExec` still plans and intersects the disjunct union with `base_query`.
 SET paradedb.rank_join_min_rows = 0;
 -- Baseline without a per-table filter (`base_query = All`) -> plans RankJoinExec
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
@@ -881,7 +883,7 @@ LIMIT 5;
      :           PgSearchScan: table=p, segments=2, lazy_sort=10, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}
 (15 rows)
 
--- With a per-table TermSet filter (`p.user_id = ANY(...)`)
+-- With a per-table TermSet filter (`p.user_id = ANY(...)`) pushed into `p`'s `base_query` -> plans RankJoinExec
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u
@@ -890,7 +892,6 @@ WHERE (u.bio @@@ 'rust' OR p.title @@@ 'bm25')
   AND p.user_id = ANY(ARRAY[2, 4, 6])
 ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
 LIMIT 5;
-WARNING:  RankJoinExec not used: table "p" combines a cross-table OR predicate with a scored or disjunctive per-table predicate. To disable this warning: SET paradedb.planner_warnings = 'off'
                                                                                                                                      QUERY PLAN                                                                                                                                     
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
@@ -901,13 +902,13 @@ WARNING:  RankJoinExec not used: table "p" combines a cross-table OR predicate w
    Order By: pdb.score(u) + pdb.score(p) desc, u.id asc, p.id asc
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(u)@0 + pdb.score(p)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
-     :   SortExec: TopK(fetch=5), expr=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], preserve_partitioning=[false]
+     :   GlobalLimitExec: skip=0, fetch=5
      :     VisibilityFilterExec: tables=[u, p]
-     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@2, user_id@2)], filter=__u_0_tag_0@0 OR __p_1_tag_0@1, projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@4, ctid_1@5, id@7]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], filter=__u_0_tag_0@0 OR __p_1_tag_0@1, projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@4, ctid_1@5, id@7]
      :         CooperativeExec
-     :           PgSearchScan: table=u, segments=2, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=u, segments=2, lazy_sort=14, dynamic_filters=1, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=2, dynamic_filters=1, query={"term_set":{"termset":{"user_id":[2,4,6]}}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=p, segments=2, lazy_sort=10, dynamic_filters=1, query={"term_set":{"termset":{"user_id":[2,4,6]}}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}
 (15 rows)
 
 SELECT u.id AS u_id, p.id AS p_id
@@ -926,7 +927,7 @@ LIMIT 5;
     2 |   93
 (5 rows)
 
--- With a per-table Range filter (`p.views >= 0`)
+-- With a per-table Range filter (`p.views >= 0`) pushed into `p`'s `base_query` -> plans RankJoinExec
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u
@@ -935,9 +936,8 @@ WHERE (u.bio @@@ 'rust' OR p.title @@@ 'bm25')
   AND p.views >= 0
 ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
 LIMIT 5;
-WARNING:  RankJoinExec not used: table "p" combines a cross-table OR predicate with a scored or disjunctive per-table predicate. To disable this warning: SET paradedb.planner_warnings = 'off'
-                                                                                                                                         QUERY PLAN                                                                                                                                          
----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                QUERY PLAN                                                                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: u INNER p
    Join Cond: u.id = p.user_id
@@ -946,13 +946,13 @@ WARNING:  RankJoinExec not used: table "p" combines a cross-table OR predicate w
    Order By: pdb.score(u) + pdb.score(p) desc, u.id asc, p.id asc
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(u)@0 + pdb.score(p)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
-     :   SortExec: TopK(fetch=5), expr=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], preserve_partitioning=[false]
+     :   GlobalLimitExec: skip=0, fetch=5
      :     VisibilityFilterExec: tables=[u, p]
-     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@2, user_id@2)], filter=__u_0_tag_0@0 OR __p_1_tag_0@1, projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@4, ctid_1@5, id@7]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], filter=__u_0_tag_0@0 OR __p_1_tag_0@1, projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@4, ctid_1@5, id@7]
      :         CooperativeExec
-     :           PgSearchScan: table=u, segments=2, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=u, segments=2, lazy_sort=13, dynamic_filters=1, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=2, dynamic_filters=1, query={"range":{"field":"views","lower_bound":{"included":0},"upper_bound":null}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}
+     :           PgSearchScan: table=p, segments=2, lazy_sort=10, dynamic_filters=1, query={"range":{"field":"views","lower_bound":{"included":0},"upper_bound":null}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}
 (15 rows)
 
 SELECT u.id AS u_id, p.id AS p_id

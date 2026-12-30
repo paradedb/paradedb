@@ -604,6 +604,7 @@ fn init_lazy_sort_scanner(
     reader: &SearchIndexReader,
     scanner_config: ScannerConfig,
     scan_fetched_fields: &[String],
+    tags_already_scored: bool,
 ) -> Result<Scanner> {
     let need_scores = scanner_config
         .which_fast_fields
@@ -615,7 +616,12 @@ fn init_lazy_sort_scanner(
         scanner_config.which_fast_fields,
         scanner_config.heap_relid,
     );
-    scanner.register_tagged_queries(&scanner_config.scan_mode, reader, need_scores)?;
+    scanner.tags_already_scored = tags_already_scored;
+    scanner.register_tagged_queries(
+        &scanner_config.scan_mode,
+        reader,
+        need_scores && !tags_already_scored,
+    )?;
     if !scan_fetched_fields.is_empty() {
         scanner.fetch_ordinals_in_scan(scan_fetched_fields);
     }
@@ -784,6 +790,8 @@ struct LazySortStreamState {
     lazy_sort: LazySortConfig,
     reader: SearchIndexReader,
     sa_reader: SearchIndexReader,
+    base_tail: Option<SearchIndexReader>,
+    base_score: f32,
     ra_weights: RaLookupWeights,
     scanner: Scanner,
     ffhelper: Arc<FFHelper>,
@@ -905,12 +913,49 @@ impl LazySortStreamState {
             parallel_state,
             source_idx,
         );
+        let mut score_mode = None;
+        let mut base_tail = None;
+        let mut base_score = 0.0;
+        let ranked_tags = lazy_sort
+            .orderby_info
+            .as_ref()
+            .and_then(|o| o.first())
+            .is_some_and(OrderByInfo::is_score)
+            && matches!(
+                scanner_config.scan_mode,
+                crate::scan::ScanMode::Tagged { .. }
+            );
+        if ranked_tags
+            && let crate::scan::ScanMode::Tagged {
+                base_query,
+                local_queries,
+            } = &scanner_config.scan_mode
+        {
+            let queries: Vec<_> = local_queries.iter().map(|q| q.query.clone()).collect();
+            let scores_base = base_query.rank_join_base_has_score();
+            if scores_base && queries.len() > 1 {
+                reader = reader.with_optional_scores(&queries);
+            } else {
+                if scores_base {
+                    // The planner proved the base is constant across matches. Read
+                    // its actual weight once so the local posting list still drives
+                    // sorted access. Base-only rows follow at the minimum score.
+                    base_score = reader.search().next().map_or(0.0, |(score, _)| score.bm25);
+                    base_tail = Some(reader.clone());
+                }
+                score_mode = Some(crate::scan::ScanMode::disjunctive(
+                    base_query.clone(),
+                    queries,
+                ));
+            }
+        }
         let (mut sa_reader, ra_weights, is_disjunctive_sa) = prepare_sa_and_ra(
             &reader,
-            &scanner_config.scan_mode,
+            score_mode.as_ref().unwrap_or(&scanner_config.scan_mode),
             any_pushed,
             segment_target.range_target(),
         );
+
         if is_disjunctive_sa && let Some(field) = &vector_order_field {
             sa_reader.vector_filter_strategy = Some(
                 sa_reader
@@ -918,7 +963,8 @@ impl LazySortStreamState {
                     .map_err(|e| DataFusionError::External(e.into_boxed_dyn_error()))?,
             );
         }
-        let scanner = init_lazy_sort_scanner(&reader, scanner_config, &scan_fetched_fields)?;
+        let scanner =
+            init_lazy_sort_scanner(&reader, scanner_config, &scan_fetched_fields, ranked_tags)?;
         if let Some(metrics) = &vector_metrics
             && (vector_filtered || any_pushed)
             && let Some(strategy) = sa_reader.vector_filter_strategy
@@ -957,7 +1003,7 @@ impl LazySortStreamState {
         let window_cursor = TopKWindowCursor::new(effective_initial_window);
         let exhaustion_behavior = if !is_rank_join_leaf {
             ExhaustionBehavior::TerminateStream
-        } else if is_disjunctive_sa || lazy_sort.initial_window <= 0.0 {
+        } else if (is_disjunctive_sa && base_tail.is_none()) || lazy_sort.initial_window <= 0.0 {
             ExhaustionBehavior::KeepAliveForRa
         } else {
             ExhaustionBehavior::SignalBothExhausted
@@ -967,6 +1013,8 @@ impl LazySortStreamState {
             lazy_sort,
             reader,
             sa_reader,
+            base_tail,
+            base_score,
             ra_weights,
             scanner,
             ffhelper,
@@ -1040,12 +1088,22 @@ impl LazySortStreamState {
                 self.reader.index_created_by_version(),
                 Some(self.filter_metrics.inlist_sink()),
             ) {
-            let ra_results = self.reader.search_ra_lookup(
+            let mut ra_results = self.reader.search_ra_lookup(
                 &self.ra_weights,
                 lookup_query,
-                effective_ra_threshold,
+                // A threshold on the rounded sum cannot be applied to the raw score.
+                if self.base_score > 0.0 {
+                    None
+                } else {
+                    effective_ra_threshold
+                },
                 &mut self.emitted_docs,
             );
+            if self.base_score > 0.0 {
+                for (score, _) in &mut ra_results {
+                    score.bm25 += self.base_score;
+                }
+            }
             check_for_cancel()?;
             self.queries.add(1);
             MetricBuilder::new(&self.plan_metrics)
@@ -1182,6 +1240,11 @@ impl LazySortStreamState {
                         false
                     }
                 });
+            if self.base_tail.is_some() {
+                for (score, _) in &mut top_k_search.results {
+                    score.bm25 += self.base_score;
+                }
+            }
             let next_batch = if !top_k_search.results.is_empty() {
                 let batch = self.scanner.materialize_topk_window(
                     &top_k_search.results,
@@ -1212,7 +1275,19 @@ impl LazySortStreamState {
             break (next_batch, exhausted);
         };
         if exhausted {
-            self.window_cursor.mark_exhausted();
+            if let Some(tail) = self.base_tail.take() {
+                // Restart at zero: rounded ties can straddle both streams.
+                // emitted_docs deduplicates earlier sorted and random lookups.
+                self.sa_reader = tail;
+                self.window_cursor = TopKWindowCursor::new(self.window_cursor.initial_window);
+                for ranked in self.emitted_docs.values_mut() {
+                    *ranked = false;
+                }
+                self.rejected_ranked_count = 0;
+                self.applied_rejections = 0;
+            } else {
+                self.window_cursor.mark_exhausted();
+            }
         }
         timer.done();
 

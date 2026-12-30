@@ -2209,10 +2209,7 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
             };
         let base_where_eligible = match &extra_base_where {
             None => true,
-            // Tagless rank joins cannot drop even a constant nonzero base score.
-            Some(base_w) if base_where_is_pushdown_filter => {
-                (n_scored == 0 || !use_disjunctive) && base_w.is_pushdown_filter_shape()
-            }
+            Some(base_w) if base_where_is_pushdown_filter => base_w.is_pushdown_filter_shape(),
             Some(base_w) => !use_disjunctive && base_w.is_positive_indexed_search(),
         };
         // At any join level a scored leaf can face a subtree containing the other

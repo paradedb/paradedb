@@ -30,10 +30,15 @@ DO $$
 DECLARE
     baseline record;
     actual record;
+    plan json;
 BEGIN
     SET LOCAL paradedb.enable_rank_join = off;
     EXECUTE 'EXECUTE ranked' INTO STRICT baseline;
     SET LOCAL paradedb.enable_rank_join = on;
+    EXECUTE 'EXPLAIN (FORMAT JSON) EXECUTE ranked' INTO plan;
+    IF strpos(plan::text, 'RankJoinExec') = 0 THEN
+        RAISE EXCEPTION 'expected RankJoinExec';
+    END IF;
     EXECUTE 'EXECUTE ranked' INTO STRICT actual;
     IF actual IS DISTINCT FROM baseline THEN
         RAISE EXCEPTION 'RankJoin changed the top row from % to %', baseline, actual;
@@ -41,4 +46,18 @@ BEGIN
 END
 $$;
 DEALLOCATE ranked;
+-- Both base filters score. Only rows that match the OR may survive.
+SET paradedb.enable_rank_join = on;
+SELECT a.id, pdb.score(a.id) AS a_score
+FROM rja a JOIN rjb b ON a.id = b.id
+WHERE a.qty IS NOT NULL AND a.id @@@ pdb.all() AND b.id @@@ pdb.all()
+  AND (a.label === 'missing' OR b.label === 'yes')
+ORDER BY pdb.score(a.id) + pdb.score(b.id) DESC, a.id
+LIMIT 10;
+ id | a_score 
+----+---------
+  1 |       2
+  2 |       2
+(2 rows)
+
 DROP TABLE rja, rjb, rjc;

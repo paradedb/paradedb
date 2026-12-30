@@ -183,6 +183,7 @@ pub struct Scanner {
     /// The highest score threshold pushed into a segment scorer, if any was.
     pub max_pushed_score_threshold: Option<Score>,
     score_threshold: Option<Score>,
+    pub(crate) tags_already_scored: bool,
     tagged_queries: Vec<TaggedMatchQuery>,
     current_segment_ord: Option<SegmentOrdinal>,
     active_tag_scorers: Vec<ActiveTagScorer>,
@@ -333,6 +334,7 @@ impl Scanner {
             pre_filter_rows_pruned: 0,
             max_pushed_score_threshold: None,
             score_threshold: None,
+            tags_already_scored: false,
             tagged_queries: Vec::new(),
             current_segment_ord: None,
             active_tag_scorers: Vec::new(),
@@ -516,7 +518,7 @@ impl Scanner {
                 active_tag.evaluate_batch(
                     ids,
                     end_doc,
-                    has_bm25_score.then_some(scores.as_mut_slice()),
+                    (has_bm25_score && !self.tags_already_scored).then_some(scores.as_mut_slice()),
                     &self.which_fast_fields,
                     memoized_columns,
                 );

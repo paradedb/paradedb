@@ -1570,6 +1570,24 @@ impl SearchIndexReader {
         }
     }
 
+    /// Score every base match, including rows that match only a different
+    /// table's disjunct. Fold in tag order, as the tagged hash scan does.
+    pub fn with_optional_scores(mut self, queries: &[Arc<SearchQueryInput>]) -> Self {
+        use tantivy::query::Occur;
+        for query in queries {
+            let mut base = self.query.box_clone();
+            if base.is::<BooleanQuery>() {
+                // Keep the order of floating-point additions across nested clauses.
+                base = Box::new(BoostQuery::new(base, 1.0));
+            }
+            self.query = Arc::new(BooleanQuery::new(vec![
+                (Occur::Must, base),
+                (Occur::Should, self.make_query(query, None)),
+            ]));
+        }
+        self
+    }
+
     /// Build a reader for Sorted Access (`SA`) over a disjunctive scan (`ScanMode::Disjunctive`) by
     /// restricting `SA` to documents that match at least one of `disjunct_queries`.
     /// When `replace_query` is true (i.e. `base_query` is `SearchQueryInput::All` and no

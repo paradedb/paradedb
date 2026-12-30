@@ -1,5 +1,7 @@
--- A tagless rank join can discard a zero-scoring policy. A user filter
--- that contributes to pdb.score must keep its score, even when constant.
+-- A top-K scored join whose leaves carry a single-table filter (a row-level security policy
+-- or a plain WHERE on an indexed column) must still plan RankJoinExec, apply the filter on
+-- both the sorted-access stream and the point lookups, and return the rows the hash join
+-- path returns.
 
 CREATE EXTENSION IF NOT EXISTS pg_search;
 SET max_parallel_workers_per_gather = 0;
@@ -165,7 +167,7 @@ LIMIT 10;
 RESET ROLE;
 
 -- ============================================================
--- Test 3: a user-written constant list contributes to the score.
+-- Test 3: a plain single-table WHERE with a constant list keeps RankJoinExec.
 -- ============================================================
 SELECT explain_redact_oid($$
 SELECT j.id, c.id
@@ -259,7 +261,7 @@ LIMIT 10
 $$);
 
 -- ============================================================
--- Test 7: scalar equality on an untokenized column also contributes to the score.
+-- Test 7: scalar equality on an untokenized column is a filter like a one-element list.
 -- ============================================================
 SELECT explain_redact_oid($$
 SELECT j.id, c.id
@@ -351,7 +353,10 @@ RESET ROLE;
 SELECT id, pdb.score(id) AS score FROM rjf_jobs WHERE body @@@ 'zebra' AND division = 1 ORDER BY id;
 
 -- ============================================================
--- Test 12: a range written with @@@ contributes to the score, as does an OR of ranges.
+-- Test 12: a @@@ query whose score is constant (pdb.range, pdb.term_set, pdb.exists) is a
+-- filter the user wrote with the search operator. It keeps RankJoinExec like the plain SQL
+-- range it is equivalent to. An OR of two such ranges scores per matching branch and declines,
+-- as in Test 5.
 -- ============================================================
 SELECT explain_redact_oid($$
 SELECT j.id, c.id
@@ -369,7 +374,7 @@ WHERE (j.body @@@ 'zebra' OR c.name @@@ 'zebra')
 ORDER BY pdb.score(j.id) + pdb.score(c.id) DESC, j.id
 LIMIT 10;
 
--- Disabling rank join must leave the scores unchanged.
+-- Both plans must return the same scores as well as the same rows.
 SET paradedb.enable_rank_join = off;
 SELECT j.id AS job, c.id AS client, pdb.score(j.id) AS job_score, pdb.score(c.id) AS client_score
 FROM rjf_jobs j JOIN rjf_clients c ON c.id = j.client_id

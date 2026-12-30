@@ -39,9 +39,9 @@
 //!      (`ScanMode::Tagged`), `try_elide_disjunctive_tags` attempts to strip the boolean
 //!      `__<alias>_tag_<idx>` columns and convert the leaves to `ScanMode::Disjunctive` for
 //!      two-sided score joins (falling back to the original `ScanMode::Tagged` subtree if the
-//!      join is single-sided or fails any gate). A leaf's single-table `base_query` (for
-//!      example a row-level security policy on an indexed column) is kept as a `0.0`-score
-//!      filter on both `SA` and `RA`. A nonzero base score or a heap filter blocks conversion.
+//!      join is single-sided or fails any gate).
+//!      A nonzero constant base requires explicit tags so a base-only hit cannot
+//!      satisfy the OR. Variable-score bases and heap filters remain ineligible.
 //!
 //! 2. **Gate 2 (Score Contribution Balance & Disjunctive Restriction)**:
 //!    - When both sides contribute to the monotonic `ORDER BY` expression (`uses_left &&
@@ -50,7 +50,7 @@
 //!      ([`SCORE_BALANCE_THRESHOLD`]) so heavily lopsided expressions do not scan the weaker
 //!      side to completion.
 //!    - When `paradedb.rank_join_min_rows > 0`, two-sided `RankJoinExec` is restricted to
-//!      tagless disjunctive (`ScanMode::Disjunctive`) subtrees (where `HashJoinExec` over
+//!      eligible disjunctive subtrees (where `HashJoinExec` over
 //!      `ScanMode::Tagged` would otherwise have to scan every row matching `base_query`),
 //!      keeping conjunctive (`ScanMode::Standard`) two-sided joins on parallel `HashJoinExec`
 //!      with dynamic filter pushdown.
@@ -784,7 +784,7 @@ struct DecomposedJoinScore {
 ///
 /// When the root `HashJoinExec` has a pure-`OR` cross-table search tag filter (`ScanMode::Tagged`
 /// with pushed-filter or `SearchQueryInput::All` base queries), attempts to elide the tag columns
-/// and convert leaf scans to `ScanMode::Disjunctive` first (for two-sided score joins where `SA`
+/// for zero-score bases and convert leaf scans to `ScanMode::Disjunctive` first (for two-sided score joins where `SA`
 /// and `RA` filter by `base_query` with score `0.0` and score by the union of `disjunct_queries`).
 /// If the tagless candidate is rejected by `try_rewrite_scored_branch` (e.g. single-sided `NRJN`
 /// join or failed gate), falls back to the original `ScanMode::Tagged` subtree so the `JoinFilter`
@@ -945,12 +945,22 @@ fn try_rewrite_rank_join(
     if any_scan(node, |s| matches!(s.scan_mode(), ScanMode::Tagged { .. })) {
         match try_elide_disjunctive_tags(node) {
             Ok(tagless_node) => {
-                let join_mode = subtree_join_partition_mode(&tagless_node)?;
+                // Score > 0 cannot stand in for a match when the base contributes
+                // to the score. Keep the original tags and OR filter in that case.
+                let keep_tags = any_scan(node, |scan| {
+                    matches!(
+                        scan.scan_mode(),
+                        ScanMode::Tagged { base_query, .. } if base_query.rank_join_base_has_score()
+                    )
+                });
+                let candidate = if keep_tags { node } else { &tagless_node };
+                let join_mode = subtree_join_partition_mode(candidate)?;
                 match try_rewrite_scored_branch(
-                    &tagless_node,
+                    candidate,
                     required_ordering,
                     &[],
                     ScoredBranchContext {
+                        keep_tags,
                         min_rows,
                         join_mode,
                         field_sort_policy: FieldSortPolicy::Allowed,
@@ -979,6 +989,7 @@ fn try_rewrite_rank_join(
         required_ordering,
         &[],
         ScoredBranchContext {
+            keep_tags: false,
             min_rows,
             join_mode,
             field_sort_policy: FieldSortPolicy::Allowed,
@@ -1333,7 +1344,7 @@ enum LeafRole {
 fn scan_ra_selectivity(scan: &PgSearchScanPlan, role: LeafRole) -> RaSelectivity {
     let sel = match (role, scan.scan_mode()) {
         (LeafRole::UnscoredRa, ScanMode::Standard { .. }) => scan.estimated_selectivity(),
-        (LeafRole::UnscoredRa, ScanMode::Tagged { base_query, .. })
+        (_, ScanMode::Tagged { base_query, .. })
         | (LeafRole::ScoredSa, ScanMode::Disjunctive { base_query, .. }) => {
             if matches!(base_query.as_ref(), SearchQueryInput::All) {
                 TopKSelectivity::ALL
@@ -1423,6 +1434,7 @@ type JoinKeySets = Vec<Vec<Arc<dyn PhysicalExpr>>>;
 
 #[derive(Clone, Copy)]
 struct ScoredBranchContext {
+    keep_tags: bool,
     min_rows: usize,
     join_mode: PartitionMode,
     field_sort_policy: FieldSortPolicy,
@@ -1468,6 +1480,7 @@ fn try_rewrite_scored_branch(
             required_ordering,
             ctx.join_mode,
             ctx.field_sort_policy,
+            ctx.keep_tags,
         )?);
     }
 
@@ -1496,7 +1509,8 @@ fn try_rewrite_scored_branch(
         JoinType::RightSemi if uses_right && !uses_left => {}
         other => return Err(RankJoinDeclineReason::UnsupportedJoinType(other).into()),
     }
-    let has_disjunctive_scans = any_scan(node, PgSearchScanPlan::is_tagless_disjunctive);
+    let has_disjunctive_scans =
+        ctx.keep_tags || any_scan(node, PgSearchScanPlan::is_tagless_disjunctive);
 
     // Tagless disjunctive (`ScanMode::Disjunctive`) joins require `combiner` to satisfy
     // disjunctive positivity (`f(s_l, s_r) > 0 <=> s_l > 0 || s_r > 0`), rejecting both
@@ -1538,6 +1552,7 @@ fn try_rewrite_scored_branch(
         FieldSortPolicy::Disallowed
     };
     let child_ctx = ScoredBranchContext {
+        keep_tags: ctx.keep_tags,
         min_rows: ctx.min_rows,
         join_mode: ctx.join_mode,
         field_sort_policy: child_field_sort_policy,
@@ -1961,6 +1976,7 @@ fn try_rewrite_scored_leaf(
     required_ordering: &LexOrdering,
     join_mode: PartitionMode,
     field_sort_policy: FieldSortPolicy,
+    keep_tags: bool,
 ) -> std::result::Result<(Arc<dyn ExecutionPlan>, SubtreeScoreStats), RankJoinDeclineReason> {
     let required_sort = &required_ordering[0];
     let order_by = resolve_scan_order_by(scan, required_sort, field_sort_policy)
@@ -2001,6 +2017,20 @@ fn try_rewrite_scored_leaf(
             s.ra_selectivity = scan_ra_selectivity(scan, LeafRole::ScoredSa);
             s
         }),
+        ScanMode::Tagged { local_queries, .. } if keep_tags => {
+            let disjuncts: Vec<_> = local_queries.iter().map(|q| q.query.clone()).collect();
+            SubtreeScoreStats::from_leaf_queries(
+                true,
+                &SearchQueryInput::All,
+                &disjuncts,
+                scan.planner_estimated_rows(),
+                total_docs,
+            )
+            .map(|mut s| {
+                s.ra_selectivity = scan_ra_selectivity(scan, LeafRole::ScoredSa);
+                s
+            })
+        }
         ScanMode::Tagged { .. } => {
             return Err(RankJoinDeclineReason::DisjunctiveSingleSidedScoreSort);
         }

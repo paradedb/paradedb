@@ -66,7 +66,7 @@ use crate::schema::{SearchFieldType, SearchIndexSchema};
 
 use anyhow::{Context, Result};
 use pgrx::PgLogLevel;
-use pgrx::pg_sys::BlockNumber;
+use pgrx::pg_sys::{BlockNumber, ExprContext, PlanState};
 use tantivy::aggregation::DistributedAggregationCollector;
 use tantivy::aggregation::intermediate_agg_result::IntermediateAggregationResults;
 use tantivy::collector::sort_key::{
@@ -1365,6 +1365,26 @@ impl SearchIndexReader {
         expr_context: Option<NonNull<pgrx::pg_sys::ExprContext>>,
         needs_tokenizer_manager: bool,
     ) -> Result<Self> {
+        Self::from_manifest_with_context(
+            manifest,
+            index_relation,
+            search_query_input,
+            need_scores,
+            expr_context,
+            None,
+            needs_tokenizer_manager,
+        )
+    }
+
+    pub fn from_manifest_with_context(
+        manifest: &SearchIndexManifest,
+        index_relation: &PgSearchRelation,
+        search_query_input: Arc<SearchQueryInput>,
+        need_scores: bool,
+        expr_context: Option<NonNull<ExprContext>>,
+        planstate: Option<NonNull<PlanState>>,
+        needs_tokenizer_manager: bool,
+    ) -> Result<Self> {
         let scan_init_start = Instant::now();
         let scan_init_io = manifest
             .components()
@@ -1384,7 +1404,7 @@ impl SearchIndexReader {
             search_query_input,
             need_scores,
             expr_context,
-            None,
+            planstate,
         )?;
         drop(scan_init_io);
         reader.scan_init_ns = scan_init_start.elapsed().as_nanos() as u64;

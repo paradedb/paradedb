@@ -185,6 +185,7 @@ pub fn aggregation_results_iter(
         unsafe { !planstate.is_null() && !(*planstate).instrument.is_null() };
     let result: AggregationResults = execute_aggregate(
         state.custom_state().indexrel(),
+        state.custom_state().source_manifests.first(),
         query,
         AggregateRequest::Sql(aggregate_clause),
         visibility,
@@ -818,6 +819,7 @@ impl CustomScan for AggregateScan {
                         Some(RequiredPdbFunc::CombineAgg),
                         shape,
                         None,
+                        false,
                     )
                 }
                 _ => Vec::new(),
@@ -832,32 +834,67 @@ impl CustomScan for AggregateScan {
 
         match input_rel.reloptkind {
             pg_sys::RelOptKind::RELOPT_BASEREL => {
-                // DISTINCT runs the GROUP BY routing forced to DataFusion:
-                // Tantivy's TermsAggregation is faster for low-cardinality
-                // GROUP BY but has a hard bucket cap that would silently
-                // truncate a high-cardinality DISTINCT.
-                // A `pdb.agg()` spec the DataFusion backend cannot lower stays on
-                // Tantivy, which runs every Tantivy aggregation and reports a
-                // bucket-cap overflow at execution time instead.
-                let pdb_route = has_paradedb_agg
-                    .then(|| unsafe { pdb_agg_route(builder.args().root, input_rel, shape) })
-                    .flatten();
-                let uuid_bytes = pdb_route
-                    .as_ref()
-                    .is_some_and(PdbAggRoute::references_uuid_bytes)
-                    || unsafe { reads_uuid_bytes(builder.args(), input_rel) };
-                // Tantivy can aggregate arrays unless the query also needs UUID bytes.
-                let pdb_route = pdb_route.filter(|route| uuid_bytes || !route.references_array());
-                // Tantivy aggregations cannot read UUID bytes. Only take queries the Tantivy
-                // backend would have taken.
                 let tantivy_candidate = has_paradedb_agg
                     || gucs::enable_custom_scan_without_operator()
                     || unsafe {
                         search_operator_relations::applies_to(builder.args().root, input_rel.relid)
                     };
-                let use_datafusion = (uuid_bytes && tantivy_candidate)
+                // Tantivy sums int8 in f64, which rounds past 2^53.
+                let exact_sum = tantivy_candidate
+                    && unsafe { builder.args().has_int8_sum_aggregate(has_paradedb_agg) };
+                let pdb_route = if has_paradedb_agg {
+                    match unsafe { pdb_agg_route(builder.args().root, input_rel, shape) } {
+                        Ok(route) => Some(route),
+                        Err(error) if exact_sum => {
+                            Self::report_inexact_sum(error.text(str::to_owned).message)
+                        }
+                        Err(_) => None,
+                    }
+                } else {
+                    None
+                };
+                let uuid_bytes = pdb_route
+                    .as_ref()
+                    .is_some_and(PdbAggRoute::references_uuid_bytes)
+                    || unsafe { reads_uuid_bytes(builder.args(), input_rel) };
+                // Tantivy can aggregate arrays unless the query also needs UUID bytes.
+                let pdb_route = pdb_route.filter(|route| {
+                    if !uuid_bytes && route.references_array() {
+                        if exact_sum {
+                            Self::report_inexact_sum("the aggregation reads an array field".into());
+                        }
+                        return false;
+                    }
+                    true
+                });
+                let deferred_json = pdb_route
+                    .as_ref()
+                    .is_some_and(PdbAggRoute::has_deferred_json);
+                let requires_datafusion = exact_sum
+                    || (uuid_bytes && tantivy_candidate)
                     || shape.is_distinct()
+                    || pdb_route
+                        .as_ref()
+                        .is_some_and(PdbAggRoute::references_numeric)
                     || unsafe {
+                        builder.args().has_numeric_aggregate()
+                            || (!has_paradedb_agg && builder.args().has_date_group())
+                            || groupby::has_ungrouped_column(builder.args())
+                            || (deferred_json
+                                && builder
+                                    .args()
+                                    .root()
+                                    .parse
+                                    .as_ref()
+                                    .is_some_and(|parse| !parse.havingQual.is_null()))
+                    };
+                let prefer_topk = !deferred_json
+                    && unsafe { build::has_aggregate_orderby_with_limit(builder.args()) };
+                let (use_datafusion, allow_tantivy_fallback) = if requires_datafusion || prefer_topk
+                {
+                    (true, false)
+                } else {
+                    unsafe {
                         // If the estimated number of groups exceeds Tantivy's bucket
                         // limit, fall back to DataFusion which has no such limit;
                         // Tantivy would otherwise silently truncate the GROUP BY at the
@@ -875,39 +912,19 @@ impl CustomScan for AggregateScan {
                                 .args()
                                 .limit_plus_offset()
                                 .is_some_and(|fetch| fetch as f64 <= max_buckets);
-                        (!bounded_on_tantivy
-                            && (builder.args().estimate_group_count() > max_buckets
-                                || (tantivy_candidate && remote_groups_exceed_cap(
-                                    builder.args(), input_rel, max_buckets,
-                                ))))
-                            // Prefer native TopK unless the JSON types are unknown. Tantivy
-                            // can aggregate non-text paths when no other gate requires DataFusion.
-                            || (build::has_aggregate_orderby_with_limit(builder.args())
-                                && !pdb_route.as_ref().is_some_and(PdbAggRoute::has_deferred_json))
-                            // NUMERIC aggregates, NUMERIC group keys, and NUMERIC fields
-                            // inside a `pdb.agg()` spec only work on the DataFusion
-                            // backend: Tantivy aggregations compute in f64 and cannot
-                            // read the decimal-bytes storage.
-                            || builder.args().has_numeric_aggregate()
-                            // Tantivy sums int8 in f64, which rounds past 2^53. Only
-                            // take queries the Tantivy backend would have taken.
-                            || (builder.args().has_int8_sum_aggregate()
-                                && (gucs::enable_custom_scan_without_operator()
-                                    || search_operator_relations::applies_to(
-                                        builder.args().root,
-                                        input_rel.relid,
-                                    )))
-                            || pdb_route.as_ref().is_some_and(PdbAggRoute::references_numeric)
-                            // Route DATE grouping to DataFusion for exact integer day conversion
-                            // and explicit handling of PostgreSQL infinities. Tantivy histograms
-                            // use f64 arithmetic, which can round timestamps near midnight into
-                            // the wrong day.
-                            //
-                            // This only selects the backend to consider: the extractor still
-                            // rejects DATE(timestamptz) and non-bare timestamp expressions.
-                            || (!has_paradedb_agg && builder.args().has_date_group())
-                            || groupby::has_ungrouped_column(builder.args())
-                    };
+                        if bounded_on_tantivy {
+                            (false, false)
+                        } else if builder.args().estimate_group_count() > max_buckets {
+                            (true, deferred_json)
+                        } else if tantivy_candidate
+                            && remote_groups_exceed_cap(builder.args(), input_rel, max_buckets)
+                        {
+                            (true, true)
+                        } else {
+                            (false, false)
+                        }
+                    }
+                };
                 let use_datafusion = use_datafusion && (!has_paradedb_agg || pdb_route.is_some());
                 if use_datafusion {
                     if !gucs::enable_aggregate_custom_scan() && !has_paradedb_agg_recursive {
@@ -918,6 +935,7 @@ impl CustomScan for AggregateScan {
                         required_pdb_func,
                         shape,
                         pdb_route,
+                        allow_tantivy_fallback,
                     );
                 }
                 // The Tantivy backend declines this query, but its field check would warn first.
@@ -930,7 +948,13 @@ impl CustomScan for AggregateScan {
                 if !gucs::enable_aggregate_custom_scan() && !has_paradedb_agg_recursive {
                     return Vec::new();
                 }
-                Self::build_datafusion_aggregate_path(builder, required_pdb_func, shape, None)
+                Self::build_datafusion_aggregate_path(
+                    builder,
+                    required_pdb_func,
+                    shape,
+                    None,
+                    false,
+                )
             }
             _ => Vec::new(),
         }
@@ -1894,13 +1918,25 @@ impl AggregateScan {
         builder
     }
 
-    /// New DataFusion-backed aggregate path for JOINs.
+    fn report_inexact_sum(reason: String) -> ! {
+        let text = WarningText {
+            message: format!("Cannot execute pdb.agg with SUM(bigint): {reason}"),
+            hint: Some(
+                "Compute SUM(bigint) and pdb.agg separately to preserve the exact sum.".into(),
+            ),
+        };
+        report_warning_text(&text, PgLogLevel::ERROR);
+        unreachable!("PostgreSQL ERROR does not return")
+    }
+
     fn build_datafusion_aggregate_path(
         builder: CustomPathBuilder<Self>,
         required_pdb_func: Option<RequiredPdbFunc>,
         shape: GroupingShape,
         pdb_route: Option<PdbAggRoute>,
+        allow_tantivy_fallback: bool,
     ) -> Vec<pg_sys::CustomPath> {
+        let args = *builder.args();
         let context = unsafe { decline_context(builder.args()) };
         let is_join_distinct = shape.is_distinct()
             && unsafe {
@@ -1915,8 +1951,20 @@ impl AggregateScan {
             required_pdb_func.is_some(),
             shape,
             pdb_route,
+            allow_tantivy_fallback,
         ) {
             Ok(path) => vec![path],
+            // A bucket estimate alone must not reject a valid Tantivy target
+            // (e.g. MIN(COALESCE(...))). Execution checks the actual bucket count.
+            Err(AggregatePathDecline::Warn(AggregateDeclineReason::TargetList(_)))
+                if allow_tantivy_fallback =>
+            {
+                Self::build_tantivy_aggregate_path(
+                    CustomPathBuilder::new(args.root, args.output_rel, args),
+                    required_pdb_func.is_some(),
+                    shape,
+                )
+            }
             Err(AggregatePathDecline::Quiet) => Vec::new(),
             Err(AggregatePathDecline::Warn(reason)) => {
                 if let Some(func) = required_pdb_func {
@@ -1946,6 +1994,7 @@ impl AggregateScan {
         has_paradedb_agg: bool,
         shape: GroupingShape,
         pdb_route: Option<PdbAggRoute>,
+        allow_tantivy_fallback: bool,
     ) -> Result<pg_sys::CustomPath, AggregatePathDecline> {
         let root = builder.args().root;
         let Some(input_rel) = (unsafe { builder.args().scan_join_rel() }) else {
@@ -2240,7 +2289,8 @@ impl AggregateScan {
         let (targetlist, raw_scan_tlist) = unsafe { extracted_target.into_parts() };
         // A selective predicate can put the actual group count under the bucket
         // cap. Keep Tantivy available for JSON types that DataFusion cannot read.
-        let tantivy_fallback = if !is_join
+        let tantivy_fallback = if allow_tantivy_fallback
+            && !is_join
             && builder.args().stage == pg_sys::UpperRelationKind::UPPERREL_GROUP_AGG
             && multi_table_clauses.is_empty()
             && let [source] = sources.as_slice()
@@ -2385,11 +2435,20 @@ impl AggregateScan {
             &custom.source_manifests,
         ) {
             Ok(_) => {}
+            Err(JsonFieldError::NonText(reason))
+                if custom.source_manifests.len() == 1
+                    && df_state
+                        .targetlist
+                        .aggregates
+                        .iter()
+                        .any(|agg| agg.func_oid == pg_sys::F_SUM_INT8) =>
+            {
+                Self::report_inexact_sum(reason)
+            }
             Err(JsonFieldError::NonText(_)) if custom.base_aggregate_clause.is_some() => {
                 custom.indexrelid = df_state.plan.sources()[0].scan_info.indexrelid;
                 custom.runtime_context = df_state.runtime_context;
                 custom.datafusion_state = None;
-                custom.source_manifests.clear();
                 custom.init_search_query_input();
                 custom.open_relations(pg_sys::AccessShareLock as _);
                 if custom.runtime_context.is_none() {

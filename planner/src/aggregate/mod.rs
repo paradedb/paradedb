@@ -30,7 +30,7 @@ use crate::api::aggregate::MvccVisibilityExt;
 use crate::api::version::VersionInfo;
 use crate::api::{HashSet, MvccVisibility};
 use crate::index::mvcc::{MvccSatisfies, SegmentView};
-use crate::index::reader::index::{SearchIndexReader, SegmentPruningEstimate};
+use crate::index::reader::index::{SearchIndexManifest, SearchIndexReader, SegmentPruningEstimate};
 use crate::launch_parallel_process;
 use crate::parallel_worker::ParallelStateManager;
 use crate::parallel_worker::mqueue::MessageQueueSender;
@@ -659,6 +659,7 @@ impl ParallelWorker for ParallelAggregationWorker<'_> {
 #[allow(clippy::too_many_arguments)]
 pub fn execute_aggregate(
     index: &PgSearchRelation,
+    manifest: Option<&SearchIndexManifest>,
     query: Arc<SearchQueryInput>,
     mut agg_req: AggregateRequest,
     visibility: MvccVisibility,
@@ -709,16 +710,27 @@ pub fn execute_aggregate(
             AggregateRequest::Sql(clause) => clause.use_min_sentinel_fields(),
             _ => HashSet::default(),
         };
-        let reader = SearchIndexReader::open_with_context(
-            index,
-            query.clone(),
-            false,
-            MvccSatisfies::Snapshot,
-            NonNull::new(expr_context),
-            NonNull::new(planstate),
-            query.needs_tokenizer(),
-            None,
-        )?;
+        let reader = match manifest {
+            Some(manifest) => SearchIndexReader::from_manifest_with_context(
+                manifest,
+                index,
+                query.clone(),
+                false,
+                NonNull::new(expr_context),
+                NonNull::new(planstate),
+                query.needs_tokenizer(),
+            ),
+            None => SearchIndexReader::open_with_context(
+                index,
+                query.clone(),
+                false,
+                MvccSatisfies::Snapshot,
+                NonNull::new(expr_context),
+                NonNull::new(planstate),
+                query.needs_tokenizer(),
+                None,
+            ),
+        }?;
         if let Some(stats) = segment_pruning {
             *stats = reader.segment_pruning_estimate();
         }

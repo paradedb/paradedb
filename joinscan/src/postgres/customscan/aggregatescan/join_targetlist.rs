@@ -1546,14 +1546,13 @@ impl PdbAggRoute {
 }
 
 /// Lower every `pdb.agg()` in the grouping output, fields included, to decide
-/// the route. `None` when a spec does not lower: a single-table query then stays
-/// on the Tantivy path, which runs every Tantivy aggregation, so the user never
-/// sees an error for a query the index can answer.
+/// the route. The caller can keep a spec that does not lower on Tantivy if
+/// the other aggregates in the query can also run there.
 pub unsafe fn pdb_agg_route(
     root: *mut pg_sys::PlannerInfo,
     input_rel: &pg_sys::RelOptInfo,
     shape: GroupingShape,
-) -> Option<PdbAggRoute> {
+) -> Result<PdbAggRoute, CustomScanBuildError> {
     let sources = collect_join_agg_sources(root, input_rel);
     let agg_funcoids = crate::api::agg_funcoids();
     let mut route = PdbAggRoute {
@@ -1566,11 +1565,11 @@ pub unsafe fn pdb_agg_route(
             {
                 route
                     .requests
-                    .push((aggref, lower_pdb_agg(aggref, &sources).ok()?));
+                    .push((aggref, lower_pdb_agg(aggref, &sources)?));
             }
         }
     }
-    Some(route)
+    Ok(route)
 }
 
 /// Lower a `pdb.agg()` call into its DataFusion request. The spec must be a

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 
 use s3_tests::*;
+use std::collections::HashSet;
 use std::io::Write;
 
 const APP: &str =
@@ -341,26 +342,138 @@ fn profiled_grouping_above_bucket_cap() {
     );
 }
 
-#[test]
-fn selective_json_terms_choose_backend_at_execution() {
+const LARGE_BIGINT: i64 = (1 << 53) + 1;
+
+fn selective_products(db: &Cluster) -> String {
     const BUCKET_CAP: usize = 10;
     const CATEGORIES: usize = BUCKET_CAP * 8;
-    let db = Cluster::new();
-    db.sql(&format!(r#"CREATE TABLE products(id int PRIMARY KEY, body text, category text, metadata jsonb);
+    db.sql(&format!(r#"CREATE TABLE products(id int PRIMARY KEY, body text, category text, metadata jsonb, n bigint, k int);
         INSERT INTO products SELECT id, CASE WHEN id=1 THEN 'laptop' ELSE 'mobile' END,
-            'group'||id,'{{"qty":1}}'::jsonb FROM generate_series(1,{CATEGORIES}) id;
-        CREATE INDEX products_idx ON products USING paradedb(id,body,(category::pdb.literal),(metadata::pdb.simple('columnar=true')))
+            'group'||id,'{{"qty":1,"key":"black"}}'::jsonb,{LARGE_BIGINT},NULL FROM generate_series(1,{CATEGORIES}) id;
+        CREATE INDEX products_idx ON products USING paradedb(id,body,(category::pdb.literal),(metadata::pdb.simple('columnar=true')),n,k)
             WITH(mutable_segment_rows=0); ANALYZE products"#));
-    let settings = format!("{AGG_SETTINGS}; SET paradedb.max_term_agg_buckets={BUCKET_CAP}");
+    format!(
+        "{AGG_SETTINGS}; SET paradedb.max_term_agg_buckets={BUCKET_CAP}; SET max_parallel_workers_per_gather=0"
+    )
+}
+
+#[test]
+fn selective_json_terms_choose_backend_at_execution() {
+    let db = Cluster::new();
+    let settings = selective_products(&db);
     let query = r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.qty"}}')
         FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY category"#;
     let expected = db.sql(&format!("{settings}; {query}"));
     assert!(expected.contains("group1|1|"), "{expected}");
     check_profiled_grouping(&db, &settings, query, &expected, true);
+    let gets = db.gets();
+    assert!(gets.iter().all(|get| get.version.is_some()), "{gets:?}");
+    assert_eq!(
+        gets.len(),
+        gets.iter().collect::<HashSet<_>>().len(),
+        "{gets:?}"
+    );
     let plan = db.sql(&format!("{settings}; EXPLAIN (ANALYZE, VERBOSE) {query}"));
     assert!(
         plan.contains("ParadeDB Aggregate Scan") && !plan.contains("DataFusion"),
         "{plan}"
+    );
+}
+
+#[test]
+fn bigint_sum_with_json_never_uses_lossy_fallback() {
+    let db = Cluster::new();
+    let settings = selective_products(&db);
+    let exact = db.sql(&format!(
+        "{settings}; SELECT sum(n) FROM products WHERE body ||| 'laptop'"
+    ));
+    assert_eq!(exact, LARGE_BIGINT.to_string());
+    let text = r#"SELECT sum(n),pdb.agg('{"terms":{"field":"metadata.key"}}')
+        FROM products WHERE body ||| 'laptop'"#;
+    let numeric = text.replace("metadata.key", "metadata.qty");
+    for ddl in [
+        None,
+        Some("ALTER INDEX products_idx SET(s3_profile='test',s3_min_segment_size='10MB')"),
+        Some("ALTER INDEX products_idx SET(s3_min_segment_size=0); REINDEX INDEX products_idx"),
+    ] {
+        if let Some(ddl) = ddl {
+            db.sql(ddl);
+        }
+        let result = db.sql(&format!("{settings}; {text}"));
+        assert_eq!(result.split('|').next(), Some(exact.as_str()));
+        let error = db.error(&format!("{settings}; {numeric}"));
+        assert!(
+            error.contains("only a text sub-field can be read as a column"),
+            "{error}"
+        );
+        assert!(
+            error.contains("Compute SUM(bigint) and pdb.agg separately"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn bigint_sum_with_coalesce_and_json_requires_exact_arithmetic() {
+    let db = Cluster::new();
+    let settings = selective_products(&db);
+    let query = r#"SELECT category,sum(coalesce(n,0)),pdb.agg('{"terms":{"field":"metadata.qty"}}')
+        FROM products WHERE body ||| 'laptop' GROUP BY category"#;
+    let exact = db.sql("SELECT sum(coalesce(n,0)) FROM products WHERE id=1");
+    assert_eq!(exact, LARGE_BIGINT.to_string());
+    for ddl in [
+        None,
+        Some(
+            "ALTER INDEX products_idx SET(s3_profile='test',s3_min_segment_size=0); REINDEX INDEX products_idx",
+        ),
+    ] {
+        if let Some(ddl) = ddl {
+            db.sql(ddl);
+        }
+        let error = db.error(&format!("{settings}; {query}"));
+        assert!(
+            error.contains("SUM(bigint)") || error.contains("wrapped expressions"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn selective_coalesce_on_literal_can_stay_on_tantivy() {
+    let db = Cluster::new();
+    let settings = selective_products(&db);
+    let query = r#"SELECT category,min(coalesce(k,0)),pdb.agg('{"terms":{"field":"category"}}')
+        FROM products WHERE body ||| 'laptop' GROUP BY category"#;
+    let expected = db.sql(&format!("{settings}; {query}"));
+    assert!(expected.contains("group1|0|"), "{expected}");
+    check_profiled_grouping(&db, &settings, query, &expected, false);
+}
+
+#[test]
+fn selective_coalesce_can_stay_on_tantivy() {
+    let db = Cluster::new();
+    let settings = selective_products(&db);
+    let query = r#"SELECT category,min(coalesce(k,0)),pdb.agg('{"terms":{"field":"metadata.qty"}}')
+        FROM products WHERE body ||| 'laptop' GROUP BY category"#;
+    let expected = db.sql(&format!("{settings}; {query}"));
+    assert!(expected.contains("group1|0|"), "{expected}");
+    check_profiled_grouping(&db, &settings, query, &expected, false);
+    let broad = query.replace("laptop", "mobile");
+    let error = db.error(&format!("{settings}; {broad}"));
+    assert!(
+        error.contains("bucket limit") || error.contains("max_term_agg_buckets"),
+        "{error}"
+    );
+}
+
+#[test]
+fn profiled_json_topk_with_having_uses_datafusion() {
+    check_required_datafusion(
+        "",
+        r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.key"}}')
+        FROM products WHERE body ||| 'laptop' GROUP BY category HAVING count(*)>1
+        ORDER BY count(*) DESC LIMIT 1"#,
+        ["electronics|2", "silver"],
     );
 }
 

@@ -405,7 +405,7 @@ impl CreateUpperPathsHookArgs {
         false
     }
 
-    pub unsafe fn has_int8_sum_aggregate(&self) -> bool {
+    pub unsafe fn has_int8_sum_aggregate(&self, include_wrapped: bool) -> bool {
         let parse = self.root().parse;
         if parse.is_null() {
             return false;
@@ -414,12 +414,13 @@ impl CreateUpperPathsHookArgs {
         let is_int8_sum = |node: *mut pg_sys::Node| {
             crate::nodecast!(Aggref, node).is_some_and(|aggref| {
                 (*aggref).aggfnoid.to_u32() == pg_sys::F_SUM_INT8
-                    && PgList::<pg_sys::TargetEntry>::from_pg((*aggref).args)
-                        .iter_ptr()
-                        .any(|arg| {
-                            aggregatescan::join_targetlist::unwrap_to_var((*arg).expr.cast())
-                                .is_some()
-                        })
+                    && (include_wrapped
+                        || PgList::<pg_sys::TargetEntry>::from_pg((*aggref).args)
+                            .iter_ptr()
+                            .any(|arg| {
+                                aggregatescan::join_targetlist::unwrap_to_var((*arg).expr.cast())
+                                    .is_some()
+                            }))
             })
         };
 

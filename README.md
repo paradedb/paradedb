@@ -122,6 +122,8 @@ WITH (s3_profile = 'archive');
 
 We've checked representative text searches, exact filters, BM25 ranking, highlighting, grouped counts, joins, parallel scans, nearest neighbors, filtered vector search and hybrid ranking. We haven't verified every query or plan. Plans can change because the planner skips estimates that would require reading S3.
 
+One limitation applies to both local and S3 indexes. If you need `SUM(bigint)` and a `pdb.agg` terms aggregation on a numeric JSON field, run them separately. ParadeDB rejects that combination because it could round large integer sums.
+
 ### What changes under the hood?
 
 - **Writes** flush on the usual schedule. Postgres keeps finished segments smaller than 100 KiB locally. It uploads larger segments directly from temporary files and records the verified version in WAL. Set `s3_min_segment_size` on the index to change the cutoff. Zero uploads every finished segment.

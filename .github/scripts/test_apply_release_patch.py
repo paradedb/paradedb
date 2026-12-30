@@ -169,6 +169,12 @@ class ReleaseWorkflowBoundaryTests(unittest.TestCase):
         for job_name in ("approve-release", "publish-main-sync"):
             with self.subTest(unsigned_job=job_name):
                 self.assertNotIn("SIGNING_KEY", str(jobs[job_name]))
+        docs = jobs["publish-docs"]
+        self.assertEqual(docs["permissions"], {"actions": "write"})
+        self.assertNotIn("secrets.", str(docs))
+        self.assertEqual(
+            set(docs["needs"]), {"publish-github-release", "publish-main-sync"}
+        )
         self.assertEqual(jobs["notify-failure"]["permissions"], {})
         self.assertEqual(
             set(jobs["notify-failure"]["needs"]),
@@ -178,6 +184,7 @@ class ReleaseWorkflowBoundaryTests(unittest.TestCase):
                 "publish-github-release",
                 "prepare-main-sync",
                 "publish-main-sync",
+                "publish-docs",
             },
         )
 

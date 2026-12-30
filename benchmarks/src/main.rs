@@ -21,7 +21,7 @@ use paradedb::{Window, confidence_interval_half_width, mean, percentile};
 use regex::Regex;
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
 use std::num::NonZeroUsize;
@@ -443,7 +443,7 @@ enum IndexCreationResult {
         index_size: i64,
         segment_count: i64,
     },
-    /// Non-bm25 access methods have no segments.
+    /// Only ParadeDB indexes report segment counts.
     Other {
         duration_min_ms: f64,
         index_name: String,
@@ -475,7 +475,7 @@ impl IndexCreationResult {
         }
     }
 
-    /// Segment count, or `None` for access methods without segments (non-bm25).
+    /// Segment count, or `None` for access methods without segments.
     fn segment_count(&self) -> Option<i64> {
         match self {
             Self::Bm25 { segment_count, .. } => Some(*segment_count),
@@ -716,6 +716,22 @@ async fn eval_param(
         .with_context(|| format!("Failed to evaluate [params] `{name}` = `{expr}`"))
 }
 
+/// Sets `settings` on the index build session.
+async fn apply_build_settings(
+    conn: &mut PgConnection,
+    settings: &BTreeMap<String, String>,
+) -> anyhow::Result<()> {
+    for (name, value) in settings {
+        sqlx::query("SELECT set_config($1, $2, false)")
+            .bind(name)
+            .bind(value)
+            .execute(&mut *conn)
+            .await
+            .with_context(|| format!("Failed to set `{name}`"))?;
+    }
+    Ok(())
+}
+
 async fn process_index_creation(args: &BenchmarkArgs) -> anyhow::Result<Vec<IndexCreationResult>> {
     let mut conn = PgConnection::connect(&args.url)
         .await
@@ -759,6 +775,9 @@ async fn process_index_creation(args: &BenchmarkArgs) -> anyhow::Result<Vec<Inde
             )?;
         }
     }
+
+    let (config, _) = load_dataset_config(&format!("datasets/{}/config.toml", args.dataset))?;
+    apply_build_settings(&mut conn, &config.index(&args.index).build_settings).await?;
 
     let index_sql = format!("datasets/{}/indexes/{}.sql", args.dataset, args.index);
     let statements = queries(Path::new(&index_sql));

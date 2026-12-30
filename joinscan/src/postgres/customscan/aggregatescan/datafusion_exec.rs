@@ -47,6 +47,7 @@ use crate::postgres::customscan::aggregatescan::join_targetlist::{
 use crate::postgres::customscan::aggregatescan::privdat::{
     ColumnRef, CompareOp, DataFusionTopK, FilterExpr, TopKSortTarget,
 };
+use crate::postgres::customscan::datafusion::capped_count::capped_count_udaf;
 use crate::postgres::customscan::datafusion::cardinality_agg::tantivy_cardinality_udaf;
 use crate::postgres::customscan::datafusion::carry_value::carry_value;
 use crate::postgres::customscan::datafusion::numeric_agg::{
@@ -126,7 +127,7 @@ pub async fn build_join_aggregate_plan(
     plan: &RelNode,
     targetlist: &JoinAggregateTargetList,
     topk: Option<&DataFusionTopK>,
-    custom_exprs: *mut pg_sys::List,
+    custom_exprs: &[*mut pg_sys::Node],
     custom_scan_tlist: *mut pg_sys::List,
     having_filter: Option<&FilterExpr>,
     ctx: &SessionContext,
@@ -223,6 +224,10 @@ pub async fn build_join_aggregate_plan(
     // expression of their own; their lowered plan is folded in below.
     let mut pdb_entries: Vec<(usize, &PdbAggRequest, bool)> = Vec::new();
     let mut pdb_filters: HashMap<usize, Expr> = HashMap::default();
+    let has_vector_order = plan
+        .sources()
+        .iter()
+        .any(|s| s.scan_info.vector_order_by.is_some());
     let agg_exprs: Vec<Expr> = targetlist
         .aggregates
         .iter()
@@ -282,7 +287,15 @@ pub async fn build_join_aggregate_plan(
                 AggKind::Min => agg_field_col(agg, plan).map(min),
                 AggKind::Max => agg_field_col(agg, plan).map(max),
                 // The highest score is the nearest row; the projection maps it to the distance.
-                AggKind::VectorDistance(_) => agg_field_col(agg, plan).map(max),
+                // When an InitPlan query vector resolved to NULL, the scan dropped its vector
+                // ordering and score column, so every group's distance is NULL.
+                AggKind::VectorDistance(_) => {
+                    if has_vector_order {
+                        agg_field_col(agg, plan).map(max)
+                    } else {
+                        Ok(max(lit(ScalarValue::Float32(None))))
+                    }
+                }
                 AggKind::StddevSamp => agg_field_col(agg, plan).map(stddev),
                 AggKind::StddevPop => agg_field_col(agg, plan).map(stddev_pop),
                 AggKind::VarSamp => agg_field_col(agg, plan).map(var_sample),
@@ -425,15 +438,21 @@ pub async fn build_join_aggregate_plan(
         .map(|t| {
             t.sorts
                 .iter()
-                .map(|(target, dir)| {
-                    let sort_column = target.resolve_sort_column(targetlist, plan);
+                .filter_map(|(target, dir)| {
                     // A distance aggregate holds the score, which orders the other way.
-                    let flips = matches!(
+                    let is_vector_dist = matches!(
                         target,
                         TopKSortTarget::Aggregate(idx)
                             if matches!(targetlist.aggregates[*idx].agg_kind, AggKind::VectorDistance(_))
                     );
-                    Expr::Column(sort_column).sort(dir.is_asc() != flips, dir.is_nulls_first())
+                    if is_vector_dist && !has_vector_order {
+                        return None;
+                    }
+                    let sort_column = target.resolve_sort_column(targetlist, plan);
+                    Some(
+                        Expr::Column(sort_column)
+                            .sort(dir.is_asc() != is_vector_dist, dir.is_nulls_first()),
+                    )
                 })
                 .collect()
         })
@@ -662,6 +681,8 @@ fn build_pdb_aggregate_plan(
                     &ak.source_alias,
                     &ak.field_name,
                     NullHandling::PreserveAndExpandEmpty,
+                    // A `terms` bucket counts a row once for each of its distinct terms.
+                    true,
                 )?;
             }
         }
@@ -985,7 +1006,7 @@ pub(crate) fn pdb_key_expr(key: &PdbKeySpec, plan: &RelNode) -> Expr {
 }
 
 /// A metric as an aggregate call: the function, its arguments, and the Arrow
-/// `DataType` of its column argument (`None` for `DocCount`).
+/// `DataType` of its column argument (`None` for `DocCount` and `CappedCount`).
 pub(crate) struct PdbMetricCall {
     pub udaf: Arc<AggregateUDF>,
     pub args: Vec<Expr>,
@@ -1000,18 +1021,27 @@ pub(crate) fn pdb_metric_call(
     metric: &PdbMetricSpec,
     column: impl FnOnce(&PdbAggFieldRef) -> Expr,
 ) -> PdbMetricCall {
-    let PdbMetricSpec::Stat {
-        stat,
-        field,
-        missing,
-        ..
-    } = metric
-    else {
-        return PdbMetricCall {
-            udaf: count_udaf(),
-            args: vec![lit(1)],
-            arg0_type: None,
-        };
+    let (stat, field, missing) = match metric {
+        PdbMetricSpec::DocCount { .. } => {
+            return PdbMetricCall {
+                udaf: count_udaf(),
+                args: vec![lit(1)],
+                arg0_type: None,
+            };
+        }
+        PdbMetricSpec::CappedCount { up_to, .. } => {
+            return PdbMetricCall {
+                udaf: capped_count_udaf(),
+                args: vec![lit(*up_to)],
+                arg0_type: None,
+            };
+        }
+        PdbMetricSpec::Stat {
+            stat,
+            field,
+            missing,
+            ..
+        } => (stat, field, missing),
     };
     let column = pdb_value_expr(column(field), field, missing.as_ref());
     // A sum runs in f64 like Tantivy's, which also keeps an integer sum
@@ -1063,8 +1093,9 @@ fn pdb_metric_expr(
         make_plan_position_col(plan, field.plan_position, &field.field_name)
     });
     let expr = call.udaf.call(call.args);
-    let (PdbMetricSpec::DocCount { entry_filter } | PdbMetricSpec::Stat { entry_filter, .. }) =
-        metric;
+    let (PdbMetricSpec::DocCount { entry_filter }
+    | PdbMetricSpec::CappedCount { entry_filter, .. }
+    | PdbMetricSpec::Stat { entry_filter, .. }) = metric;
     match entry_filter.and_then(|i| pdb_filters.get(&i)) {
         Some(filter) => with_filter(expr, filter.clone()),
         None => expr,
@@ -1121,7 +1152,7 @@ fn build_relnode_df<'a>(
     ctx: &'a SessionContext,
     node: &'a RelNode,
     top_level_plan: &'a RelNode,
-    custom_exprs: *mut pg_sys::List,
+    custom_exprs: &'a [*mut pg_sys::Node],
     custom_scan_tlist: *mut pg_sys::List,
     expr_context: Option<*mut pg_sys::ExprContext>,
     explain_only: bool,
@@ -1193,8 +1224,9 @@ fn build_relnode_df<'a>(
                 // After setrefs, Vars in custom_exprs are INDEX_VAR references
                 // that index into custom_scan_tlist. We need a mapper to resolve
                 // them back to the correct DataFusion column names.
-                let mut translated_exprs = Vec::new();
-                if !custom_exprs.is_null() {
+                let translated_exprs: Vec<_> = if custom_exprs.is_empty() {
+                    Vec::new()
+                } else {
                     let lateral_unnests = filter.input.lateral_unnests();
                     let mapper = AggregateIndexVarMapper {
                         sources: &sources,
@@ -1203,19 +1235,18 @@ fn build_relnode_df<'a>(
                     };
                     let translator =
                         PredicateTranslator::new(&sources).with_mapper(Box::new(mapper));
-                    unsafe {
-                        let expr_list = pgrx::PgList::<pg_sys::Node>::from_pg(custom_exprs);
-                        for (i, expr_node) in expr_list.iter_ptr().enumerate() {
-                            let expr = translator.translate(expr_node).ok_or_else(|| {
+                    custom_exprs
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &expr_node)| {
+                            translator.translate(expr_node).ok_or_else(|| {
                                 DataFusionError::Internal(format!(
-                                    "Failed to translate aggregate custom expression at index {}",
-                                    i
+                                    "Failed to translate aggregate custom expression at index {i}"
                                 ))
-                            })?;
-                            translated_exprs.push(expr);
-                        }
-                    }
-                }
+                            })
+                        })
+                        .collect::<Result<_>>()?
+                };
 
                 apply_join_level_filter(
                     df,
@@ -1423,6 +1454,10 @@ impl FilterExpr {
             ))),
             FilterExpr::LitBool(v) => Some(lit(*v)),
             FilterExpr::LitString(v) => Some(lit(v.clone())),
+            FilterExpr::LitUuid(v) => Some(lit(ScalarValue::FixedSizeBinary(
+                UUID_BYTE_WIDTH,
+                Some(v.to_vec()),
+            ))),
             FilterExpr::BinOp { left, op, right } => {
                 let l = left.to_datafusion(ctx)?;
                 let r = right.to_datafusion(ctx)?;
@@ -1558,7 +1593,7 @@ async fn build_source_df(
         .as_ref()
         .map(|ob| &ob.feature)
     {
-        required_early.insert(key.to_string());
+        required_early.insert(key.field.to_string());
     }
     provider.set_score_alias(&ScoreColumn::new(&display_alias).to_string());
     provider.set_vector_score_alias(&VectorScoreColumn::new(&display_alias).to_string());

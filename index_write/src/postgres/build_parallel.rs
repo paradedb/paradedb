@@ -2083,7 +2083,8 @@ mod tests {
         ] {
             Spi::run(&format!(
                 "SET max_parallel_maintenance_workers = {workers};
-                 SET parallel_leader_participation = {leader};"
+                 SET parallel_leader_participation = {leader};
+                 SET paradedb.vector_allow_scalar_partition = on;"
             ))
             .unwrap();
             let partition_option = partition_by
@@ -2879,7 +2880,8 @@ mod tests {
         .unwrap();
         for (workers, segments, memory) in [(0, 1, "16MB"), (2, 2, "32MB")] {
             Spi::run(&format!(
-                "SET max_parallel_maintenance_workers = {workers}; SET maintenance_work_mem = '{memory}';"
+                "SET max_parallel_maintenance_workers = {workers}; SET maintenance_work_mem = '{memory}';
+                 SET paradedb.vector_allow_scalar_partition = on;"
             )).unwrap();
             for partition in ["", "partition_by = 'tenant_id',"] {
                 Spi::run(&format!(

@@ -35,4 +35,24 @@ WHERE "test_table"."col_uuid_1" = '00000000-0000-0000-0000-000000000001'
 ORDER BY "test_table"."col_ts_1" DESC, "test_table"."id" DESC
 LIMIT 25 OFFSET 0;
 
+-- The Base Scan computes the window on a field that is not a `uuid`.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT *, pdb.agg('{"value_count":{"field":"col_ts_1"}}') OVER () AS agg
+FROM "test_table"
+WHERE "test_table"."col_uuid_1" = '00000000-0000-0000-0000-000000000001'
+  AND "test_table"."col_bool_1" = TRUE
+  AND 1 = 1
+  AND (test_table.id @@@ pdb.all())
+ORDER BY "test_table"."col_ts_1" DESC, "test_table"."id" DESC
+LIMIT 25 OFFSET 0;
+
+SELECT *, pdb.agg('{"value_count":{"field":"col_ts_1"}}') OVER () AS agg
+FROM "test_table"
+WHERE "test_table"."col_uuid_1" = '00000000-0000-0000-0000-000000000001'
+  AND "test_table"."col_bool_1" = TRUE
+  AND 1 = 1
+  AND (test_table.id @@@ pdb.all())
+ORDER BY "test_table"."col_ts_1" DESC, "test_table"."id" DESC
+LIMIT 25 OFFSET 0;
+
 DROP TABLE public.test_table;

@@ -87,6 +87,13 @@ fn collect_search_tokenizers(
         }
 
         let config = search_field.field_config();
+        // `pdb.json_dynamic` text rules name their own tokenizers in the schema.
+        tokenizers.extend(
+            config
+                .json_dynamic()
+                .iter()
+                .filter_map(|rule| rule.leaf.tokenizer().cloned()),
+        );
         // Before 0.26.0, range fields used the default JSON tokenizer.
         let legacy_range_tokenizer =
             matches!(config, SearchFieldConfig::Range { .. }).then(SearchTokenizer::default);

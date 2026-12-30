@@ -1,0 +1,400 @@
+---
+title: Set Up a Product Catalog
+sidebarTitle: Product Catalog
+description: Create five sample products and one index for ranked search, autocomplete, and faceted navigation.
+canonical: https://www.paradedb.com/docs/guides/product-catalog
+---
+
+The search guides use a small catalog so you can see how a change to the query affects ranking, suggestions, and category counts. For example, “Trail trainers” has “running shoes” in its description, but neither word in its title.
+
+## Create the Table and Index
+
+[Configure your environment](/start/configure-your-environment) and keep the same database connection and imports. Run the setup once in a development database. In EF Core, replace the query block in `Program.cs` and run `dotnet run`.
+
+If you already have a product table, adapt the index definition to your columns and [manage it in a migration](/start/migrations). Skip the sample table and inserts in that case.
+
+<Tabs>
+<Tab title="SQL">
+
+```sql
+CREATE TABLE guide_products (
+  id integer PRIMARY KEY,
+  title text NOT NULL,
+  description text NOT NULL,
+  category text NOT NULL,
+  in_stock boolean NOT NULL,
+  rating integer NOT NULL
+);
+
+INSERT INTO guide_products VALUES
+  (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+  (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+  (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
+  (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+  (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+
+CREATE INDEX guide_products_idx ON guide_products USING paradedb (
+  id,
+  (title::pdb.unicode_words('pnorms=true')),
+  (title::pdb.edge_ngram(2, 10, 'alias=title_prefix')),
+  (description::pdb.unicode_words('pnorms=true')),
+  (category::pdb.literal),
+  in_stock, rating
+);
+```
+
+</Tab>
+
+<Tab title="Prisma">
+
+```ts
+await db.execute(
+  db.raw.sql`
+    CREATE TABLE guide_products (
+      id integer PRIMARY KEY,
+      title text NOT NULL,
+      description text NOT NULL,
+      category text NOT NULL,
+      in_stock boolean NOT NULL,
+      rating integer NOT NULL
+    );
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    INSERT INTO guide_products VALUES
+      (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+      (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+      (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
+      (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+      (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+  `
+    .affectedCount()
+    .build(),
+);
+
+await db.execute(
+  db.raw.sql`
+    CREATE INDEX guide_products_idx ON guide_products USING paradedb (
+      id,
+      (title::pdb.unicode_words('pnorms=true')),
+      (title::pdb.edge_ngram(2, 10, 'alias=title_prefix')),
+      (description::pdb.unicode_words('pnorms=true')),
+      (category::pdb.literal),
+      in_stock, rating
+    );
+  `
+    .affectedCount()
+    .build(),
+);
+```
+
+Map the table in the same session. Use `catalog.query` for the guide queries so Prisma runs each query with the contract that defines `Product`.
+
+```ts
+var catalog = postgres(
+  withModels({
+    Product: model("Product", {
+      fields: {
+        id: field.column(int4Column).id(),
+        title: field.column(textColumn),
+        description: field.column(textColumn),
+        category: field.column(textColumn),
+        in_stock: field.column(prisma.columns.boolColumn),
+        rating: field.column(int4Column),
+      },
+    }).sql({ table: "guide_products" }),
+  }),
+);
+var products = catalog.sql.public.guide_products;
+```
+
+</Tab>
+
+<Tab title="Drizzle">
+
+```ts
+await db.execute(sql`
+  CREATE TABLE guide_products (
+    id integer PRIMARY KEY,
+    title text NOT NULL,
+    description text NOT NULL,
+    category text NOT NULL,
+    in_stock boolean NOT NULL,
+    rating integer NOT NULL
+  );
+`);
+
+await db.execute(sql`
+  INSERT INTO guide_products VALUES
+    (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+    (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+    (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
+    (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+    (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+`);
+
+await db.execute(sql`
+  CREATE INDEX guide_products_idx ON guide_products USING paradedb (
+    id,
+    (title::pdb.unicode_words('pnorms=true')),
+    (title::pdb.edge_ngram(2, 10, 'alias=title_prefix')),
+    (description::pdb.unicode_words('pnorms=true')),
+    (category::pdb.literal),
+    in_stock, rating
+  );
+`);
+```
+
+Map the table in the same session.
+
+```ts
+var { boolean } = await import("drizzle-orm/pg-core");
+var products = pgTable("guide_products", {
+  id: integer("id").primaryKey(),
+  title: text("title").notNull(),
+  description: text("description").notNull(),
+  category: text("category").notNull(),
+  inStock: boolean("in_stock").notNull(),
+  rating: integer("rating").notNull(),
+});
+```
+
+</Tab>
+
+<Tab title="Django">
+
+```python
+from django.db import connection
+
+with connection.cursor() as cursor:
+    cursor.execute("""
+        CREATE TABLE guide_products (
+          id integer PRIMARY KEY,
+          title text NOT NULL,
+          description text NOT NULL,
+          category text NOT NULL,
+          in_stock boolean NOT NULL,
+          rating integer NOT NULL
+        );
+
+        INSERT INTO guide_products VALUES
+          (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+          (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+          (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
+          (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+          (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+
+        CREATE INDEX guide_products_idx ON guide_products USING paradedb (
+          id,
+          (title::pdb.unicode_words('pnorms=true')),
+          (title::pdb.edge_ngram(2, 10, 'alias=title_prefix')),
+          (description::pdb.unicode_words('pnorms=true')),
+          (category::pdb.literal),
+          in_stock, rating
+        );
+    """)
+```
+
+Map the table in the same session.
+
+```python
+from django.db import models
+from paradedb.queryset import ParadeDBManager
+
+class Product(models.Model):
+    id = models.IntegerField(primary_key=True)
+    title = models.TextField()
+    description = models.TextField()
+    category = models.TextField()
+    in_stock = models.BooleanField()
+    rating = models.IntegerField()
+    objects = ParadeDBManager()
+
+    class Meta:
+        app_label = "myapp"
+        db_table = "guide_products"
+        managed = False
+```
+
+</Tab>
+
+<Tab title="SQLAlchemy">
+
+```python
+with engine.begin() as conn:
+    conn.exec_driver_sql("""
+        CREATE TABLE guide_products (
+          id integer PRIMARY KEY,
+          title text NOT NULL,
+          description text NOT NULL,
+          category text NOT NULL,
+          in_stock boolean NOT NULL,
+          rating integer NOT NULL
+        );
+
+        INSERT INTO guide_products VALUES
+          (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+          (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+          (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
+          (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+          (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+
+        CREATE INDEX guide_products_idx ON guide_products USING paradedb (
+          id,
+          (title::pdb.unicode_words('pnorms=true')),
+          (title::pdb.edge_ngram(2, 10, 'alias=title_prefix')),
+          (description::pdb.unicode_words('pnorms=true')),
+          (category::pdb.literal),
+          in_stock, rating
+        );
+    """)
+```
+
+Map the table in the same session.
+
+```python
+from models import Base
+from sqlalchemy.orm import Mapped, mapped_column
+
+class Product(Base):
+    __tablename__ = "guide_products"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str]
+    description: Mapped[str]
+    category: Mapped[str]
+    in_stock: Mapped[bool]
+    rating: Mapped[int]
+```
+
+</Tab>
+
+<Tab title="Rails">
+
+```ruby
+ActiveRecord::Base.connection.execute(<<~SQL)
+  CREATE TABLE guide_products (
+    id integer PRIMARY KEY,
+    title text NOT NULL,
+    description text NOT NULL,
+    category text NOT NULL,
+    in_stock boolean NOT NULL,
+    rating integer NOT NULL
+  );
+
+  INSERT INTO guide_products VALUES
+    (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+    (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+    (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
+    (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+    (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+
+  CREATE INDEX guide_products_idx ON guide_products USING paradedb (
+    id,
+    (title::pdb.unicode_words('pnorms=true')),
+    (title::pdb.edge_ngram(2, 10, 'alias=title_prefix')),
+    (description::pdb.unicode_words('pnorms=true')),
+    (category::pdb.literal),
+    in_stock, rating
+  );
+SQL
+```
+
+Map the table in the same session.
+
+```ruby
+class Product < ApplicationRecord
+  include ParadeDB::Model
+  self.table_name = "guide_products"
+end
+```
+
+</Tab>
+
+<Tab title="EF Core">
+
+```cs
+await dbContext.Database.ExecuteSqlRawAsync(
+    """
+    CREATE TABLE guide_products (
+      id integer PRIMARY KEY,
+      title text NOT NULL,
+      description text NOT NULL,
+      category text NOT NULL,
+      in_stock boolean NOT NULL,
+      rating integer NOT NULL
+    );
+
+    INSERT INTO guide_products VALUES
+      (1, 'Running shoes', 'Lightweight mesh', 'Footwear', true, 5),
+      (2, 'Trail trainers', 'Running shoes for trails', 'Footwear', true, 4),
+      (3, 'Running shorts', 'Quick drying', 'Clothing', true, 2),
+      (4, 'Running shoes pro', 'Carbon sole', 'Footwear', false, 5),
+      (5, 'Rain jacket', 'Waterproof shell', 'Clothing', true, 4);
+
+    CREATE INDEX guide_products_idx ON guide_products USING paradedb (
+      id,
+      (title::pdb.unicode_words('pnorms=true')),
+      (title::pdb.edge_ngram(2, 10, 'alias=title_prefix')),
+      (description::pdb.unicode_words('pnorms=true')),
+      (category::pdb.literal),
+      in_stock, rating
+    );
+    """
+);
+```
+
+Save the mapping in `Product.cs` next to `Program.cs`.
+
+```cs Product.cs
+using System.ComponentModel.DataAnnotations.Schema;
+using Microsoft.EntityFrameworkCore;
+
+public sealed partial class AppDbContext
+{
+    public DbSet<Product> Products => Set<Product>();
+}
+
+[Table("guide_products")]
+public sealed class Product
+{
+    [Column("id")]
+    public int Id { get; set; }
+    [Column("title")]
+    public string Title { get; set; } = "";
+    [Column("description")]
+    public string Description { get; set; } = "";
+    [Column("category")]
+    public string Category { get; set; } = "";
+    [Column("in_stock")]
+    public bool InStock { get; set; }
+    [Column("rating")]
+    public int Rating { get; set; }
+}
+```
+
+</Tab>
+</Tabs>
+
+## How the Index Works
+
+- The [Unicode words tokenizer](/reference/tokenizers/available-tokenizers/unicode) splits the title and description into words. Indexing them separately lets you boost title matches. The [`pnorms` setting](/reference/indexing/field-types/text#faster-bm25-queries) trades some index space for faster BM25 scoring.
+- [Edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams) index the first 2 to 10 characters of each title word. The [alias](/reference/tokenizers/multiple-per-field) `title_prefix` lets autocomplete use those prefixes without changing how a full-text query searches `title`.
+- The [literal tokenizer](/reference/tokenizers/available-tokenizers/literal) keeps each category label intact for counting and filtering. The remaining fields let the queries filter on stock, sort by rating, and use `id` to break ties.
+
+## Check the Results
+
+| Product           | What to check in the feature guides                                                                       |
+| ----------------- | --------------------------------------------------------------------------------------------------------- |
+| Running shoes     | A title match for `running shoes` ranks first.                                                            |
+| Trail trainers    | The query matches both words in the description and ranks this product second.                            |
+| Running shorts    | Its rating of 2 excludes it from ranked search. It contributes to **Clothing (1)** in faceted navigation. |
+| Running shoes pro | Autocomplete excludes this out-of-stock product even though `sh` matches its title.                       |
+| Rain jacket       | This product belongs to Clothing but doesn’t count toward the results for `running`.                      |
+
+## Next Steps
+
+Use the index to [rank matches and handle typos](/guides/full-text-search), [suggest titles as users type](/guides/autocomplete), or [filter results by category](/guides/faceted-search).

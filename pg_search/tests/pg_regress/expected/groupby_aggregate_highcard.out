@@ -90,9 +90,9 @@ LIMIT 5 OFFSET 5;
                                                          QUERY PLAN                                                          
 -----------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: rating, (pdb.agg_fn('COUNT(*)'::text))
+   Output: rating, (count(*))
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.products
-         Output: rating, pdb.agg_fn('COUNT(*)'::text)
+         Output: rating, (count(*))
          Index: products_idx
          Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
            Applies to Aggregates: COUNT(*)
@@ -165,9 +165,9 @@ LIMIT 0;
                                                          QUERY PLAN                                                          
 -----------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: rating, (pdb.agg_fn('COUNT(*)'::text))
+   Output: rating, (count(*))
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.products
-         Output: rating, pdb.agg_fn('COUNT(*)'::text)
+         Output: rating, (count(*))
          Index: products_idx
          Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
            Applies to Aggregates: COUNT(*)
@@ -196,9 +196,9 @@ LIMIT 10000;
                                                             QUERY PLAN                                                             
 -----------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: rating, (pdb.agg_fn('COUNT(*)'::text))
+   Output: rating, (count(*))
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.products
-         Output: rating, pdb.agg_fn('COUNT(*)'::text)
+         Output: rating, (count(*))
          Index: products_idx
          Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
            Applies to Aggregates: COUNT(*)

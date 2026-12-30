@@ -68,5 +68,39 @@ SELECT plan_uses(
     WHERE l.category ||| 'a' AND l.active ORDER BY l.id LIMIT 5$$,
   'ParadeDB Join Scan') AS join_when_predicate_present;
 
+-- === Partial-indexed table not first in FROM / JOIN (varno > 1, issue #7900) ===
+-- Base Scan when partial-indexed table is second (varno = 2):
+SET enable_seqscan = off;
+SET enable_indexscan = off;
+SET enable_bitmapscan = off;
+SELECT plan_uses(
+  $$SELECT l.id FROM (VALUES (1)) v(x), pig_left l
+    WHERE l.category ||| 'a' AND l.active$$,
+  'ParadeDB Base Scan') AS base_when_second_table;
+RESET enable_seqscan;
+RESET enable_indexscan;
+RESET enable_bitmapscan;
+-- Aggregate Scan (Tantivy) when partial-indexed table is second (varno = 2):
+SELECT plan_uses(
+  $$SELECT count(*) FROM (VALUES (1)) v(x), pig_left l
+    WHERE l.category ||| 'a' AND l.active$$,
+  'ParadeDB Aggregate Scan') AS agg_when_second_table;
+SELECT count(*) AS agg_second_table_count
+FROM (VALUES (1)) v(x), pig_left l
+WHERE l.category ||| 'a' AND l.active;
+-- Aggregate Scan (DataFusion) over join when partial-indexed table is second:
+SELECT plan_uses(
+  $$SELECT count(*) FROM pig_right r JOIN pig_left l ON r.left_id = l.id
+    WHERE l.category ||| 'a' AND l.active$$,
+  'ParadeDB Aggregate Scan') AS agg_join_when_second_table;
+SELECT count(*) AS agg_join_second_table_count
+FROM pig_right r JOIN pig_left l ON r.left_id = l.id
+WHERE l.category ||| 'a' AND l.active;
+-- Join Scan when partial-indexed table is second:
+SELECT plan_uses(
+  $$SELECT l.id FROM pig_right r JOIN pig_left l ON r.left_id = l.id
+    WHERE l.category ||| 'a' AND l.active ORDER BY l.id LIMIT 5$$,
+  'ParadeDB Join Scan') AS join_when_second_table;
+
 DROP FUNCTION plan_uses(text, text);
 DROP TABLE pig_left, pig_right;

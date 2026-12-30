@@ -6,7 +6,7 @@
 ## Query Info (statistics from 20m dataset):
 
 - `users.reputation >= 100000`: 1,113 matching users (~0.05% of `users`), broadcast to Stage 2.
-  - `users.user_uuid` has no unique constraint in Postgres (so the planner treats the join as potentially fanning out, while runtime `avg_fanout` remains 100%, 1:1 with `users.id`), making late decoding above partial aggregation important to avoid eagerly decoding `p.body` for every scanned row.
+  - `users.user_uuid` has a `UNIQUE` index mirroring `users.id` (so the join is 1:1 with `users.id` and `DeferredPlacementRule` sees `Expansion::No`).
   - Density per segment is `1,113 / ~625K ≈ 0.0018`, comfortably below `paradedb.term_set_bitset_max_density_multi` (`0.005`), keeping the dynamic filter on `bitset_from_postings`.
 - `stackoverflow_posts` (`post_type_id = 2 AND owner_display_name IS NULL`): ~1.52M matching answers scanned across 32 segments after dynamic filter pushdown.
 - `p.body` stands in for a unique dictionary-backed tiebreaker (such as a `UUID` primary key): ~99.96% non-null and unique, though wider (~914B avg) than a 36B `UUID`.

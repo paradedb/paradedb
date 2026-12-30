@@ -33,7 +33,7 @@ GROUP BY a ORDER BY a NULLS LAST;
                                                        QUERY PLAN                                                       
 ------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.count_key
-   Output: a, pdb.agg_fn('COUNT'::text), pdb.agg_fn('COUNT(*)'::text)
+   Output: a, (count(a)), (count(*))
    Index: count_key_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: COUNT(a), COUNT(*)
@@ -130,10 +130,10 @@ GROUP BY big ORDER BY 2, 1;
                                                                              QUERY PLAN                                                                              
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Output: (pdb.agg_fn('COUNT'::text)), (pdb.agg_fn('COUNT(*)'::text)), big
-   Sort Key: (pdb.agg_fn('COUNT(*)'::text)), (pdb.agg_fn('COUNT'::text))
+   Output: (count(big)), (count(*)), big
+   Sort Key: (count(*)), (count(count_sentinel.big))
    ->  Custom Scan (ParadeDB Aggregate Scan) on public.count_sentinel
-         Output: pdb.agg_fn('COUNT'::text), pdb.agg_fn('COUNT(*)'::text), big
+         Output: (count(big)), (count(*)), big
          Index: count_sentinel_idx
          Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
            Applies to Aggregates: COUNT(big), COUNT(*)

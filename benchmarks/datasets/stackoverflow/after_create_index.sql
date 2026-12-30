@@ -16,3 +16,12 @@ $$ BEGIN
     EXECUTE 'CREATE INDEX bench_synonyms_idx ON bench_synonyms USING paradedb ((rule::pdb.unicode_words))'; --
   END IF; --
 END $$;
+
+-- Mirror the UNIQUE constraints on the generated UUID primary-key stand-ins from
+-- create_tables.sql for existing S3 heap snapshots built before those constraints were added.
+-- Naming each index `<table>_<col>_key` matches PostgreSQL's constraint index name so IF NOT EXISTS
+-- stays a no-op once a fresh snapshot includes them.
+-- TODO: Remove these redundant CREATE UNIQUE INDEX statements after new heap snapshots are generated.
+CREATE UNIQUE INDEX IF NOT EXISTS stackoverflow_posts_post_uuid_key ON stackoverflow_posts (post_uuid);
+CREATE UNIQUE INDEX IF NOT EXISTS comments_comment_uuid_key ON comments (comment_uuid);
+CREATE UNIQUE INDEX IF NOT EXISTS users_user_uuid_key ON users (user_uuid);

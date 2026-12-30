@@ -15,9 +15,16 @@ SELECT pdb.agg('{"filter": "*"}') FROM mock_items
 WHERE id @@@ pdb.all();
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select(() => ({ agg: facets.count() }))
+    .where((f) => search.all(f.id))
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     agg: search.agg({ filter: "*" }),
@@ -36,7 +43,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -45,8 +51,7 @@ stmt = (
     .where(search.all(MockItem.id))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -56,10 +61,10 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.All(item.Id))
     .Select(item => EF.Functions.Agg(new { filter = "*" }))
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -67,9 +72,11 @@ await dbContext
 ```ini Expected Response
        agg
 -----------------
- {"doc_count": 41}
+ {"value": 41.0}
 (1 row)
 ```
+
+The row count is in `value`. When you use the same aggregate with `OVER ()` for [faceted search](/reference/aggregates/facets), the count is in `doc_count`.
 
 ## Count Non-Null Field Values
 
@@ -82,9 +89,16 @@ SELECT pdb.agg('{"value_count": {"field": "rating"}}') FROM mock_items
 WHERE id @@@ pdb.all();
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select(() => ({ agg: facets.valueCount("rating") }))
+    .where((f) => search.all(f.id))
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     agg: search.agg({ value_count: { field: "rating" } }),
@@ -103,7 +117,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import facets, pdb, search
 
 stmt = (
@@ -112,8 +125,7 @@ stmt = (
     .where(search.all(MockItem.id))
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -123,10 +135,10 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.All(item.Id))
     .Select(item => EF.Functions.Agg(new { value_count = new { field = "rating" } }))
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -139,6 +151,41 @@ await dbContext
 ```
 
 See the [Tantivy documentation](https://docs.rs/tantivy/latest/tantivy/aggregation/metric/struct.CountAggregation.html) for all available `value_count` options, including `missing`, which supplies a value for documents without one.
+
+## Cap a Count
+
+<Note>Capped counts are available in ParadeDB **`0.28.5+`**.</Note>
+
+To show a total such as "1000+ results", count rows with `{"count": {"up_to": N}}`. The count is tracked up to that number, and `relation` says whether it is exact:
+
+- `"eq"`: the number is the exact count.
+- `"gte"`: more rows matched than the limit, and the number is the limit.
+
+```sql SQL
+SELECT pdb.agg('{"count": {"up_to": 10}}') FROM mock_items
+WHERE id @@@ pdb.all();
+```
+
+```ini Expected Response
+               agg
+----------------------------------
+ {"value": 10, "relation": "gte"}
+(1 row)
+```
+
+With a limit above the number of matching rows, the count is exact:
+
+```sql SQL
+SELECT pdb.agg('{"count": {"up_to": 100}}') FROM mock_items
+WHERE id @@@ pdb.all();
+```
+
+```ini Expected Response
+               agg
+---------------------------------
+ {"value": 41, "relation": "eq"}
+(1 row)
+```
 
 ## SQL Count Syntax
 

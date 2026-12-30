@@ -426,7 +426,7 @@ SELECT COUNT(*)
 FROM agg_nonequi_products p
 JOIN agg_nonequi_promos pr ON p.unindexed_stock < pr.min_rating
 WHERE p.description ||| 'laptop';
-WARNING:  Aggregate Scan (DataFusion) not used: outer-join ON residual predicates are not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: outer-join ON residual predicates are not supported (tables: p, pr)
                                                                                                       QUERY PLAN                                                                                                      
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -446,7 +446,7 @@ SELECT COUNT(*)
 FROM agg_nonequi_products p
 JOIN agg_nonequi_promos pr ON p.unindexed_stock < pr.min_rating
 WHERE p.description ||| 'laptop';
-WARNING:  Aggregate Scan (DataFusion) not used: outer-join ON residual predicates are not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: outer-join ON residual predicates are not supported (tables: p, pr)
  count 
 -------
      0

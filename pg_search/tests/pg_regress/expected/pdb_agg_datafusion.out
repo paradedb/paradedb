@@ -663,7 +663,7 @@ ORDER BY category;
                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                  
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.pa_products
-   Output: category, pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('pdb.agg'::text), pdb.agg_fn('COUNT(*)'::text)
+   Output: category, (pdb.agg('{"aggs": {"total": {"sum": {"field": "price"}}}, "terms": {"field": "brand", "order": {"_key": "asc"}}}'::jsonb)), (pdb.agg('{"sum": {"field": "price"}}'::jsonb)), (count(*))
    Index: pa_products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"aggs":{"total":{"sum":{"field":"price"}}},"terms":{"field":"brand","order":{"_key":"asc"}}}), CUSTOM_AGG({"sum":{"field":"price"}}), COUNT(*)
@@ -733,7 +733,7 @@ ORDER BY category;
                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                  
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.pa_products
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"range": {"field": "price", "ranges": [{"to": 100}]}}'::jsonb))
    Index: pa_products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"range":{"field":"price","ranges":[{"to":100}]}})
@@ -750,7 +750,7 @@ ORDER BY category;
                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                  
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.pa_products
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"sum": {"field": "metadata.qty"}}'::jsonb))
    Index: pa_products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"sum":{"field":"metadata.qty"}})
@@ -857,7 +857,7 @@ WHERE (p.description ||| 'laptop' OR p.description ||| 'shoes');
                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                  
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.pa_products p
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"terms": {"field": "p.category", "order": {"_key": "asc"}}}'::jsonb))
    Index: pa_products_idx
    Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"category","order":{"_key":"asc"}}})
@@ -912,12 +912,12 @@ LIMIT 2;
                                                                                                                                                                                                         QUERY PLAN                                                                                                                                                                                                        
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: category, (pdb.agg_fn('COUNT(*)'::text)), (pdb.agg_fn('pdb.agg'::text))
+   Output: category, (count(*)), (pdb.agg('{"aggs": {"again": {"terms": {"field": "brand"}}}, "terms": {"field": "brand", "order": {"_key": "asc"}}}'::jsonb))
    ->  Sort
-         Output: category, (pdb.agg_fn('COUNT(*)'::text)), (pdb.agg_fn('pdb.agg'::text))
-         Sort Key: (pdb.agg_fn('COUNT(*)'::text)) DESC
+         Output: category, (count(*)), (pdb.agg('{"aggs": {"again": {"terms": {"field": "brand"}}}, "terms": {"field": "brand", "order": {"_key": "asc"}}}'::jsonb))
+         Sort Key: (count(*)) DESC
          ->  Custom Scan (ParadeDB Aggregate Scan) on public.pa_products
-               Output: category, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('pdb.agg'::text)
+               Output: category, (count(*)), (pdb.agg('{"aggs": {"again": {"terms": {"field": "brand"}}}, "terms": {"field": "brand", "order": {"_key": "asc"}}}'::jsonb))
                Index: pa_products_idx
                Tantivy Query: {"boolean":{"should":[{"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"with_index":{"query":{"match":{"field":"description","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
                  Applies to Aggregates: COUNT(*), CUSTOM_AGG({"aggs":{"again":{"terms":{"field":"brand"}}},"terms":{"field":"brand","order":{"_key":"asc"}}})
@@ -1089,9 +1089,9 @@ WHERE p.title ||| 'post';
      :       ProjectionExec: expr=[__pdb_k0@0 as __pdb_k0, 0 as __grouping_id, __pdb_m0@1 as __pdb_m0]
      :         AggregateExec: mode=Single, gby=[p_0_tags@0 as __pdb_k0], aggr=[count(1) as __pdb_m0]
      :           UnnestExec
-     :             TantivyDecodeExec: decode=[tags]
-     :               ProjectionExec: expr=[tags@0 as p_0_tags]
-     :                 HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[tags@2]
+     :             ProjectionExec: expr=[array_distinct(tags@1) as p_0_tags]
+     :               TantivyDecodeExec: decode=[tags]
+     :                 HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[author_id@1, tags@2, id@0]
      :                   CooperativeExec
      :                     PgSearchScan: table=a, segments=1, visibility=eager, query="all"
      :                   CooperativeExec
@@ -1142,9 +1142,9 @@ WHERE p.title ||| 'post';
      :       ProjectionExec: expr=[__pdb_k0@0 as __pdb_k0, __pdb_k1@1 as __pdb_k1, 0 as __grouping_id, __pdb_m0@2 as __pdb_m0]
      :         AggregateExec: mode=Single, gby=[name@1 as __pdb_k0, p_0_tags@0 as __pdb_k1], aggr=[count(1) as __pdb_m0]
      :           UnnestExec
-     :             TantivyDecodeExec: decode=[tags]
-     :               ProjectionExec: expr=[tags@0 as p_0_tags, name@1 as name]
-     :                 HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[tags@3, name@1]
+     :             ProjectionExec: expr=[array_distinct(tags@1) as p_0_tags, name@3 as name]
+     :               TantivyDecodeExec: decode=[tags]
+     :                 HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[author_id@2, tags@3, id@0, name@1]
      :                   CooperativeExec
      :                     PgSearchScan: table=a, segments=1, eager=[name], visibility=eager, query="all"
      :                   CooperativeExec
@@ -1225,8 +1225,8 @@ WHERE p.title ||| 'post';
      :       ProjectionExec: expr=[__pdb_k0@0 as __pdb_k0, NULL as __pdb_k1, 1 as __grouping_id, __pdb_m0@1 as __pdb_m0]
      :         AggregateExec: mode=Single, gby=[a_1_tags@0 as __pdb_k0], aggr=[count(1) as __pdb_m0]
      :           UnnestExec
-     :             ProjectionExec: expr=[tags@0 as a_1_tags]
-     :               HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[tags@1]
+     :             ProjectionExec: expr=[array_distinct(tags@2) as a_1_tags]
+     :               HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[author_id@2, id@0, tags@1]
      :                 CooperativeExec
      :                   PgSearchScan: table=a, segments=1, eager=[tags], visibility=eager, query="all"
      :                 CooperativeExec
@@ -1234,11 +1234,11 @@ WHERE p.title ||| 'post';
      :       ProjectionExec: expr=[__pdb_k0@0 as __pdb_k0, __pdb_k1@1 as __pdb_k1, 0 as __grouping_id, __pdb_m0@2 as __pdb_m0]
      :         AggregateExec: mode=Single, gby=[a_1_tags@1 as __pdb_k0, p_0_tags@0 as __pdb_k1], aggr=[count(1) as __pdb_m0]
      :           UnnestExec
-     :             ProjectionExec: expr=[tags@0 as p_0_tags, a_1_tags@1 as a_1_tags]
+     :             ProjectionExec: expr=[array_distinct(tags@0) as p_0_tags, a_1_tags@1 as a_1_tags]
      :               UnnestExec
-     :                 TantivyDecodeExec: decode=[tags]
-     :                   ProjectionExec: expr=[tags@0 as tags, tags@1 as a_1_tags]
-     :                     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[tags@3, tags@1]
+     :                 ProjectionExec: expr=[tags@1 as tags, array_distinct(tags@3) as a_1_tags]
+     :                   TantivyDecodeExec: decode=[tags]
+     :                     HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@0)], projection=[author_id@2, tags@3, id@0, tags@1]
      :                       CooperativeExec
      :                         PgSearchScan: table=a, segments=1, eager=[tags], visibility=eager, query="all"
      :                       CooperativeExec
@@ -1265,12 +1265,12 @@ LIMIT 5;
                                                                                                QUERY PLAN                                                                                                
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: category, (pdb.agg_fn('COUNT(*)'::text)), (pdb.agg_fn('pdb.agg'::text))
+   Output: category, (count(*)), (pdb.agg('{"terms": {"field": "tags", "order": {"_key": "asc"}}}'::jsonb))
    ->  Sort
-         Output: category, (pdb.agg_fn('COUNT(*)'::text)), (pdb.agg_fn('pdb.agg'::text))
-         Sort Key: (pdb.agg_fn('COUNT(*)'::text)) DESC
+         Output: category, (count(*)), (pdb.agg('{"terms": {"field": "tags", "order": {"_key": "asc"}}}'::jsonb))
+         Sort Key: (count(*)) DESC
          ->  Custom Scan (ParadeDB Aggregate Scan) on public.pa_posts
-               Output: category, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('pdb.agg'::text)
+               Output: category, (count(*)), (pdb.agg('{"terms": {"field": "tags", "order": {"_key": "asc"}}}'::jsonb))
                Index: pa_posts_idx
                Tantivy Query: {"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
                  Applies to Aggregates: COUNT(*), CUSTOM_AGG({"terms":{"field":"tags","order":{"_key":"asc"}}})
@@ -1303,7 +1303,7 @@ GROUP BY category;
                                                                                          QUERY PLAN                                                                                         
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.pa_posts
-   Output: category, pdb.agg_fn('pdb.agg'::text)
+   Output: category, (pdb.agg('{"terms": {"field": "tags", "order": {"_key": "asc"}}}'::jsonb))
    Index: pa_posts_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"title","value":"post","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"tags","order":{"_key":"asc"}}})
@@ -1400,7 +1400,7 @@ FROM pa_posts p JOIN pa_authors a ON p.author_id = a.id
 WHERE p.title ||| 'post'
 GROUP BY p.tags
 ORDER BY p.tags;
-WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column tags is an array, which is not read from the index (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column tags is an array, which is not read from the index (tables: a, p)
                                                                                                      QUERY PLAN                                                                                                     
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  GroupAggregate
@@ -1431,7 +1431,7 @@ FROM pa_posts p JOIN pa_authors a ON p.author_id = a.id
 WHERE p.title ||| 'post'
 GROUP BY p.tags
 ORDER BY p.tags;
-WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column tags is an array, which is not read from the index (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column tags is an array, which is not read from the index (tables: a, p)
             tags            | count 
 ----------------------------+-------
  {}                         |     1
@@ -1504,9 +1504,9 @@ WHERE p.title ||| 'post';
      :       ProjectionExec: expr=[__pdb_k0@0 as __pdb_k0, 0 as __grouping_id, agg_0@1 as agg_0, __pdb_m0@2 as __pdb_m0]
      :         AggregateExec: mode=Single, gby=[p_0_tags@1 as __pdb_k0], aggr=[sum(p_0.views) as agg_0, count(1) as __pdb_m0]
      :           UnnestExec
-     :             TantivyDecodeExec: decode=[tags]
-     :               ProjectionExec: expr=[views@0 as views, tags@1 as p_0_tags]
-     :                 HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@1)], projection=[views@1, tags@3]
+     :             ProjectionExec: expr=[views@0 as views, array_distinct(tags@2) as p_0_tags]
+     :               TantivyDecodeExec: decode=[tags]
+     :                 HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, author_id@1)], projection=[views@1, author_id@2, tags@3, id@0]
      :                   CooperativeExec
      :                     PgSearchScan: table=a, segments=1, visibility=eager, query="all"
      :                   CooperativeExec

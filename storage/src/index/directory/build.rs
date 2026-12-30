@@ -115,7 +115,7 @@ impl Directory for BuildDirectory {
             .cloned()
             .ok_or_else(|| OpenReadError::FileDoesNotExist(path.to_path_buf()))?;
         let len = file.lock().len;
-        Ok(Arc::new(BuildFileReader { file, len }))
+        Ok(Arc::new(BuildFileReader::new(file, len)))
     }
 
     fn delete(&self, path: &Path) -> Result<(), DeleteError> {
@@ -304,9 +304,50 @@ impl TerminatingWrite for BuildFileWriter {
     }
 }
 
+/// Reads a build file through a one-block cache.
+///
+/// Merges mostly read chunks of a file sequentially, often a byte at a time. Caching a block
+/// at-a-time turns many small reads into larger one. Writers only append and readers fix the file
+/// length when they open, so a cached block cannot go stale.
+///
+/// Blocks are `pg_sys::BLCKSZ` sized and aligned
 struct BuildFileReader {
     file: SharedFile,
     len: usize,
+    /// The last block read: its starting offset and its bytes, clipped to `len`.
+    block: Mutex<Option<(usize, OwnedBytes)>>,
+}
+
+impl BuildFileReader {
+    const BLOCK_LEN: usize = pg_sys::BLCKSZ as usize;
+
+    fn new(file: SharedFile, len: usize) -> Self {
+        Self {
+            file,
+            len,
+            block: Mutex::new(None),
+        }
+    }
+
+    /// Returns the start offset and bytes of the block containing `offset`, which must be below
+    /// `len`.
+    fn block(&self, offset: usize) -> io::Result<(usize, OwnedBytes)> {
+        assert!(offset < self.len);
+        let start = offset / Self::BLOCK_LEN * Self::BLOCK_LEN;
+        let mut block = self.block.lock();
+        if let Some((cached_start, bytes)) = &*block
+            && *cached_start == start
+        {
+            // block is cached, use it.
+            return Ok((start, bytes.clone()));
+        }
+        let end = start.saturating_add(Self::BLOCK_LEN).min(self.len);
+        let mut data = vec![0; end - start];
+        self.file.lock().read_exact_at(&mut data, start)?;
+        let bytes = OwnedBytes::new(data);
+        *block = Some((start, bytes.clone()));
+        Ok((start, bytes))
+    }
 }
 
 impl fmt::Debug for BuildFileReader {
@@ -332,10 +373,39 @@ impl FileHandle for BuildFileReader {
                 "invalid file range",
             ));
         }
+        if range.start == end {
+            return Ok(OwnedBytes::empty());
+        }
+        if range.start / Self::BLOCK_LEN == (end - 1) / Self::BLOCK_LEN {
+            let (start, block) = self.block(range.start)?;
+            let range = range.start - start..end - start;
+            // Copy partial reads so that a caller retaining a few bytes does not pin the block.
+            return Ok(if range.len() == block.len() {
+                block
+            } else {
+                OwnedBytes::new(block[range].to_vec())
+            });
+        }
+        // Reads spanning blocks are usually large; read them directly.
         let mut data = vec![0; end - range.start];
         let file = self.file.lock();
         file.read_exact_at(&mut data, range.start)?;
         Ok(OwnedBytes::new(data))
+    }
+
+    fn read_byte(&self, offset: usize) -> io::Result<u8> {
+        if offset >= self.len {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "byte offset is outside the file",
+            ));
+        }
+        let (start, block) = self.block(offset)?;
+        Ok(block[offset - start])
+    }
+
+    fn storage_block_len(&self) -> Option<usize> {
+        Some(Self::BLOCK_LEN)
     }
 }
 
@@ -349,19 +419,40 @@ mod tests {
     fn test_build_directory_interleaved_io_and_delete() {
         let directory = BuildDirectory::new();
         let path = Path::new("component.fast");
-        let data: Vec<_> = (0..pg_sys::BLCKSZ as usize * 3).map(|i| i as u8).collect();
+        let block_len = pg_sys::BLCKSZ as usize;
+        let data: Vec<_> = (1..=255).cycle().take(block_len * 3).collect();
         let mut writer = directory.open_write(path).unwrap();
         writer.write_all(&data).unwrap();
         writer.flush().unwrap();
         let reader = directory.clone().open_read(path).unwrap();
+        assert_eq!(reader.storage_block_len(), Some(block_len));
+        for offset in [0, block_len - 1, block_len, data.len() - 1] {
+            assert_eq!(reader.read_byte(offset).unwrap(), data[offset]);
+        }
+        let cross_block = block_len - 2..block_len + 2;
         assert_eq!(
-            reader.read_bytes_slice(8000..9000).unwrap().as_ref(),
-            &data[8000..9000]
+            reader
+                .read_bytes_slice(cross_block.clone())
+                .unwrap()
+                .as_ref(),
+            &data[cross_block]
         );
         writer.write_all(b"tail").unwrap();
         writer.terminate().unwrap();
+        assert_eq!(
+            reader.read_byte(data.len()).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert_eq!(reader.read_bytes().unwrap().as_ref(), data);
         let final_reader = directory.open_read(path).unwrap();
+        assert_eq!(final_reader.read_byte(data.len()).unwrap(), b't');
+        assert_eq!(
+            final_reader
+                .read_byte(final_reader.len())
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
         assert_eq!(
             final_reader
                 .read_bytes_slice(data.len()..data.len() + 4)
@@ -374,6 +465,56 @@ mod tests {
         assert_eq!(
             reader.read_bytes_slice(0..32).unwrap().as_ref(),
             &data[..32]
+        );
+    }
+
+    #[pg_test]
+    fn test_build_file_reader_caches_last_block() {
+        let directory = BuildDirectory::new();
+        let path = Path::new("cached.fast");
+        let block_len = pg_sys::BLCKSZ as usize;
+        let data: Vec<_> = (0..=250).cycle().take(block_len * 2 + 10).collect();
+        let mut writer = directory.open_write(path).unwrap();
+        writer.write_all(&data).unwrap();
+        writer.terminate().unwrap();
+        let file = directory.files.lock().get(path).unwrap().clone();
+        let reader = BuildFileReader::new(file, data.len());
+        let cached_start = || reader.block.lock().as_ref().map(|(start, _)| *start);
+
+        assert_eq!(cached_start(), None);
+        for offset in [1, 0, block_len - 1] {
+            assert_eq!(reader.read_byte(offset).unwrap(), data[offset]);
+        }
+        assert_eq!(cached_start(), Some(0));
+        assert_eq!(reader.read_bytes(3..9).unwrap().as_ref(), &data[3..9]);
+        assert_eq!(cached_start(), Some(0));
+
+        // Reads spanning blocks bypass the cache.
+        let cross_block = block_len - 2..block_len + 2;
+        assert_eq!(
+            reader.read_bytes(cross_block.clone()).unwrap().as_ref(),
+            &data[cross_block]
+        );
+        assert_eq!(cached_start(), Some(0));
+
+        // The final block is clipped to the reader's length.
+        let tail = block_len * 2..data.len();
+        assert_eq!(
+            reader.read_bytes(tail.clone()).unwrap().as_ref(),
+            &data[tail]
+        );
+        assert_eq!(cached_start(), Some(block_len * 2));
+        assert_eq!(
+            reader.block.lock().as_ref().unwrap().1.len(),
+            data.len() - block_len * 2
+        );
+        assert_eq!(reader.read_byte(block_len).unwrap(), data[block_len]);
+        assert_eq!(cached_start(), Some(block_len));
+        assert!(
+            reader
+                .read_bytes(data.len()..data.len())
+                .unwrap()
+                .is_empty()
         );
     }
 

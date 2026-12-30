@@ -307,65 +307,6 @@ mod tests {
     }
 
     #[test]
-    fn immutable_tree_paths_and_bounds() {
-        for count in [1, 2, 3, 6, 7, 19, 55, 200] {
-            for known_end in [false, true] {
-                let mut pages = MemoryPages {
-                    nodes: Vec::new(),
-                    leaves: (0..count).map(|i| 10 + i * 7..17 + i * 7).collect(),
-                    reads: Cell::new(0),
-                };
-                let entries = pages
-                    .leaves
-                    .iter()
-                    .enumerate()
-                    .map(|(address, range)| Entry {
-                        start: range.start,
-                        address,
-                    })
-                    .collect();
-                let root = Node::build(entries, 2, 3, |node| {
-                    let address = pages.nodes.len();
-                    pages.nodes.push(node.clone());
-                    address
-                });
-                let level = root.level;
-                let end = 10 + count * 7;
-                let mut tree = TreeReader::new(Arc::new(root), known_end.then_some(end)).unwrap();
-                assert!(tree.get(&pages, 9).unwrap().is_none());
-                assert_eq!(pages.reads.get(), 0);
-                assert_eq!(
-                    tree.get(&pages, end - 1).unwrap().unwrap(),
-                    pages.leaves.last().unwrap()
-                );
-                assert_eq!(pages.reads.get(), level as usize + 1);
-                for _ in 0..5 {
-                    assert_eq!(
-                        tree.get(&pages, end - 1).unwrap().unwrap(),
-                        pages.leaves.last().unwrap()
-                    );
-                }
-                assert_eq!(pages.reads.get(), level as usize + 1);
-                for key in (10..end).rev() {
-                    assert_eq!(
-                        tree.get(&pages, key).unwrap().unwrap(),
-                        &pages.leaves[((key - 10) / 7) as usize]
-                    );
-                }
-                assert_eq!(pages.reads.get(), pages.nodes.len() + pages.leaves.len());
-                if known_end {
-                    assert!(tree.get(&pages, end).unwrap().is_none());
-                } else {
-                    assert_eq!(
-                        tree.get(&pages, end).unwrap().unwrap(),
-                        pages.leaves.last().unwrap()
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
     fn immutable_tree_rejects_invalid_children() {
         let entries = vec![
             Entry {
@@ -436,6 +377,419 @@ mod tests {
             let mut tree = TreeReader::new(Arc::new(root), Some(30)).unwrap();
             assert!(tree.get(&pages, 10).is_err());
             assert_eq!(pages.reads.get(), 1);
+        }
+    }
+}
+
+/// Property tests comparing the tree with a linear search over the same leaves.
+#[cfg(test)]
+mod proptests {
+    use super::*;
+    use proptest::prelude::*;
+    use proptest::sample::Index;
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+    use std::ops::Range;
+
+    /// A leaf as `read_leaf` returns it: the page that was read, and the keys it was read as
+    /// covering. Like a real mapping page, a leaf knows how many keys it holds but not where they
+    /// start, so a leaf read with the wrong bounds reports the wrong keys.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct Leaf {
+        address: usize,
+        keys: Range<u32>,
+    }
+
+    /// Written directory nodes and leaves in memory, counting reads of each.
+    struct Pages {
+        nodes: Vec<Node<u32, usize>>,
+        leaf_lens: Vec<u32>,
+        node_reads: Vec<Cell<usize>>,
+        leaf_reads: Vec<Cell<usize>>,
+    }
+
+    impl Pages {
+        fn reads(&self) -> impl Iterator<Item = usize> + '_ {
+            self.node_reads
+                .iter()
+                .chain(&self.leaf_reads)
+                .map(Cell::get)
+        }
+    }
+
+    impl PageReader<u32, usize> for Pages {
+        type Node = Arc<Node<u32, usize>>;
+        type Leaf = Leaf;
+
+        fn read_node(
+            &self,
+            address: usize,
+            _: Bounds<u32>,
+        ) -> Result<Arc<Node<u32, usize>>, InvalidNode> {
+            let node = self.nodes.get(address).ok_or(InvalidNode)?;
+            self.node_reads[address].set(self.node_reads[address].get() + 1);
+            Ok(Arc::new(node.clone()))
+        }
+
+        /// Checks the same thing `blocklist::reader::MappingReader::read_leaf` checks: that the
+        /// leaf's length reaches a known end.
+        fn read_leaf(&self, address: usize, bounds: Bounds<u32>) -> Result<Leaf, InvalidNode> {
+            let len = *self.leaf_lens.get(address).ok_or(InvalidNode)?;
+            self.leaf_reads[address].set(self.leaf_reads[address].get() + 1);
+            let keys = bounds.start..bounds.start + len;
+            if bounds.end.is_some_and(|end| end != keys.end) {
+                return Err(InvalidNode);
+            }
+            Ok(Leaf { address, keys })
+        }
+    }
+
+    /// Leaves of consecutive key ranges, capacities to build the tree with, and whether the
+    /// reader is told where the last leaf ends.
+    #[derive(Debug, Clone)]
+    struct Fixture {
+        first: u32,
+        leaf_lens: Vec<u32>,
+        root_capacity: usize,
+        page_capacity: usize,
+        known_end: bool,
+    }
+
+    impl Fixture {
+        fn starts(&self) -> Vec<u32> {
+            self.leaf_lens
+                .iter()
+                .scan(self.first, |next, len| {
+                    let start = *next;
+                    *next += len;
+                    Some(start)
+                })
+                .collect()
+        }
+
+        fn end(&self) -> u32 {
+            self.first + self.leaf_lens.iter().sum::<u32>()
+        }
+
+        fn build(&self) -> (Pages, Node<u32, usize>) {
+            let entries = self
+                .starts()
+                .into_iter()
+                .enumerate()
+                .map(|(address, start)| Entry { start, address })
+                .collect();
+            let mut nodes = Vec::new();
+            let root = Node::build(entries, self.root_capacity, self.page_capacity, |node| {
+                nodes.push(node.clone());
+                nodes.len() - 1
+            });
+            let pages = Pages {
+                node_reads: nodes.iter().map(|_| Cell::new(0)).collect(),
+                leaf_reads: self.leaf_lens.iter().map(|_| Cell::new(0)).collect(),
+                nodes,
+                leaf_lens: self.leaf_lens.clone(),
+            };
+            (pages, root)
+        }
+
+        fn reader(&self, root: &Node<u32, usize>) -> TreeReader<u32, usize, Leaf> {
+            TreeReader::new(Arc::new(root.clone()), self.known_end.then(|| self.end()))
+                .expect("a built root is valid")
+        }
+
+        /// The linear-search answer: the last leaf starting at or before `key`.
+        fn expected(&self, key: u32) -> Option<Leaf> {
+            if key < self.first || (self.known_end && key >= self.end()) {
+                return None;
+            }
+            let starts = self.starts();
+            let address = starts.partition_point(|&start| start <= key) - 1;
+            Some(Leaf {
+                address,
+                keys: starts[address]..starts[address] + self.leaf_lens[address],
+            })
+        }
+
+        /// Every key the leaves cover, and a few on either side.
+        fn keys(&self) -> Range<u32> {
+            self.first.saturating_sub(3)..self.end() + 3
+        }
+
+        fn key(&self, pick: Index) -> u32 {
+            let keys = self.keys();
+            keys.start + pick.index(keys.len()) as u32
+        }
+    }
+
+    fn fixture(max_leaves: usize) -> impl Strategy<Value = Fixture> {
+        (
+            0u32..1000,
+            prop::collection::vec(1u32..20, 1..=max_leaves),
+            1usize..8,
+            2usize..8,
+            any::<bool>(),
+        )
+            .prop_map(
+                |(first, leaf_lens, root_capacity, page_capacity, known_end)| Fixture {
+                    first,
+                    leaf_lens,
+                    root_capacity,
+                    page_capacity,
+                    known_end,
+                },
+            )
+    }
+
+    fn lookup(tree: &mut TreeReader<u32, usize, Leaf>, pages: &Pages, key: u32) -> Option<Leaf> {
+        tree.get(pages, key)
+            .expect("an uncorrupted tree is valid")
+            .cloned()
+    }
+
+    /// What a walk of the built tree found, in key order.
+    struct Walked {
+        seen_nodes: Vec<bool>,
+        /// The (address, start) of each leaf.
+        leaves: Vec<(usize, u32)>,
+        /// How far below the root each leaf is.
+        leaf_depths: Vec<u32>,
+        /// The entry counts of the written nodes at each level, left to right.
+        node_lens: BTreeMap<u32, Vec<usize>>,
+    }
+
+    /// Walks the whole built tree, checking every node's bounds and its level against its parent's.
+    fn walk_tree(
+        f: &Fixture,
+        pages: &Pages,
+        root: &Node<u32, usize>,
+    ) -> Result<Walked, TestCaseError> {
+        let mut walked = Walked {
+            seen_nodes: vec![false; pages.nodes.len()],
+            leaves: Vec::new(),
+            leaf_depths: Vec::new(),
+            node_lens: BTreeMap::new(),
+        };
+        let bounds = Bounds {
+            start: f.first,
+            end: Some(f.end()),
+        };
+        walk(pages, root, bounds, 0, &mut walked)?;
+        Ok(walked)
+    }
+
+    fn walk(
+        pages: &Pages,
+        node: &Node<u32, usize>,
+        bounds: Bounds<u32>,
+        depth: u32,
+        walked: &mut Walked,
+    ) -> Result<(), TestCaseError> {
+        prop_assert!(Arc::new(node.clone()).valid_for(bounds));
+        for (i, entry) in node.entries.iter().enumerate() {
+            if node.level == 0 {
+                walked.leaves.push((entry.address, entry.start));
+                walked.leaf_depths.push(depth + 1);
+                continue;
+            }
+            let child = &pages.nodes[entry.address];
+            prop_assert!(
+                !walked.seen_nodes[entry.address],
+                "node {} has two parents",
+                entry.address
+            );
+            walked.seen_nodes[entry.address] = true;
+            prop_assert_eq!(child.level, node.level - 1);
+            walked
+                .node_lens
+                .entry(child.level)
+                .or_default()
+                .push(child.entries.len());
+            let child_bounds = Bounds {
+                start: entry.start,
+                end: node
+                    .entries
+                    .get(i + 1)
+                    .map(|next| next.start)
+                    .or(bounds.end),
+            };
+            walk(pages, child, child_bounds, depth + 1, walked)?;
+        }
+        Ok(())
+    }
+
+    /// A change to one written directory node.
+    #[derive(Debug, Clone)]
+    enum Corruption {
+        Level(u32),
+        ShiftStart {
+            entry: Index,
+            delta: i32,
+        },
+        DropEntry(Index),
+        Clear,
+        /// Points an entry of a node above level 0 at another directory node.
+        Redirect {
+            entry: Index,
+            to: Index,
+        },
+    }
+
+    impl Corruption {
+        /// Applies the change, returning whether it changed anything.
+        fn apply(&self, node: &mut Node<u32, usize>, node_count: usize) -> bool {
+            let before = node.clone();
+            match *self {
+                Corruption::Level(level) => node.level = level,
+                Corruption::ShiftStart { entry, delta } => {
+                    let entry = &mut node.entries[entry.index(before.entries.len())];
+                    entry.start = entry.start.saturating_add_signed(delta);
+                }
+                Corruption::DropEntry(entry) => {
+                    node.entries.remove(entry.index(before.entries.len()));
+                }
+                Corruption::Clear => node.entries.clear(),
+                Corruption::Redirect { entry, to } if node.level > 0 => {
+                    node.entries[entry.index(before.entries.len())].address = to.index(node_count);
+                }
+                Corruption::Redirect { .. } => {}
+            }
+            *node != before
+        }
+    }
+
+    fn corruption() -> impl Strategy<Value = Corruption> {
+        prop_oneof![
+            (0u32..12).prop_map(Corruption::Level),
+            (
+                any::<Index>(),
+                (-5i32..=5).prop_filter("nonzero", |d| *d != 0)
+            )
+                .prop_map(|(entry, delta)| Corruption::ShiftStart { entry, delta }),
+            any::<Index>().prop_map(Corruption::DropEntry),
+            Just(Corruption::Clear),
+            (any::<Index>(), any::<Index>())
+                .prop_map(|(entry, to)| Corruption::Redirect { entry, to }),
+        ]
+    }
+
+    proptest! {
+        /// Property 1: a lookup returns the last leaf starting at or before the key, and nothing
+        /// for a key before the first leaf or at or past a known end.
+        #[test]
+        fn lookup_matches_linear_search(f in fixture(300)) {
+            let (pages, root) = f.build();
+            for key in f.keys() {
+                let mut tree = f.reader(&root);
+                prop_assert_eq!(lookup(&mut tree, &pages, key), f.expected(key), "key {}", key);
+            }
+        }
+
+        /// Property 2: one reader gives the same answers whatever lookups it served before, despite
+        /// caching children and remembering its last position.
+        #[test]
+        fn answers_do_not_depend_on_earlier_lookups(
+            f in fixture(300),
+            picks in prop::collection::vec(any::<Index>(), 1..300),
+        ) {
+            let (pages, root) = f.build();
+            let mut tree = f.reader(&root);
+            for pick in picks {
+                let key = f.key(pick);
+                prop_assert_eq!(lookup(&mut tree, &pages, key), f.expected(key), "key {}", key);
+            }
+        }
+
+        /// Property 3: one reader reads each page at most once, and at most `level + 1` pages per
+        /// lookup.
+        #[test]
+        fn each_page_is_read_at_most_once(
+            f in fixture(300),
+            picks in prop::collection::vec(any::<Index>(), 1..300),
+        ) {
+            let (pages, root) = f.build();
+            let mut tree = f.reader(&root);
+            for pick in picks {
+                let before: usize = pages.reads().sum();
+                lookup(&mut tree, &pages, f.key(pick));
+                let read = pages.reads().sum::<usize>() - before;
+                prop_assert!(read <= root.level as usize + 1, "one lookup read {} pages", read);
+            }
+            prop_assert!(pages.reads().all(|reads| reads <= 1));
+        }
+
+        /// Property 4: the built tree respects both capacities, steps down one level per node, has
+        /// valid bounds everywhere, uses every written node once, reaches every leaf once in key
+        /// order with all leaves at the same depth, and is no taller than the root capacity requires.
+        #[test]
+        fn build_produces_a_valid_minimal_tree(f in fixture(2000)) {
+            let (pages, root) = f.build();
+            prop_assert!(root.entries.len() <= f.root_capacity);
+
+            let mut entries = f.leaf_lens.len();
+            let mut height = 0;
+            while entries > f.root_capacity {
+                entries = entries.div_ceil(f.page_capacity);
+                height += 1;
+            }
+            prop_assert_eq!(root.level, height);
+
+            let walked = walk_tree(&f, &pages, &root)?;
+            prop_assert!(
+                walked.seen_nodes.iter().all(|seen| *seen),
+                "a written node is unreachable"
+            );
+            prop_assert!(walked.node_lens.values().flatten().all(|&len| len <= f.page_capacity));
+            let expected: Vec<_> = f.starts().into_iter().enumerate().collect();
+            prop_assert_eq!(walked.leaves, expected);
+            prop_assert!(
+                walked.leaf_depths.iter().all(|&depth| depth == root.level + 1),
+                "leaves at different depths"
+            );
+        }
+
+        /// Property 6: at every level below the root, every node but the last is full, so the tree
+        /// uses as few directory pages as it can. This replaces a B-tree's half-full minimum: with
+        /// no deletes, packing bounds the page count and the last node at a level may be nearly
+        /// empty.
+        #[test]
+        fn build_packs_every_node_but_the_last_in_each_level(f in fixture(2000)) {
+            let (pages, root) = f.build();
+            let walked = walk_tree(&f, &pages, &root)?;
+            for (level, lens) in &walked.node_lens {
+                let (_, full) = lens.split_last().expect("a level has a node");
+                prop_assert!(
+                    full.iter().all(|&len| len == f.page_capacity),
+                    "level {} has a non-final node that is not full: {:?}",
+                    level,
+                    lens
+                );
+            }
+        }
+
+        /// Property 5: after one written directory node is corrupted, every lookup either fails or
+        /// returns the right leaf with the right keys.
+        ///
+        /// The reader knows the end here. Without it nothing checks the last leaf's length, so a
+        /// corrupted start on the path to it goes undetected. Entries of level-0 nodes are not
+        /// redirected: a leaf does not record its start, so a leaf address pointing at another leaf
+        /// of the same length cannot be detected.
+        #[test]
+        fn corruption_never_routes_to_a_wrong_leaf(
+            f in fixture(40).prop_map(|f| Fixture { known_end: true, ..f }),
+            target in any::<Index>(),
+            corruption in corruption(),
+        ) {
+            let (mut pages, root) = f.build();
+            prop_assume!(!pages.nodes.is_empty());
+            let node_count = pages.nodes.len();
+            let node = &mut pages.nodes[target.index(node_count)];
+            prop_assume!(corruption.apply(node, node_count));
+            for key in f.keys() {
+                let mut tree = f.reader(&root);
+                if let Ok(leaf) = tree.get(&pages, key) {
+                    prop_assert_eq!(leaf.cloned(), f.expected(key), "key {}", key);
+                }
+            }
         }
     }
 }

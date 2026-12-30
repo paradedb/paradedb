@@ -29,8 +29,8 @@ use pgrx::{
 };
 
 pub use aggregate::{
-    MvccVisibility, agg_fn_oid, agg_funcoid, agg_funcoids, combine_agg_funcoid, is_agg_funcoid,
-    is_combine_agg_funcoid, pdb_agg_spec, visibility_from_agg_arg,
+    AggVisibility, CountLimit, MvccVisibility, agg_funcoid, agg_funcoids, combine_agg_funcoid,
+    is_agg_funcoid, is_combine_agg_funcoid, pdb_agg_spec, visibility_from_agg_arg,
 };
 pub use rustc_hash::FxHashMap as HashMap;
 pub use rustc_hash::FxHashSet as HashSet;
@@ -39,6 +39,7 @@ use std::ffi::CStr;
 use std::fmt::{Debug, Display, Formatter};
 use std::ops::Deref;
 use tantivy::json_utils::split_json_path;
+use tantivy::vector::Nulls;
 
 use crate::postgres::customscan::expr_eval::PreparedPgExpr;
 use crate::postgres::customscan::parameterized_value::fetch_extern_param;
@@ -386,6 +387,21 @@ mod query_vector_bytes {
     }
 }
 
+struct TmpMemoryContextGuard {
+    tmp_ctx: pg_sys::MemoryContext,
+    old_ctx: pg_sys::MemoryContext,
+    owner: crate::postgres::resowner::ResourceOwnerStamp,
+}
+
+crate::impl_safe_drop!(TmpMemoryContextGuard, |self| {
+    let tmp_ctx = self.tmp_ctx;
+    let old_ctx = self.old_ctx;
+    self.owner.run_if_live(|| unsafe {
+        pg_sys::MemoryContextSwitchTo(old_ctx);
+        pg_sys::MemoryContextDelete(tmp_ctx);
+    });
+});
+
 impl QueryVector {
     pub fn resolved(&self) -> Option<&[f32]> {
         match self {
@@ -404,6 +420,23 @@ impl QueryVector {
         let paramid = match self {
             QueryVector::Resolved(_) => return true,
             QueryVector::Expr(expr_str) | QueryVector::InitPlan(expr_str) => {
+                // Evaluate in a short-lived child context so rescans (e.g. LATERAL loops) do not
+                // leak serialized node trees, ExprState, or detoasted/cast vectors into
+                // es_query_cxt.
+                let owner = crate::postgres::resowner::ResourceOwnerStamp::current();
+                let tmp_ctx = pg_sys::AllocSetContextCreateExtended(
+                    (*estate).es_query_cxt,
+                    c"pg_search query vector resolve".as_ptr(),
+                    pg_sys::ALLOCSET_DEFAULT_MINSIZE as usize,
+                    pg_sys::ALLOCSET_DEFAULT_INITSIZE as usize,
+                    pg_sys::ALLOCSET_DEFAULT_MAXSIZE as usize,
+                );
+                let old_ctx = pg_sys::MemoryContextSwitchTo(tmp_ctx);
+                let _cleanup = TmpMemoryContextGuard {
+                    tmp_ctx,
+                    old_ctx,
+                    owner,
+                };
                 let prepared = PreparedPgExpr::from_serialized(expr_str, &[]);
                 let expr_state = pg_sys::ExecInitExpr(prepared.as_ptr(), planstate);
                 let econtext = (*planstate).ps_ExprContext;
@@ -469,6 +502,12 @@ impl ScoreOrderExpr {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct VectorDistinctKey {
+    pub field: FieldName,
+    pub nulls: Nulls,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum OrderByFeature {
     Score {
         rti: u32,
@@ -497,7 +536,12 @@ pub enum OrderByFeature {
         metric: VectorMetric,
         /// A fast field the search keeps one hit per value of: each value's nearest document.
         /// `LIMIT` and `OFFSET` then count values.
-        distinct_by: Option<FieldName>,
+        distinct_by: Option<VectorDistinctKey>,
+    },
+    /// A JoinScan `SELECT DISTINCT` sort key that is a selected expression: the
+    /// DISTINCT computes it as output column `col_{index + 1}`.
+    DistinctExpr {
+        index: usize,
     },
 }
 
@@ -527,6 +571,7 @@ impl std::fmt::Display for OrderByFeature {
             Self::VectorDistance { name, metric, .. } => {
                 write!(f, "{name} {} vector", metric.operator())
             }
+            Self::DistinctExpr { index } => write!(f, "col_{}", index + 1),
         }
     }
 }

@@ -33,7 +33,6 @@ inputs:
     description: "Docker Compose file with the paradedb service. Defaults to the shared S3 configuration"
     required: false
     default: ""
-
   cpu_limit:
     description: "Optional database CPU limit, pinned to cores 0 through limit-1"
     default: ""
@@ -46,7 +45,9 @@ inputs:
   max_parallel_workers_per_gather:
     description: "Optional PostgreSQL parallel-query worker limit"
     default: ""
-
+  vectorchord_ref:
+    description: "VectorChord revision to install for VectorChord indexes"
+    default: ""
   index_name:
     description: "Optional index/engine name enabling S3 index snapshot caching (e.g. pg_search, vectorchord)"
     required: false
@@ -122,6 +123,10 @@ runs:
         install_cargo_pgrx: "false"
         cache_prefix_key: "v2-benchmarks-rust-cache"
         cache_save: "true"
+
+    - name: Configure PGDG APT Repository
+      if: inputs.snapshot_format == 'pgbackrest'
+      uses: ./.github/actions/setup-postgres/pgdg
 
     - name: Install Benchmark Dependencies
       if: inputs.snapshot_format == 'pgbackrest'
@@ -357,6 +362,13 @@ runs:
           echo "needs_snapshot=true"
           echo "cache_summary=Index cache (\`${DATASET}\` / \`${SIZE}\` / \`${INDEX_NAME}\`): \`MISS\` (reason: \`extension_refresh_failed\`, fingerprint: \`${FINGERPRINT}\`)"
         } >> "$GITHUB_OUTPUT"
+
+    # Inspecting a restored VectorChord index requires its access method.
+    - name: Set Up VectorChord
+      if: inputs.index_name == 'vectorchord'
+      uses: ./.github/actions/setup-vectorchord
+      with:
+        ref: ${{ inputs.vectorchord_ref }}
 
     - name: Verify Restored Visibility Map
       if: inputs.snapshot_format == 'pgbackrest'

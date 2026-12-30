@@ -1526,18 +1526,21 @@ WITH grouped AS MATERIALIZED (
 SELECT * FROM grouped WHERE account_id = 2 ORDER BY kind;
                                                                                             QUERY PLAN                                                                                            
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- CTE Scan on grouped
+ Sort
    Output: grouped.account_id, grouped.kind, grouped.n
-   Filter: (grouped.account_id = 2)
+   Sort Key: grouped.kind
    CTE grouped
      ->  Custom Scan (ParadeDB Aggregate Scan) on public.pinned_key_items
-           Output: account_id, kind, pdb.agg_fn('COUNT(*)'::text)
+           Output: account_id, kind, (count(*))
            Index: pinned_key_items_idx
            Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
              Applies to Aggregates: COUNT(*)
              Group By: account_id, kind
              Aggregate Definition: {"grouped":{"aggs":{"grouped":{"terms":{"field":"kind","segment_size":65000,"size":65000}}},"terms":{"field":"account_id","segment_size":65000,"size":65000}}}
-(11 rows)
+   ->  CTE Scan on grouped
+         Output: grouped.account_id, grouped.kind, grouped.n
+         Filter: (grouped.account_id = 2)
+(14 rows)
 
 WITH grouped AS MATERIALIZED (
     SELECT account_id, kind, COUNT(*) AS n

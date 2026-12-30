@@ -481,9 +481,12 @@ impl ScalarUDFImpl for PgExprUdf {
                 pg_sys::INT8OID   => |d: pg_sys::Datum| d.value() as isize as i64         => Int64Builder::with_capacity(n),
                 pg_sys::FLOAT4OID => |d: pg_sys::Datum| f32::from_bits(d.value() as u32)  => Float32Builder::with_capacity(n),
                 pg_sys::FLOAT8OID => |d: pg_sys::Datum| f64::from_bits(d.value() as u64)  => Float64Builder::with_capacity(n),
-                pg_sys::TEXTOID | pg_sys::VARCHAROID | pg_sys::NAMEOID => |d: pg_sys::Datum| {
+                pg_sys::TEXTOID | pg_sys::VARCHAROID => |d: pg_sys::Datum| {
                     use pgrx::FromDatum;
                     String::from_datum(d, false).expect("non-null TEXT datum")
+                } => StringBuilder::with_capacity(n, n * 32),
+                pg_sys::NAMEOID => |d: pg_sys::Datum| {
+                    pgrx::name_data_to_str(&*d.cast_mut_ptr::<pg_sys::NameData>())
                 } => StringBuilder::with_capacity(n, n * 32),
             );
 

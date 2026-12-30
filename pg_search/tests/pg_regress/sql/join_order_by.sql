@@ -397,7 +397,7 @@ RESET paradedb.enable_rank_join;
 -- =============================================================================
 -- TEST 5b: Top K dynamic score filter pushdown
 -- ORDER BY score DESC on the probe side allows Top K to tighten its score
--- threshold after the first batch and push it into the scanner (dynamic_filter_pushdown_score=1).
+-- threshold after the first batch and push it into the scanner (dynamic_filter_pushdown_score=<threshold>).
 -- =============================================================================
 
 SET paradedb.enable_rank_join = off;

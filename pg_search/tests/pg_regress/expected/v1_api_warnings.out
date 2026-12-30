@@ -16,7 +16,7 @@ HINT:  Use USING paradedb.
 WARNING:  key_field is deprecated and has no effect. Remove key_field from the WITH clause.
 HINT:  Indexed columns can appear in any order. A primary key is optional.
 WARNING:  text_fields uses the deprecated ParadeDB V1 API. Move the supported field settings into the index column list as shown in the HINT.
-HINT:  Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Tokenizer casts do not support custom stopword lists or arbitrary record modes. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+HINT:  Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias, columnar and record for aliases, columnar storage and record modes. Tokenizer casts do not support custom stopword lists. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 -- key_field and datetime_fields no longer have an effect. An index with them is still built.
 CREATE TABLE v1_api_noop (id integer, body text, created_at timestamptz);
 INSERT INTO v1_api_noop VALUES (NULL, 'running shoes', '2026-01-01');
@@ -85,12 +85,12 @@ searchqueryinput_in
 SELECT paradedb.disjunction_max(ARRAY[paradedb.all()]);
 WARNING:  paradedb.all() uses the deprecated ParadeDB V1 API. Replace this call with the search expression shown in the HINT.
 HINT:  Use table_alias @@@ pdb.all(). To keep a score of zero, use pdb.all()::pdb.const(0).
-WARNING:  paradedb.disjunction_max() uses the deprecated ParadeDB V1 API. Check whether this query requires DisMax scoring before using the alternative in the HINT.
-HINT:  DisMax scoring and its tie_breaker have no direct replacement. SQL OR can match the same rows with different scores. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+WARNING:  paradedb.disjunction_max() uses the deprecated ParadeDB V1 API. Replace this call with the search expression shown in the HINT.
+HINT:  Cast an OR group of search predicates on the same table alias to pdb.dismax, such as (title ||| value OR description ||| value)::pdb.dismax(0.1). Omit the tie breaker for the maximum score alone.
 disjunction_max
 {"disjunction_max":{"disjuncts":["all"],"tie_breaker":null}}
 (1 row)
--- DisMax and its tie_breaker have no pdb form.
+-- The DisMax hint includes the tie breaker.
 SELECT id, pdb.score(id) FROM v1_api_items
 WHERE id @@@ paradedb.disjunction_max(
     tie_breaker => 0.75,
@@ -101,10 +101,15 @@ WHERE id @@@ paradedb.disjunction_max(
 );
 WARNING:  paradedb.boost() uses the deprecated ParadeDB V1 API. Apply the scoring cast shown in the HINT to the individual search operand.
 HINT:  Cast an individual search operand to pdb.boost, such as field ||| value::pdb.boost(factor). A compound query cannot be boosted. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
-WARNING:  paradedb.disjunction_max() uses the deprecated ParadeDB V1 API. Check whether this query requires DisMax scoring before using the alternative in the HINT.
-HINT:  DisMax scoring and its tie_breaker have no direct replacement. SQL OR can match the same rows with different scores. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+WARNING:  paradedb.disjunction_max() uses the deprecated ParadeDB V1 API. Replace this call with the search expression shown in the HINT.
+HINT:  Cast an OR group of search predicates on the same table alias to pdb.dismax, such as (title ||| value OR description ||| value)::pdb.dismax(0.1). Omit the tie breaker for the maximum score alone.
 WARNING:  paradedb.match() uses the deprecated ParadeDB V1 API. Rewrite this predicate using the operator shown in the HINT.
 HINT:  Use field ||| value, or field &&& value for conjunction_mode. For a tokenizer, cast the value, such as value::pdb.whitespace. For the fuzzy options, use value::pdb.fuzzy(distance, prefix, transposition_cost_one). paradedb.match defaults transposition_cost_one to true, and the cast defaults it to false.
+id|score
+1|1.9061548
+(1 row)
+SELECT id, pdb.score(id) FROM v1_api_items
+WHERE (body ||| 'shoes'::pdb.boost(2) OR body ||| 'running')::pdb.dismax(0.75);
 id|score
 1|1.9061548
 (1 row)
@@ -223,11 +228,11 @@ HINT:  Use CALL pdb.create_paradedb_test_table(...) with the same arguments.
 ALTER INDEX v1_api_idx SET (key_field = 'id', text_fields = '{}');
 ERROR:  This statement uses deprecated ParadeDB V1 features: key_field, text_fields. Review each feature and apply the migration guidance in the HINT.
 HINT:  key_field: Remove key_field from the WITH clause. Indexed columns can appear in any order. A primary key is optional.
-text_fields: Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Tokenizer casts do not support custom stopword lists or arbitrary record modes.
+text_fields: Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias, columnar and record for aliases, columnar storage and record modes. Tokenizer casts do not support custom stopword lists.
 To request support for text_fields, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 ALTER INDEX v1_api_idx SET (text_fields = '{}');
 ERROR:  text_fields uses the deprecated ParadeDB V1 API. Move the supported field settings into the index column list as shown in the HINT.
-HINT:  Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias and columnar for aliases and columnar storage. Tokenizer casts do not support custom stopword lists or arbitrary record modes. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+HINT:  Configure text columns using tokenizer casts, such as field::pdb.simple. Use alias, columnar and record for aliases, columnar storage and record modes. Tokenizer casts do not support custom stopword lists. To request support for this feature, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 ALTER INDEX v1_api_idx SET (mutable_segment_rows = 0);
 REINDEX INDEX v1_api_idx;
 SELECT id FROM v1_api_items WHERE body ||| 'shoes' AND id = 1;

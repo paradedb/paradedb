@@ -296,7 +296,7 @@ SELECT COUNT(*) FROM profiles WHERE headline ||| 'Engineer' AND deleted_at IS NU
                                                                                             QUERY PLAN                                                                                             
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.profiles
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: profiles_search_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"headline","value":"Engineer","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: COUNT(*)

@@ -4,7 +4,7 @@ set -euo pipefail
 
 # If you don't want check the snippets for all languages at once, pass in the list you'd like to check:
 # scripts/smoke_test_code_snippets.sh sql rails
-ORMS=${*:-'sql django sqlalchemy rails drizzle efcore'}
+ORMS=${*:-'sql prisma drizzle django sqlalchemy rails efcore'}
 
 has_target() {
   [[ " $ORMS " == *" $1 "* ]]
@@ -23,7 +23,6 @@ PARADEDB_DATABASE="${PARADEDB_DATABASE:-postgres}"
 PARADEDB_USER="${PARADEDB_USER:-$(id -un)}"
 PARADEDB_PASSWORD="${PARADEDB_PASSWORD:-}"
 PYTHON_ENV_DIR="$(mktemp -d -t paradedb-docs-python.XXXXXX)"
-PYTHON_BIN="$PYTHON_ENV_DIR/bin/python"
 RUBY_GEM_HOME="$(mktemp -d -t paradedb-docs-ruby.XXXXXX)"
 JAVASCRIPT_ENV_DIR="$(mktemp -d -t paradedb-docs-javascript.XXXXXX)"
 CSHARP_ENV_DIR="$(mktemp -d -t paradedb-docs-csharp.XXXXXX)"
@@ -94,46 +93,22 @@ run_psql_file() {
   fi
 }
 
-create_snippet_indexes() {
-  run_psql_file "${SCRIPT_DIR}/create_code_snippet_indexes.sql"
-}
-
-drop_snippet_indexes() {
-  run_psql_file "${SCRIPT_DIR}/drop_code_snippet_indexes.sql"
-}
-
-# Setup examples create their own table or index; queries use the complete fixture.
-create_snippet_synonyms() {
-  local snippet_file="${1:-}"
-  case "${snippet_file##*/}" in
-    reference__full-text__synonyms__getting-started__group-001.*)
-      run_psql_file "${VERIFY_DIR}/fixtures/synonyms-drop.sql"
-      ;;
-    reference__full-text__synonyms__getting-started__group-002.*)
-      run_psql_file "${VERIFY_DIR}/fixtures/synonyms-table.sql"
-      ;;
-    *)
-      run_psql_file "${VERIFY_DIR}/fixtures/synonyms.sql"
-      ;;
-  esac
+# Each CodeGroup has one setup file shared by SQL and all ORMs.
+prepare_snippet() {
+  local filename="${1##*/}"
+  run_psql_file "$VERIFY_DIR/fixtures/${filename%.*}.sql"
 }
 
 python3 "${SCRIPT_DIR}/extract_code_snippets.py"
-
-# Make the external-index fixtures available to every ORM harness.
-run_psql_file "${SQL_DIR}/reference__filtering-and-sorting__filtering__external-indexes__fence-001.sql"
-run_psql_file "${SQL_DIR}/reference__filtering-and-sorting__filtering__external-indexes__fence-012.sql"
 
 sql_pass_count=0
 sql_fail_count=0
 if has_target sql; then
   while IFS= read -r snippet_file; do
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
-
-    drop_snippet_indexes
-
-    if ! grep -Fq 'CREATE INDEX' "$snippet_file"; then
-      create_snippet_indexes
+    # Standalone SQL fences already include their setup.
+    if [[ $snippet_file == *__group-*.sql ]]; then
+      prepare_snippet "$snippet_file"
     fi
 
     if run_psql_file "$snippet_file"; then
@@ -146,43 +121,83 @@ if has_target sql; then
   done < <(find "$SQL_DIR" -type f -name '*.sql' | LC_ALL=C sort)
 fi
 
-create_snippet_synonyms
+install_typescript_project() {
+  local target="$1"
+  local project="$JAVASCRIPT_ENV_DIR/$target"
+  cp -R "$VERIFY_DIR/fixtures/$target" "$project"
+  (cd "$project" && bash -e install.sh)
+}
+
+# Compile each client's examples together, then run each with a fresh SQL fixture.
+run_typescript_snippets() {
+  local target="$1" close="$2" runner="$3"
+  local project="$JAVASCRIPT_ENV_DIR/$target"
+  local snippet_file rel_snippet
+  ts_pass_count=0
+  ts_fail_count=0
+  for snippet_file in "$VERIFY_DIR/$target"/*.ts; do
+    # REPL examples must parse as JavaScript even when the project uses TypeScript.
+    node --input-type=module --check <"$snippet_file"
+    {
+      cat "$project/bindings.ts" "$snippet_file"
+      echo "await $close;"
+    } >"$project/${snippet_file##*/}"
+  done
+  (cd "$project" && ./node_modules/.bin/tsc --noEmit --strict --skipLibCheck \
+    --module nodenext --target esnext --allowImportingTsExtensions --resolveJsonModule --types node ./*.ts)
+
+  while IFS= read -r snippet_file; do
+    rel_snippet="${snippet_file#"$REPO_ROOT"/}"
+    prepare_snippet "$snippet_file"
+    if (cd "$project" && "$runner" "${snippet_file##*/}"); then
+      echo "${GREEN}[SUCCESS]${RESET} $rel_snippet" >&2
+      ts_pass_count=$((ts_pass_count + 1))
+    else
+      exit_if_interrupted "$?"
+      echo "${RED}[FAIL]${RESET} $rel_snippet" >&2
+      ts_fail_count=$((ts_fail_count + 1))
+    fi
+  done < <(find "$VERIFY_DIR/$target" -type f -name '*.ts' | LC_ALL=C sort)
+}
+
+prisma_pass_count=0
+prisma_fail_count=0
+if has_target prisma; then
+  install_typescript_project prisma
+  run_typescript_snippets prisma 'pool.end()' node
+  prisma_pass_count=$ts_pass_count
+  prisma_fail_count=$ts_fail_count
+fi
+
+drizzle_pass_count=0
+drizzle_fail_count=0
+if has_target drizzle; then
+  install_typescript_project drizzle
+  # The tutorial runs with tsx alone. Only the snippet type check needs tsc.
+  (cd "$JAVASCRIPT_ENV_DIR/drizzle" && npm install --no-save typescript @types/node)
+  run_typescript_snippets drizzle 'client.end()' ./node_modules/.bin/tsx
+  drizzle_pass_count=$ts_pass_count
+  drizzle_fail_count=$ts_fail_count
+fi
 
 django_pass_count=0
 django_fail_count=0
 if has_target django; then
-  if [[ ! -x "$PYTHON_BIN" ]]; then
-    echo "Creating temporary Python environment for Python snippet verification..."
-    python3 -m venv "$PYTHON_ENV_DIR"
-  fi
+  python3 -m venv "$PYTHON_ENV_DIR/django"
+  DJANGO_PYTHON="$PYTHON_ENV_DIR/django/bin/python"
 
   echo "Installing Django ParadeDB client from PyPI..."
-  PIP_DISABLE_PIP_VERSION_CHECK=1 "$PYTHON_BIN" -m pip install --quiet --upgrade \
-    "django-paradedb==0.20.0" \
+  PIP_DISABLE_PIP_VERSION_CHECK=1 "$DJANGO_PYTHON" -m pip install --quiet --upgrade \
+    "django-paradedb==0.23.0" \
     "django~=6.1.0" \
     "django-cte>=2.0" \
     "psycopg[binary]"
 
   while IFS= read -r snippet_file; do
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
+    prepare_snippet "$snippet_file"
 
-    drop_snippet_indexes
-    if [[ $snippet_file == *reference__full-text__synonyms__* ]]; then
-      create_snippet_synonyms "$snippet_file"
-    fi
-
-    if ! grep -Eq 'schema_editor\.add_index|CREATE INDEX' "$snippet_file"; then
-      create_snippet_indexes
-    fi
-
-    if {
-      cat "${SCRIPT_DIR}/django_snippet_harness.py"
-      cat <<PY
-
-# Source: $rel_snippet
-PY
-      cat "$snippet_file"
-    } | "$PYTHON_BIN" - >/dev/null; then
+    if PYTHONPATH="$VERIFY_DIR/fixtures" "$DJANGO_PYTHON" "$SCRIPT_DIR/django_snippet_harness.py" "$snippet_file" >/dev/null; then
       echo "${GREEN}[SUCCESS]${RESET} $rel_snippet" >&2
       django_pass_count=$((django_pass_count + 1))
     else
@@ -199,33 +214,16 @@ if has_target rails; then
   echo "Installing rails-paradedb from RubyGems..."
   GEM_HOME="$RUBY_GEM_HOME" GEM_PATH="$RUBY_GEM_HOME" \
     gem install --silent --no-document --install-dir "$RUBY_GEM_HOME" \
-    "rails-paradedb:0.18.0" \
+    "rails-paradedb:0.23.0" \
     "pg" \
     "json:<3"
 
   while IFS= read -r snippet_file; do
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
+    prepare_snippet "$snippet_file"
 
-    drop_snippet_indexes
-    if [[ $snippet_file == *reference__full-text__synonyms__* ]]; then
-      create_snippet_synonyms "$snippet_file"
-    fi
-
-    if ! grep -Eq 'add_paradedb_index|CREATE INDEX' "$snippet_file"; then
-      create_snippet_indexes
-    fi
-
-    if {
-      cat "${SCRIPT_DIR}/rails_snippet_harness.rb"
-      cat <<RUBY
-
-# Source: $rel_snippet
-RUBY
-      cat "$snippet_file"
-    } | RUBYLIB="$SCRIPT_DIR${RUBYLIB:+:$RUBYLIB}" \
-      GEM_HOME="$RUBY_GEM_HOME" \
-      GEM_PATH="$RUBY_GEM_HOME" \
-      ruby - >/dev/null; then
+    if GEM_HOME="$RUBY_GEM_HOME" GEM_PATH="$RUBY_GEM_HOME" \
+      ruby "$SCRIPT_DIR/rails_snippet_harness.rb" "$snippet_file" >/dev/null; then
       echo "${GREEN}[SUCCESS]${RESET} $rel_snippet" >&2
       rails_pass_count=$((rails_pass_count + 1))
     else
@@ -239,36 +237,19 @@ fi
 sqlalchemy_pass_count=0
 sqlalchemy_fail_count=0
 if has_target sqlalchemy; then
-  if [[ ! -x "$PYTHON_BIN" ]]; then
-    echo "Creating temporary Python environment for Python snippet verification..."
-    python3 -m venv "$PYTHON_ENV_DIR"
-  fi
+  python3 -m venv "$PYTHON_ENV_DIR/sqlalchemy"
+  SQLALCHEMY_PYTHON="$PYTHON_ENV_DIR/sqlalchemy/bin/python"
 
   echo "Installing SQLAlchemy ParadeDB client from PyPI..."
-  PIP_DISABLE_PIP_VERSION_CHECK=1 "$PYTHON_BIN" -m pip install --quiet --upgrade \
-    "sqlalchemy-paradedb==0.19.0" \
+  PIP_DISABLE_PIP_VERSION_CHECK=1 "$SQLALCHEMY_PYTHON" -m pip install --quiet --upgrade \
+    "sqlalchemy-paradedb==0.22.0" \
     "psycopg[binary]"
 
   while IFS= read -r snippet_file; do
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
+    prepare_snippet "$snippet_file"
 
-    drop_snippet_indexes
-    if [[ $snippet_file == *reference__full-text__synonyms__* ]]; then
-      create_snippet_synonyms "$snippet_file"
-    fi
-
-    if ! grep -Eq 'idx\.create|CREATE INDEX' "$snippet_file"; then
-      create_snippet_indexes
-    fi
-
-    if {
-      cat <<PY
-from sqlalchemy_snippet_harness import MockItem, MockItemGeo, MockItemPath, Order, ArrayDemo, ShopSynonym, Synonym, engine
-
-# Source: $rel_snippet
-PY
-      cat "$snippet_file"
-    } | PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" "$PYTHON_BIN" - >/dev/null; then
+    if PYTHONPATH="$VERIFY_DIR/fixtures" "$SQLALCHEMY_PYTHON" "$SCRIPT_DIR/sqlalchemy_snippet_harness.py" "$snippet_file" >/dev/null; then
       echo "${GREEN}[SUCCESS]${RESET} $rel_snippet" >&2
       sqlalchemy_pass_count=$((sqlalchemy_pass_count + 1))
     else
@@ -279,93 +260,22 @@ PY
   done < <(find "$SQLALCHEMY_DIR" -type f -name '*.py' | LC_ALL=C sort)
 fi
 
-drizzle_pass_count=0
-drizzle_fail_count=0
-if has_target drizzle; then
-  echo "Installing @paradedb/drizzle-paradedb from npm..."
-  # Keep the Drizzle version aligned with the integration's peer dependency.
-  # Skip peer resolution for Drizzle's unused optional integrations (e.g. effect).
-  npm --prefix "$JAVASCRIPT_ENV_DIR" install --legacy-peer-deps \
-    "@paradedb/drizzle-paradedb@0.10.0" \
-    "drizzle-orm@1.0.0-rc.6" \
-    "drizzle-kit@1.0.0-rc.6" \
-    "postgres" \
-    "tsx"
-
-  while IFS= read -r snippet_file; do
-    rel_snippet="${snippet_file#"$REPO_ROOT"/}"
-
-    run_psql_file "${SCRIPT_DIR}/bootstrap_code_snippet_tables.sql"
-    create_snippet_synonyms "$snippet_file"
-    drop_snippet_indexes
-
-    if ! grep -Eq 'paradedbIndex|CREATE INDEX' "$snippet_file"; then
-      create_snippet_indexes
-    fi
-
-    if {
-      cat "${SCRIPT_DIR}/drizzle_snippet_harness.ts"
-      cat <<TS
-// Source: $rel_snippet
-TS
-      cat "$snippet_file"
-      echo "await verifyDocsIndexes();"
-      cat <<'TS'
-
-await client.end();
-TS
-    } | (cd "$JAVASCRIPT_ENV_DIR" && npm exec -- tsx -) >/dev/null; then
-      echo "${GREEN}[SUCCESS]${RESET} $rel_snippet" >&2
-      drizzle_pass_count=$((drizzle_pass_count + 1))
-    else
-      exit_if_interrupted "$?"
-      echo "${RED}[FAIL]${RESET} $rel_snippet" >&2
-      drizzle_fail_count=$((drizzle_fail_count + 1))
-    fi
-  done < <(find "${VERIFY_DIR}/drizzle" -type f -name '*.ts' | LC_ALL=C sort)
-fi
-
 efcore_pass_count=0
 efcore_fail_count=0
 if has_target efcore; then
   echo "Installing ParadeDB.EntityFrameworkCore from NuGet..."
   dotnet new console --framework net11.0 --output "$CSHARP_ENV_DIR" >/dev/null
+  export DOCS_CONNECTION_STRING="Host=$PGHOST;Port=$PGPORT;Database=$PGDATABASE;Username=$PGUSER;Password=$PGPASSWORD"
+  cp "$VERIFY_DIR"/fixtures/*.cs "$CSHARP_ENV_DIR/"
   dotnet add "$CSHARP_ENV_DIR" package ParadeDB.EntityFrameworkCore \
-    --version 0.8.0 \
+    --version 0.13.0 \
     >/dev/null
   dotnet restore "$CSHARP_ENV_DIR" -p:NuGetAudit=false >/dev/null
 
   while IFS= read -r snippet_file; do
     rel_snippet="${snippet_file#"$REPO_ROOT"/}"
-
-    run_psql_file "${SCRIPT_DIR}/bootstrap_code_snippet_tables.sql"
-    create_snippet_synonyms "$snippet_file"
-    drop_snippet_indexes
-    if ! grep -Eq 'CREATE INDEX|modelBuilder\.' "$snippet_file"; then
-      create_snippet_indexes
-    fi
-
-    while IFS= read -r harness_line; do
-      if [[ $harness_line == "// __PARADEDB_SNIPPET__" ]]; then
-        if ! grep -Fq 'modelBuilder.' "$snippet_file"; then
-          printf '// Source: %s\n' "$rel_snippet"
-          cat "$snippet_file"
-        fi
-      elif [[ $harness_line == "        // __PARADEDB_MODEL_SNIPPET__" ]]; then
-        if grep -Fq 'modelBuilder.' "$snippet_file"; then
-          printf '        // Source: %s\n' "$rel_snippet"
-          sed 's/^/        /' "$snippet_file"
-        fi
-      else
-        printf '%s\n' "$harness_line"
-      fi
-    done <"${SCRIPT_DIR}/efcore_snippet_harness.cs" >"${CSHARP_ENV_DIR}/Program.cs"
-
-    DOCS_EXPECT_INDEX=false
-    if grep -Fq "modelBuilder." "$snippet_file"; then
-      DOCS_EXPECT_INDEX=true
-    fi
-    export DOCS_EXPECT_INDEX
+    prepare_snippet "$snippet_file"
+    cp "$snippet_file" "$CSHARP_ENV_DIR/Program.cs"
 
     if dotnet run --no-restore --project "$CSHARP_ENV_DIR"; then
       echo "${GREEN}[SUCCESS]${RESET} $rel_snippet" >&2
@@ -382,12 +292,13 @@ read -r -a setup_targets <<<"$ORMS"
 python3 "${SCRIPT_DIR}/smoke_test_getting_started.py" "${setup_targets[@]}"
 
 echo "SQL passed: $sql_pass_count failed: $sql_fail_count"
-echo "Django passed: $django_pass_count failed: $django_fail_count"
-echo "Rails passed: $rails_pass_count failed: $rails_fail_count"
-echo "SQLAlchemy passed: $sqlalchemy_pass_count failed: $sqlalchemy_fail_count"
+echo "Prisma passed: $prisma_pass_count failed: $prisma_fail_count"
 echo "Drizzle passed: $drizzle_pass_count failed: $drizzle_fail_count"
+echo "Django passed: $django_pass_count failed: $django_fail_count"
+echo "SQLAlchemy passed: $sqlalchemy_pass_count failed: $sqlalchemy_fail_count"
+echo "Rails passed: $rails_pass_count failed: $rails_fail_count"
 echo "EF Core passed: $efcore_pass_count failed: $efcore_fail_count"
 
-if [[ $sql_fail_count -gt 0 || $django_fail_count -gt 0 || $rails_fail_count -gt 0 || $sqlalchemy_fail_count -gt 0 || $drizzle_fail_count -gt 0 || $efcore_fail_count -gt 0 ]]; then
+if [[ $sql_fail_count -gt 0 || $prisma_fail_count -gt 0 || $django_fail_count -gt 0 || $rails_fail_count -gt 0 || $sqlalchemy_fail_count -gt 0 || $drizzle_fail_count -gt 0 || $efcore_fail_count -gt 0 ]]; then
   exit 1
 fi

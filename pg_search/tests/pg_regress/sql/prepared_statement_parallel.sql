@@ -81,6 +81,8 @@ SET plan_cache_mode = force_generic_plan;
 
 DEALLOCATE test_parallel_join;
 
+-- PostgreSQL can invalidate the generic plan and repeat the warning checked above.
+SET paradedb.planner_warnings = 'off';
 PREPARE test_parallel_join_generic(text, timestamptz, timestamptz) AS
 SELECT COUNT(*)
 FROM document_text dt
@@ -96,6 +98,7 @@ EXECUTE test_parallel_join_generic('ea', '2024-01-01', '2025-01-01');
 EXECUTE test_parallel_join_generic('ea', '2024-06-01', '2025-01-01');
 
 DEALLOCATE test_parallel_join_generic;
+RESET paradedb.planner_warnings;
 
 RESET paradedb.enable_aggregate_custom_scan;
 

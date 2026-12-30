@@ -19,7 +19,7 @@
 use std::sync::Arc;
 
 use crate::api::{
-    CTID_FIELD_NAME, FieldName, HashSet, MvccVisibility, is_agg_funcoid, pdb_agg_spec,
+    AggVisibility, CTID_FIELD_NAME, CountLimit, FieldName, HashSet, is_agg_funcoid, pdb_agg_spec,
 };
 use crate::customscan::builders::custom_path::RestrictInfoType;
 use crate::customscan::solve_expr::SolvePostgresExpressions;
@@ -35,7 +35,7 @@ use crate::postgres::node::NodeExt;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::types::{ConstNode, TantivyValue};
 use crate::postgres::var::{VarContext, fieldname_from_var, find_one_fieldname};
-use crate::query::SearchQueryInput;
+use crate::query::{QueryError, SearchQueryInput};
 use crate::schema::{SearchFieldType, SearchIndexSchema};
 use anyhow::{Context, bail};
 use pgrx::PgList;
@@ -97,7 +97,7 @@ pub enum AggregateType {
         agg_json: serde_json::Value,
         filter: Option<Arc<SearchQueryInput>>,
         indexrelid: pg_sys::Oid,
-        mvcc_visibility: MvccVisibility,
+        mvcc_visibility: AggVisibility,
     },
 }
 
@@ -210,8 +210,12 @@ impl AggregateType {
                     && !schema.supports_tantivy_aggregate(field_name)
                 {
                     bail!(
-                        "field '{}' does not support aggregate pushdown (NUMERIC)",
-                        field_name
+                        uuid_aggregate_error(&schema, field_name).unwrap_or_else(|| {
+                            format!(
+                                "field '{}' does not support aggregate pushdown (NUMERIC)",
+                                field_name
+                            )
+                        })
                     );
                 }
             }
@@ -249,7 +253,9 @@ impl AggregateType {
         // aggregates over them route to the DataFusion backend at path
         // creation time and never reach this classifier.
         if !index.supports_tantivy_aggregate(&field).unwrap_or(false) {
-            bail!("field '{}' does not support aggregate pushdown", field);
+            bail!(uuid_argument_error(&schema, &field).unwrap_or_else(|| {
+                format!("field '{}' does not support aggregate pushdown", field)
+            }));
         }
 
         let agg_type = Self::from_oid(aggfnoid, field, missing, filter_query, index.oid())
@@ -445,30 +451,28 @@ impl AggregateType {
         }
     }
 
-    /// Get the visibility setting for this aggregate.
-    /// Only Custom aggregates (pdb.agg) can have a non-default setting.
-    /// All standard SQL aggregates (COUNT, SUM, etc.) use the default (Transaction).
-    pub fn mvcc_visibility(&self) -> MvccVisibility {
+    /// The spec and the visibility setting of a `pdb.agg()` call. Standard SQL aggregates
+    /// have neither.
+    pub fn pdb_agg_call(&self) -> Option<(&serde_json::Value, &AggVisibility)> {
         match self {
             AggregateType::Custom {
-                mvcc_visibility, ..
-            } => *mvcc_visibility,
-            // Standard SQL aggregates always use default MVCC behavior
-            _ => MvccVisibility::default(),
+                agg_json,
+                mvcc_visibility,
+                ..
+            } => Some((agg_json, mvcc_visibility)),
+            AggregateType::CountAny { .. }
+            | AggregateType::Count { .. }
+            | AggregateType::Sum { .. }
+            | AggregateType::Avg { .. }
+            | AggregateType::Min { .. }
+            | AggregateType::Max { .. } => None,
         }
     }
 
-    /// Determines the single query-level visibility setting for a group of aggregates.
-    /// Standard SQL aggregates carry no setting of their own.
-    pub fn resolve_visibility<'a>(
-        aggregates: impl Iterator<Item = &'a AggregateType>,
-    ) -> MvccVisibility {
-        MvccVisibility::resolve_shared(aggregates.filter_map(|agg_type| match agg_type {
-            AggregateType::Custom {
-                mvcc_visibility, ..
-            } => Some(*mvcc_visibility),
-            _ => None,
-        }))
+    /// The cap on this aggregate's count. Only a `pdb.agg()` count can have one.
+    pub fn count_limit(&self) -> Option<CountLimit> {
+        let (spec, _) = self.pdb_agg_call()?;
+        CountLimit::of(spec)
     }
 
     pub fn result_type_oid(&self) -> pg_sys::Oid {
@@ -496,11 +500,13 @@ impl AggregateType {
         if let Some(field) = self.field_name()
             && !schema.supports_tantivy_aggregate(&field)
         {
-            return Err(format!(
-                "Aggregate on NUMERIC field '{}' cannot be pushed down. \
+            return Err(uuid_argument_error(schema, &field).unwrap_or_else(|| {
+                format!(
+                    "Aggregate on NUMERIC field '{}' cannot be pushed down. \
                      NUMERIC columns do not support aggregate pushdown.",
-                field
-            ));
+                    field
+                )
+            }));
         }
 
         // For Custom aggregates, validate field existence and NUMERIC support
@@ -517,6 +523,23 @@ impl AggregateType {
             None
         }
     }
+}
+
+fn is_uuid_bytes(schema: &SearchIndexSchema, field: &str) -> bool {
+    schema
+        .search_field(field)
+        .is_some_and(|search_field| search_field.is_uuid_bytes())
+}
+
+fn uuid_aggregate_error(schema: &SearchIndexSchema, field: &str) -> Option<String> {
+    is_uuid_bytes(schema, field).then(|| QueryError::uuid_has_no_text(schema, field).to_string())
+}
+
+// A standard aggregate cannot take the text field of the column, so this error gives no advice.
+fn uuid_argument_error(schema: &SearchIndexSchema, field: &str) -> Option<String> {
+    is_uuid_bytes(schema, field).then(|| {
+        format!("field '{field}' is a uuid stored as bytes, which this aggregate cannot read")
+    })
 }
 
 /// Validate that all fields referenced in a JSON aggregation request exist in the
@@ -558,17 +581,23 @@ pub fn validate_agg_json_fields(
                 available.join(", ")
             ));
         }
-        // Check NUMERIC support
-        if !schema.supports_tantivy_aggregate(field) {
-            return Err(format!(
-                "Aggregation references NUMERIC field '{}' which cannot be aggregated. \
-                 NUMERIC columns do not support aggregate pushdown.",
-                field
-            ));
-        }
     }
 
+    // A `uuid` sort key must get the sort error, because its text field cannot be a sort
+    // key either.
     validate_top_hits_sort_fields(agg_json, schema)?;
+    for field in &fields {
+        // Check NUMERIC support
+        if !schema.supports_tantivy_aggregate(field) {
+            return Err(uuid_aggregate_error(schema, field).unwrap_or_else(|| {
+                format!(
+                    "Aggregation references NUMERIC field '{}' which cannot be aggregated. \
+                     NUMERIC columns do not support aggregate pushdown.",
+                    field
+                )
+            }));
+        }
+    }
 
     Ok(())
 }
@@ -704,7 +733,7 @@ fn strip_relation_qualifier(json: &mut serde_json::Value, alias: &str, schema: &
     }
 }
 
-fn extract_fields_from_agg_json(json: &serde_json::Value, fields: &mut HashSet<String>) {
+pub(crate) fn extract_fields_from_agg_json(json: &serde_json::Value, fields: &mut HashSet<String>) {
     match json {
         serde_json::Value::Object(map) => {
             // Check for a "field" key at this level

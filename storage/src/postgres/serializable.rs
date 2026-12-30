@@ -18,7 +18,7 @@
 
 //! Predicate locking for reads that go straight to a ParadeDB index.
 //!
-//! The bm25 access method sets no `ampredlocks`, so a plain index scan over it gets a
+//! The ParadeDB access method sets no `ampredlocks`, so a plain index scan over it gets a
 //! relation-level SIREAD lock from `index_beginscan`, and a sequential scan gets one from
 //! `heap_beginscan`. Our custom scans call neither, so they take the lock themselves.
 

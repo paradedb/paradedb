@@ -8,9 +8,7 @@ Monitor both the publisher and ParadeDB to catch replication failures before the
 
 ## Monitoring the Publisher
 
-Permanent logical replication is operationally safe only if you watch the
-publisher, not just the subscriber. The most important signal is how much WAL a
-logical slot is retaining.
+Permanent logical replication is operationally safe only if you watch the publisher, not just the subscriber. The most important signal is how much WAL a logical slot is retaining.
 
 ```sql
 SELECT
@@ -35,13 +33,11 @@ Watch for:
 - Filesystem usage on the volume that contains `pg_wal`
 
 To reduce blast radius, configure `max_slot_wal_keep_size` on the publisher.
-This caps how much WAL a slot may retain, but it can also invalidate a lagging
-subscriber, so it should be paired with alerting and a reseed plan.
+This caps how much WAL a slot may retain, but it can also invalidate a lagging subscriber, so it should be paired with alerting and a reseed plan.
 
 ## Monitoring the Subscriber
 
-Use the subscriber to confirm that apply workers are healthy and that errors are
-not accumulating:
+Use the subscriber to confirm that apply workers are healthy and that errors are not accumulating:
 
 ```sql
 SELECT subname, worker_type, received_lsn, latest_end_lsn, latest_end_time
@@ -51,13 +47,11 @@ SELECT subname, apply_error_count, sync_error_count
 FROM pg_stat_subscription_stats;
 ```
 
-If `latest_end_time` stops advancing or `apply_error_count` increases, inspect
-the subscriber logs immediately.
+If `latest_end_time` stops advancing or `apply_error_count` increases, inspect the subscriber logs immediately.
 
 ## Troubleshooting Apply Failures
 
-One common cause of apply-worker failures is schema drift between the publisher
-and subscriber.
+One common cause of apply-worker failures is schema drift between the publisher and subscriber.
 
 Two common log patterns for schema drift are:
 
@@ -70,8 +64,7 @@ logical replication apply worker for subscription "paradedb_subscription" has st
 background worker "logical replication apply worker" (PID 2570238) exited with exit code 1
 ```
 
-The first message is the root cause. The second means the apply worker crashed
-after hitting that error and Postgres will try to restart it.
+The first message is the root cause. The second means the apply worker crashed after hitting that error and Postgres will try to restart it.
 
 When you see these messages:
 
@@ -83,9 +76,7 @@ When you see these messages:
 5. Rebuild any ParadeDB indexes affected by the schema change
 
 Another common cause of apply-worker failures is a logical replication conflict.
-For example, a duplicate key, a permissions failure on the target table, or
-row-level security on the subscriber can stop replication even when the schemas
-match.
+For example, a duplicate key, a permissions failure on the target table, or row-level security on the subscriber can stop replication even when the schemas match.
 
 ```text
 ERROR: duplicate key value violates unique constraint ...
@@ -102,16 +93,11 @@ When you suspect a replication conflict:
 4. Only if you intentionally want to discard that remote transaction, use
    `ALTER SUBSCRIPTION ... SKIP` with care
 
-Skipping a conflicting transaction can leave the subscriber inconsistent, so it
-should be treated as a last resort rather than the default fix. For conflict
-types and the Postgres recovery workflow, see the [Postgres logical
-replication conflicts
-documentation](https://www.postgresql.org/docs/current/logical-replication-conflicts.html).
+Skipping a conflicting transaction can leave the subscriber inconsistent, so it should be treated as a last resort rather than the default fix. For conflict types and the Postgres recovery workflow, see the [Postgres logical replication conflicts documentation](https://www.postgresql.org/docs/current/logical-replication-conflicts.html).
 
 ## Emergency: WAL Keeps Accumulating on the Publisher
 
-If the logical slot on the publisher is filling disk and ParadeDB cannot catch
-up quickly enough, the priority is protecting the publisher.
+If the logical slot on the publisher is filling disk and ParadeDB cannot catch up quickly enough, the priority is protecting the publisher.
 
 1. First, fix the subscriber if the issue is simple and recent, such as a
    schema mismatch or networking issue
@@ -126,23 +112,19 @@ up quickly enough, the priority is protecting the publisher.
   slot can continue retaining WAL.
 </Warning>
 
-If the subscriber is reachable and healthy enough to cleanly tear down, dropping
-the subscription is the cleanest path:
+If the subscriber is reachable and healthy enough to cleanly tear down, dropping the subscription is the cleanest path:
 
 ```sql
 DROP SUBSCRIPTION paradedb_subscription;
 ```
 
-To protect the publisher from continued `pg_wal` growth when you are
-intentionally giving up the current replica state, drop the slot on the
-publisher:
+To protect the publisher from continued `pg_wal` growth when you are intentionally giving up the current replica state, drop the slot on the publisher:
 
 ```sql
 SELECT pg_drop_replication_slot('paradedb_subscription');
 ```
 
-After either step, ParadeDB must be reinitialized from a fresh schema and data
-copy before it can resume as a logical subscriber.
+After either step, ParadeDB must be reinitialized from a fresh schema and data copy before it can resume as a logical subscriber.
 
 ## Common Pitfalls
 

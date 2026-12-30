@@ -177,11 +177,10 @@ mod pdb {
         }
     }
 
-    #[pg_extern(volatile, parallel_safe, name = "agg_fn")]
-    pub fn agg_fn_placeholder(_agg_name: &str) -> JsonB {
-        pgrx::error!(
-            "pdb.agg_fn() placeholder should not be executed - \
-             custom scan should have intercepted this."
-        )
+    // Older upgrade scripts create this C function before the final migration drops
+    // it. PostgreSQL validates the exported symbol even during extension upgrades.
+    #[pg_extern(sql = false)]
+    fn agg_fn_placeholder(_agg_name: &str) -> JsonB {
+        pgrx::error!("pdb.agg_fn() has been removed.")
     }
 }

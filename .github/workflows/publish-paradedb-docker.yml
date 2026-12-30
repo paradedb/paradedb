@@ -569,6 +569,7 @@ jobs:
     env:
       # ORM repos to notify on new releases
       ORM_REPOS: |
+        paradedb/prisma-paradedb
         paradedb/drizzle-paradedb
         paradedb/django-paradedb
         paradedb/sqlalchemy-paradedb
@@ -596,6 +597,7 @@ jobs:
           private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: |
+            prisma-paradedb
             drizzle-paradedb
             django-paradedb
             sqlalchemy-paradedb

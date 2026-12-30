@@ -115,6 +115,16 @@ pub fn arrow_array_to_datum(
             match &oid {
                 PgOid::BuiltIn(PgBuiltInOids::TEXTOID)
                 | PgOid::BuiltIn(PgBuiltInOids::VARCHAROID) => s.into_datum(),
+                PgOid::BuiltIn(PgBuiltInOids::NAMEOID) => {
+                    // Like `namein`: at most NAMEDATALEN - 1 bytes, cut on a character
+                    // boundary, zero-padded to NAMEDATALEN.
+                    let len = s.floor_char_boundary(pg_sys::NAMEDATALEN as usize - 1);
+                    unsafe {
+                        let name = pg_sys::palloc0(pg_sys::NAMEDATALEN as usize).cast::<u8>();
+                        name.copy_from_nonoverlapping(s.as_ptr(), len);
+                        Some(pg_sys::Datum::from(name))
+                    }
+                }
                 PgOid::BuiltIn(PgBuiltInOids::JSONOID) => {
                     pgrx::Json(serde_json::Value::String(s.to_string())).into_datum()
                 }

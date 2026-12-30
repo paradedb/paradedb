@@ -40,7 +40,7 @@ The selectivity of a filter does not say how hard a filtered vector query is, an
 
 A filter that is independent of the query vector has a factor of `LIMIT` divided by its selectivity. A larger factor means that the rows that pass are far from the query vector.
 
-This query measures both numbers for the semantic side of `join_hybrid_comments_posts_high_selectivity`, with exact scans:
+This query measures both numbers for the semantic side of `join_hybrid_comments_posts_03pct`, with exact scans:
 
 ```sql
 SET paradedb.enable_custom_scan TO off;

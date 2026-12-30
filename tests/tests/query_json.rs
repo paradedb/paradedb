@@ -432,7 +432,7 @@ fn exists_query(mut conn: PgConnection) {
     .execute_result(&mut conn)
     {
         Err(err) => assert!(err.to_string().contains(
-            "exists field 'description' must be columnar. Add it to the index with 'columnar=true'"
+            r#"field "description" is not columnar in index "bm25_search_paradedb_idx", which pdb.exists() requires"#
         )),
         _ => panic!("exists() over non-columnar field should fail"),
     }

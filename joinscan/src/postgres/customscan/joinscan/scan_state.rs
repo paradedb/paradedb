@@ -322,6 +322,10 @@ pub struct JoinScanState {
 
     /// Retained executed physical plan for EXPLAIN ANALYZE metrics extraction.
     pub physical_plan: Option<Arc<dyn ExecutionPlan>>,
+    /// The `TaskContext` `physical_plan` executed with. Under MPP, EXPLAIN ANALYZE needs it to
+    /// rewrite the plan with the dynamic filters its workers reported. Its session holds DSM
+    /// stream references, so it is dropped together with `physical_plan`.
+    pub physical_task_ctx: Option<Arc<TaskContext>>,
 
     /// Runtime MPP lifecycle for this scan (#5667: the plan comes first; workers spawn only after
     /// it exists). Initialized from `PrivateData.parallel_mode_ok` and transitions to `Disabled`
@@ -418,6 +422,7 @@ impl JoinScanState {
         self.current_batch = None;
         self.batch_index = 0;
         self.physical_plan = None;
+        self.physical_task_ctx = None;
         self.runtime = None;
         self.output_batch_col_indices.clear();
 
@@ -565,6 +570,9 @@ static BASE_SESSION_STATE: std::sync::LazyLock<datafusion::execution::SessionSta
             .with_physical_optimizer_rule(Arc::new(FilterPushdown::new_post_optimization()))
             .with_physical_optimizer_rule(Arc::new(
                 crate::scan::filter_passthrough_exec::UnwrapFilterPassthroughRule,
+            ))
+            .with_physical_optimizer_rule(Arc::new(
+                crate::scan::capped_counts_rule::CappedCountsRule,
             ))
             .build()
     });
@@ -744,8 +752,19 @@ pub fn build_task_context(
     hash_mem_multiplier: f64,
     on_spill: crate::postgres::customscan::datafusion::spill::SpillNotify,
 ) -> Arc<TaskContext> {
-    let memory_pool = create_memory_pool(plan, work_mem_bytes, hash_mem_multiplier);
-    Arc::new(TaskContext::from(ctx).with_runtime(build_runtime_env(memory_pool, on_spill)))
+    let task_ctx = TaskContext::from(ctx);
+    let sort_spill_reservation = task_ctx
+        .session_config()
+        .options()
+        .execution
+        .sort_spill_reservation_bytes;
+    let memory_pool = create_memory_pool(
+        plan,
+        work_mem_bytes,
+        hash_mem_multiplier,
+        sort_spill_reservation,
+    );
+    Arc::new(task_ctx.with_runtime(build_runtime_env(memory_pool, on_spill)))
 }
 
 /// Clones `task_ctx` with an updated `SessionConfig`, preserving all function registries
@@ -1183,11 +1202,19 @@ impl<'a> TopKAggSelectedExpressions<'a> {
                 let expr = s
                     .expr
                     .transform(|e| {
-                        let Expr::Column(_) = &e else {
+                        let Expr::Column(column) = &e else {
                             return Ok(Transformed::no(e));
                         };
                         if let Some(mapped) = projected.get(&e) {
                             return Ok(Transformed::yes(mapped.clone()));
+                        }
+                        // A DISTINCT expression key already names its payload column.
+                        if self
+                            .payload_names
+                            .iter()
+                            .any(|name| name.0 == column.relation && name.1 == column.name)
+                        {
+                            return Ok(Transformed::no(e));
                         }
                         if self.join_clause.has_distinct {
                             return internal_err!("ORDER BY column {e} is not a DISTINCT key");
@@ -1711,6 +1738,7 @@ fn resolve_orderby_feature(
         OrderByFeature::NullTest { .. } => {
             unreachable!("NullTest is handled by apply_sort directly")
         }
+        OrderByFeature::DistinctExpr { index } => Ok(col(format!("col_{}", index + 1))),
         OrderByFeature::VectorDistance { rti, .. } => join_clause
             .plan
             .output_sources()
@@ -2283,7 +2311,8 @@ fn build_source_df<'a>(
                     }
                     OrderByFeature::Score { .. }
                     | OrderByFeature::ScoreSum { .. }
-                    | OrderByFeature::VectorDistance { .. } => {}
+                    | OrderByFeature::VectorDistance { .. }
+                    | OrderByFeature::DistinctExpr { .. } => {}
                     OrderByFeature::NullTest { inner, .. } => match inner.as_ref() {
                         OrderByFeature::Field { name, rti } if source.contains_rti(*rti) => {
                             insert_field_name_required_early(

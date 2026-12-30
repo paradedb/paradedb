@@ -1026,15 +1026,14 @@ mod tests {
         ))
         .unwrap();
         let index = PgSearchRelation::open(oid);
-        let mut metadata = MetaPage::open(&index);
+        let metadata = MetaPage::open(&index);
         let merge_lock = metadata.acquire_merge_lock();
         let xid = pg_sys::GetCurrentFullTransactionId();
         let reservation = merge_lock
             .merge_list()
             .add_segment_ids(ids[..6].iter(), xid)
             .unwrap();
-        metadata.vacuum_list().write_list(ids[6..8].iter());
-        let vacuum_sentinel = metadata.pin_ambulkdelete_sentinel();
+        let vacuum_sentinel = metadata.exclude_from_merge(&ids[6..8]);
         let merger = SearchIndexMerger::open(&index, MvccSatisfies::Mergeable).unwrap();
         let layers = IndexLayerSizes::from(&index);
         assert_eq!(layers.visible_segment_count, ids.len());

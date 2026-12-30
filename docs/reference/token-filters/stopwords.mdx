@@ -7,16 +7,14 @@ canonical: https://www.paradedb.com/docs/reference/token-filters/stopwords
 Stopwords are words that are so common or semantically insignificant in most contexts that they can be ignored during indexing.
 In English, for example, stopwords include "a", "and", "or", etc.
 
-All tokenizers besides the [literal](/reference/tokenizers/available-tokenizers/literal) tokenizer can be configured to automatically remove stopwords
-for one or more languages.
+All tokenizers besides the [literal](/reference/tokenizers/available-tokenizers/literal) tokenizer can be configured to automatically remove stopwords for one or more languages.
 
 ```sql
 CREATE INDEX search_idx ON mock_items
 USING paradedb (id, (description::pdb.simple('stopwords_language=english')));
 ```
 
-Stopwords are removed right after lowercasing, before [stemming](/reference/token-filters/stemming) and
-[ASCII folding](/reference/token-filters/ascii-folding), so a stopword such as Spanish "para" is removed even when a stemmer would turn it into "par".
+Stopwords are removed right after lowercasing, before [stemming](/reference/token-filters/stemming) and [ASCII folding](/reference/token-filters/ascii-folding), so a stopword such as Spanish "para" is removed even when a stemmer would turn it into "par".
 
 Valid languages are `Czech`, `Danish`, `Dutch`, `English`, `Finnish`, `French`, `German`, `Hungarian`, `Italian`, `Norwegian`, `Polish`, `Portuguese`, `Russian`, `Spanish`, and `Swedish`. Language names are case-insensitive.
 

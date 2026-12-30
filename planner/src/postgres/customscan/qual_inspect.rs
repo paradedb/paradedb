@@ -32,16 +32,44 @@ use crate::postgres::index::{any_leaf_partition_index, is_partitioned_index};
 use crate::postgres::node::{NodeExt, WalkControl};
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::search_operator_relations::top_parent;
+use crate::postgres::search_operator_relations::{top_parent, translate_ancestor_expression};
 use crate::postgres::utils::strip_relabel;
+use crate::postgres::var::{VarContext, json_path_fieldname};
 use crate::query::SearchQueryInput;
 use crate::query::heap_field_filter::HeapFieldFilter;
 use crate::query::pdb_query::pdb;
-use crate::schema::SearchIndexSchemaQueryExt;
+use crate::schema::{SearchIndexSchemaQueryExt, unscored_guard};
 use pg_sys::BoolExprType;
+use pg_sys::NullTestType::IS_NOT_NULL;
+use pg_sys::{AttrNumber, Index, PlannerInfo, RestrictInfo};
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::{FromDatum, IntoDatum, PgList, PgLogLevel, PgSqlErrorCode, function_name, pg_sys};
 use std::ops::Bound;
+
+/// Matches an ordinary `IS NOT NULL` restriction on the searched vector column.
+///
+/// # Safety
+/// `ri` and `root` must point to live planner state for the same query.
+pub unsafe fn is_vector_not_null(
+    ri: *mut RestrictInfo,
+    root: *mut PlannerInfo,
+    rti: Index,
+    vector_attno: AttrNumber,
+) -> bool {
+    let Some(test) = nodecast!(NullTest, (*ri).clause) else {
+        return false;
+    };
+    let Some(var) = nodecast!(Var, (*test).arg) else {
+        return false;
+    };
+    // Policy quals can guard other heap filters.
+    (*ri).security_level >= (*root).qual_security_level
+        && (*test).nulltesttype == IS_NOT_NULL
+        && !(*test).argisrow
+        && (*var).varno as Index == rti
+        && (*var).varlevelsup == 0
+        && (*var).varattno == vector_attno
+}
 
 #[derive(Debug, Clone)]
 pub enum Qual {
@@ -318,6 +346,21 @@ impl Qual {
         }
     }
 
+    /// The vector scan already skips rows with a NULL value in the searched column,
+    /// so an explicit `embedding IS NOT NULL` check is redundant.
+    pub fn elide_ann_null_tests(&mut self, null_tests: &[*mut pg_sys::Node]) {
+        let is_redundant = |qual: &Self| matches!(qual, Self::HeapExpr { expr_node, .. } if null_tests.contains(expr_node));
+        if let Self::And(conjuncts) = self {
+            let original_len = conjuncts.len();
+            conjuncts.retain(|qual| !is_redundant(qual));
+            if conjuncts.len() < original_len && conjuncts.len() <= 1 {
+                *self = conjuncts.pop().unwrap_or(Self::All);
+            }
+        } else if is_redundant(self) {
+            *self = Self::All;
+        }
+    }
+
     /// Check if a Qual contains any HeapExpr (non-indexed predicates)
     pub fn contains_heap_expr(&self) -> bool {
         match self {
@@ -385,6 +428,16 @@ impl NegationContext {
     }
 }
 
+/// Negate a search predicate that is NULL where `null_guard` doesn't match.
+fn guarded_negation(input: SearchQueryInput, null_guard: SearchQueryInput) -> SearchQueryInput {
+    SearchQueryInput::Boolean {
+        must: vec![unscored_guard(null_guard)],
+        should: Default::default(),
+        must_not: vec![input],
+        minimum_should_match: None,
+    }
+}
+
 /// Negate a search predicate, requiring its NULL guard when the schema supplies one.
 fn negate_fielded_input(input: SearchQueryInput, ctx: &mut NegationContext) -> SearchQueryInput {
     match input {
@@ -404,16 +457,7 @@ fn negate_fielded_input(input: SearchQueryInput, ctx: &mut NegationContext) -> S
                 return generic_negation(input);
             };
 
-            SearchQueryInput::Boolean {
-                // The guard filters NULLs without changing relevance scores.
-                must: vec![SearchQueryInput::ConstScore {
-                    query: Box::new(null_guard),
-                    score: 0.0,
-                }],
-                should: Default::default(),
-                must_not: vec![input],
-                minimum_should_match: None,
-            }
+            guarded_negation(input, null_guard)
         }
     }
 }
@@ -466,6 +510,14 @@ fn negated_search_query_input_with_context(
             }
         }
         Qual::OpExpr { .. } => negate_fielded_input(SearchQueryInput::from(qual), ctx),
+        // This query has no `WithIndex`, so `negate_fielded_input` can't look up its NULL guard.
+        // `Exists` needs a columnar field, and an indexed `ltree` column is always columnar.
+        Qual::PushdownLtreeDescendant { field, .. } => guarded_negation(
+            SearchQueryInput::from(qual),
+            SearchQueryInput::from(&Qual::PushdownIsNotNull {
+                field: field.clone(),
+            }),
+        ),
         _ => generic_negation(SearchQueryInput::from(qual)),
     }
 }
@@ -726,7 +778,10 @@ impl From<&Qual> for SearchQueryInput {
 pub use storage::postgres::deparse::PlannerContext;
 
 #[derive(Default)]
-pub struct QualExtractState {
+pub struct QualExtractState<'a> {
+    /// Null tests that may be represented as heap expressions pending the ANN path decision.
+    pub ann_null_tests: &'a [*mut pg_sys::Node],
+
     /// Set whenever a predicate is evaluated via Tantivy in any form — an indexed
     /// pushdown, a search operator, or a heap-filtered expression that still rides
     /// along on the Tantivy scan. It is a diagnostic/logic marker and, on its own,
@@ -927,24 +982,16 @@ unsafe fn parent_clause(
         return None;
     }
     let rel = |rti: pg_sys::Index| unsafe { *(*root).simple_rel_array.add(rti as usize) };
-    let (child, parent) = (rel(rti), rel(parent_rti));
-    if child.is_null() || parent.is_null() {
+    let parent = rel(parent_rti);
+    if parent.is_null() {
         return None;
     }
     unsafe { PgList::<pg_sys::RestrictInfo>::from_pg((*parent).baserestrictinfo) }
         .iter_ptr()
         .find(|&parent_ri| unsafe {
             let clause = (*parent_ri).clause.cast();
-            #[cfg(feature = "pg15")]
-            let translated = pg_sys::adjust_appendrel_attrs_multilevel(
-                root,
-                clause,
-                (*child).relids,
-                (*parent).relids,
-            );
-            #[cfg(not(feature = "pg15"))]
-            let translated = pg_sys::adjust_appendrel_attrs_multilevel(root, clause, child, parent);
-            pg_sys::equal(translated.cast(), ri.clause.cast())
+            translate_ancestor_expression(root, clause, parent_rti, rti)
+                .is_some_and(|translated| pg_sys::equal(translated.cast(), ri.clause.cast()))
         })
 }
 
@@ -1195,7 +1242,7 @@ pub fn extract_quals(
             let nulltest = unsafe { nodecast!(NullTest, node) }?;
             // Generic plans keep optional-filter guards as parameter expressions,
             // which can include casts. Evaluate them at execution like OpExpr predicates.
-            if unsafe { (*nulltest).arg.contains_param() } {
+            if state.ann_null_tests.contains(&node) || unsafe { (*nulltest).arg.contains_param() } {
                 state.uses_heap_expr = true;
                 state.uses_tantivy_to_query = true;
                 return Some(Qual::HeapExpr {
@@ -1238,6 +1285,7 @@ pub fn extract_quals(
                         &mut state.uses_tantivy_to_query,
                     )
                 } {
+                    state.uses_heap_expr = true;
                     Some(qual)
                 } else if external_is_special {
                     if !unsafe { (*nulltest).arg.contains_relation_reference(rti) } {
@@ -1477,7 +1525,7 @@ unsafe fn opexpr(
 
 /// A search operator works on a field of the index, so an expression that the index does not
 /// have can't be its left side.
-unsafe fn report_unindexed_lhs(
+pub unsafe fn report_unindexed_lhs(
     context: &PlannerContext,
     indexrel: &PgSearchRelation,
     opexpr: &OpExpr,
@@ -2243,21 +2291,25 @@ unsafe fn try_create_heap_expr_from_null_test(
     indexrel: &PgSearchRelation,
     uses_tantivy_to_query: &mut bool,
 ) -> Option<Qual> {
-    // Extract the field being tested
-    let arg = (*nulltest).arg;
-    // Check if the arg is a Var referencing our relation
-    if let Some(var) = nodecast!(Var, arg) {
-        create_heap_expr_for_field_ref(
-            root,
-            nulltest as *mut pg_sys::Node,
-            var,
-            rti,
-            indexrel,
-            uses_tantivy_to_query,
-        )
+    let arg = (*nulltest).arg.cast::<pg_sys::Node>();
+    let var = if let Some(var) = nodecast!(Var, arg) {
+        var
     } else {
-        None
-    }
+        let path = json_path_fieldname(VarContext::from_planner(root), arg)?;
+        let field = indexrel.schema().ok()?.search_field(path.root())?;
+        if !field.has_dynamic_json_values() {
+            return None;
+        }
+        arg.find_single_node::<pg_sys::Var>()?
+    };
+    create_heap_expr_for_field_ref(
+        root,
+        nulltest as *mut pg_sys::Node,
+        var,
+        rti,
+        indexrel,
+        uses_tantivy_to_query,
+    )
 }
 
 #[cfg(any(test, feature = "pg_test"))]
@@ -2582,6 +2634,38 @@ mod tests {
                 },
             ],
             must_not: vec![],
+            minimum_should_match: None,
+        };
+        assert_eq!(got, want);
+    }
+
+    #[pg_test]
+    fn test_negated_ltree_descendant_adds_exists_null_guard() {
+        let qual = Qual::Not(Box::new(Qual::PushdownLtreeDescendant {
+            field: PushdownField::new("path"),
+            ancestor: "Top.Science".into(),
+        }));
+
+        let got = SearchQueryInput::from(&qual);
+        let want = SearchQueryInput::Boolean {
+            must: vec![SearchQueryInput::ConstScore {
+                query: Box::new(SearchQueryInput::FieldedQuery {
+                    field: "path".into(),
+                    query: pdb::Query::Exists,
+                }),
+                score: 0.0,
+            }],
+            should: vec![],
+            must_not: vec![SearchQueryInput::FieldedQuery {
+                field: "path".into(),
+                query: pdb::Query::ParseWithField {
+                    query_string: "Top.Science".into(),
+                    lenient: Some(false),
+                    conjunction_mode: None,
+                    fuzzy_data: None,
+                    synonyms: None,
+                },
+            }],
             minimum_should_match: None,
         };
         assert_eq!(got, want);

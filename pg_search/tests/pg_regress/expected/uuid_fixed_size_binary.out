@@ -1,6 +1,4 @@
--- A `uuid` column reads into Arrow as `FixedSizeBinary(16)`, while the index
--- stores its text. Each query below converts between the two in a different
--- place.
+-- Both UUID layouts must compare as `FixedSizeBinary(16)` in DataFusion.
 SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan TO OFF;
 CREATE EXTENSION IF NOT EXISTS pg_search;
@@ -177,17 +175,17 @@ WHERE c.body @@@ 'body' AND p.name @@@ 'name';
 SELECT pdb.agg('{"terms": {"field": "tags", "size": 3, "missing": "00000000-0000-0000-0000-000000000001"}}')
 FROM fsb_parent p JOIN fsb_child c ON c.parent_id = p.id
 WHERE c.body @@@ 'body' AND p.name @@@ 'name';
-                                                                                                                                          agg                                                                                                                                           
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- {"buckets": [{"key": "0f826a89-cf68-c399-c5f4-cf320c1a5842", "doc_count": 1008}, {"key": "83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7", "doc_count": 1008}, {"key": "809d4580-aaed-4156-5abc-38d58f77f840", "doc_count": 997}], "sum_other_doc_count": 753, "doc_count_error_upper_bound": 0}
+                                                                                                                                         agg                                                                                                                                          
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": "0f826a89-cf68-c399-c5f4-cf320c1a5842", "doc_count": 876}, {"key": "809d4580-aaed-4156-5abc-38d58f77f840", "doc_count": 875}, {"key": "83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7", "doc_count": 875}], "sum_other_doc_count": 753, "doc_count_error_upper_bound": 0}
 (1 row)
 
 SELECT pdb.agg('{"terms": {"field": "tags", "size": 3, "missing": "none"}}')
 FROM fsb_parent p JOIN fsb_child c ON c.parent_id = p.id
 WHERE c.body @@@ 'body' AND p.name @@@ 'name';
-                                                                                                                                          agg                                                                                                                                           
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- {"buckets": [{"key": "0f826a89-cf68-c399-c5f4-cf320c1a5842", "doc_count": 1008}, {"key": "83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7", "doc_count": 1008}, {"key": "809d4580-aaed-4156-5abc-38d58f77f840", "doc_count": 997}], "sum_other_doc_count": 753, "doc_count_error_upper_bound": 0}
+                                                                                                                                         agg                                                                                                                                          
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ {"buckets": [{"key": "0f826a89-cf68-c399-c5f4-cf320c1a5842", "doc_count": 876}, {"key": "809d4580-aaed-4156-5abc-38d58f77f840", "doc_count": 875}, {"key": "83f1535f-99ab-0bf4-e9d0-2dfd85d3e3f7", "doc_count": 875}], "sum_other_doc_count": 753, "doc_count_error_upper_bound": 0}
 (1 row)
 
 -- A `missing` that is not a `uuid` groups the key as text, as Tantivy does.

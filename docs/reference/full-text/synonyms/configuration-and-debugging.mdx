@@ -4,6 +4,11 @@ description: Verify synonym index usage and inspect expansions
 canonical: https://www.paradedb.com/docs/reference/full-text/synonyms/configuration-and-debugging
 ---
 
+<Note>
+  These examples use the `shop_synonyms` table and index from the [Synonyms
+  Quickstart](/reference/full-text/synonyms/getting-started).
+</Note>
+
 ## Which Index a Query Uses
 
 Run `EXPLAIN` to verify that the query uses the correct synonym index. Look for `Synonyms: <index>` in the output.
@@ -15,57 +20,69 @@ SELECT id FROM mock_items
 WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
 ```
 
-```ts Drizzle
-import { sql } from "drizzle-orm";
+```ts Prisma
+var query = items
+  .select("id")
+  .where((f) =>
+    search.matchAny(
+      f.description,
+      search.expand("couch", shopSynonyms, "rule"),
+    ),
+  );
 
-await db.execute(sql`
-  EXPLAIN (COSTS OFF)
-  SELECT id FROM mock_items
-  WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
-`);
+console.log(await diagnostics.explain(db, query));
+```
+
+```ts Drizzle
+var query = db
+  .select({ id: mockItems.id })
+  .from(mockItems)
+  .where(
+    search.matchAny(
+      mockItems.description,
+      search.expand("couch", shopSynonyms.rule),
+    ),
+  );
+
+console.log(await diagnostics.explain(db, query));
 ```
 
 ```python Django
-from django.db import connection
+from paradedb import Expand, MatchAny, ParadeDB
 
-with connection.cursor() as cursor:
-    cursor.execute("""
-        EXPLAIN (COSTS OFF)
-        SELECT id FROM mock_items
-        WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
-    """)
-    results = cursor.fetchall()
+print(MockItem.objects.filter(
+    description=ParadeDB(MatchAny(Expand("couch", ShopSynonym, "rule")))
+).values("id").explain(costs=False))
 ```
 
 ```python SQLAlchemy
-from sqlalchemy import text
+from sqlalchemy import select
+from paradedb import paradedb_explain
+from paradedb.sqlalchemy import search
 
-with engine.connect() as conn:
-    results = conn.execute(text("""
-        EXPLAIN (COSTS OFF)
-        SELECT id FROM mock_items
-        WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
-    """)).all()
+rules = search.expand("couch", ShopSynonym.rule)
+stmt = select(MockItem.id).where(search.match_any(MockItem.description, rules))
+
+print(paradedb_explain(session, stmt))
 ```
 
 ```ruby Rails
-ActiveRecord::Base.connection.exec_query <<~SQL
-  EXPLAIN (COSTS OFF)
-  SELECT id FROM mock_items
-  WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
-SQL
+query = MockItem.search(:description)
+                .match_any(ParadeDB.expand("couch", ShopSynonym, :rule))
+                .select(:id)
+
+puts query.explain("COSTS OFF").inspect
 ```
 
 ```cs EF Core
-using Microsoft.EntityFrameworkCore;
+var query = dbContext.MockItems
+    .Where(item => EF.Functions.MatchAny(
+        item.Description,
+        Pdb.Expand("couch", dbContext.ShopSynonyms.Select(s => s.Rule))
+    ))
+    .Select(item => item.Id);
 
-var plan = await dbContext.Database
-    .SqlQueryRaw<string>("""
-        EXPLAIN (COSTS OFF)
-        SELECT id FROM mock_items
-        WHERE description ||| (SELECT pdb.expand('couch', rule) FROM shop_synonyms);
-        """)
-    .ToListAsync();
+Console.WriteLine(await query.ExplainAsync());
 ```
 
 </CodeGroup>
@@ -93,37 +110,34 @@ To see what a synonym index turns a text into, call `pdb.synonym_expansion`:
 SELECT * FROM pdb.synonym_expansion('shop_synonyms_idx', 'red sofa');
 ```
 
-```ts Drizzle
-import { diagnostics } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await diagnostics.synonymExpansion(db, "shop_synonyms_idx", "red sofa");
+```
 
-const results = await db.execute(
-  diagnostics.synonymExpansion("shop_synonyms_idx", "red sofa"),
-);
+```ts Drizzle
+await db.execute(diagnostics.synonymExpansion("shop_synonyms_idx", "red sofa"));
 ```
 
 ```python Django
 from paradedb import paradedb_synonym_expansion
 
-results = paradedb_synonym_expansion("shop_synonyms_idx", "red sofa")
+paradedb_synonym_expansion("shop_synonyms_idx", "red sofa")
 ```
 
 ```python SQLAlchemy
 from paradedb import paradedb_synonym_expansion
 
-results = paradedb_synonym_expansion(engine, "shop_synonyms_idx", "red sofa")
+paradedb_synonym_expansion(engine, "shop_synonyms_idx", "red sofa")
 ```
 
 ```ruby Rails
-results = ParadeDB.paradedb_synonym_expansion("shop_synonyms_idx", "red sofa")
+ParadeDB.paradedb_synonym_expansion("shop_synonyms_idx", "red sofa")
 ```
 
 ```cs EF Core
-using Microsoft.EntityFrameworkCore;
-using ParadeDB.EntityFrameworkCore;
-
-var results = await dbContext
-    .Database.SynonymExpansion("shop_synonyms_idx", "red sofa")
-    .ToListAsync();
+PrintResults(await dbContext.Database
+    .SynonymExpansion("shop_synonyms_idx", "red sofa")
+    .ToListAsync());
 ```
 
 </CodeGroup>

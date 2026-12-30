@@ -132,8 +132,8 @@ ANALYZE t2_c;
 -- Q1: single-column filter (fk_a, the sorted/gallop-eligible column)
 -- ===========================================================================
 
--- Block A: confirm pushdown shape. Look for `dynamic_filters=1,
--- dynamic_filter_pushdown=<strategy>` on the inner PgSearchScan; the
+-- Block A: confirm pushdown shape. Look for a single filter in
+-- `dynamic_filters=[...]` and `dynamic_filter_pushdown=<strategy>` on the inner PgSearchScan; the
 -- strategy value is captured but not asserted on (last-writer-wins; Q1 has
 -- only one filter so the value is whatever fk_a's dispatch produced).
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)

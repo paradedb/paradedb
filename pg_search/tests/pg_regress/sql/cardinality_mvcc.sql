@@ -17,8 +17,9 @@ INSERT INTO card_mvcc (val, num)
 SELECT md5('cardtest' || ((x % 12) + 1))::uuid, (x % 12) + 1
 FROM generate_series(1, 10000) x;
 
+-- The visibility comparison requires both cardinality queries to run in Tantivy.
 CREATE INDEX idx_card_mvcc ON card_mvcc
-USING paradedb (id, val, num);
+USING paradedb (id, (val::pdb.literal), num);
 
 -- the aggregate form runs on the aggregate custom scan
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)

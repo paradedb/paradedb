@@ -780,13 +780,13 @@ ORDER BY avg_rating DESC;
                                                                                                             QUERY PLAN                                                                                                            
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  WindowAgg
-   Window: w2 AS (ORDER BY (pdb.agg_fn('AVG'::text)) ROWS UNBOUNDED PRECEDING)
+   Window: w2 AS (ORDER BY (avg(rating)) ROWS UNBOUNDED PRECEDING)
    ->  Sort
-         Sort Key: (pdb.agg_fn('AVG'::text)) DESC
+         Sort Key: (avg(rating)) DESC
          ->  WindowAgg
-               Window: w1 AS (ORDER BY (pdb.agg_fn('AVG'::text)) ROWS UNBOUNDED PRECEDING)
+               Window: w1 AS (ORDER BY (avg(price)) ROWS UNBOUNDED PRECEDING)
                ->  Sort
-                     Sort Key: (pdb.agg_fn('AVG'::text))
+                     Sort Key: (avg(price))
                      ->  Custom Scan (ParadeDB Aggregate Scan) on union_test_a
                            Index: union_test_a_idx
                            Tantivy Query: {"with_index":{"query":{"match":{"field":"author","value":"Author","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}

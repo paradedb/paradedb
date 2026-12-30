@@ -29,7 +29,7 @@ let
 
   # pg_search's tokenizer uses several language dictionaries used by the Lindera crate
   dictionaries = {
-    # https://github.com/lindera/lindera/blob/v7.2.0/lindera-ko-dic/build.rs
+    # https://github.com/lindera/lindera/blob/v7.4.2/lindera-ko-dic/build.rs
     lindera-ko-dic = rec {
       language = "Korean";
       filename = "mecab-ko-dic-2.1.1-20180720.tar.gz";
@@ -39,7 +39,7 @@ let
       };
     };
 
-    # https://github.com/lindera/lindera/blob/v7.2.0/lindera-cc-cedict/build.rs
+    # https://github.com/lindera/lindera/blob/v7.4.2/lindera-cc-cedict/build.rs
     lindera-cc-cedict = rec {
       language = "Chinese";
       filename = "CC-CEDICT-MeCab-0.1.0-20261021.tar.gz";
@@ -49,7 +49,7 @@ let
       };
     };
 
-    # https://github.com/lindera/lindera/blob/v7.2.0/lindera-ipadic/build.rs
+    # https://github.com/lindera/lindera/blob/v7.4.2/lindera-ipadic/build.rs
     lindera-ipadic = rec {
       language = "Japanese";
       filename = "mecab-ipadic-2.7.0-20250920.tar.gz";

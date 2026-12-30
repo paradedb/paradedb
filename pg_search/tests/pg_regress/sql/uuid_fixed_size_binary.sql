@@ -1,6 +1,4 @@
--- A `uuid` column reads into Arrow as `FixedSizeBinary(16)`, while the index
--- stores its text. Each query below converts between the two in a different
--- place.
+-- Both UUID layouts must compare as `FixedSizeBinary(16)` in DataFusion.
 
 SET max_parallel_workers_per_gather = 0;
 SET enable_indexscan TO OFF;

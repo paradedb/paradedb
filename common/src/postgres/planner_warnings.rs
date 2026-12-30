@@ -21,26 +21,62 @@ use std::collections::BTreeSet;
 use std::thread::LocalKey;
 
 use pgrx::pg_sys;
+use pgrx::spi::quote_identifier;
 
 use crate::api::HashMap;
 
 pub const JOIN_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Join Scan";
 pub const AGGREGATE_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Aggregate Scan";
 
+/// A planner warning's primary message and HINT.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct WarningText {
+    pub message: String,
+    pub hint: Option<String>,
+}
+
+impl From<String> for WarningText {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            hint: None,
+        }
+    }
+}
+
+impl From<&str> for WarningText {
+    fn from(message: &str) -> Self {
+        Self::from(message.to_string())
+    }
+}
+
+/// The sentence that asks for a feature ParadeDB does not support, ending a HINT.
+pub fn feature_request(features: &str) -> String {
+    format!(
+        "To request support for {features}, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml"
+    )
+}
+
+/// The aliases of the tables that a warning is about. Only a plan for exactly these tables clears
+/// the warning.
+pub type WarningContext = BTreeSet<String>;
+
 #[derive(Default)]
 pub struct WarningData {
-    pub contexts: BTreeSet<String>,
+    pub contexts: BTreeSet<WarningContext>,
     pub details: BTreeSet<String>,
     pub has_contexts: bool,
 }
 
 #[derive(Default)]
 struct PlannerWarningState {
-    /// Maps Category -> Generic warning message -> WarningData
-    warnings: HashMap<String, HashMap<String, WarningData>>,
+    /// Maps Category -> Generic warning text -> WarningData
+    warnings: HashMap<String, HashMap<WarningText, WarningData>>,
     /// Contexts (e.g., table aliases) that have successfully been planned in the current query planning phase.
     /// If a context is in this set, we suppress any future warnings for it across all categories.
-    successful_contexts: BTreeSet<String>,
+    successful_contexts: BTreeSet<WarningContext>,
+    /// Texts built by [`shared_warning_text`].
+    texts: HashMap<(pg_sys::Oid, String), WarningText>,
 }
 
 thread_local! {
@@ -48,44 +84,52 @@ thread_local! {
     static PLANNER_STATE: RefCell<PlannerWarningState> = RefCell::new(PlannerWarningState::default());
 }
 
-/// Trait to convert various types into a list of warning contexts (strings).
+/// Trait to convert various types into a list of warning contexts.
 pub trait ToWarningContexts {
-    fn to_warning_contexts(self) -> Vec<String>;
+    fn to_warning_contexts(self) -> Vec<WarningContext>;
 }
 
 impl ToWarningContexts for () {
-    fn to_warning_contexts(self) -> Vec<String> {
+    fn to_warning_contexts(self) -> Vec<WarningContext> {
         Vec::new()
     }
 }
 
 impl ToWarningContexts for &Vec<String> {
-    fn to_warning_contexts(self) -> Vec<String> {
-        self.to_vec()
+    fn to_warning_contexts(self) -> Vec<WarningContext> {
+        self.as_slice().to_warning_contexts()
     }
 }
 
 impl ToWarningContexts for &[String] {
-    fn to_warning_contexts(self) -> Vec<String> {
-        self.to_vec()
+    fn to_warning_contexts(self) -> Vec<WarningContext> {
+        self.to_vec().to_warning_contexts()
     }
 }
 
 impl ToWarningContexts for &str {
-    fn to_warning_contexts(self) -> Vec<String> {
-        vec![self.to_string()]
+    fn to_warning_contexts(self) -> Vec<WarningContext> {
+        self.to_string().to_warning_contexts()
     }
 }
 
 impl ToWarningContexts for String {
-    fn to_warning_contexts(self) -> Vec<String> {
-        vec![self]
+    fn to_warning_contexts(self) -> Vec<WarningContext> {
+        vec![WarningContext::from([self])]
     }
 }
 
 impl ToWarningContexts for Vec<String> {
-    fn to_warning_contexts(self) -> Vec<String> {
-        self
+    fn to_warning_contexts(self) -> Vec<WarningContext> {
+        self.into_iter()
+            .flat_map(ToWarningContexts::to_warning_contexts)
+            .collect()
+    }
+}
+
+impl ToWarningContexts for WarningContext {
+    fn to_warning_contexts(self) -> Vec<WarningContext> {
+        vec![self]
     }
 }
 
@@ -93,15 +137,17 @@ impl ToWarningContexts for Vec<String> {
 ///
 /// # Arguments
 /// * `category` - The category of the warning (e.g., Join, Top K)
-/// * `message` - The generic warning message (e.g., "JoinScan not used: query must have a LIMIT clause")
+/// * `message` - The generic warning message (e.g., "JoinScan not used: query must have a LIMIT clause"),
+///   with an optional HINT
 /// * `contexts` - Contexts (e.g., table aliases) to associate with this warning.
 ///   Supported types:
 ///   - `()`: No context (global warning)
 ///   - `&str`: Single context
-///   - `&Vec<String>`: List of contexts
-pub fn add_planner_warning<S1: Into<String>, S2: Into<String>, C: ToWarningContexts>(
+///   - `&Vec<String>`: List of contexts, one for each table
+///   - `WarningContext`: Single context with the tables of a join
+pub fn add_planner_warning<S1: Into<String>, C: ToWarningContexts>(
     category: S1,
-    message: S2,
+    message: impl Into<WarningText>,
     contexts: C,
 ) {
     add_detailed_planner_warning(category, message, contexts, Vec::<String>::new())
@@ -111,23 +157,23 @@ pub fn add_planner_warning<S1: Into<String>, S2: Into<String>, C: ToWarningConte
 ///
 /// # Arguments
 /// * `category` - The category of the warning (e.g., Join, Top K)
-/// * `message` - The generic warning message (e.g., "JoinScan not used: query must have a LIMIT clause")
+/// * `message` - The generic warning message (e.g., "JoinScan not used: query must have a LIMIT clause"),
+///   with an optional HINT
 /// * `contexts` - Contexts (e.g., table aliases) to associate with this warning.
 /// * `details` - Additional details (e.g. types) to union for this warning.
 pub fn add_detailed_planner_warning<
     S1: Into<String>,
-    S2: Into<String>,
     C: ToWarningContexts,
     D: IntoIterator<Item = String>,
 >(
     category: S1,
-    message: S2,
+    message: impl Into<WarningText>,
     contexts: C,
     details: D,
 ) {
     let ctxs = contexts.to_warning_contexts();
     let category_str = category.into();
-    let message_str = message.into();
+    let message_text = message.into();
     let had_contexts = !ctxs.is_empty();
 
     let details_vec: Vec<String> = details.into_iter().collect();
@@ -136,7 +182,7 @@ pub fn add_detailed_planner_warning<
         let mut state = state.borrow_mut();
 
         // Filter out contexts that have already been successfully planned
-        let filtered_ctxs: Vec<String> = ctxs
+        let filtered_ctxs: Vec<WarningContext> = ctxs
             .into_iter()
             .filter(|c| !state.successful_contexts.contains(c))
             .collect();
@@ -148,13 +194,27 @@ pub fn add_detailed_planner_warning<
         }
 
         let category_entry = state.warnings.entry(category_str).or_default();
-        let entry = category_entry.entry(message_str).or_default();
+        let entry = category_entry.entry(message_text).or_default();
         if !filtered_ctxs.is_empty() {
             entry.has_contexts = true;
         }
         entry.contexts.extend(filtered_ctxs);
         entry.details.extend(details_vec);
     });
+}
+
+/// The text that `build` gives for `key`, built once in a planning phase. Each partition of a
+/// table repeats the same warning, and building its text can read the catalog.
+pub fn shared_warning_text(
+    key: (pg_sys::Oid, String),
+    build: impl FnOnce() -> WarningText,
+) -> WarningText {
+    if let Some(text) = PLANNER_STATE.with(|state| state.borrow().texts.get(&key).cloned()) {
+        return text;
+    }
+    let text = build();
+    PLANNER_STATE.with(|state| state.borrow_mut().texts.insert(key, text.clone()));
+    text
 }
 
 /// Mark contexts as successful and clear any previous warnings for them across all categories.
@@ -207,6 +267,7 @@ pub fn clear_planner_warnings() {
         let mut state = state.borrow_mut();
         state.warnings.clear();
         state.successful_contexts.clear();
+        state.texts.clear();
     });
 }
 
@@ -390,8 +451,8 @@ pub fn emit_planner_warnings() {
 
         // Flatten the map to iterate over all messages regardless of category
         for category_warnings in state.warnings.values() {
-            for (message, warning_data) in category_warnings.iter() {
-                let mut output = message.clone();
+            for (text, warning_data) in category_warnings.iter() {
+                let mut output = text.message.clone();
 
                 if !warning_data.details.is_empty() {
                     let details_label = if warning_data.details.len() > 1 {
@@ -408,23 +469,21 @@ pub fn emit_planner_warnings() {
                     output = format!("{output} ({details_label}: {details_str})");
                 }
 
-                if warning_data.contexts.is_empty() {
-                    messages.push(output);
-                } else {
-                    let label = if warning_data.contexts.len() > 1 {
-                        "tables"
-                    } else {
-                        "table"
-                    };
-
-                    let context_str = warning_data
-                        .contexts
-                        .iter()
-                        .cloned()
+                let tables: BTreeSet<&String> = warning_data.contexts.iter().flatten().collect();
+                if !tables.is_empty() {
+                    let label = if tables.len() > 1 { "tables" } else { "table" };
+                    let tables = tables
+                        .into_iter()
+                        .map(quote_identifier)
                         .collect::<Vec<_>>()
                         .join(", ");
-                    messages.push(format!("{output} ({label}: {context_str})"));
+                    output = format!("{output} ({label}: {tables})");
                 }
+
+                messages.push(WarningText {
+                    message: output,
+                    hint: text.hint.clone(),
+                });
             }
         }
 
@@ -436,17 +495,50 @@ pub fn emit_planner_warnings() {
 
         if mode == crate::gucs::PlannerWarnings::Error && !in_plan_only_explain {
             if messages.len() == 1 {
-                pgrx::error!("{}", messages[0]);
+                report_warning_text(&messages[0], pgrx::PgLogLevel::ERROR);
             } else {
-                let combined = messages.join("\n- ");
-                pgrx::error!("ParadeDB planner scan errors:\n- {combined}");
+                let combined = messages
+                    .iter()
+                    .map(|text| text.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n- ");
+                let mut hints: Vec<&str> = Vec::new();
+                for hint in messages.iter().filter_map(|text| text.hint.as_deref()) {
+                    if !hints.contains(&hint) {
+                        hints.push(hint);
+                    }
+                }
+                let combined = WarningText {
+                    message: format!("ParadeDB planner scan errors:\n- {combined}"),
+                    hint: (!hints.is_empty()).then(|| hints.join("\n")),
+                };
+                report_warning_text(&combined, pgrx::PgLogLevel::ERROR);
             }
         } else {
-            for msg in messages {
-                pgrx::warning!("{msg}");
+            for text in &messages {
+                report_warning_text(text, pgrx::PgLogLevel::WARNING);
             }
         }
     });
+}
+
+/// Reports `text` at `level` with the SQLSTATE `pgrx::warning!` or `pgrx::error!` uses, adding
+/// its HINT when present.
+pub fn report_warning_text(text: &WarningText, level: pgrx::PgLogLevel) {
+    if !level.is_interesting() {
+        return;
+    }
+    let code = if level == pgrx::PgLogLevel::ERROR {
+        pgrx::PgSqlErrorCode::ERRCODE_INTERNAL_ERROR
+    } else {
+        pgrx::PgSqlErrorCode::ERRCODE_WARNING
+    };
+    let mut report =
+        pgrx::pg_sys::panic::ErrorReport::new(code, text.message.clone(), pgrx::function_name!());
+    if let Some(hint) = &text.hint {
+        report = report.set_hint(hint.clone());
+    }
+    report.report(level);
 }
 
 //

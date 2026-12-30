@@ -1,4 +1,4 @@
--- A plain index scan gets its SIREAD lock from `index_beginscan`. Our scans read the bm25
+-- A plain index scan gets its SIREAD lock from `index_beginscan`. Our scans read the ParadeDB
 -- index without it, so they take the lock themselves. The lock sits on the heap relation,
 -- which is the target every write to the table conflict-checks.
 \echo 'Test: SERIALIZABLE predicate locks'
@@ -110,7 +110,7 @@ WHERE d.status @@@ 'oncall' AND s.ward @@@ 'ward1' ORDER BY d.id LIMIT 10;
 SELECT * FROM ssi_locks ORDER BY 1, 2;
 COMMIT;
 
--- Postgres' own plan for the same read locks the index, because the bm25 access method
+-- Postgres' own plan for the same read locks the index, because the ParadeDB access method
 -- sets no `ampredlocks`, plus the heap tuples it fetches.
 BEGIN ISOLATION LEVEL SERIALIZABLE;
 SET LOCAL paradedb.enable_custom_scan = off;

@@ -875,6 +875,7 @@ pub unsafe fn scalar_datum_to_tantivy_value(
         SearchFieldType::NumericBytes(..) => {
             TantivyValue::try_from_numeric_bytes(datum, created_by_version)
         }
+        SearchFieldType::UuidBytes(_) => TantivyValue::try_from_uuid_bytes(datum),
         SearchFieldType::Range(oid) if oid == pg_sys::NUMRANGEOID => {
             TantivyValue::try_from_numrange(datum, created_by_version)
         }
@@ -1206,6 +1207,26 @@ impl_safe_drop!(TempPgList, |self| {
     }
 });
 
+/// Copies `index_predicate` and remaps its `varno` from `1` to `rti` when `rti != 1`.
+///
+/// PostgreSQL stores `RelationData::rd_indpred` normalized to `varno = 1`, whereas planner
+/// `RestrictInfo` clauses reference the relation's actual range-table index (`rti`).
+fn index_predicate_for_rti(
+    index_predicate: *mut pg_sys::List,
+    rti: pg_sys::Index,
+) -> *mut pg_sys::List {
+    if index_predicate.is_null() || rti == 1 {
+        return index_predicate;
+    }
+    // SAFETY: `index_predicate` comes from `RelationData::rd_indpred`. Copying before calling
+    // `ChangeVarNodes` avoids mutating shared relcache state while rewriting `varno` 1 -> `rti`.
+    unsafe {
+        let copy = pg_sys::copyObjectImpl(index_predicate.cast()).cast::<pg_sys::List>();
+        pg_sys::ChangeVarNodes(copy.cast(), 1, rti as std::ffi::c_int, 0);
+        copy
+    }
+}
+
 /// Returns `true` if `index_predicate` belongs to a partial index whose predicate
 /// is NOT implied by the query's restriction clauses -- i.e. the query is missing
 /// the predicate, so the index is missing rows the query needs and cannot safely
@@ -1213,6 +1234,7 @@ impl_safe_drop!(TempPgList, |self| {
 /// predicate the query implies.
 pub fn missing_partial_index_predicate(
     index_predicate: *mut pg_sys::List,
+    rti: pg_sys::Index,
     restrict_info: &PgList<pg_sys::RestrictInfo>,
 ) -> bool {
     // Not a partial index: nothing can be missing.
@@ -1220,6 +1242,7 @@ pub fn missing_partial_index_predicate(
         return false;
     }
 
+    let index_predicate = index_predicate_for_rti(index_predicate, rti);
     let mut clause_list: *mut pg_sys::List = std::ptr::null_mut();
     for ri in restrict_info.iter_ptr() {
         clause_list =
@@ -1243,6 +1266,7 @@ pub fn missing_partial_index_predicate(
 /// [`missing_partial_index_predicate`].
 pub fn filter_implied_predicates(
     index_predicate: *mut pg_sys::List,
+    rti: pg_sys::Index,
     restrict_info: &PgList<pg_sys::RestrictInfo>,
 ) -> PgList<pg_sys::RestrictInfo> {
     // If there's no partial index predicate, return the original list unchanged
@@ -1250,6 +1274,7 @@ pub fn filter_implied_predicates(
         return unsafe { PgList::from_pg(restrict_info.as_ptr()) };
     }
 
+    let index_predicate = index_predicate_for_rti(index_predicate, rti);
     // Build a new list with only the predicates that are NOT implied by the index predicate
     let mut filtered_list: *mut pg_sys::List = std::ptr::null_mut();
 

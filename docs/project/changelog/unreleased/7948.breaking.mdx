@@ -1,0 +1,5 @@
+---
+header: breaking
+---
+
+- `pdb.verify_index(..., heapallindexed => true, segment_ids => ...)` no longer splits the heap check across connections. A heap row can be indexed in any segment, so the heap check always scans the whole table against every segment, and `segment_ids` limits only the per-segment checks. Running `heapallindexed` from several connections with different `segment_ids` now repeats the full heap check on each one: run it from a single connection instead.

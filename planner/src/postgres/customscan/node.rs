@@ -17,7 +17,7 @@
 
 use crate::nodecast;
 use crate::postgres::customscan::basescan::projections::snippet::{
-    snippet_funcoids, snippet_positions_funcoids,
+    snippet_funcoids, snippet_positions_funcoids, snippets_funcoids,
 };
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
 use crate::postgres::customscan::{explain_score_funcoid, score_funcoids};
@@ -29,6 +29,19 @@ pub trait CustomScanNodeExt: NodeExt {
         self.any(|node| {
             unsafe { nodecast!(FuncExpr, node) }
                 .is_some_and(|expr| score_funcoids().contains(&unsafe { (*expr).funcid }))
+        })
+    }
+
+    fn contains_snippet(self) -> bool {
+        let funcoids = [
+            snippet_funcoids(),
+            snippets_funcoids(),
+            snippet_positions_funcoids(),
+        ]
+        .concat();
+        self.any(|node| {
+            unsafe { nodecast!(FuncExpr, node) }
+                .is_some_and(|expr| funcoids.contains(&unsafe { (*expr).funcid }))
         })
     }
 

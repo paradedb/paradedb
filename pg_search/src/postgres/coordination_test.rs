@@ -114,9 +114,8 @@ mod tests {
 }
 
 #[pg_extern]
-unsafe fn test_hold_cleanup_admission(index: PgRelation) {
+unsafe fn test_hold_retired_cleanup(index: PgRelation) {
     let index = PgSearchRelation::with_lock(index.oid(), pg_sys::AccessShareLock as _);
-    let metadata = MetaPage::open(&index);
-    let _admission = metadata.cleanup_lock_for_vacuum();
+    let _admission = MetaPage::open(&index).lock_retired_for_test();
     merge_pause();
 }

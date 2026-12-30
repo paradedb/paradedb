@@ -180,7 +180,8 @@ pub struct Scanner {
     pub pre_filter_rows_scanned: usize,
     /// Rows removed by pre-materialization filters.
     pub pre_filter_rows_pruned: usize,
-    pub score_threshold_pushed: bool,
+    /// The highest score threshold pushed into a segment scorer, if any was.
+    pub max_pushed_score_threshold: Option<Score>,
     score_threshold: Option<Score>,
     tagged_queries: Vec<TaggedMatchQuery>,
     current_segment_ord: Option<SegmentOrdinal>,
@@ -330,7 +331,7 @@ impl Scanner {
             fetch_ordinals_in_scan,
             pre_filter_rows_scanned: 0,
             pre_filter_rows_pruned: 0,
-            score_threshold_pushed: false,
+            max_pushed_score_threshold: None,
             score_threshold: None,
             tagged_queries: Vec::new(),
             current_segment_ord: None,
@@ -430,16 +431,32 @@ impl Scanner {
         self.score_threshold = threshold;
     }
 
-    fn try_get_batch_ids(&mut self) -> Option<(SegmentOrdinal, Vec<Score>, Vec<DocId>)> {
+    fn try_get_batch_ids(
+        &mut self,
+        mut can_match: impl FnMut(SegmentOrdinal) -> bool,
+    ) -> Option<(SegmentOrdinal, Vec<Score>, Vec<DocId>)> {
         debug_assert!(self.batch_size > 0);
         let can_pushdown = self.can_pushdown_score_threshold();
-        // Collect a batch of ids for a single segment.
         loop {
             let scorer_iter = self.search_results.current_segment()?;
+            // A batch that ends on the segment's last doc leaves it queued: drop it here, so
+            // `can_match` never sees (and a skip count never includes) a finished segment.
+            if scorer_iter.is_exhausted() {
+                self.search_results.current_segment_pop();
+                continue;
+            }
             let segment_ord = scorer_iter.segment_ord();
+            if !can_match(segment_ord) {
+                self.search_results.current_segment_pop();
+                continue;
+            }
+            let scorer_iter = self.search_results.current_segment()?;
             if can_pushdown && let Some(threshold) = self.score_threshold {
                 scorer_iter.set_threshold(threshold);
-                self.score_threshold_pushed = true;
+                self.max_pushed_score_threshold = Some(
+                    self.max_pushed_score_threshold
+                        .map_or(threshold, |max| max.max(threshold)),
+                );
             }
 
             let Some((first_score, first_id)) = scorer_iter.next() else {
@@ -523,16 +540,20 @@ impl Scanner {
     /// materialization, allowing string-column filters (including dynamically
     /// generated lexicographical thresholds) to operate natively on cheap
     /// term ordinals rather than requiring expensive dictionary lookups.
+    ///
+    /// A segment for which `can_match` returns false is dropped before its next batch, and
+    /// before its scorer opens if it has not been read yet.
     pub fn next(
         &mut self,
         ffhelper: &Arc<FFHelper>,
         visibility: &mut VisibilityChecker,
         pre_filters: Option<&crate::scan::pre_filter::PreFilters<'_>>,
+        can_match: impl FnMut(SegmentOrdinal) -> bool,
     ) -> datafusion::common::Result<Option<Batch>> {
         if crate::postgres::customscan::mpp::check_for_interrupts_or_cancel() {
             return Err(crate::postgres::customscan::mpp::interrupted());
         }
-        let Some((segment_ord, scores, ids)) = self.try_get_batch_ids() else {
+        let Some((segment_ord, scores, ids)) = self.try_get_batch_ids(can_match) else {
             return Ok(None);
         };
         Ok(Some(self.materialize_segment_batch(

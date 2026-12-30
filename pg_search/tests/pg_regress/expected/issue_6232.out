@@ -20,7 +20,7 @@ GROUP BY category ORDER BY category;
                                                           QUERY PLAN                                                           
 -------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.mixed_check
-   Output: category, ((pdb.agg_fn('COUNT(*)'::text))::text || category)
+   Output: category, (((count(*)))::text || category)
    Index: mixed_check_idx
    Tantivy Query: {"with_index":{"query":{"const_score":{"query":"all","score":1.0}}}}
      Applies to Aggregates: COUNT(*)
@@ -49,7 +49,7 @@ GROUP BY category ORDER BY category;
                                                           QUERY PLAN                                                           
 -------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.mixed_check3
-   Output: category, ((pdb.agg_fn('COUNT(*)'::text))::text || category)
+   Output: category, (((count(*)))::text || category)
    Index: mixed_check3_idx
    Tantivy Query: {"with_index":{"query":{"const_score":{"query":"all","score":1.0}}}}
      Applies to Aggregates: COUNT(*)
@@ -124,7 +124,7 @@ GROUP BY reverse(category) ORDER BY 1;
                                                           QUERY PLAN                                                           
 -------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.mixed_rev
-   Output: reverse(category), ((pdb.agg_fn('COUNT(*)'::text))::text || reverse(category))
+   Output: (reverse(category)), (((count(*)))::text || (reverse(category)))
    Index: mixed_rev_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: COUNT(*)
@@ -162,7 +162,7 @@ GROUP BY category ORDER BY 1;
                                                           QUERY PLAN                                                           
 -------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.mixed_rev_col
-   Output: category, ((pdb.agg_fn('COUNT(*)'::text))::text || reverse(category))
+   Output: category, (((count(*)))::text || reverse(category))
    Index: mixed_rev_col_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}
      Applies to Aggregates: COUNT(*)

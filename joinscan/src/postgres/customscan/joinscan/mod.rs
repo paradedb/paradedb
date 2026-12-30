@@ -49,6 +49,9 @@
 //!    - This ensures we only pay the cost of "late materialization" (random heap access)
 //!      for a small number of rows. Without LIMIT, scanning the entire index and fetching
 //!      all rows from the heap is often slower than PostgreSQL's native execution.
+//!    - A subquery, CTE or `UNION` branch needs its own LIMIT. The exceptions are an
+//!      `EXISTS` subquery, and a subquery that PostgreSQL plans for the row count of a
+//!      constant outer LIMIT.
 //!    - Future work will allow no-limit joins when both sides have search predicates.
 //!
 //! 4. **Search predicate**: At least one side must have:
@@ -154,18 +157,18 @@ pub mod window_func;
 use self::build::{FunctionRti, JoinCSClause, PlannerRootId, RelNode, RelationAlias};
 use self::planning::{
     collect_join_sources_base_rel, collect_required_fields, ensure_score_bubbling, extract_orderby,
-    get_score_func_rti, pathkey_uses_scores_from_source, validate_order_by,
+    get_score_func_rti, pathkey_uses_scores_from_source, rewrite_and_validate_join_keys,
+    validate_order_by,
 };
 use self::privdat::{LogicalPlanMode, PrivateData};
 use self::window_func::{
     SupportedWindowAggType, WindowAggDef, extract_window_agg, is_supported_window_agg_node,
 };
-use crate::index::fast_fields_helper::WhichFastField;
 use crate::postgres::customscan::datafusion::explain::{
     explain_physical_plan, format_join_level_expr, get_plan_with_merged_metrics,
 };
+use crate::postgres::customscan::datafusion::memory::report_execution_error;
 use crate::postgres::node::NodeExt;
-use crate::schema::SearchFieldType;
 pub use ::scan::postgres::customscan::joinscan::{
     CtidColumn, ScoreColumn, VectorScoreColumn, range_partitioning_rule, visibility_filter,
 };
@@ -174,10 +177,10 @@ use self::scan_state::{
     JoinScanState, build_joinscan_logical_plan, build_physical_plan, build_task_context,
     create_datafusion_session_context, create_serial_execution_context, numeric_window_field,
 };
-use crate::api::HashSet;
-use crate::api::OrderByFeature;
+use crate::api::{HashSet, OrderByFeature, QueryVector};
 use crate::index::mvcc::{MvccSatisfies, SegmentView};
 use crate::index::reader::index::SearchIndexManifest;
+use crate::postgres::customscan::basescan::projections::window_agg::uuid_bytes_window_field;
 use crate::postgres::customscan::builders::custom_path::{CustomPathBuilder, Flags};
 use crate::postgres::customscan::builders::custom_scan::CustomScanBuilder;
 use crate::postgres::customscan::builders::custom_state::{
@@ -185,6 +188,7 @@ use crate::postgres::customscan::builders::custom_state::{
 };
 use crate::postgres::customscan::explain_score_funcoid;
 use crate::postgres::customscan::explainer::Explainer;
+use crate::postgres::customscan::expr_eval::PreparedPgExpr;
 use crate::postgres::customscan::joinscan::planning::{
     distinct_collations_are_deterministic, distinct_columns_are_fast_fields,
 };
@@ -199,6 +203,7 @@ use crate::postgres::customscan::mpp::launch::{exec_mpp_budget, mpp_budget};
 use crate::postgres::customscan::mpp::worker::{
     MppMetricsCollection, build_mpp_exec_context, build_mpp_plan_context,
 };
+use crate::postgres::customscan::vector_sort::VectorSortDecline;
 use crate::scan::deferred_encode::DeferredCtid;
 use arrow_array::{Array, ArrayRef, RecordBatch, UInt64Array};
 use arrow_buffer::ScalarBuffer;
@@ -210,9 +215,11 @@ use crate::postgres::customscan::parameterized_value::ParameterizedValue;
 use crate::postgres::customscan::{CreateUpperPathsHookArgs, CustomScan};
 use crate::postgres::heap::VisibilityChecker;
 use crate::postgres::pgstat::count_index_scan;
+use crate::postgres::planner_warnings::WarningText;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::search_operator_relations;
 use crate::postgres::serializable::predicate_lock_read;
+use crate::query::QueryError;
 use crate::scan::codec::{
     deserialize_logical_plan_for_explain, deserialize_logical_plan_with_runtime,
     serialize_logical_plan,
@@ -220,14 +227,14 @@ use crate::scan::codec::{
 use crate::{DEFAULT_PARAMETERIZED_LIMIT_ESTIMATE, nodecast};
 
 use datafusion::physical_plan::ExecutionPlan;
-use pgrx::{PgList, PgMemoryContexts, pg_sys};
+use pgrx::pg_sys::panic::ErrorReport;
+use pgrx::{PgList, PgLogLevel, PgMemoryContexts, PgSqlErrorCode, pg_sys};
 use std::ffi::CStr;
 use std::sync::Arc;
 
 use super::aggregatescan::datafusion_project::datafusion_agg_to_datum;
 use super::datafusion::pdb_agg_udaf::{debug_assert_single_document, json_document_to_datum};
 use super::datafusion::topk_agg::bind_topk_agg_fetch;
-use super::pullup::{Access, ResTarget};
 
 #[derive(Default)]
 pub struct JoinScan;
@@ -250,22 +257,29 @@ enum JoinPathDecline {
         reason: JoinDeclineReason,
         aliases: Vec<String>,
     },
+    /// PostgreSQL cannot run the query without this scan, so the query fails with `message`.
+    Error {
+        message: String,
+        reason: JoinDeclineReason,
+    },
 }
 
-/// Specific reason a `JoinPathDecline::Warn` was raised. Wraps a specific
+/// Specific reason a `JoinPathDecline::Warn` or `Error` was raised. Wraps a specific
 /// warning message and any optional details (e.g., unsupported join types)
-/// to be emitted as a planner warning.
+/// to be emitted as a planner warning, or as the `DETAIL` of the error.
 #[derive(Clone, Debug)]
 pub enum JoinDeclineReason {
     ContainsAggregate,
     Message {
-        message: String,
+        message: WarningText,
         details: Option<Vec<String>>,
     },
+    /// The vector index does not serve the join's vector distance ORDER BY.
+    VectorSort(VectorSortDecline),
 }
 
 impl JoinDeclineReason {
-    pub fn new(message: impl Into<String>) -> Self {
+    pub fn new(message: impl Into<WarningText>) -> Self {
         Self::Message {
             message: message.into(),
             details: None,
@@ -274,8 +288,8 @@ impl JoinDeclineReason {
 
     pub fn with_details(self, new_details: Vec<String>) -> Self {
         match self {
-            Self::ContainsAggregate => {
-                debug_assert!(false, "Cannot add details to ContainsAggregate");
+            Self::ContainsAggregate | Self::VectorSort(_) => {
+                debug_assert!(false, "Cannot add details to {self:?}");
                 self
             }
             Self::Message {
@@ -309,11 +323,28 @@ impl JoinDeclineReason {
             }
             Self::Message { message, details } => {
                 if let Some(details) = details {
-                    JoinScan::add_detailed_planner_warning(message, aliases, details.clone());
+                    JoinScan::add_detailed_planner_warning(
+                        message.clone(),
+                        aliases,
+                        details.clone(),
+                    );
                 } else {
-                    JoinScan::add_planner_warning(message, aliases);
+                    JoinScan::add_planner_warning(message.clone(), aliases);
                 }
             }
+            Self::VectorSort(decline) => {
+                JoinScan::add_planner_warning(decline.warning(), aliases);
+            }
+        }
+    }
+
+    /// The reason as the `DETAIL` and `HINT` of an error. A planner warning does not reach the
+    /// client when the query fails during planning.
+    fn detail(&self) -> WarningText {
+        match self {
+            Self::ContainsAggregate => "JoinScan not used: aggregates are not supported".into(),
+            Self::Message { message, .. } => message.clone(),
+            Self::VectorSort(decline) => decline.warning(),
         }
     }
 }
@@ -512,7 +543,6 @@ pub unsafe fn try_create_subplan_join_paths(
         None => return Vec::new(),
     };
     let plan = collected.plan;
-    let join_keys = collected.join_keys;
 
     // Only proceed if the plan actually contains a join (from SubPlan extraction).
     if !plan.has_semi_or_anti() {
@@ -544,7 +574,7 @@ pub unsafe fn try_create_subplan_join_paths(
     // Phase 1: validate + build JoinCSClause.
     let has_distinct = !(*(*root).parse).distinctClause.is_null();
     let (join_clause, limit_offset) =
-        match JoinScan::validate_and_build_clause(root, plan.clone(), &join_keys, has_distinct) {
+        match JoinScan::validate_and_build_clause(root, plan.clone(), has_distinct) {
             Ok(res) => res,
             Err(reason) => return decline(reason),
         };
@@ -558,63 +588,6 @@ pub unsafe fn try_create_subplan_join_paths(
     }
 }
 
-/// Whether a NUMERIC join key pair is safe to push down into JoinScan's
-/// generated DataFusion plan.
-///
-/// NUMERIC fast fields with precision <= 18 are stored as scaled Int64
-/// values (`Numeric64`, e.g. numeric(10,2) 1.23 -> 123, numeric(10,3)
-/// 1.230 -> 1230) and lower to Arrow `DataType::Int64`. NUMERIC fields
-/// with precision > 18, or unbounded NUMERIC, are stored as
-/// lexicographically sortable bytes (`NumericBytes`) and lower to Arrow
-/// `DataType::BinaryView`.
-///
-/// Three hazards follow from this:
-/// - Two `Numeric64` sides with *different* scales: the generated
-///   `HashJoinExec` compares raw, unscaled Int64 values directly, so
-///   logically-equal decimals at different scales never compare equal.
-///   See <https://github.com/paradedb/paradedb/issues/6100>.
-/// - A `Numeric64` side paired with a `NumericBytes` side (even with an
-///   equal, known scale - e.g. numeric(10,2) vs numeric(20,2)): the two
-///   sides lower to different Arrow physical types (Int64 vs
-///   BinaryView), which DataFusion's type coercion rejects outright
-///   ("Cannot infer common argument type for comparison operation Int64
-///   = BinaryView") - a hard query-time error instead of a graceful
-///   fallback to Postgres's native join.
-/// - Two `NumericBytes` sides whose indexes encode negative values
-///   differently (see `planning::numeric_bytes_layouts_differ`): the
-///   byte encoding itself is incompatible, regardless of declared scale.
-///
-/// So this returns `true` in exactly two cases: both sides `Numeric64`
-/// with an equal scale, or both sides `NumericBytes` with a compatible
-/// byte layout (declared scale doesn't matter here - `NumericBytes` uses
-/// `decimal-bytes`'s arbitrary-precision, lexicographically sortable
-/// encoding, which is value-based rather than scaled-integer, so two
-/// `NumericBytes` sides with *different* declared scales are still safe
-/// to compare byte-for-byte as long as their layout matches). Anything
-/// else - a `Numeric64`/`NumericBytes` mismatch, incompatible
-/// `NumericBytes` layouts, or an unresolvable scale - declines. This
-/// mirrors the codebase's existing convention of rejecting
-/// unbounded-NUMERIC pushdown at planning time rather than letting the
-/// DataFusion plan bake fail (see `numeric_window_field` in
-/// `scan_state.rs`).
-fn numeric_pushdown_safe(
-    outer_ff: &WhichFastField,
-    outer_ir: &PgSearchRelation,
-    inner_ff: &WhichFastField,
-    inner_ir: &PgSearchRelation,
-) -> bool {
-    match (outer_ff.field_type(), inner_ff.field_type()) {
-        (
-            Some(SearchFieldType::Numeric64(_, outer_scale)),
-            Some(SearchFieldType::Numeric64(_, inner_scale)),
-        ) => outer_scale == inner_scale,
-        (Some(SearchFieldType::NumericBytes(..)), Some(SearchFieldType::NumericBytes(..))) => {
-            !planning::numeric_bytes_layouts_differ(outer_ff, outer_ir, inner_ff, inner_ir)
-        }
-        _ => false,
-    }
-}
-
 impl JoinScan {
     /// Phase 1: Validate a `RelNode` plan against JoinScan activation requirements
     /// and build a `JoinCSClause` with score bubbling and partitioning applied.
@@ -624,8 +597,7 @@ impl JoinScan {
     /// before returning, so a caller cannot add predicates to the clause afterwards.
     unsafe fn validate_and_build_clause(
         root: *mut pg_sys::PlannerInfo,
-        plan: RelNode,
-        join_keys: &[build::JoinKeyPair],
+        mut plan: RelNode,
         has_distinct: bool,
     ) -> Result<(JoinCSClause, Option<LimitOffset>), JoinDeclineReason> {
         let all_sources = plan.sources();
@@ -664,15 +636,31 @@ impl JoinScan {
         }
 
         // Require LIMIT for top-level queries (without it, JoinScan's TopK
-        // optimization has no bound). Subqueries are exempt because the parent
-        // plan provides the cardinality constraint. Either a static or
-        // parameterized LIMIT is sufficient — the latter is resolved at
-        // execution time from EState::es_param_list_info.
+        // optimization has no bound). Either a static or parameterized LIMIT
+        // is sufficient — the latter is resolved at execution time from
+        // EState::es_param_list_info. A subquery without its own LIMIT is
+        // exempt only when PostgreSQL plans it for a known number of rows
+        // (`tuple_fraction >= 1`): a constant outer LIMIT, or EXISTS.
+        //
+        // Below 1, the enclosing query can read every row. 0 means that it
+        // does (a UNION branch or a FROM-subquery under an aggregate, a
+        // MATERIALIZED CTE). A fraction is only a cost hint: a cursor
+        // (`cursor_tuple_fraction`), `IN (<subquery>)` (0.5), or an outer LIMIT
+        // that is unknown at planning time (0.1).
+        //
+        // This is not a memory limit. A LIMIT bounds the rows read from the
+        // join, not the hash join's build side, which is loaded in full first,
+        // so a bounded Join Scan can still exceed `work_mem`.
         let limit_offset = LimitOffset::from_root(root);
         let is_subquery = !(*root).parent_root.is_null();
         if limit_offset.is_none() && !is_subquery {
             return Err(JoinDeclineReason::new(
                 "JoinScan not used: LIMIT is required for top-level queries",
+            ));
+        }
+        if limit_offset.is_none() && (*root).tuple_fraction < 1.0 {
+            return Err(JoinDeclineReason::new(
+                "JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT",
             ));
         }
 
@@ -754,7 +742,9 @@ impl JoinScan {
                 ) {
                     Ok(wa) => wa,
                     Err(e) => {
-                        return Err(JoinDeclineReason::new(format!("JoinScan not used: {e}")));
+                        return Err(JoinDeclineReason::new(
+                            e.text(|reason| format!("JoinScan not used: {reason}")),
+                        ));
                     }
                 };
                 window_aggs.push(window_agg);
@@ -804,59 +794,8 @@ impl JoinScan {
             }
         }
 
-        let columnar_decline = JoinDeclineReason::new(
-            "JoinScan not used: join conditions must reference columnar indexed fields",
-        );
-        for jk in join_keys {
-            let outer_source = all_sources
-                .iter()
-                .find(|s| s.contains_rti(jk.outer_rti))
-                .map(|s| s.to_source_context());
-            let inner_source = all_sources
-                .iter()
-                .find(|s| s.contains_rti(jk.inner_rti))
-                .map(|s| s.to_source_context());
-            match (outer_source, inner_source) {
-                (Some(outer), Some(inner)) => {
-                    let outer_resolved =
-                        outer.resolve_fast_field(ResTarget::Attno(jk.outer_attno), Access::Scalar);
-                    let inner_resolved =
-                        inner.resolve_fast_field(ResTarget::Attno(jk.inner_attno), Access::Scalar);
-                    match (&outer_resolved, &inner_resolved) {
-                        (Some(outer_resolved), Some(inner_resolved)) => {
-                            let either_numeric = outer_resolved
-                                .field
-                                .field_type()
-                                .is_some_and(|ft| ft.is_numeric())
-                                || inner_resolved
-                                    .field
-                                    .field_type()
-                                    .is_some_and(|ft| ft.is_numeric());
-                            if either_numeric
-                                && !numeric_pushdown_safe(
-                                    &outer_resolved.field,
-                                    outer.indexrel().ok_or(columnar_decline.clone())?,
-                                    &inner_resolved.field,
-                                    inner.indexrel().ok_or(columnar_decline.clone())?,
-                                )
-                            {
-                                return Err(JoinDeclineReason::new(
-                                    "JoinScan not used: join conditions compare NUMERIC columns with an unresolvable or mismatched representation",
-                                ));
-                            }
-                        }
-                        _ => {
-                            return Err(columnar_decline);
-                        }
-                    }
-                }
-                _ => {
-                    return Err(JoinDeclineReason::new(
-                        "JoinScan not used: failed to resolve join keys to base relations",
-                    ));
-                }
-            }
-        }
+        rewrite_and_validate_join_keys(&mut plan, root)
+            .map_err(|e| JoinDeclineReason::new(format!("JoinScan not used: {e}")))?;
 
         // --- Build JoinCSClause ---
         let mut join_clause = JoinCSClause::new(plan)
@@ -1121,17 +1060,26 @@ impl JoinScan {
             custom_state
                 .join_clause
                 .solve_postgres_expressions(expr_context);
-            for ob in &mut custom_state.join_clause.order_by {
-                unsafe { ob.resolve_query_vector(estate, planstate) };
-            }
+            // A NULL InitPlan query vector makes every distance tie. Drop the vector key and
+            // keep sorting by any remaining tiebreakers.
+            custom_state
+                .join_clause
+                .order_by
+                .retain_mut(|ob| unsafe { ob.resolve_query_vector(estate, planstate) });
             let JoinScanState {
                 join_clause,
                 source_manifests,
                 ..
             } = custom_state;
             for source in join_clause.plan.sources_mut() {
-                if let Some(ref mut vec_ob) = source.scan_info.vector_order_by {
-                    unsafe { vec_ob.resolve_query_vector(estate, planstate) };
+                if let Some(ref mut vec_ob) = source.scan_info.vector_order_by
+                    && !unsafe { vec_ob.resolve_query_vector(estate, planstate) }
+                {
+                    source.scan_info.vector_order_by = None;
+                    source
+                        .scan_info
+                        .fields
+                        .retain(|f| !f.field.is_vector_score());
                 }
                 let manifest = source_manifests.get(source.plan_position);
                 source.reestimate_solved_rows(manifest);
@@ -1242,6 +1190,7 @@ impl JoinScan {
             &mut cs.datafusion_stream,
             &mut cs.current_batch,
             &mut cs.physical_plan,
+            &mut cs.physical_task_ctx,
             &mut cs.runtime,
             &mut cs.mpp,
             &cs.spilled,
@@ -1306,6 +1255,20 @@ impl CustomScan for JoinScan {
                 Err(JoinPathDecline::Warn { reason, aliases }) => {
                     reason.emit(&aliases);
                     Vec::new()
+                }
+                Err(JoinPathDecline::Error { message, reason }) => {
+                    let detail = reason.detail();
+                    let mut report = ErrorReport::new(
+                        PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
+                        message,
+                        pgrx::function_name!(),
+                    )
+                    .set_detail(detail.message);
+                    if let Some(hint) = detail.hint {
+                        report = report.set_hint(hint);
+                    }
+                    report.report(PgLogLevel::ERROR);
+                    unreachable!("an ERROR does not return")
                 }
             }
         }
@@ -1483,6 +1446,23 @@ impl CustomScan for JoinScan {
             };
             bake_logical_plan(&mut private_data, node.custom_exprs, initial_mode);
 
+            // Register InitPlan query vector expressions in custom_exprs after baking and
+            // snapshotting multi-table predicates so PostgreSQL's finalize_plan tracks their
+            // PARAM_EXEC dependencies for rescans without feeding them into
+            // translate_custom_exprs.
+            let mut custom_exprs_list = PgList::<pg_sys::Node>::from_pg(node.custom_exprs);
+            for ob in &private_data.join_clause.order_by {
+                if let OrderByFeature::VectorDistance {
+                    query_vector: QueryVector::InitPlan(expr),
+                    ..
+                } = &ob.feature
+                {
+                    let prepared = PreparedPgExpr::from_serialized(expr, &[]);
+                    custom_exprs_list.push(prepared.as_ptr().cast());
+                }
+            }
+            node.custom_exprs = custom_exprs_list.into_pg();
+
             // PG18's EXPLAIN cannot deparse a WindowFunc without a WindowAgg
             // plan node (commit 8b1b342544b6 removed the `OVER (?)` fallback),
             // and the scan absorbs the window so none exists. Swap every
@@ -1654,7 +1634,13 @@ impl CustomScan for JoinScan {
             explainer.add_text("Distinct", "true");
         }
 
-        if !join_clause.order_by.is_empty() {
+        let display_order_by = &state
+            .custom_state()
+            .base_join_clause
+            .as_ref()
+            .unwrap_or(join_clause)
+            .order_by;
+        if !display_order_by.is_empty() {
             let score_name = |rti: &pg_sys::Index| {
                 join_clause
                     .plan
@@ -1667,8 +1653,7 @@ impl CustomScan for JoinScan {
 
             explainer.add_text(
                 "Order By",
-                join_clause
-                    .order_by
+                display_order_by
                     .iter()
                     .map(|oi| match &oi.feature {
                         OrderByFeature::Field { name: f, .. } => {
@@ -1722,6 +1707,7 @@ impl CustomScan for JoinScan {
                 // leader's own nodes.
                 let plan = get_plan_with_merged_metrics(
                     physical_plan,
+                    state.custom_state().physical_task_ctx.as_ref(),
                     state.custom_state().mpp.is_active(),
                     state.custom_state().runtime.is_some(),
                     explainer,
@@ -1808,6 +1794,9 @@ impl CustomScan for JoinScan {
         eflags: i32,
     ) {
         if eflags & (pg_sys::EXEC_FLAG_EXPLAIN_ONLY as i32) == 0 {
+            for window_agg in state.custom_state().join_clause.window_aggs.iter() {
+                window_agg.agg_def.refuse_non_default_visibility(estate);
+            }
             unsafe {
                 let planstate = state.planstate();
                 // Always assign an ExprContext — heap filters, runtime
@@ -2027,6 +2016,7 @@ impl CustomScan for JoinScan {
                     )),
                 );
                 let t_exec = std::time::Instant::now();
+                state.custom_state_mut().physical_task_ctx = Some(Arc::clone(&task_ctx));
                 let stream = {
                     let _guard = runtime.enter();
                     plan.execute(0, task_ctx)
@@ -2156,7 +2146,11 @@ impl CustomScan for JoinScan {
                         state.custom_state_mut().current_batch = Some(batch);
                         state.custom_state_mut().batch_index = 0;
                     }
-                    Some(Err(e)) => panic!("DataFusion execution failed: {}", e),
+                    Some(Err(e)) => report_execution_error(
+                        "Join Scan",
+                        state.custom_state().physical_task_ctx.as_deref(),
+                        &e,
+                    ),
                     None => return std::ptr::null_mut(),
                 }
             }
@@ -2598,7 +2592,8 @@ impl JoinScan {
     /// (for the "successful" mark) and the trailing multi-table clauses to
     /// splice onto `custom_private`. The Err variants distinguish silent
     /// gates (`Quiet`) from validation failures that should emit a planner
-    /// warning (`Warn { reason, aliases }`).
+    /// warning (`Warn { reason, aliases }`) and from those that fail the query
+    /// (`Error`).
     unsafe fn try_build_join_custom_path(
         builder: &CustomPathBuilder<Self>,
     ) -> Result<BuiltJoinPath, JoinPathDecline> {
@@ -2650,7 +2645,13 @@ impl JoinScan {
                 .is_some_and(|u| u.source_rti.0 == sources[0].heap_rti)
             });
 
-        if sources.len() < 2 && !has_lateral_unnest {
+        // Tantivy cannot aggregate a `uuid` stored as bytes, so this scan computes the window
+        // on one table too.
+        let uuid_window_field = (sources.len() == 1)
+            .then(|| uuid_bytes_window_field(parse, sources[0].heaprel.oid()))
+            .flatten();
+
+        if sources.len() < 2 && !has_lateral_unnest && uuid_window_field.is_none() {
             return Err(JoinPathDecline::Quiet);
         }
 
@@ -2664,14 +2665,23 @@ impl JoinScan {
             .map(|s| RelationAlias::new(s.alias.as_deref()).warning_context(s.heaprel.oid()))
             .collect();
 
-        let warn = |reason| JoinPathDecline::Warn {
-            reason,
-            aliases: aliases.clone(),
+        let decline = |reason| {
+            // No other scan computes the window, and PostgreSQL cannot.
+            if let Some(field) = &uuid_window_field
+                && let Some(schema) = sources[0].schema()
+            {
+                let message = QueryError::uuid_has_no_text(&schema, field).to_string();
+                return JoinPathDecline::Error { message, reason };
+            }
+            JoinPathDecline::Warn {
+                reason,
+                aliases: aliases.clone(),
+            }
         };
 
         // All tables in the join must have ParadeDB indexes.
         if !datafusion_build::all_have_paradedb_index(&sources) {
-            return Err(warn(JoinDeclineReason::new(
+            return Err(decline(JoinDeclineReason::new(
                 "JoinScan not used: at least one relation lacks a ParadeDB index",
             )));
         }
@@ -2682,27 +2692,33 @@ impl JoinScan {
         ) {
             datafusion_build::JoinPathPredicateCheck::Complete(info) => info,
             datafusion_build::JoinPathPredicateCheck::Unsupported(reason) => {
-                return Err(warn(JoinDeclineReason::new(format!(
+                return Err(decline(JoinDeclineReason::new(format!(
                     "JoinScan not used: {}",
                     reason.detail()
                 ))));
             }
             datafusion_build::JoinPathPredicateCheck::IncompletePath(_) => {
-                return Err(warn(JoinDeclineReason::new(
+                return Err(decline(JoinDeclineReason::new(
                     "JoinScan not used: the selected lower join path cannot be inspected completely",
                 )));
             }
         };
 
         // Extract join tree from parse
-        let (mut plan, multi_table_clauses) =
-            datafusion_build::extract_join_tree_from_parse(root, &sources, path_info)
-                .map_err(|e| warn(JoinDeclineReason::new(format!("JoinScan not used: {e}"))))?;
+        let (plan, multi_table_clauses) = datafusion_build::extract_join_tree_from_parse(
+            root, &sources, path_info,
+        )
+        .map_err(|e| {
+            decline(JoinDeclineReason::new(
+                e.text(|reason| format!("JoinScan not used: {reason}")),
+            ))
+        })?;
 
         // Need at least one search predicate in the plan (unless enable_custom_scan_without_operator is set).
         // Quietly decline before validating clauses or join shapes to avoid false-alarm planner warnings.
         // The planner can simplify the operator out of the quals, so the query as written counts too.
         if !crate::gucs::enable_custom_scan_without_operator()
+            && uuid_window_field.is_none()
             && !plan.has_search_predicate()
             && !sources
                 .iter()
@@ -2713,7 +2729,7 @@ impl JoinScan {
 
         let unsupported = plan.unsupported_join_types();
         if !unsupported.is_empty() {
-            return Err(warn(
+            return Err(decline(
                 JoinDeclineReason::new("JoinScan not used: unsupported join type").with_details(
                     unsupported
                         .iter()
@@ -2723,18 +2739,11 @@ impl JoinScan {
             ));
         }
 
-        if !plan.rewrite_pruned_join_keys(root) {
-            return Err(warn(JoinDeclineReason::new(
-                "JoinScan not used: a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found",
-            )));
-        }
-        plan.prune_redundant_transitive_equi_keys();
-
         let has_distinct = !(*parse).distinctClause.is_null();
-        let join_keys = plan.join_keys();
 
-        let (join_clause, limit_offset) =
-            Self::validate_and_build_clause(root, plan, &join_keys, has_distinct).map_err(warn)?;
+        let (mut join_clause, limit_offset) =
+            Self::validate_and_build_clause(root, plan, has_distinct).map_err(decline)?;
+        join_clause.plan.prune_redundant_transitive_equi_keys();
 
         let path = Self::finalize_clause_into_path(
             root,
@@ -2743,7 +2752,7 @@ impl JoinScan {
             &limit_offset,
         )
         .ok_or_else(|| {
-            warn(JoinDeclineReason::new(
+            decline(JoinDeclineReason::new(
                 "JoinScan not used: ORDER BY column is not available in the joined output schema",
             ))
         })?;

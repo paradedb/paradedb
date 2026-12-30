@@ -168,15 +168,15 @@ SELECT pdb.snippet(text) FROM prox WHERE text @@@ ('a' ##3## 'c' ##3## 'g');   -
 (1 row)
 
 SELECT pdb.snippet(text) FROM prox WHERE text @@@ (ARRAY['a', 'b', 'c'] ##1## 'd');   -- match
-                                     snippet                                     
----------------------------------------------------------------------------------
- <b>a</b> <b>b</b> <b>c</b> <b>d</b> e f g h i j k l m n o p q r s t u v w x y z
+                                 snippet                                  
+--------------------------------------------------------------------------
+ a <b>b</b> <b>c</b> <b>d</b> e f g h i j k l m n o p q r s t u v w x y z
 (1 row)
 
 SELECT pdb.snippet(text) FROM prox WHERE text @@@ ('a' ##1## ARRAY['b', 'c', 'd']);   -- match
-                                     snippet                                     
----------------------------------------------------------------------------------
- <b>a</b> <b>b</b> <b>c</b> <b>d</b> e f g h i j k l m n o p q r s t u v w x y z
+                              snippet                              
+-------------------------------------------------------------------
+ <b>a</b> <b>b</b> c d e f g h i j k l m n o p q r s t u v w x y z
 (1 row)
 
 --

@@ -974,9 +974,9 @@ fn nested_loop_rescan_issue_2472(mut conn: PgConnection) {
     // Now test in parallel mode
     r#"
     SET max_parallel_workers = 32;
-    SET max_parallel_workers_per_gather = 8;
+    SET max_parallel_workers_per_gather = 8
     "#
-    .execute(&mut conn);
+    .execute_and_discard_plans(&mut conn);
 
     println!("Testing in parallel mode");
 

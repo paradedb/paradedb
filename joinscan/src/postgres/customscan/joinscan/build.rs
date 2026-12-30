@@ -31,7 +31,7 @@
 //! Note: ORDER BY score pushdown is implemented via pathkeys on CustomPath at planning
 //! time. See `pathkey_uses_scores_from_source()` in planning.rs.
 
-use crate::api::OrderByInfo;
+use crate::api::{OrderByFeature, OrderByInfo, QueryVector};
 use crate::index::fast_fields_helper::{FieldCardinality, WhichFastField};
 use crate::nodecast;
 use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
@@ -224,10 +224,12 @@ pub struct JoinKeyPair {
     pub outer_rti: pg_sys::Index,
     /// Attribute number from the outer relation.
     pub outer_attno: pg_sys::AttrNumber,
+    pub outer_root_id: PlannerRootId,
     /// RTI of the inner (right) relation.
     pub inner_rti: pg_sys::Index,
     /// Attribute number from the inner relation.
     pub inner_attno: pg_sys::AttrNumber,
+    pub inner_root_id: PlannerRootId,
     /// PostgreSQL type OID when both join-key columns share the same type (`None` for cross-type
     /// equalities such as `int4 = int8`).
     pub same_type_oid: Option<pg_sys::Oid>,
@@ -256,16 +258,16 @@ impl JoinKeyPair {
         right: &'a RelNode,
     ) -> Option<(JoinKeySide<'a>, JoinKeySide<'a>)> {
         if let (Some(left_source), Some(right_source)) = (
-            left.source_for_rti_in_subtree(self.outer_rti),
-            right.source_for_rti_in_subtree(self.inner_rti),
+            left.source_for_rti_in_subtree(self.outer_rti, self.outer_root_id),
+            right.source_for_rti_in_subtree(self.inner_rti, self.inner_root_id),
         ) {
             Some((
                 (left_source, self.outer_attno),
                 (right_source, self.inner_attno),
             ))
         } else if let (Some(left_source), Some(right_source)) = (
-            left.source_for_rti_in_subtree(self.inner_rti),
-            right.source_for_rti_in_subtree(self.outer_rti),
+            left.source_for_rti_in_subtree(self.inner_rti, self.inner_root_id),
+            right.source_for_rti_in_subtree(self.outer_rti, self.outer_root_id),
         ) {
             Some((
                 (left_source, self.inner_attno),
@@ -528,6 +530,8 @@ pub struct JoinSource {
     /// inside the plan.
     pub plan_position: usize,
     /// Identity of the PlannerInfo root this source originated from.
+    /// Only an Option for the Default impl and for tests. All real uses
+    /// contain a value
     pub root_id: Option<PlannerRootId>,
     pub scan_info: ScanInfo,
 }
@@ -541,6 +545,11 @@ impl JoinSource {
             indexrel: Some(indexrel),
             alias: self.scan_info.alias.clone(),
         }
+    }
+
+    pub fn root_id(&self) -> PlannerRootId {
+        self.root_id
+            .expect("JoinSource.root_id should always exist by the time this is called")
     }
 
     pub unsafe fn contains_score(&self, node: *mut pg_sys::Node) -> bool {
@@ -780,6 +789,7 @@ pub enum JoinLevelExpr {
     PgExpression {
         pg_node_string: String,
         input_vars: Vec<InputVarInfo>,
+        root_id: PlannerRootId,
     },
 }
 
@@ -1378,8 +1388,15 @@ impl RelNode {
             }
         }
     }
-    pub fn source_for_rti_in_subtree(&self, rti: pg_sys::Index) -> Option<&JoinSource> {
-        self.sources().into_iter().find(|s| s.contains_rti(rti))
+
+    pub fn source_for_rti_in_subtree(
+        &self,
+        rti: pg_sys::Index,
+        root_id: PlannerRootId,
+    ) -> Option<&JoinSource> {
+        self.sources()
+            .into_iter()
+            .find(|s| s.contains_rti(rti) && s.root_id == Some(root_id))
     }
 
     /// Locate the unique output-visible source identified by
@@ -1419,6 +1436,25 @@ impl RelNode {
     ) -> Option<usize> {
         self.source_with(root_id, rti, attno)
             .map(|s| s.plan_position)
+    }
+
+    pub(crate) fn is_standalone_vector_distinct(&self) -> bool {
+        let Self::Scan(source) = self else {
+            return false;
+        };
+        source
+            .scan_info
+            .vector_order_by
+            .as_ref()
+            .is_some_and(|order| {
+                matches!(
+                    order.feature,
+                    OrderByFeature::VectorDistance {
+                        distinct_by: Some(_),
+                        ..
+                    }
+                )
+            })
     }
 
     /// Look up a source by its previously-resolved `plan_position`. Use at
@@ -1464,8 +1500,9 @@ impl RelNode {
                     q.collect_expression_nodes_into(out);
                 }
                 if let Some(ref vec_ob) = source.scan_info.vector_order_by
-                    && let crate::api::OrderByFeature::VectorDistance {
-                        query_vector: crate::api::QueryVector::Expr(ref expr_str),
+                    && let OrderByFeature::VectorDistance {
+                        query_vector:
+                            QueryVector::Expr(ref expr_str) | QueryVector::InitPlan(ref expr_str),
                         ..
                     } = vec_ob.feature
                 {
@@ -1616,12 +1653,17 @@ impl RelNode {
                         acc.push((right_src.plan_position, right_att));
                     }
                 }
-                if let Some(JoinLevelExpr::PgExpression { input_vars, .. }) = &j.filter {
+                if let Some(JoinLevelExpr::PgExpression {
+                    input_vars,
+                    root_id,
+                    ..
+                }) = &j.filter
+                {
                     for v in input_vars {
                         if let Some(source) = j
                             .left
-                            .source_for_rti_in_subtree(v.rti)
-                            .or_else(|| j.right.source_for_rti_in_subtree(v.rti))
+                            .source_for_rti_in_subtree(v.rti, *root_id)
+                            .or_else(|| j.right.source_for_rti_in_subtree(v.rti, *root_id))
                         {
                             acc.push((source.plan_position, v.attno));
                         }
@@ -1659,10 +1701,22 @@ impl RelNode {
     fn inject_single_equi_key(&mut self, key: JoinKeyPair) -> bool {
         match self {
             RelNode::Join(join_node) => {
-                let outer_in_left = join_node.left.contains_rti(key.outer_rti);
-                let outer_in_right = join_node.right.contains_rti(key.outer_rti);
-                let inner_in_left = join_node.left.contains_rti(key.inner_rti);
-                let inner_in_right = join_node.right.contains_rti(key.inner_rti);
+                let outer_in_left = join_node
+                    .left
+                    .source_for_rti_in_subtree(key.outer_rti, key.outer_root_id)
+                    .is_some();
+                let outer_in_right = join_node
+                    .right
+                    .source_for_rti_in_subtree(key.outer_rti, key.outer_root_id)
+                    .is_some();
+                let inner_in_left = join_node
+                    .left
+                    .source_for_rti_in_subtree(key.inner_rti, key.inner_root_id)
+                    .is_some();
+                let inner_in_right = join_node
+                    .right
+                    .source_for_rti_in_subtree(key.inner_rti, key.inner_root_id)
+                    .is_some();
 
                 // Key spans the two sides of this join - place it here
                 if (outer_in_left && inner_in_right) || (outer_in_right && inner_in_left) {
@@ -1834,7 +1888,9 @@ impl RelNode {
 
     /// Returns true if `target_rti` is reachable through a branch of `Inner`, `Semi` (when in
     /// `left`), and `RightSemi` (when in `right`) equi-joins (plus optional `Filter` nodes), with
-    /// no `Unnest`, outer, anti, mark, or keyless joins along that branch.
+    /// no `Unnest`, outer, anti, mark, or keyless joins along that branch, and no keyless `Inner`
+    /// or outer join on a sibling branch of an enclosing `Inner` join that DataFusion's
+    /// `EliminateCrossJoin` / `EliminateOuterJoin` could flatten and lift above `target_rti`.
     pub fn supports_vector_order_by(&self, target_rti: pg_sys::Index) -> bool {
         match self {
             RelNode::Scan(s) => s.contains_rti(target_rti),
@@ -1848,8 +1904,10 @@ impl RelNode {
                     JoinType::Inner => {
                         if j.left.contains_rti(target_rti) {
                             j.left.supports_vector_order_by(target_rti)
+                                && !j.right.has_keyless_flattenable_join()
                         } else if j.right.contains_rti(target_rti) {
                             j.right.supports_vector_order_by(target_rti)
+                                && !j.left.has_keyless_flattenable_join()
                         } else {
                             false
                         }
@@ -1865,6 +1923,28 @@ impl RelNode {
                     _ => false,
                 }
             }
+        }
+    }
+
+    /// Returns true if any `Inner` or outer (`Left`, `Right`, `Full`) join reachable through
+    /// `Inner`, outer, or `Filter` nodes has no equi-join keys.
+    ///
+    /// DataFusion's `EliminateCrossJoin` flattens contiguous `Inner` joins (including outer joins
+    /// reduced to `Inner` by `EliminateOuterJoin`) and moves keyless joins above equi-joins,
+    /// which would place a `NestedLoopJoinExec` or `CrossJoinExec` above the vector-ordered scan.
+    fn has_keyless_flattenable_join(&self) -> bool {
+        match self {
+            RelNode::Scan(_) | RelNode::Unnest(_) => false,
+            RelNode::Filter(f) => f.input.has_keyless_flattenable_join(),
+            RelNode::Join(j) => match j.join_type {
+                JoinType::Inner | JoinType::Left | JoinType::Right | JoinType::Full => {
+                    j.equi_keys.is_empty()
+                        || j.left.has_keyless_flattenable_join()
+                        || j.right.has_keyless_flattenable_join()
+                }
+                // Semi, Anti, and Mark joins are never flattened into an enclosing `Inner` join.
+                _ => false,
+            },
         }
     }
 
@@ -2222,8 +2302,8 @@ impl JoinCSClause {
             }
         }
         for ob in &self.order_by {
-            if let crate::api::OrderByFeature::VectorDistance {
-                query_vector: crate::api::QueryVector::Expr(ref expr_str),
+            if let OrderByFeature::VectorDistance {
+                query_vector: QueryVector::Expr(ref expr_str) | QueryVector::InitPlan(ref expr_str),
                 ..
             } = ob.feature
             {
@@ -2243,8 +2323,8 @@ impl JoinCSClause {
         let mut found = self.order_by.iter().any(|ob| {
             matches!(
                 ob.feature,
-                crate::api::OrderByFeature::VectorDistance {
-                    query_vector: crate::api::QueryVector::Expr(_),
+                OrderByFeature::VectorDistance {
+                    query_vector: QueryVector::Expr(_) | QueryVector::InitPlan(_),
                     ..
                 }
             )
@@ -2400,6 +2480,7 @@ pub unsafe fn strip_node_wrappers(mut node: *mut pg_sys::Node) -> *mut pg_sys::N
 pub unsafe fn try_extract_equi_key(
     op: *mut pg_sys::OpExpr,
     valid_rtis: &[pg_sys::Index],
+    root_id: PlannerRootId,
 ) -> Option<JoinKeyPair> {
     let args = PgList::<pg_sys::Node>::from_pg((*op).args);
     if args.len() != 2 {
@@ -2438,8 +2519,10 @@ pub unsafe fn try_extract_equi_key(
     Some(JoinKeyPair {
         outer_rti: left_rti,
         outer_attno: (*left_var).varattno,
+        outer_root_id: root_id,
         inner_rti: right_rti,
         inner_attno: (*right_var).varattno,
+        inner_root_id: root_id,
         same_type_oid: ((*left_var).vartype == (*right_var).vartype).then_some((*left_var).vartype),
         typlen,
         typbyval,
@@ -2791,8 +2874,10 @@ mod tests {
         JoinKeyPair {
             outer_rti,
             outer_attno: 1,
+            outer_root_id: PlannerRootId(1),
             inner_rti,
             inner_attno: 2,
+            inner_root_id: PlannerRootId(2),
             same_type_oid: Some(pg_sys::Oid::INVALID),
             typlen: 4,
             typbyval: true,

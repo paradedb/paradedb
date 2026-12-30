@@ -200,7 +200,7 @@ ORDER BY 2;
                                                                  QUERY PLAN                                                                  
 ---------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.ju
-   Output: pdb.agg_fn('COUNT(*)'::text), (ju.metadata -> 'brand'::text)
+   Output: (count(*)), ((ju.metadata -> 'brand'::text))
    Index: ju_idx
    Tantivy Query: {"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"bob","lenient":null,"conjunction_mode":null}}}}
      Applies to Aggregates: COUNT(*)

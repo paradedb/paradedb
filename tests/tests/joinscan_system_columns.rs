@@ -160,13 +160,13 @@ fn joinscan_system_columns_match_postgres(#[case] case: SystemColumnsCase, mut c
         }
     };
 
-    "SET paradedb.enable_join_custom_scan = on; DISCARD PLANS;".execute(&mut conn);
+    "SET paradedb.enable_join_custom_scan = on".execute_and_discard_plans(&mut conn);
     let plan: Vec<String> = format!("EXPLAIN (COSTS OFF) {query}").fetch_scalar(&mut conn);
     let plan = plan.join("\n");
     assert!(plan.contains(JOIN_SCAN), "{plan}");
     let joinscan_rows = fetch_raw(&query, &mut conn);
 
-    "SET paradedb.enable_join_custom_scan = off; DISCARD PLANS;".execute(&mut conn);
+    "SET paradedb.enable_join_custom_scan = off".execute_and_discard_plans(&mut conn);
     let postgres_rows = fetch_raw(&query, &mut conn);
 
     assert_eq!(postgres_rows.len(), expected_rows, "{query}");

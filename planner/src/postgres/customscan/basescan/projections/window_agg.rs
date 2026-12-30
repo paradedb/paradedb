@@ -73,14 +73,17 @@
 //! ```
 
 use crate::api::window_aggregate::window_agg_oid;
-use crate::api::{is_agg_funcoid, pdb_agg_spec};
+use crate::api::{FieldName, HashSet, is_agg_funcoid, pdb_agg_spec};
+use crate::gucs;
 use crate::nodecast;
 use crate::postgres::customscan::aggregatescan::aggregate_type::{
-    AggregateType, ParsedAggregateField,
+    AggregateType, ParsedAggregateField, extract_fields_from_agg_json,
 };
 use crate::postgres::customscan::aggregatescan::targetlist::TargetList;
 use crate::postgres::customscan::builders::custom_path::RestrictInfoType;
+use crate::postgres::customscan::node::CustomScanNodeExt;
 use crate::postgres::customscan::qual_inspect::{PlannerContext, QualExtractState, extract_quals};
+use crate::postgres::index::{is_partitioned_index, leaf_partition_indexes};
 use crate::postgres::node::NodeExt;
 use crate::postgres::var::VarContext;
 use crate::postgres::{PgSearchRelation, rel_get_paradedb_index};
@@ -198,13 +201,9 @@ pub unsafe fn extract_and_convert_window_functions(
     parse: *mut pg_sys::Query,
 ) -> HashMap<usize, TargetList> {
     // Check Top K context requirement if enabled
-    if window_aggregates::ONLY_ALLOW_TOP_K {
-        let has_limit = !(*parse).limitCount.is_null()
-            && (*parse).limitOption != pg_sys::LimitOption::LIMIT_OPTION_WITH_TIES;
-        if !has_limit {
-            // No plain count LIMIT clause - return empty map so PostgreSQL handles all window functions
-            return HashMap::new();
-        }
+    if window_aggregates::ONLY_ALLOW_TOP_K && !has_plain_limit(parse) {
+        // No plain count LIMIT clause - return empty map so PostgreSQL handles all window functions
+        return HashMap::new();
     }
 
     // Check query context features
@@ -216,17 +215,20 @@ pub unsafe fn extract_and_convert_window_functions(
 
     // Is this likely to be a join? Joinscan will handle the window functions directly, so don't
     // insert placeholders.
-    if !(*parse).rtable.is_null() {
-        let rtable = PgList::<pg_sys::RangeTblEntry>::from_pg((*parse).rtable);
-        let relation_count = rtable
-            .iter_ptr()
-            .filter(|rte| (**rte).rtekind == pg_sys::RTEKind::RTE_RELATION)
-            .count();
+    let rtable = PgList::<pg_sys::RangeTblEntry>::from_pg((*parse).rtable);
+    let mut relations = rtable
+        .iter_ptr()
+        .filter(|rte| (**rte).rtekind == pg_sys::RTEKind::RTE_RELATION)
+        .map(|rte| (*rte).relid);
+    let heaprelid = relations.next();
+    if relations.next().is_some() {
+        // Query has multiple relations (likely JOINs) but we don't support it
+        return HashMap::new();
+    }
 
-        if relation_count > 1 {
-            // Query has multiple relations (likely JOINs) but we don't support it
-            return HashMap::new();
-        }
+    // The Join Scan computes the windows of this query.
+    if heaprelid.is_some_and(|heaprelid| uuid_bytes_window_field(parse, heaprelid).is_some()) {
+        return HashMap::new();
     }
 
     let mut window_aggs = HashMap::new();
@@ -269,6 +271,12 @@ pub unsafe fn extract_and_convert_window_functions(
     }
 
     window_aggs
+}
+
+/// Only a Top K query gets its window functions replaced.
+unsafe fn has_plain_limit(parse: *mut pg_sys::Query) -> bool {
+    !(*parse).limitCount.is_null()
+        && (*parse).limitOption != pg_sys::LimitOption::LIMIT_OPTION_WITH_TIES
 }
 
 /// Convert a PostgreSQL WindowFunc node to our internal AggregateType representation
@@ -345,6 +353,13 @@ unsafe fn convert_window_func_to_aggregate_type(
 
     let context = VarContext::from_query(parse);
     let aggregate_field = ParsedAggregateField::from_query(first_arg, context).ok()?;
+    // Tantivy aggregations do not read a `uuid` stored as bytes, so PostgreSQL runs the window.
+    if is_uuid_bytes_field(
+        aggregate_field.heaprelid(context),
+        aggregate_field.field_name(),
+    ) {
+        return None;
+    }
     let missing = aggregate_field
         .missing_for(aggfnoid, || {
             let (_, paradedb_index) = rel_get_paradedb_index(aggregate_field.heaprelid(context)?)?;
@@ -364,6 +379,69 @@ unsafe fn convert_window_func_to_aggregate_type(
         pg_sys::InvalidOid, // Will be filled in during planning
     )?;
     Some(agg_type)
+}
+
+/// A `uuid` field stored as bytes that a window `pdb.agg()` of the Top K query `parse` reads.
+/// Tantivy aggregations do not read it, so the Join Scan computes the windows of the query.
+pub unsafe fn uuid_bytes_window_field(
+    parse: *mut pg_sys::Query,
+    heaprelid: pg_sys::Oid,
+) -> Option<String> {
+    if !gucs::enable_join_custom_scan() || !has_plain_limit(parse) {
+        return None;
+    }
+    let windows = (*parse).targetList.collect_nodes::<pg_sys::WindowFunc>();
+    // No ParadeDB scan computes a window with a `PARTITION BY`, an `ORDER BY` or a non-default
+    // frame, so the query fails the same way as on a text field.
+    if !windows
+        .iter()
+        .all(|window| window_has_empty_over_clause(parse, *window))
+    {
+        return None;
+    }
+    let field = windows.into_iter().find_map(|window| {
+        let funcoid = (*window).winfnoid.to_u32();
+        if !is_agg_funcoid(funcoid) {
+            return None;
+        }
+        let args = PgList::<pg_sys::Node>::from_pg((*window).args);
+        let (spec, _) = pdb_agg_spec(funcoid, args.get_ptr(0)?, args.get_ptr(1))?;
+        uuid_bytes_field(heaprelid, &spec)
+    })?;
+    // TODO(#7171): The Join Scan does not compute snippets.
+    (!(*parse).targetList.contains_snippet()).then_some(field)
+}
+
+/// A `uuid` field of `agg_json` that the index of `heaprelid` stores as bytes.
+fn uuid_bytes_field(heaprelid: pg_sys::Oid, agg_json: &serde_json::Value) -> Option<String> {
+    let mut fields = HashSet::default();
+    extract_fields_from_agg_json(agg_json, &mut fields);
+    fields
+        .into_iter()
+        .filter(|field| is_uuid_bytes_field(Some(heaprelid), &FieldName::from(field)))
+        .min()
+}
+
+fn is_uuid_bytes_field(heaprelid: Option<pg_sys::Oid>, field: &FieldName) -> bool {
+    let Some((_, index)) = heaprelid.and_then(rel_get_paradedb_index) else {
+        return false;
+    };
+    let field_type = |index: &PgSearchRelation| {
+        let schema = index.schema().ok()?;
+        Some(schema.search_field(field)?.field_type())
+    };
+    if !is_partitioned_index(index.oid()) {
+        return field_type(&index).is_some_and(|field_type| field_type.is_uuid_bytes());
+    }
+    // Each partition can use a different UUID layout.
+    for leaf in leaf_partition_indexes(&index) {
+        match field_type(&leaf) {
+            Some(field_type) if field_type.is_uuid_bytes() => return true,
+            Some(field_type) if field_type.is_uuid() => continue,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Convert a FILTER clause expression to SearchQueryInput by serializing it for later conversion
@@ -408,18 +486,27 @@ unsafe fn validate_and_build_target_list(
     agg_type: AggregateType,
     window_agg: *mut pg_sys::WindowFunc,
 ) -> Option<TargetList> {
+    window_has_empty_over_clause(parse, window_agg).then(|| TargetList::new(agg_type))
+}
+
+/// True if the `OVER` clause of `window_agg` has no `PARTITION BY`, no `ORDER BY` and the
+/// default frame.
+unsafe fn window_has_empty_over_clause(
+    parse: *mut pg_sys::Query,
+    window_agg: *mut pg_sys::WindowFunc,
+) -> bool {
     // Get the WindowClause from winref (if it exists)
     // winref is an index (1-based) into the query's windowClause list
     let winref = (*window_agg).winref;
 
     if winref == 0 {
         // No window clause - means empty OVER ()
-        return Some(TargetList::new(agg_type));
+        return true;
     }
 
     // Access the WindowClause from the list
     if (*parse).windowClause.is_null() {
-        return Some(TargetList::new(agg_type));
+        return true;
     }
 
     let window_clauses = PgList::<pg_sys::WindowClause>::from_pg((*parse).windowClause);
@@ -428,7 +515,7 @@ unsafe fn validate_and_build_target_list(
     let window_clause_idx = (winref - 1) as usize;
 
     if window_clause_idx >= window_clauses.len() {
-        return Some(TargetList::new(agg_type));
+        return true;
     }
 
     let window_clause = window_clauses.get_ptr(window_clause_idx).unwrap();
@@ -437,12 +524,7 @@ unsafe fn validate_and_build_target_list(
     let has_frame_clause = window_has_custom_frame_clause((*window_clause).frameOptions);
     let has_order_by = window_has_order_by(parse, (*window_clause).orderClause);
 
-    // Reject if PARTITION BY, frame clause, or ORDER BY is present
-    if has_partition_by || has_frame_clause || has_order_by {
-        return None;
-    }
-
-    Some(TargetList::new(agg_type)) // PARTITION BY is not supported for window functions
+    !(has_partition_by || has_frame_clause || has_order_by)
 }
 
 /// Check if the window function has a custom frame clause

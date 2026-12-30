@@ -42,6 +42,7 @@ rustc-hash.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tantivy.workspace = true
+tantivy-common.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokenizers = { path = "../tokenizers" }

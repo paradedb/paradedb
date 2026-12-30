@@ -20,6 +20,9 @@ jobs:
     name: ParadeDB in GitHub Actions
     runs-on: ubuntu-latest
 
+    env:
+      PGPASSWORD: testpassword
+
     services:
       paradedb:
         # The list of available tags can be found at https://hub.docker.com/r/paradedb/paradedb/tags
@@ -31,7 +34,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd="pg_isready -U postgres"
+          --health-cmd="pg_isready -h 127.0.0.1 -U testuser -d testdb"
           --health-interval=10s
           --health-timeout=5s
           --health-retries=5
@@ -39,17 +42,6 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-
-      - name: Wait for Postgres to be ready
-        run: |
-          for i in {1..10}; do
-            if psql -h localhost -U testuser -d testdb -c "SELECT 1;" > /dev/null 2>&1; then
-              echo "Database is ready!"
-              break
-            fi
-            echo "Waiting for database..."
-            sleep 5
-          done
 
       - name: Run ParadeDB example queries
         run: |

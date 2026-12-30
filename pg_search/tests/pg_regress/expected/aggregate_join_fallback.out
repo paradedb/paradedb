@@ -331,7 +331,7 @@ JOIN fb_tags t ON p.id = t.product_id
 WHERE p.description @@@ 'laptop OR shoes OR jacket'
 GROUP BY lower(p.category)
 ORDER BY 1;
-WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY item 1 is an unsupported expression; only plain columns and indexed expressions are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY item 1 is an unsupported expression; only plain columns and indexed expressions are pushed down (tables: p, t)
     lower    | count 
 -------------+-------
  clothing    |     1
@@ -346,7 +346,7 @@ JOIN fb_tags t ON p.id = t.product_id
 WHERE p.description @@@ 'laptop OR shoes OR jacket'
 GROUP BY p.category, lower(p.category)
 ORDER BY 1, 2;
-WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY item 2 is an unsupported expression; only plain columns and indexed expressions are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY item 2 is an unsupported expression; only plain columns and indexed expressions are pushed down (tables: p, t)
   category   |    lower    | count 
 -------------+-------------+-------
  Clothing    | clothing    |     1
@@ -572,7 +572,7 @@ SET paradedb.enable_join_custom_scan = off;
 SELECT string_agg(fb_sa.name, fb_sa.sep ORDER BY fb_sa.id)
 FROM fb_sa JOIN fb_sb ON fb_sb.a_id = fb_sa.id
 WHERE fb_sa.id @@@ pdb.all();
-WARNING:  Aggregate Scan (DataFusion) not used: string_agg with a non-constant separator is not supported for aggregate-on-join (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: string_agg with a non-constant separator is not supported for aggregate-on-join (tables: fb_sa, fb_sb)
  string_agg 
 ------------
  x;y|z

@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Fixed multi-term phrase, phrase prefix, regex phrase, and proximity queries on `pdb.literal` and `pdb.literal_normalized` fields failing with an internal Tantivy error when positions are not indexed. Single-term phrases continue to work, while queries that require positions now return the standard positions-required error unless the field is indexed with `record=position` (#7972).

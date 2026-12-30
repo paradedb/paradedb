@@ -225,7 +225,7 @@ WHERE s.id + $1 > e.series_id;
 SELECT issue_5751_plan_uses(
   $$EXECUTE issue_5751_cross_param(0)$$,
   'ParadeDB Aggregate Scan') AS cross_param_uses_aggregate_scan;
-WARNING:  Aggregate Scan (DataFusion) not used: generic prepared-plan parameters in join predicates are not supported (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: generic prepared-plan parameters in join predicates are not supported (tables: e, s)
  cross_param_uses_aggregate_scan 
 ---------------------------------
  f
@@ -266,7 +266,7 @@ ORDER BY s.state;
 SELECT issue_5751_plan_uses(
   $$EXECUTE issue_5751_having(1)$$,
   'ParadeDB Aggregate Scan') AS having_uses_aggregate_scan;
-WARNING:  Aggregate Scan (DataFusion) not used: HAVING clause cannot be translated for aggregate-on-join (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: HAVING clause cannot be translated for aggregate-on-join (tables: e, s)
  having_uses_aggregate_scan 
 ----------------------------
  f
@@ -285,7 +285,7 @@ JOIN issue_5751_series s ON s.id = e.series_id;
 SELECT issue_5751_plan_uses(
   $$EXECUTE issue_5751_filter('u1')$$,
   'ParadeDB Aggregate Scan') AS filter_uses_aggregate_scan;
-WARNING:  Aggregate Scan (DataFusion) not used: aggregate FILTER cannot be translated for aggregate-on-join (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate FILTER cannot be translated for aggregate-on-join (tables: e, s)
  filter_uses_aggregate_scan 
 ----------------------------
  f

@@ -3,14 +3,6 @@
   "theme": "aspen",
   "name": "ParadeDB",
   "description": "One Postgres for your application data, full-text search, vector retrieval, and aggregations.",
-  "markdown": {
-    "instructions": [
-      "- Create a ParadeDB index with `CREATE INDEX products_search ON products USING paradedb (id, description, price);`. Omit the deprecated `key_field` option. Prefer one wide index per table covering the columns your queries search, filter on, sort by, group by, aggregate over, or join on.",
-      "- For full-text search, prefer `|||` to match any token, `&&&` to match all tokens, `===` to match an exact indexed token, and `###` to match a phrase.",
-      "- Use `pdb.vector(N)` for new embeddings. ParadeDB also indexes existing pgvector `vector(N)` columns.",
-      "- Use `EXPLAIN` to verify that the query uses a ParadeDB scan."
-    ]
-  },
   "colors": {
     "primary": "#4f46e5",
     "light": "#4f46e5",
@@ -18,13 +10,13 @@
   },
   "favicon": "/favicon.png",
   "banner": {
-    "content": "[ParadeDB Cloud is now available in private preview](https://auth.paradedb.com/sign-up)",
+    "content": "[Sign up for ParadeDB Cloud](https://auth.paradedb.com/sign-up)",
     "dismissible": false
   },
   "navigation": {
     "versions": [
       {
-        "version": "v0.28.0",
+        "version": "v0.28.5",
         "tabs": [
           {
             "tab": "Start",
@@ -35,16 +27,18 @@
                 "group": "Getting Started",
                 "pages": [
                   "start/install",
+                  "start/ai-agents",
                   "start/configure-your-environment",
                   "start/create-your-first-index",
-                  "start/run-queries"
+                  "start/run-queries",
+                  "start/load-data"
                 ]
               },
               {
                 "group": "Next Steps",
                 "pages": [
-                  "start/load-data",
-                  "start/ai-agents",
+                  "start/schema-modeling",
+                  "start/migrations",
                   "start/go-to-production"
                 ]
               }
@@ -55,7 +49,7 @@
             "icon": "book",
             "pages": [
               "guides/overview",
-              "guides/orm-migrations",
+              "guides/product-catalog",
               "guides/full-text-search",
               "guides/autocomplete",
               "guides/faceted-search"
@@ -69,7 +63,6 @@
               {
                 "group": "Indexing",
                 "pages": [
-                  "reference/indexing/schema-modeling",
                   "reference/indexing/create-index",
                   {
                     "group": "Field Types",
@@ -92,6 +85,7 @@
                 "pages": [
                   "reference/vector/quickstart",
                   "reference/vector/querying",
+                  "reference/vector/chunked-search",
                   "reference/vector/tuning",
                   "reference/vector/troubleshooting"
                 ]
@@ -163,10 +157,12 @@
                     ]
                   },
                   {
-                    "group": "Relevance Tuning",
+                    "group": "Relevance Scoring",
                     "pages": [
                       "reference/full-text/score",
-                      "reference/full-text/relevance-tuning"
+                      "reference/full-text/boosting",
+                      "reference/full-text/disjunction-max",
+                      "reference/full-text/constant-scoring"
                     ]
                   },
                   "reference/full-text/highlight",
@@ -330,7 +326,8 @@
               {
                 "group": "Administration",
                 "pages": [
-                  "operate/deploy/upgrading"
+                  "operate/deploy/upgrading",
+                  "operate/deploy/migrate-v1"
                 ]
               },
               {
@@ -354,6 +351,11 @@
                   {
                     "group": "v0.28",
                     "pages": [
+                      "project/changelog/0.28.5",
+                      "project/changelog/0.28.4",
+                      "project/changelog/0.28.3",
+                      "project/changelog/0.28.2",
+                      "project/changelog/0.28.1",
                       "project/changelog/0.28.0"
                     ],
                     "expanded": false
@@ -638,40 +640,23 @@
   },
   "contextual": {
     "options": [
+      "view",
       "copy",
       "mcp",
-      "cursor",
-      "vscode",
-      "perplexity",
+      "add-mcp",
       "chatgpt",
       "claude",
-      {
-        "title": "Share on X",
-        "description": "Share this page on X",
-        "icon": "x",
-        "iconType": "brands",
-        "href": {
-          "base": "https://x.com/intent/tweet",
-          "query": [
-            {
-              "key": "text",
-              "value": "Check out this ParadeDB doc!"
-            },
-            {
-              "key": "url",
-              "value": "https://www.paradedb.com/docs$path"
-            }
-          ]
-        }
-      }
+      "grok",
+      "perplexity"
     ]
   },
   "footer": {
     "socials": {
+      "slack": "https://www.paradedb.com/slack",
       "github": "https://github.com/paradedb/paradedb",
-      "twitter": "https://x.com/paradedb",
-      "linkedin": "https://www.linkedin.com/company/paradedb",
-      "slack": "https://www.paradedb.com/slack"
+      "x": "https://x.com/paradedb",
+      "bluesky": "https://bsky.app/profile/paradedb.com",
+      "linkedin": "https://www.linkedin.com/company/paradedb"
     }
   },
   "seo": {

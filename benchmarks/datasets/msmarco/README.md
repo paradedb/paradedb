@@ -1,18 +1,17 @@
 # MS MARCO heap snapshot
 
-After merging the dataset assets and workflow change into main, generate the
-heap snapshot with:
+Run the following command to generate the PostgreSQL 19 heap snapshot.
 
 ```sh
 gh workflow run generate-benchmark-snapshots.yml --repo paradedb/paradedb \
   --ref main -f dataset=msmarco -f size=113m
 ```
 
-The existing native loader imports all 113,520,750 rows from
+The native loader imports all 113,520,750 rows from
 `s3://paradedb-benchmark/datasets/msmarco/v1/sampled/113m/parquet/msmarco/`
-into PostgreSQL 18. The workflow verifies the exact row count, freezes and
+into PostgreSQL 19. The workflow verifies the exact row count, freezes and
 analyzes the heap, and backs it up with pgBackRest to
-`s3://paradedb-benchmark/snapshots/pg18/msmarco/v1/113m/pg_backrest/`.
+`s3://paradedb-benchmark/snapshots/pg19/msmarco/v1/113m/pg_backrest/`.
 
 The source contains embedded NUL bytes in text, which PostgreSQL cannot store.
 `pg_null_byte_replacement = ""` removes those bytes during Parquet loading.

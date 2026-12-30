@@ -166,6 +166,25 @@ impl RelationBufferAccess {
         }
     }
 
+    pub(crate) fn bulk_extend_pinned(
+        &self,
+        npages: usize,
+    ) -> ([pg_sys::Buffer; MAX_BUFFERS_TO_EXTEND_BY], usize) {
+        assert!(
+            npages <= MAX_BUFFERS_TO_EXTEND_BY,
+            "bulk_extend_pinned: npages={npages} exceeds MAX_BUFFERS_TO_EXTEND_BY ({MAX_BUFFERS_TO_EXTEND_BY})"
+        );
+        if npages == 0 {
+            return (
+                [pg_sys::InvalidBuffer as pg_sys::Buffer; MAX_BUFFERS_TO_EXTEND_BY],
+                0,
+            );
+        }
+        let buffers =
+            unsafe { bulk_extend_relation(self.rel.as_ptr(), npages, self.rel.fork_number()) };
+        (buffers, npages)
+    }
+
     /// Retrieve an existing [`pg_sys::Buffer`] by its number.  The returned buffer is always pinned
     /// and if `lock` is `Some`, it'll be locked with that lock level.
     pub fn get_buffer(&self, blockno: pg_sys::BlockNumber, lock: Option<u32>) -> pg_sys::Buffer {

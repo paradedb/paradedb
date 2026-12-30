@@ -82,12 +82,13 @@ ParadeDB integrates with the tools you already use, with more on the way.
 
 ### ORMs & Frameworks
 
+- [Prisma](https://github.com/paradedb/prisma-paradedb)
 - [Drizzle](https://github.com/paradedb/drizzle-paradedb)
 - [Django](https://github.com/paradedb/django-paradedb)
 - [SQLAlchemy](https://github.com/paradedb/sqlalchemy-paradedb)
 - [Rails](https://github.com/paradedb/rails-paradedb)
 - [EF Core](https://github.com/paradedb/efcore-paradedb)
-- More coming (Prisma, and others)
+- More coming (Laravel, Diesel, and others)
 
 ### AI Agents
 

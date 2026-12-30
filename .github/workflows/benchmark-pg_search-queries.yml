@@ -259,6 +259,46 @@ jobs:
           source_directory: source
           pg_version: ${{ env.pg_version }}
 
+      - name: Create pdbench Checkout Token
+        id: pdbench_token
+        if: startsWith(matrix.index, 'vector_') && hashFiles('source/benchmarks/stackoverflow/recall_sweep.py') != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.PARADEDB_GITHUB_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PARADEDB_GITHUB_APP_PRIVATE_KEY }}
+          owner: paradedb
+          repositories: pdbench
+          permission-contents: read
+
+      - name: Checkout pdbench
+        if: steps.pdbench_token.outcome == 'success'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: paradedb/pdbench
+          ref: 4698ed1074d207890cf0a704d254c37f5dd85a6d # pdbench #73
+          path: pdbench
+          token: ${{ steps.pdbench_token.outputs.token }}
+          persist-credentials: false
+
+      - name: Build pdbench
+        if: steps.pdbench_token.outcome == 'success'
+        uses: ./.github/actions/build-pdbench
+
+      - name: Install Fixture Reader
+        if: steps.pdbench_token.outcome == 'success'
+        uses: paradedb/actions/apt-install@8f17ece584400f0113ff8ddb1b14f28b6fd10050 # v14
+        with:
+          packages: python3-venv
+
+      - name: Set Up Recall Fixtures Environment
+        if: steps.pdbench_token.outcome == 'success'
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/stackoverflow-recall-venv"
+          python="$RUNNER_TEMP/stackoverflow-recall-venv/bin/python"
+          "$python" -m pip install --only-binary=:all: duckdb==2.0.0
+          echo "STACKOVERFLOW_RECALL_PYTHON=$python" >> "$GITHUB_ENV"
+
       # Benchmark "stackoverflow" at multiple scales (100K, 1M, 20M). Each size restores a
       # cached indexed snapshot on hit, or restores the heap, builds, and publishes on miss.
       - name: Benchmark "stackoverflow" Dataset (100K)

@@ -2042,7 +2042,7 @@ WHERE p.description ||| 'laptop';
      :     CooperativeExec
      :       PgSearchScan: table=p, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"description","value":"laptop","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=3, output_bytes=24.0 B, output_batches=1]
      :     CooperativeExec
-     :       PgSearchScan: table=t, segments=2, dynamic_filters=1, visibility=eager, query="all", metrics=[output_rows=6, output_bytes=64.0 B, output_batches=2, rows_pruned=6, rows_scanned=12]
+     :       PgSearchScan: table=t, segments=2, dynamic_filters=[DynamicFilter [ product_id@0 >= 1 AND product_id@0 <= 5 AND product_id@0 IN (SET) ([1, 2, 5]) ]], visibility=eager, query="all", metrics=[output_rows=6, output_bytes=64.0 B, output_batches=2, rows_pruned=6, rows_scanned=12]
 (11 rows)
 
 -- =====================================================================

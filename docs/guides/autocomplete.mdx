@@ -8,7 +8,7 @@ This guide shows how to connect a search box to a ParadeDB query that matches th
 
 ## Before You Start
 
-To reproduce the results below, use the [ORM migration](/guides/orm-migrations#2-create-the-search-index) and load the [sample products](/guides/orm-migrations#4-choose-records-to-test). If you use an existing index, check that it includes these fields.
+Use the [sample catalog](/guides/product-catalog) and keep the model and imports from that session. In EF Core, replace the query block in `Program.cs` and run `dotnet run`. For your own catalog, check that the index includes these fields.
 
 - `title` indexed with [`edge_ngram(2, 10)`](/reference/tokenizers/available-tokenizers/edge-ngrams) under the alias `title_prefix`
 - `in_stock` for filtering
@@ -22,18 +22,39 @@ Pass one lowercase prefix to an [exact term lookup](/reference/full-text/term) o
 
 ParadeDB stores prefixes of 2 to 10 characters for each word. For “shoes”, it stores `sh`, `sho`, `shoe`, and `shoes`. The lookup checks the entire input against those terms, so `sh` matches and `running sh` does not.
 
-<Tabs>
-<Tab title="Drizzle">
+<CodeGroup>
+```sql SQL
+SELECT title
+FROM guide_products
+WHERE title::pdb.alias('title_prefix') === 'sh' AND in_stock
+ORDER BY rating DESC, id
+LIMIT 5;
+```
 
-Save the example as `suggest.ts` alongside `db.ts`. Run `npx tsx suggest.ts` from the project directory.
+```ts Prisma
+async function suggest(prefix = "") {
+  const rows = await catalog.query(
+    products
+      .select("title")
+      .where((f, fn) =>
+        fn.and(
+          fn.eq(f.in_stock, true),
+          search.term(search.alias(f.title, "title_prefix"), prefix),
+        ),
+      )
+      .orderBy("rating", { direction: "desc" })
+      .orderBy("id")
+      .limit(5)
+      .build(),
+  );
+  return rows.map((row) => row.title);
+}
 
-```ts
-import { and, desc, eq } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
-import { db } from "./db";
-import { products } from "./db/schema";
+console.log(await suggest("sh"));
+```
 
-async function suggest(prefix: string) {
+```ts Drizzle
+async function suggest(prefix = "") {
   const rows = await db
     .select({ title: products.title })
     .from(products)
@@ -48,45 +69,28 @@ async function suggest(prefix: string) {
   return rows.map((row) => row.title);
 }
 
-console.log(await suggest("ru"));
+console.log(await suggest("sh"));
 ```
 
-</Tab>
-<Tab title="Django">
-
-Run `python3 manage.py shell` from the project directory. Use `Func` to apply the `pdb.alias` cast and select `title_prefix`.
-
-```python
-from django.db.models import Func
+```python Django
 from paradedb import ParadeDB, Term
-from catalog.models import Product
-
 
 def suggest(prefix):
-    title_prefix = Func("title", template="(%(expressions)s::pdb.alias('title_prefix'))")
     return list(
-        Product.objects.alias(title_prefix=title_prefix)
-        .filter(in_stock=True, title_prefix=ParadeDB(Term(prefix)))
+        Product.objects.filter(
+            in_stock=True,
+            title=ParadeDB(Term(prefix), field_alias="title_prefix"),
+        )
         .order_by("-rating", "id")
         .values_list("title", flat=True)[:5]
     )
 
-
-print(suggest("ru"))
+print(suggest("sh"))
 ```
 
-</Tab>
-<Tab title="SQLAlchemy">
-
-Run the example from your project directory. Adjust the import paths for `engine` and `Product` to match your application.
-
-```python
+```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
-
-from db import engine
-from models import Product
 
 
 def suggest(prefix):
@@ -99,21 +103,14 @@ def suggest(prefix):
         .order_by(Product.rating.desc(), Product.id)
         .limit(5)
     )
-    with Session(engine) as session:
-        return session.scalars(stmt).all()
+    return session.scalars(stmt).all()
 
-
-print(suggest("ru"))
+print(suggest("sh"))
 ```
 
-</Tab>
-<Tab title="Rails">
-
-In the application directory, run `bin/rails console` and enter the following code.
-
-```ruby
+```ruby Rails
 def suggest(prefix)
-  Product.search(:title_prefix)
+  Product.search(:title, field_alias: "title_prefix")
     .term(prefix)
     .where(in_stock: true)
     .order(rating: :desc, id: :asc)
@@ -121,23 +118,10 @@ def suggest(prefix)
     .pluck(:title)
 end
 
-puts suggest("ru")
+puts suggest("sh")
 ```
 
-</Tab>
-<Tab title="EF Core">
-
-Add these `using` directives at the top of your file.
-
-```cs Imports
-using Microsoft.EntityFrameworkCore;
-using ParadeDB.EntityFrameworkCore;
-using ParadeDB.EntityFrameworkCore.Extensions;
-```
-
-Run the example in an async method with access to your configured `dbContext`.
-
-```cs
+```cs EF Core
 Task<List<string>> Suggest(string prefix) =>
     dbContext.Set<Product>()
         .Where(p => p.InStock &&
@@ -148,15 +132,14 @@ Task<List<string>> Suggest(string prefix) =>
         .Take(5)
         .ToListAsync();
 
-foreach (var title in await Suggest("ru")) Console.WriteLine(title);
+foreach (var title in await Suggest("sh")) Console.WriteLine(title);
 ```
 
-</Tab>
-</Tabs>
+</CodeGroup>
 
 ## 2. Add a Suggestions Endpoint
 
-1. Put the function from step 1 in your server-side application and add a GET route at `/suggestions`.
+1. Add a GET route at `/suggestions` that runs the lookup from step 1. For SQL, bind the prefix as a query parameter in place of `'sh'`.
 2. Pass the `prefix` query parameter to the function. Return the titles as a JSON array of strings, or `[]` if nothing matches.
 3. Open `/suggestions?prefix=sh`. With the sample products, the response should be `["Running shoes", "Running shorts"]`.
 
@@ -186,11 +169,12 @@ Add the following form and script to a page served by the same application. Set 
   input.addEventListener("input", async () => {
     pending?.abort();
     list.replaceChildren();
-    if (!input.value) return;
+    const prefix = input.value.trim().toLowerCase();
+    if (prefix.length < 2) return;
 
     const request = new AbortController();
     pending = request;
-    const params = new URLSearchParams({ prefix: input.value });
+    const params = new URLSearchParams({ prefix });
     try {
       const response = await fetch(`/suggestions?${params}`, {
         signal: request.signal,
@@ -222,7 +206,7 @@ Enter each input in the search box. Check the order of the titles in the `/sugge
 | `train`                                 | Trail trainers                |
 | `unning`{/* codespell:ignore unning */} | No matches                    |
 
-The prefix `r` is too short, and `unning` starts in the middle of a word. “Running shoes pro” never appears because it’s out of stock.{/* codespell:ignore unning */}
+The search box skips requests for prefixes shorter than two characters, and `unning` starts in the middle of a word. “Running shoes pro” never appears because it’s out of stock.{/* codespell:ignore unning */}
 
 Clear the input and check that the suggestions disappear. Then type `sh`, select “Running shoes”, and submit the form. Check that the results page receives the full title in `q`.
 

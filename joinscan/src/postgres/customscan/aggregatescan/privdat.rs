@@ -27,11 +27,13 @@ use crate::postgres::customscan::joinscan::build::{
     JoinLevelSearchPredicate, RelNode, RelationAlias,
 };
 use crate::query::SearchQueryInput;
+use crate::schema::UUID_BYTE_WIDTH;
 use datafusion::common::Column;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeIterator, TreeNodeRecursion};
 use pgrx::PgList;
 use pgrx::pg_sys::AsPgCStr;
 use pgrx::prelude::*;
+use planner::postgres::customscan::vector_cost::VectorParallelInputs;
 use std::sync::Arc;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -70,6 +72,7 @@ pub enum FilterExpr {
     },
     LitBool(bool),
     LitString(String),
+    LitUuid([u8; UUID_BYTE_WIDTH as usize]),
     BinOp {
         left: Box<FilterExpr>,
         op: CompareOp,
@@ -103,6 +106,7 @@ impl TreeNode for FilterExpr {
             | Self::LitDecimal { .. }
             | Self::LitBool(_)
             | Self::LitString(_)
+            | Self::LitUuid(_)
             | Self::SearchTag { .. } => Ok(TreeNodeRecursion::Continue),
         }
     }
@@ -143,6 +147,7 @@ impl TreeNode for FilterExpr {
             | Self::LitDecimal { .. }
             | Self::LitBool(_)
             | Self::LitString(_)
+            | Self::LitUuid(_)
             | Self::SearchTag { .. }) => Transformed::no(leaf),
         })
     }
@@ -201,7 +206,8 @@ impl FilterExpr {
             | FilterExpr::LitFloat(_)
             | FilterExpr::LitDecimal { .. }
             | FilterExpr::LitBool(_)
-            | FilterExpr::LitString(_) => {}
+            | FilterExpr::LitString(_)
+            | FilterExpr::LitUuid(_) => {}
         }
     }
 
@@ -338,7 +344,7 @@ pub enum PrivateData {
         /// The join tree (Scan/Join/Filter nodes).
         plan: RelNode,
         /// The aggregate target list (GROUP BY columns + aggregate functions).
-        targetlist: JoinAggregateTargetList,
+        targetlist: Box<JoinAggregateTargetList>,
         /// Optional TopK sort+limit pushed down from Postgres.
         topk: Option<DataFusionTopK>,
         /// Number of raw PG Expr pointers stored in custom_private after the
@@ -353,6 +359,13 @@ pub enum PrivateData {
         /// `PlannerGlobal.parallelModeOK`, non-`TEMP` sources, and parallel-safe worker
         /// expressions).
         parallel_mode_ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vector_parallel_inputs: Option<Box<VectorParallelInputs>>,
+        /// Pre-elision scan query saved when an InitPlan vector distinct pushdown elided
+        /// `key IS NOT NULL` or `vec IS NOT NULL`, so execution can restore those filters if the
+        /// InitPlan evaluates to NULL.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vector_pre_elision_query: Option<Arc<SearchQueryInput>>,
     },
 }
 

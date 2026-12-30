@@ -9,8 +9,7 @@ canonical: https://www.paradedb.com/docs/reference/aggregates/bucket/terms
   the [literal](/reference/tokenizers/available-tokenizers/literal) tokenizer.
 </Note>
 
-A terms aggregation counts the number of occurrences for every unique value in a field. For example, the following query
-groups the `mock_items` table by `rating`, and calculates the number of items for each unique `rating`.
+A terms aggregation counts the number of occurrences for every unique value in a field. For example, the following query groups the `mock_items` table by `rating`, and calculates the number of items for each unique `rating`.
 
 <CodeGroup>
 ```sql SQL
@@ -20,9 +19,18 @@ GROUP BY rating
 LIMIT 10;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({ rating: f.rating, agg: facets.count() }))
+    .where((f) => search.all(f.id))
+    .groupBy("rating")
+    .limit(10)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     rating: mockItems.rating,
@@ -46,7 +54,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -56,8 +63,7 @@ stmt = (
     .limit(10)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -71,7 +77,7 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.All(item.Id))
     .GroupBy(item => item.Rating)
     .Select(group => new
@@ -80,19 +86,19 @@ await dbContext
         Agg = EF.Functions.Agg(new { filter = "*" })
     })
     .Take(10)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
 
 ```ini Expected Response
  rating |       agg
---------+------------------
-      4 | {"doc_count": 16}
-      5 | {"doc_count": 12}
-      3 | {"doc_count": 9}
-      2 | {"doc_count": 3}
-      1 | {"doc_count": 1}
+--------+-----------------
+      4 | {"value": 16.0}
+      5 | {"value": 12.0}
+      3 | {"value": 9.0}
+      2 | {"value": 3.0}
+      1 | {"value": 1.0}
 (5 rows)
 ```
 
@@ -107,9 +113,19 @@ ORDER BY rating
 LIMIT 10;
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({ rating: f.rating, agg: facets.count() }))
+    .where((f) => search.all(f.id))
+    .groupBy("rating")
+    .orderBy("rating")
+    .limit(10)
+    .build(),
+);
+```
 
+```ts Drizzle
 await db
   .select({
     rating: mockItems.rating,
@@ -134,7 +150,6 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 stmt = (
@@ -145,8 +160,7 @@ stmt = (
     .limit(10)
 )
 
-with Session(engine) as session:
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -161,7 +175,7 @@ MockItem.search(:id)
 ```
 
 ```cs EF Core
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.All(item.Id))
     .GroupBy(item => item.Rating)
     .Select(group => new
@@ -171,20 +185,18 @@ await dbContext
     })
     .OrderBy(result => result.Rating)
     .Take(10)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
 
 <Note>Ordering by the aggregate value is not yet supported.</Note>
 
-For performance reasons, we strongly recommend adding a `LIMIT` to the `GROUP BY`. Terms aggregations without a `LIMIT` consume more memory and
-are slower to execute. If a query does not have a limit and more than `65000` unique values are found in a field, an error will be returned.
+For performance reasons, we strongly recommend adding a `LIMIT` to the `GROUP BY`. Terms aggregations without a `LIMIT` consume more memory and are slower to execute. If a query does not have a limit and more than `65000` unique values are found in a field, an error will be returned.
 
 ## JSON Syntax
 
-The SQL `GROUP BY` form above is the recommended way to run a terms aggregation. The same aggregation can also be
-expressed directly with `pdb.agg`, using the `terms` JSON syntax this page is named after:
+The SQL `GROUP BY` form above is the recommended way to run a terms aggregation. The same aggregation can also be expressed directly with `pdb.agg`, using the `terms` JSON syntax this page is named after:
 
 ```sql
 SELECT pdb.agg('{"terms": {"field": "rating", "size": 5}}')
@@ -201,5 +213,4 @@ WHERE id @@@ pdb.all();
 
 Array fields (such as `text[]`) are also supported; each element is counted into its respective bucket.
 
-See the [Tantivy documentation](https://docs.rs/tantivy/latest/tantivy/aggregation/bucket/struct.TermsAggregation.html)
-for all available options.
+See the [Tantivy documentation](https://docs.rs/tantivy/latest/tantivy/aggregation/bucket/struct.TermsAggregation.html) for all available options.

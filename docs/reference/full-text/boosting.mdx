@@ -1,0 +1,335 @@
+---
+title: Boosting
+description: Adjust how much an individual query contributes to the BM25 score
+canonical: https://www.paradedb.com/docs/reference/full-text/boosting
+---
+
+Use `::pdb.boost` to multiply a query's contribution to the [BM25 score](/reference/full-text/score).
+In this example, a match on `shoes` in the description contributes twice its usual score.
+A match on `footwear` in the category keeps its original score.
+
+<CodeGroup>
+```sql SQL
+SELECT id, pdb.score(id), description, category
+FROM mock_items
+WHERE description ||| 'shoes'::pdb.boost(2) OR category ||| 'footwear'
+ORDER BY score DESC
+LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      score: search.score(f.id),
+      description: f.description,
+      category: f.category,
+    }))
+    .where((f, fn) =>
+      fn.or(
+        search.matchAny(f.description, search.boost("shoes", 2)),
+        search.matchAny(f.category, "footwear"),
+      ),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+await db
+  .select({
+    id: mockItems.id,
+    score: search.score(mockItems.id),
+    description: mockItems.description,
+    category: mockItems.category,
+  })
+  .from(mockItems)
+  .where(
+    or(
+      search.matchAny(mockItems.description, search.boost("shoes", 2)),
+      search.matchAny(mockItems.category, "footwear"),
+    ),
+  )
+  .orderBy(desc(search.score(mockItems.id)))
+  .limit(5);
+```
+
+```python Django
+from django.db.models import Q
+from paradedb import Boost, MatchAny, ParadeDB, Score
+
+MockItem.objects.filter(
+    Q(description=ParadeDB(MatchAny(Boost('shoes', 2)))) |
+    Q(category=ParadeDB(MatchAny('footwear')))
+).annotate(
+    score=Score()
+).values('id', 'score', 'description', 'category').order_by('-score')[:5]
+```
+
+```python SQLAlchemy
+from sqlalchemy import desc, or_, select
+from paradedb.sqlalchemy import pdb, search
+
+stmt = (
+    select(
+        MockItem.id,
+        pdb.score(MockItem.id).label("score"),
+        MockItem.description,
+        MockItem.category,
+    )
+    .where(
+        or_(
+            search.match_any(MockItem.description, search.boost("shoes", 2.0)),
+            search.match_any(MockItem.category, "footwear"),
+        )
+    )
+    .order_by(desc("score"))
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .match_any(ParadeDB.boost("shoes", 2))
+        .or(MockItem.search(:category).match_any("footwear"))
+        .select(:id, :description, :category)
+        .with_score
+        .order(search_score: :desc)
+        .limit(5)
+```
+
+```cs EF Core
+PrintResults(await dbContext
+    .MockItems.Where(item =>
+        EF.Functions.MatchAny(item.Description, Pdb.Boost("shoes", 2))
+        || EF.Functions.MatchAny(item.Category, "footwear")
+    )
+    .Select(item => new
+    {
+        item.Id,
+        Score = EF.Functions.Score(item.Id),
+        item.Description,
+        item.Category
+    })
+    .OrderByDescending(item => item.Score)
+    .Take(5)
+    .ToListAsync());
+```
+
+</CodeGroup>
+
+The boost factor can be any floating-point number between `-2048` and `2048`.
+
+To adjust term frequency saturation and length normalization per field, see [BM25 Parameters](/reference/indexing/field-types/text#bm25-parameters).
+
+## Boosting a Query Builder
+
+You can also apply a boost to a [query builder function](/reference/full-text/query-builder).
+
+<CodeGroup>
+```sql SQL
+SELECT id, description, category, pdb.score(id)
+FROM mock_items
+WHERE description @@@ pdb.regex('key.*')::pdb.boost(2)
+ORDER BY score DESC
+LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      description: f.description,
+      category: f.category,
+      score: search.score(f.id),
+    }))
+    .where((f) => search.regex(f.description, "key.*", { boost: 2 }))
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+await db
+  .select({
+    id: mockItems.id,
+    description: mockItems.description,
+    category: mockItems.category,
+    score: search.score(mockItems.id),
+  })
+  .from(mockItems)
+  .where(search.boost(search.regex(mockItems.description, "key.*"), 2))
+  .orderBy(desc(search.score(mockItems.id)))
+  .limit(5);
+```
+
+```python Django
+from paradedb import Boost, ParadeDB, Regex, Score
+
+MockItem.objects.filter(
+    description=ParadeDB(Boost(Regex('key.*'), 2))
+).annotate(
+    score=Score()
+).values('id', 'description', 'category', 'score').order_by('-score')[:5]
+```
+
+```python SQLAlchemy
+from sqlalchemy import desc, select
+from paradedb.sqlalchemy import pdb, search
+
+stmt = (
+    select(
+        MockItem.id,
+        MockItem.description,
+        MockItem.category,
+        pdb.score(MockItem.id).label("score"),
+    )
+    .where(search.boost(search.regex(MockItem.description, "key.*"), 2.0))
+    .order_by(desc("score"))
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .regex("key.*", boost: 2)
+        .select(:id, :description, :category)
+        .with_score
+        .order(search_score: :desc)
+        .limit(5)
+```
+
+```cs EF Core
+PrintResults(await dbContext
+    .MockItems.Where(item =>
+        Pdb.Boost(EF.Functions.Regex(item.Description, "key.*"), 2)
+    )
+    .Select(item => new
+    {
+        item.Id,
+        item.Description,
+        item.Category,
+        Score = EF.Functions.Score(item.Id)
+    })
+    .OrderByDescending(item => item.Score)
+    .Take(5)
+    .ToListAsync());
+```
+
+</CodeGroup>
+
+## Combining Boosting with Other Casts
+
+To boost a [fuzzy match](/reference/full-text/fuzzy), apply `::pdb.boost` after `::pdb.fuzzy`.
+
+<CodeGroup>
+```sql SQL
+SELECT id, description, category, pdb.score(id)
+FROM mock_items
+WHERE description ||| 'shose'::pdb.fuzzy(2)::pdb.boost(2)
+ORDER BY score DESC
+LIMIT 5;
+```
+
+```ts Prisma
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      description: f.description,
+      category: f.category,
+      score: search.score(f.id),
+    }))
+    .where((f) =>
+      search.matchAny(f.description, search.boost(search.fuzzy("shose", 2), 2)),
+    )
+    .orderBy("score", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+await db
+  .select({
+    id: mockItems.id,
+    description: mockItems.description,
+    category: mockItems.category,
+    score: search.score(mockItems.id),
+  })
+  .from(mockItems)
+  .where(
+    search.matchAny(
+      mockItems.description,
+      search.boost(search.fuzzy("shose", 2), 2),
+    ),
+  )
+  .orderBy(desc(search.score(mockItems.id)))
+  .limit(5);
+```
+
+```python Django
+from paradedb import Boost, Fuzzy, MatchAny, ParadeDB, Score
+
+MockItem.objects.filter(
+    description=ParadeDB(MatchAny(Boost(Fuzzy('shose', 2), 2)))
+).annotate(
+    score=Score()
+).values('id', 'description', 'category', 'score').order_by('-score')[:5]
+```
+
+```python SQLAlchemy
+from sqlalchemy import desc, select
+from paradedb.sqlalchemy import pdb, search
+
+stmt = (
+    select(
+        MockItem.id,
+        MockItem.description,
+        MockItem.category,
+        pdb.score(MockItem.id).label("score"),
+    )
+    .where(search.match_any(MockItem.description, search.boost(search.fuzzy("shose", 2), 2.0)))
+    .order_by(desc("score"))
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+MockItem.search(:description)
+        .match_any(ParadeDB.boost(ParadeDB.fuzzy("shose", 2), 2))
+        .select(:id, :description, :category)
+        .with_score
+        .order(search_score: :desc)
+        .limit(5)
+```
+
+```cs EF Core
+PrintResults(await dbContext
+    .MockItems.Where(item =>
+        EF.Functions.MatchAny(item.Description, Pdb.Boost(Pdb.Fuzzy("shose", 2), 2))
+    )
+    .Select(item => new
+    {
+        item.Id,
+        item.Description,
+        item.Category,
+        Score = EF.Functions.Score(item.Id)
+    })
+    .OrderByDescending(item => item.Score)
+    .Take(5)
+    .ToListAsync());
+```
+
+</CodeGroup>

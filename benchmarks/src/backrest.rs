@@ -397,8 +397,8 @@ pub fn run_restore_snapshot(args: RestoreSnapshotArgs) -> Result<()> {
         }
     };
 
-    if !matches!(outcome, CacheOutcome::Hit { .. }) {
-        restore_heap_inner(&args.repo, args.delta, explicit_backup)?;
+    if let CacheOutcome::Miss { manifest, .. } = &outcome {
+        restore_heap_inner(&args.repo, args.delta, manifest.heap_id.as_deref())?;
     }
 
     let state = build_cache_state(&args, index, &arch, outcome);

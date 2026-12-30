@@ -277,6 +277,11 @@ impl TypmodSchema {
                 ),
                 rule!("alias", ValueConstraint::String),
                 rule!("columnar", ValueConstraint::Boolean),
+                rule!("expand_dots", ValueConstraint::Boolean),
+                rule!(
+                    "record",
+                    ValueConstraint::StringChoice(vec!["basic", "freq", "position"])
+                ),
                 rule!(
                     "k1",
                     ValueConstraint::Float {

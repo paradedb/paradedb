@@ -46,9 +46,9 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[t1, t2], metrics=[output_rows=1.00 K, output_bytes=79.6 KB, output_batches=1, ctids_fetched=2.00 K, ctids_lazy=0]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, t1_id@1)], projection=[ctid_0@0, id@1, ctid_1@2], metrics=[output_rows=1.00 K, output_bytes=192.0 KB, output_batches=1, build_mem_used=19.5 KB, array_map_created_count=1, build_input_batches=1, build_input_rows=1.00 K, input_batches=1, input_rows=1.00 K, avg_fanout=100% (1.00 K/1.00 K), output_rows_skew=0%, probe_hit_rate=100% (1.00 K/1.00 K)]
      :         CooperativeExec
-     :           PgSearchScan: table=t1, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1.00 K, output_bytes=15.6 KB, output_batches=1, rows_pruned=0, rows_scanned=1.00 K]
+     :           PgSearchScan: table=t1, segments=1, dynamic_filters=[DynamicFilter [ id@1 < 10 ]], query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1.00 K, output_bytes=15.6 KB, output_batches=1, rows_pruned=0, rows_scanned=1.00 K]
      :         CooperativeExec
-     :           PgSearchScan: table=t2, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=1.00 K, output_bytes=15.6 KB, output_batches=1, rows_pruned=0, rows_scanned=1.00 K]
+     :           PgSearchScan: table=t2, segments=1, dynamic_filters=[DynamicFilter [ t1_id@1 >= 1 AND t1_id@1 <= 1000 AND t1_id@1 IN (SET) ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, ... 990 more]) ], DynamicFilter [ t1_id@1 < 10 ]], query="all", metrics=[output_rows=1.00 K, output_bytes=15.6 KB, output_batches=1, rows_pruned=0, rows_scanned=1.00 K]
 (14 rows)
 
 SELECT t1.val, t2.val
@@ -125,9 +125,9 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[t1, t2], metrics=[output_rows=2.00 K, output_bytes=95.2 KB, output_batches=1, ctids_fetched=4.00 K, ctids_lazy=0]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, t1_id@1)], projection=[ctid_0@0, id@1, ctid_1@2], metrics=[output_rows=2.00 K, output_bytes=192.0 KB, output_batches=1, build_mem_used=29.3 KB, array_map_created_count=1, build_input_batches=1, build_input_rows=1.50 K, input_batches=1, input_rows=2.00 K, avg_fanout=100% (2.00 K/2.00 K), output_rows_skew=0%, probe_hit_rate=100% (2.00 K/2.00 K)]
      :         CooperativeExec
-     :           PgSearchScan: table=t1, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1.50 K, output_bytes=23.4 KB, output_batches=1, rows_pruned=0, rows_scanned=1.50 K]
+     :           PgSearchScan: table=t1, segments=1, dynamic_filters=[DynamicFilter [ id@1 < 5 ]], query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1.50 K, output_bytes=23.4 KB, output_batches=1, rows_pruned=0, rows_scanned=1.50 K]
      :         CooperativeExec
-     :           PgSearchScan: table=t2, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=2.00 K, output_bytes=31.2 KB, output_batches=1, rows_pruned=0, rows_scanned=2.00 K]
+     :           PgSearchScan: table=t2, segments=1, dynamic_filters=[DynamicFilter [ t1_id@1 >= 1 AND t1_id@1 <= 1500 AND t1_id@1 IN (SET) ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, ... 1490 more]) ], DynamicFilter [ t1_id@1 < 5 ]], query="all", metrics=[output_rows=2.00 K, output_bytes=31.2 KB, output_batches=1, rows_pruned=0, rows_scanned=2.00 K]
 (14 rows)
 
 SELECT t1.val, t2.val
@@ -173,9 +173,9 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[t1, t2], metrics=[output_rows=2.00 K, output_bytes=95.2 KB, output_batches=1, ctids_fetched=4.00 K, ctids_lazy=0]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, t1_id@1)], projection=[ctid_0@0, id@1, ctid_1@2], metrics=[output_rows=2.00 K, output_bytes=192.0 KB, output_batches=1, build_mem_used=29.3 KB, array_map_created_count=1, build_input_batches=1, build_input_rows=1.50 K, input_batches=1, input_rows=2.00 K, avg_fanout=100% (2.00 K/2.00 K), output_rows_skew=0%, probe_hit_rate=100% (2.00 K/2.00 K)]
      :         CooperativeExec
-     :           PgSearchScan: table=t1, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1.50 K, output_bytes=23.4 KB, output_batches=1, rows_pruned=0, rows_scanned=1.50 K]
+     :           PgSearchScan: table=t1, segments=1, dynamic_filters=[DynamicFilter [ id@1 < 5 ]], query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1.50 K, output_bytes=23.4 KB, output_batches=1, rows_pruned=0, rows_scanned=1.50 K]
      :         CooperativeExec
-     :           PgSearchScan: table=t2, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=2.00 K, output_bytes=31.2 KB, output_batches=1, dynamic_filter_pushdown_gallop=1, rows_pruned=0, rows_scanned=2.00 K]
+     :           PgSearchScan: table=t2, segments=1, dynamic_filters=[DynamicFilter [ t1_id@1 >= 1 AND t1_id@1 <= 1500 AND t1_id@1 IN (SET) ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, ... 1490 more]) ], DynamicFilter [ t1_id@1 < 5 ]], query="all", metrics=[output_rows=2.00 K, output_bytes=31.2 KB, output_batches=1, dynamic_filter_pushdown_gallop=1, rows_pruned=0, rows_scanned=2.00 K]
 (14 rows)
 
 SELECT t1.val, t2.val
@@ -228,9 +228,9 @@ LIMIT 10;
      :     VisibilityFilterExec: tables=[t1, t2], metrics=[output_rows=2.00 K, output_bytes=95.2 KB, output_batches=1, ctids_fetched=4.00 K, ctids_lazy=0]
      :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, t1_id@1)], projection=[ctid_0@0, id@1, ctid_1@2], metrics=[output_rows=2.00 K, output_bytes=192.0 KB, output_batches=1, build_mem_used=29.3 KB, array_map_created_count=1, build_input_batches=1, build_input_rows=1.50 K, input_batches=1, input_rows=2.00 K, avg_fanout=100% (2.00 K/2.00 K), output_rows_skew=0%, probe_hit_rate=100% (2.00 K/2.00 K)]
      :         CooperativeExec
-     :           PgSearchScan: table=t1, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1.50 K, output_bytes=23.4 KB, output_batches=1, rows_pruned=0, rows_scanned=1.50 K]
+     :           PgSearchScan: table=t1, segments=1, dynamic_filters=[DynamicFilter [ id@1 < 5 ]], query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1.50 K, output_bytes=23.4 KB, output_batches=1, rows_pruned=0, rows_scanned=1.50 K]
      :         CooperativeExec
-     :           PgSearchScan: table=t2, segments=1, dynamic_filters=2, query="all", metrics=[output_rows=2.00 K, output_bytes=31.2 KB, output_batches=1, dynamic_filter_pushdown_hash_linear=1, rows_pruned=0, rows_scanned=2.00 K]
+     :           PgSearchScan: table=t2, segments=1, dynamic_filters=[DynamicFilter [ t1_id@1 >= 1 AND t1_id@1 <= 1500 AND hash_lookup ], DynamicFilter [ t1_id@1 < 5 ]], query="all", metrics=[output_rows=2.00 K, output_bytes=31.2 KB, output_batches=1, dynamic_filter_pushdown_hash_linear=1, rows_pruned=0, rows_scanned=2.00 K]
 (14 rows)
 
 SELECT t1.val, t2.val
@@ -336,7 +336,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=b, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":200}}}]}}, metrics=[output_rows=200, output_bytes=9.5 KB, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all", metrics=[output_rows=400, output_bytes=15.8 KB, output_batches=1, dynamic_filter_pushdown_hash_gallop=1, rows_pruned=0, rows_scanned=400]
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ fk@1 >= long-join-key-value-000001 AND fk@1 <= s98 AND hash_lookup ]], query="all", metrics=[output_rows=400, output_bytes=15.8 KB, output_batches=1, dynamic_filter_pushdown_hash_gallop=1, rows_pruned=0, rows_scanned=400]
 (14 rows)
 
 -- 4b: Unsorted literal column, highly selective (K=5, N=5000, D=2 -> 5/5000 <= 0.005)
@@ -363,7 +363,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=b, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":5}}}]}}, metrics=[output_rows=5, output_bytes=264.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all", metrics=[output_rows=10, output_bytes=424.0 B, output_batches=1, dynamic_filter_pushdown_hash_bitset_from_postings=1, rows_pruned=0, rows_scanned=10]
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ fk_lit@1 >= long-join-key-value-000001 AND fk_lit@1 <= s4 AND hash_lookup ]], query="all", metrics=[output_rows=10, output_bytes=424.0 B, output_batches=1, dynamic_filter_pushdown_hash_bitset_from_postings=1, rows_pruned=0, rows_scanned=10]
 (14 rows)
 
 -- 4c: Unsorted tokenized (columnar=true, non-keyword) text column -> fast-field
@@ -390,7 +390,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=b, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":200}}}]}}, metrics=[output_rows=200, output_bytes=9.5 KB, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all", metrics=[output_rows=400, output_bytes=15.8 KB, output_batches=1, dynamic_filter_pushdown_hash_linear=1, rows_pruned=0, rows_scanned=400]
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ fk_tok@1 >= long-join-key-value-000001 AND fk_tok@1 <= s98 AND hash_lookup ]], query="all", metrics=[output_rows=400, output_bytes=15.8 KB, output_batches=1, dynamic_filter_pushdown_hash_linear=1, rows_pruned=0, rows_scanned=400]
 (14 rows)
 
 -- 4d: Combined with a very selective probe-side filter (`p.tag = 'rare'`, 2 rows)
@@ -455,7 +455,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=b, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":5}}}]}}, metrics=[output_rows=5, output_bytes=264.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all", metrics=[output_rows=10, output_bytes=424.0 B, output_batches=1, dynamic_filter_pushdown_hash_bitset_from_postings=1, rows_pruned=0, rows_scanned=10]
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ fk_lit@1 >= long-join-key-value-000001 AND fk_lit@1 <= s4 AND hash_lookup ]], query="all", metrics=[output_rows=10, output_bytes=424.0 B, output_batches=1, dynamic_filter_pushdown_hash_bitset_from_postings=1, rows_pruned=0, rows_scanned=10]
 (14 rows)
 
 SET paradedb.hash_join_filter_pushdown = 'inlist';
@@ -481,7 +481,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=b, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":5}}}]}}, metrics=[output_rows=5, output_bytes=264.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all", metrics=[output_rows=10, output_bytes=424.0 B, output_batches=1, rows_pruned=4.99 K, rows_scanned=5.00 K]
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ fk_tok@1 >= long-join-key-value-000001 AND fk_tok@1 <= s4 AND fk_tok@1 IN (SET) ([long-join-key-value-000001, s2, long-join-key-value-000003, s4, long-join-key-value-000005]) ]], query="all", metrics=[output_rows=10, output_bytes=424.0 B, output_batches=1, rows_pruned=4.99 K, rows_scanned=5.00 K]
 (14 rows)
 
 SET paradedb.hash_join_filter_pushdown = 'off';
@@ -507,7 +507,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=b, segments=1, query={"boolean":{"must":[{"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}},{"range":{"field":"id","lower_bound":null,"upper_bound":{"included":5}}}]}}, metrics=[output_rows=5, output_bytes=264.0 B, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=p, segments=1, dynamic_filters=1, query="all", metrics=[output_rows=10, output_bytes=424.0 B, output_batches=1, rows_pruned=4.99 K, rows_scanned=5.00 K]
+     :           PgSearchScan: table=p, segments=1, dynamic_filters=[DynamicFilter [ fk_lit@1 >= long-join-key-value-000001 AND fk_lit@1 <= s4 AND fk_lit@1 IN (SET) ([long-join-key-value-000001, s2, long-join-key-value-000003, s4, long-join-key-value-000005]) ]], query="all", metrics=[output_rows=10, output_bytes=424.0 B, output_batches=1, rows_pruned=4.99 K, rows_scanned=5.00 K]
 (14 rows)
 
 RESET paradedb.hash_join_filter_pushdown;

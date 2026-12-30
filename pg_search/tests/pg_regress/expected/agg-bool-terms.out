@@ -71,7 +71,7 @@ ORDER BY has_flag;
                                                           QUERY PLAN                                                           
 -------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.docs_nullable
-   Output: has_flag, pdb.agg_fn('COUNT(*)'::text)
+   Output: has_flag, (count(*))
    Index: docs_nullable_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"body"}}}}
      Applies to Aggregates: COUNT(*)
@@ -100,7 +100,7 @@ WHERE body @@@ pdb.all();
                               QUERY PLAN                               
 -----------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.docs_nullable
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"terms": {"field": "has_flag"}}'::jsonb))
    Index: docs_nullable_idx
    Tantivy Query: {"with_index":{"query":{"all":{"field":"body"}}}}
      Applies to Aggregates: CUSTOM_AGG({"terms":{"field":"has_flag"}})

@@ -60,7 +60,7 @@ WHERE name &&& 'assist wireless';
                                                                                              QUERY PLAN                                                                                              
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.places
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: places_parade_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"assist wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":true}}}}
      Applies to Aggregates: COUNT(*)
@@ -87,7 +87,7 @@ WARNING:  Query on table "places" has predicate not covered by the index: (count
                                                                                                                                                                       QUERY PLAN                                                                                                                                                                      
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.places
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: places_parade_idx
    Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"name","value":"assist wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":true}}}}]}},"always_filters":[{"heap_filter":"(country_code = 'us'::text)"}]}}]}}
      Applies to Aggregates: COUNT(*)
@@ -146,7 +146,7 @@ WARNING:  Query on table "places" has predicate not covered by the index: (count
                                                                                                                                                                                               QUERY PLAN                                                                                                                                                                                              
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.places
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: places_parade_idx
    Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"name","value":"assist wireless","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":true}}}},{"with_index":{"query":{"all":{"field":"id"}}}}]}},"always_filters":[{"heap_filter":"(country_code = 'us'::text)"}]}}]}}
      Applies to Aggregates: COUNT(*)

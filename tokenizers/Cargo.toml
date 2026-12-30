@@ -10,7 +10,7 @@ workspace = true
 
 [dependencies]
 anyhow = "1.0.102"
-lindera = { version = "7.1.0", features = [
+lindera = { version = "7.4.2", features = [
   "analysis",
   "embed-cc-cedict",
   "embed-ipadic",

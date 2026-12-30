@@ -28,7 +28,7 @@ WARNING:  Query on table "agg_heap_bool" has predicate not covered by the index:
                                                                                                   QUERY PLAN                                                                                                   
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.agg_heap_bool
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: agg_heap_bool_idx
    Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"term":{"field":"category","value":"a"}}}}]}},"always_filters":[{"heap_filter":"flag"}]}}]}}
      Applies to Aggregates: COUNT(*)
@@ -49,7 +49,7 @@ WARNING:  Query on table "agg_heap_bool" has predicate not covered by the index:
                                                                                                      QUERY PLAN                                                                                                      
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.agg_heap_bool
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: agg_heap_bool_idx
    Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"term":{"field":"category","value":"a"}}}}]}},"always_filters":[{"heap_filter":"(NOT flag)"}]}}]}}
      Applies to Aggregates: COUNT(*)
@@ -70,7 +70,7 @@ WARNING:  Query on table "agg_heap_bool" has predicate not covered by the index:
                                                                                                      QUERY PLAN                                                                                                      
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.agg_heap_bool
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: agg_heap_bool_idx
    Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"term":{"field":"category","value":"a"}}}}]}},"always_filters":[{"heap_filter":"(NOT flag)"}]}}]}}
      Applies to Aggregates: COUNT(*)

@@ -101,7 +101,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: p, s)
  upper_supplier |      name       
 ----------------+-----------------
  TECHCORP       | 
@@ -171,7 +171,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: p, s)
  supplier_null |      name       
 ---------------+-----------------
  f             | 
@@ -241,7 +241,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: p, s)
  combo_id |      name       
 ----------+-----------------
       119 | 
@@ -311,7 +311,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: p, s)
  safe_supplier |      name       
 ---------------+-----------------
  TechCorp      | 
@@ -381,7 +381,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: p, s)
    name_id   |      name       
 -------------+-----------------
  TechCorp-1  | 
@@ -451,7 +451,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: p, s)
  name_len |      name       
 ----------+-----------------
         8 | 
@@ -565,7 +565,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: p, s)
  has_name |      name       
 ----------+-----------------
  t        | 
@@ -633,7 +633,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: p, s)
  name_len |      name       
 ----------+-----------------
         8 | 
@@ -701,7 +701,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: p, s)
  big_id |      name       
 --------+-----------------
     100 | 
@@ -769,7 +769,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: p, s)
        ratio        |      name       
 --------------------+-----------------
  0.3333333333333333 | 
@@ -837,7 +837,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: p, s)
  upper_name |      name       
 ------------+-----------------
  TECHCORP   | 
@@ -905,7 +905,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: p, s)
  short_name |      name       
 ------------+-----------------
  TechC      | 
@@ -977,7 +977,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: p, s)
  supplier_or_default |      name       
 ---------------------+-----------------
  TechCorp            | 
@@ -1109,7 +1109,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY p.name
     LIMIT 10;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: p, s)
             mixed_key             |      name       
 ----------------------------------+-----------------
  D9CE5A9B751D2E18071CC135E51C524B | 
@@ -1141,7 +1141,7 @@ ORDER BY supplier_null, s.name, p.name
    Join Cond: p.supplier_id = s.id
    Limit: 10
    Distinct: true
-   Order By: name IS NULL asc, s.name asc, p.name asc
+   Order By: col_1 asc, s.name asc, p.name asc
    DataFusion Physical Plan: 
      : SortExec: TopK(fetch=10), expr=[col_1@0 ASC NULLS LAST, col_2@1 ASC NULLS LAST, col_3@2 ASC NULLS LAST], preserve_partitioning=[false]
      :   AggregateExec: mode=Single, gby=[name@3 IS NULL as col_1, name@3 as col_2, name@1 as col_3], aggr=[min(p_0.ctid_0) as ctid_0, min(s_1.ctid_1) as ctid_1]
@@ -1179,7 +1179,7 @@ FROM dex_products p
 WHERE p.description ||| 'wireless' AND s.info ||| 'electronics'
 ORDER BY supplier_null, s.name, p.name
     LIMIT 10;
-WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (table: join)
+WARNING:  Aggregate Scan (DataFusion) not used: DISTINCT column 1 is an expression; only plain columns are pushed down (tables: p, s)
  supplier_null |   name    |      name       
 ---------------+-----------+-----------------
  f             | FastParts | 

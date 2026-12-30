@@ -254,7 +254,6 @@ SELECT count(*) FROM (
     WHERE discarded_at IS NULL AND amt_78 @@@ pdb.range(numrange(-20500, -20300))
 ) s
 WHERE NOT (amt_78 >= -20500 AND amt_78 < -20300);
-WARNING:  Aggregate Scan not used: query does not imply the partial index predicate. To disable this warning: SET paradedb.planner_warnings = 'off' (table: amounts)
  count 
 -------
      0
@@ -299,7 +298,7 @@ WHERE discarded_at IS NULL AND id @@@ pdb.all() AND amt_78 > -20500 AND amt_78 <
                                                                                                                            QUERY PLAN                                                                                                                            
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.amounts
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: amounts_idx
    Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"amt_78","lower_bound":{"excluded":"-20500"},"upper_bound":null}},{"range":{"field":"amt_78","lower_bound":null,"upper_bound":{"excluded":"-20300"}}}]}}
      Applies to Aggregates: COUNT(*)

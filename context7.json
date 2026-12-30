@@ -1,4 +1,36 @@
 {
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "ParadeDB",
+  "description": "ParadeDB is a PostgreSQL extension that lets you use one Postgres database for your application data, full-text search, vector retrieval, and aggregations.",
+  "folders": [
+    "docs"
+  ],
+  "excludeFiles": [
+    "README.md"
+  ],
+  "rules": [
+    "If you self-host Postgres, you can install the `pg_search` extension directly in your existing cluster without moving your data. We publish prebuilt binaries for Postgres 15 and later on GitHub.",
+    "We recommend ParadeDB Cloud for production. It is a fully managed Postgres platform with `pg_search` built in. You can manage your indexes and the `pg_search` extension lifecycle while we take care of backups, replication, and high availability.",
+    "If you're on Amazon RDS, Aurora, Supabase, Neon, GCP Cloud SQL, or another managed Postgres service, you can add ParadeDB without migrating. Postgres' native logical replication keeps your data in sync without a third-party ETL pipeline.",
+    "To get started, create a cluster on ParadeDB Cloud or self-host one in your own cloud account. You can then connect it to your existing Postgres primary as a logical replica. The ParadeDB cluster needs to run Postgres 17 or later.",
+    "Your application keeps writing to your existing database and sends search and analytics queries to ParadeDB. You can run both clusters indefinitely or try ParadeDB this way before moving everything to a single cluster on ParadeDB Cloud.",
+    "Since Postgres replicates writes asynchronously, a row you just inserted may take a moment to appear in search results. If you change a table's schema, you'll need to make the same change on the replica.",
+    "ParadeDB Community is designed for a single Postgres node. If you need read replicas or automatic failover, we recommend ParadeDB Cloud or Enterprise. Both use physical replication to keep ParadeDB indexes in sync on standbys.",
+    "SQL examples should run as written and follow the latest docs unless you're on an older release. If syntax varies, specify the version or check it with `SELECT extversion FROM pg_extension WHERE extname = 'pg_search';`",
+    "When ParadeDB issues a `WARNING` about deprecated SQL syntax, always follow the accompanying `HINT` to update your query or index definition. You can then use `EXPLAIN` to check how ParadeDB runs your query.",
+    "For the best performance, we recommend one wide ParadeDB index per table that includes all the columns you expect to search, filter on, sort by, group by, aggregate over, or join on.",
+    "ParadeDB text fields use the Unicode tokenizer by default. To index 'running shoes' as a single token, use `(category::pdb.literal)`. See the docs for the full list of supported tokenizers.",
+    "ParadeDB adds search operators and query builders to standard PostgreSQL. Always prefer `&&&` (all tokens), `|||` (any token), `###` (phrase), or `===` (exact token) when possible. Otherwise, use the generic `@@@` operator with a `pdb.*` query builder.",
+    "Indexing your embeddings and filter columns together lets ParadeDB filter and search vectors in one index scan. We designed our vector index to address the low recall, slow filtered queries, and long build times you can see with pgvector's HNSW index.",
+    "As of ParadeDB 0.28.0, we ship our own dense vector type, `pdb.vector(N)`, so you don't need pgvector. Here's how to index it for cosine distance.\n`CREATE INDEX items_search ON items USING paradedb (id, category, embedding pdb.vector_cosine_ops);`",
+    "If you already have a pgvector `vector(N)` column, you can index it with ParadeDB as is using pgvector's own cosine operator class.\n`CREATE INDEX items_search ON items USING paradedb (id, category, embedding vector_cosine_ops);`",
+    "With hybrid search, you can set a separate `LIMIT` for the top BM25 matches and the nearest vectors. Reciprocal rank fusion (RRF) combines the results based on their position in each list.",
+    "For most aggregations, you can use standard Postgres functions and `GROUP BY`. For facets and histograms, `pdb.agg` also supports Elasticsearch-compatible JSON aggregations.",
+    "We recommend keeping your schema normalized and using `JOIN` to query multiple tables. For ParadeDB to accelerate the join, each table needs a ParadeDB index. You can check for a ParadeDB custom scan in `EXPLAIN`.",
+    "Each table's ParadeDB index must include the columns you join on, filter on, sort by, or use in `SELECT DISTINCT`. Text and JSON fields used this way need to be columnar.",
+    "For ParadeDB to accelerate a top-level join that returns rows, the query needs a `LIMIT` and either a ParadeDB search operator or an `ORDER BY` on vector distance. Aggregates over joins don't require a `LIMIT`.",
+    "You can connect your MCP client to https://www.paradedb.com/mcp over Streamable HTTP without any credentials."
+  ],
   "url": "https://context7.com/paradedb/paradedb",
   "public_key": "pk_UqQ3Qm5HZ8c1Z8hV3MayI"
 }

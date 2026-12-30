@@ -16,17 +16,18 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
+use crate::postgres::catalog::is_ltree_oid;
+use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::aggregatescan::{
-    CustomScanBuildError, CustomScanClause, GroupingPushdownDeclineReason,
+    CustomScanBuildError, GroupingPushdownDeclineReason,
 };
-use crate::postgres::customscan::builders::custom_path::CustomPathBuilder;
-use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
-use crate::postgres::customscan::{CreateUpperPathsHookArgs, CustomScan};
+use crate::postgres::customscan::pullup::{Access, ResTarget, ResolvedFastField, SourceContext};
 use crate::postgres::node::{NodeExt, WalkControl};
-use crate::postgres::utils::{strip_relabel, strip_unnest_and_relabel};
+use crate::postgres::types::TantivyValue;
+use crate::postgres::utils::{is_unnest_func, strip_relabel, strip_unnest_and_relabel};
 use crate::postgres::var::{VarContext, find_one_resolved_var_and_fieldname};
 use crate::schema::{FieldSource, SearchFieldType};
-use pgrx::{PgList, pg_sys};
+use pgrx::{PgList, PgOid, pg_sys};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GroupingColumn {
@@ -41,25 +42,33 @@ pub struct GroupingColumn {
 #[derive(Default, Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct GroupByClause {
     grouping_columns: Vec<GroupingColumn>,
+    /// Planning-time `PathKey` for each grouping column whose Tantivy key order
+    /// matches PostgreSQL's ordering for that `PathKey` (`None` when the column
+    /// was resolved through a runtime `CoerceViaIO` cast or `UNNEST`).
+    /// Aligned 1-to-1 with `grouping_columns`.
+    #[serde(skip)]
+    sortable_pathkeys: Vec<Option<*mut pg_sys::PathKey>>,
 }
 
 impl GroupByClause {
     pub fn grouping_columns(&self) -> Vec<GroupingColumn> {
         self.grouping_columns.clone()
     }
-}
 
-impl CustomScanClause for GroupByClause {
-    type Args = CreateUpperPathsHookArgs;
-
-    fn add_to_custom_path<CS: CustomScan<Args = Self::Args>>(
+    pub(super) fn sortable_columns(
         &self,
-        builder: CustomPathBuilder<CS>,
-    ) -> CustomPathBuilder<CS> {
-        builder
+    ) -> impl Iterator<Item = (&GroupingColumn, Option<*mut pg_sys::PathKey>)> {
+        debug_assert_eq!(
+            self.grouping_columns.len(),
+            self.sortable_pathkeys.len(),
+            "sortable_columns should only be called during planning"
+        );
+        self.grouping_columns
+            .iter()
+            .zip(self.sortable_pathkeys.iter().copied())
     }
 
-    fn explain_output(&self) -> Box<dyn Iterator<Item = (String, String)>> {
+    pub fn explain_output(&self) -> Box<dyn Iterator<Item = (String, String)>> {
         if self.grouping_columns.is_empty() {
             return Box::new(std::iter::empty());
         }
@@ -73,15 +82,127 @@ impl CustomScanClause for GroupByClause {
 
         Box::new(std::iter::once((String::from("Group By"), joined)))
     }
+}
 
-    fn from_pg(args: &Self::Args, context: &SourceContext) -> Result<Self, CustomScanBuildError> {
+/// Classification of the wrappers between a grouping expression and its stripped inner node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValidatedGroupingCast {
+    /// Only order-preserving wrappers (`RelabelType`, `PlaceHolderVar`, or `unnest()`).
+    Identity,
+    /// Includes a runtime-decoded `CoerceViaIO` cast (e.g. `int4::text`): grouping equality
+    /// matches the base fast field, but its sort order may differ from the cast type's order.
+    RuntimeIoCast,
+}
+
+/// Result of resolving casts on a grouping expression.
+pub(super) enum GroupingCastResolution {
+    /// Matched an indexed expression that stores the cast result directly.
+    IndexedExpr(ResolvedFastField),
+    /// No cast changes the value or sort order.
+    Identity,
+    /// Runtime-decoded `CoerceViaIO` cast whose Tantivy fast field stores the pre-cast type.
+    RuntimeIoCast,
+}
+
+/// Returns true when the Tantivy result decoder can evaluate this I/O cast of a group key.
+fn can_decode_group_key_cast(original_typoid: pg_sys::Oid, expected_typoid: pg_sys::Oid) -> bool {
+    expected_typoid == pg_sys::TEXTOID
+        && (matches!(
+            original_typoid,
+            pg_sys::INT2OID | pg_sys::INT4OID | pg_sys::INT8OID | pg_sys::UUIDOID
+        ) || is_ltree_oid(original_typoid))
+}
+
+/// Reject stripped casts that the backend's result decoder cannot evaluate.
+pub unsafe fn validate_grouping_casts(
+    expr: *mut pg_sys::Node,
+    stripped: *mut pg_sys::Node,
+    supports_io_cast: impl Fn(pg_sys::Oid, pg_sys::Oid) -> bool,
+) -> Result<ValidatedGroupingCast, String> {
+    let expected_type = unsafe { pg_sys::exprType(expr) };
+    let mut saw_io_cast = false;
+    let needs_evaluation = expr.walk(|node| unsafe {
+        if node == stripped {
+            return WalkControl::SkipChildren;
+        }
+        match (*node).type_ {
+            pg_sys::NodeTag::T_RelabelType | pg_sys::NodeTag::T_PlaceHolderVar => {
+                WalkControl::Continue
+            }
+            pg_sys::NodeTag::T_FuncExpr
+                if is_unnest_func((*node.cast::<pg_sys::FuncExpr>()).funcid) =>
+            {
+                WalkControl::Continue
+            }
+            pg_sys::NodeTag::T_CoerceViaIO => {
+                let cast = &*node.cast::<pg_sys::CoerceViaIO>();
+                if cast.resulttype == expected_type
+                    && supports_io_cast(pg_sys::exprType(cast.arg.cast()), expected_type)
+                {
+                    saw_io_cast = true;
+                    WalkControl::Continue
+                } else {
+                    WalkControl::Break
+                }
+            }
+            _ => WalkControl::Break,
+        }
+    });
+    if needs_evaluation {
+        return Err("grouping cast requires PostgreSQL evaluation".into());
+    }
+    Ok(if saw_io_cast {
+        ValidatedGroupingCast::RuntimeIoCast
+    } else {
+        ValidatedGroupingCast::Identity
+    })
+}
+
+/// Validate a Tantivy grouping cast, using an indexed expression when required.
+pub(super) fn resolve_grouping_cast(
+    expr: *mut pg_sys::Node,
+    stripped: *mut pg_sys::Node,
+    context: &SourceContext,
+    access: Access,
+) -> Result<GroupingCastResolution, String> {
+    // The scan places `unnest()` in `custom_scan_tlist` at the element type and PostgreSQL
+    // evaluates any cast above it via `ExecProject`, so the decoder must not apply that cast too.
+    let supports_io_cast = |source, target| {
+        !matches!(access, Access::List) && can_decode_group_key_cast(source, target)
+    };
+    let cast_validation = unsafe { validate_grouping_casts(expr, stripped, supports_io_cast) };
+    if cast_validation.is_err()
+        && let Some(indexed_field) = context.resolve_fast_field(ResTarget::Expr(expr), access)
+    {
+        return Ok(GroupingCastResolution::IndexedExpr(indexed_field));
+    }
+    match cast_validation? {
+        ValidatedGroupingCast::Identity => Ok(GroupingCastResolution::Identity),
+        ValidatedGroupingCast::RuntimeIoCast => Ok(GroupingCastResolution::RuntimeIoCast),
+    }
+}
+
+/// Planner-only grouping extraction result pairing serialized [`GroupByClause`] metadata
+/// with the PostgreSQL expression node for each grouping key (placed in `custom_scan_tlist`).
+pub(super) struct ExtractedGroupBy {
+    pub clause: GroupByClause,
+    pub exprs: Vec<*mut pg_sys::Node>,
+}
+
+impl ExtractedGroupBy {
+    pub(super) fn from_pg(
+        args: &CreateUpperPathsHookArgs,
+        context: &SourceContext,
+    ) -> Result<Self, CustomScanBuildError> {
         let mut grouping_columns = Vec::new();
+        let mut sortable_pathkeys = Vec::new();
+        let mut group_exprs = Vec::new();
 
         // Use PostgreSQL's processed pathkeys, not `parse.groupClause`: redundant
         // GROUP BY columns may be removed, and AggregateScan eligibility validates
         // this same representation before allowing pushdown.
-        for pathkey in args.group_by_pathkeys() {
-            let pathkey = unsafe { &*pathkey };
+        for pathkey_ptr in args.group_by_pathkeys() {
+            let pathkey = unsafe { &*pathkey_ptr };
             let equivclass = unsafe { &*pathkey.pk_eclass };
             let members =
                 unsafe { PgList::<pg_sys::EquivalenceMember>::from_pg(equivclass.ec_members) };
@@ -89,7 +210,7 @@ impl CustomScanClause for GroupByClause {
             let mut found_valid_column = false;
             // Track the most recent error reason across equivalence members.
             // If no valid column is found, we report this to the caller.
-            let mut last_error: Option<String> = None;
+            let mut last_error: Option<CustomScanBuildError> = None;
 
             for member in members.iter_ptr() {
                 let member = unsafe { &*member };
@@ -101,18 +222,40 @@ impl CustomScanClause for GroupByClause {
                     Access::Scalar
                 };
 
-                let var_context = VarContext::from_planner(args.root);
-
-                let (resolved, field_name) = unsafe {
-                    find_one_resolved_var_and_fieldname(var_context, context, expr, access)
-                };
-                let Some(resolved) = resolved else {
-                    last_error = Some(match field_name {
-                        Some(name) => unresolved_reason(context, &name, is_unnest)?,
-                        None => "could not resolve grouping column from expression".to_string(),
-                    });
-                    continue;
-                };
+                let (resolved, key_order_matches_pg) =
+                    match resolve_grouping_cast(member.em_expr.cast(), expr, context, access) {
+                        Ok(GroupingCastResolution::IndexedExpr(resolved)) => (resolved, !is_unnest),
+                        Ok(
+                            resolution @ (GroupingCastResolution::Identity
+                            | GroupingCastResolution::RuntimeIoCast),
+                        ) => {
+                            let var_context = VarContext::from_planner(args.root);
+                            let (resolved, field_name) = unsafe {
+                                find_one_resolved_var_and_fieldname(
+                                    var_context,
+                                    context,
+                                    expr,
+                                    access,
+                                )
+                            };
+                            let Some(resolved) = resolved else {
+                                last_error = Some(match field_name {
+                                    Some(name) => unresolved_reason(context, &name, is_unnest)?,
+                                    None => {
+                                        "could not resolve grouping column from expression".into()
+                                    }
+                                });
+                                continue;
+                            };
+                            let order_matches = !is_unnest
+                                && matches!(resolution, GroupingCastResolution::Identity);
+                            (resolved, order_matches)
+                        }
+                        Err(error) => {
+                            last_error = Some(error.into());
+                            continue;
+                        }
+                    };
 
                 let field_type = resolved
                     .field
@@ -125,6 +268,9 @@ impl CustomScanClause for GroupByClause {
                     )
                     .into());
                 }
+                if field_type.is_uuid_bytes() {
+                    return Err(uuid_grouping_unsupported(&resolved.field.name()).into());
+                }
                 if !resolved.field.is_array() && is_unnest {
                     unreachable!(
                         "Postgres should not allow UNNEST() on a non-array column: {}",
@@ -132,14 +278,24 @@ impl CustomScanClause for GroupByClause {
                     );
                 }
 
-                // Because AggregateScan bypasses Postgres's ExecProject for grouping columns
-                // and maps them directly to INDEX_VARs pointing at the final scan slot,
-                // Postgres expects the slot to contain the Datum of the *cast* type (e.g. TEXTOID),
-                // not the base column type.
-                // This approach is only valid for known-safe casts (handled in `group_key_to_datum`),
-                // where the grouping and comparison semantics of the internal fast field value
-                // are strictly equivalent to the semantics of the projected value. If they were
-                // different, we would need to evaluate grouping expressions natively via ExecProject.
+                // Strip outer RelabelType (e.g., EquivalenceClass wraps VARCHAR columns in a
+                // RelabelType to TEXT) so `custom_scan_tlist` holds the base `Var` or grouping
+                // expression and `set_customscan_references` can match both plain `Var`s and
+                // relabeled expressions in `plan.targetlist`.
+                let key_expr = unsafe { strip_relabel(member.em_expr.cast()) };
+                let key_type = unsafe { pg_sys::exprType(key_expr) };
+                if !TantivyValue::supports_oid(PgOid::from(key_type)) {
+                    last_error = Some(CustomScanBuildError::Incompatible(format!(
+                        "grouping column {} has unsupported type",
+                        resolved.field.name(),
+                    )));
+                    continue;
+                }
+
+                // Target-list expressions over the grouping key (casts, operators, wrappers)
+                // are evaluated by PostgreSQL's `ExecProject` above `ss_ScanTupleSlot`.
+                // Casts inside the `GROUP BY` clause itself are validated above via
+                // `resolve_grouping_cast` and decoded in `group_key_to_datum`.
                 let original_type_oid = field_type.typeoid().value();
                 let string_null_sentinel = matches!(
                     field_type,
@@ -153,13 +309,15 @@ impl CustomScanClause for GroupByClause {
                     original_type_oid,
                     string_null_sentinel,
                 });
+                sortable_pathkeys.push(key_order_matches_pg.then_some(pathkey_ptr));
+                group_exprs.push(key_expr);
                 found_valid_column = true;
                 break; // Found a valid grouping column for this pathkey
             }
 
             if !found_valid_column {
                 if let Some(err) = last_error {
-                    return Err(err.into());
+                    return Err(err);
                 } else {
                     return Err("grouping column could not be found".into());
                 }
@@ -176,8 +334,18 @@ impl CustomScanClause for GroupByClause {
                 .into());
         }
 
-        Ok(Self { grouping_columns })
+        Ok(Self {
+            clause: GroupByClause {
+                grouping_columns,
+                sortable_pathkeys,
+            },
+            exprs: group_exprs,
+        })
     }
+}
+
+fn uuid_grouping_unsupported(name: &str) -> String {
+    format!("grouping field {name} is a uuid stored as bytes, which this aggregate cannot group")
 }
 
 /// Why `name` did not resolve as a grouping column. `Err` declines outright,
@@ -186,17 +354,19 @@ fn unresolved_reason(
     source: &SourceContext,
     name: &str,
     is_unnest: bool,
-) -> Result<String, CustomScanBuildError> {
+) -> Result<CustomScanBuildError, CustomScanBuildError> {
     let Some(hf) = source.resolve_heap_field(ResTarget::Field(name)) else {
-        return Ok(format!("grouping column {name} is missing from index"));
+        return Ok(format!("grouping column {name} is missing from index").into());
     };
     if hf.field.field_type().is_numeric() {
         return Err(format!("grouping field {name} is numeric, which is not supported").into());
     }
+    if hf.field.is_uuid_bytes() {
+        return Err(uuid_grouping_unsupported(name).into());
+    }
     if !hf.field.is_fast() {
-        return Ok(format!(
-            "grouping column {name} exists, but is not columnar"
-        ));
+        let field = source.not_columnar(format!("grouping column \"{name}\""), name);
+        return Ok(CustomScanBuildError::NotColumnar(field));
     }
     if hf.data.is_array && !is_unnest {
         return Err(format!(
@@ -210,9 +380,10 @@ fn unresolved_reason(
     ) {
         return Ok(format!(
             "grouping column {name} is indexed as a computed expression, which cannot be read back as the column"
-        ));
+        )
+        .into());
     }
-    Ok(format!("could not resolve grouping column {name}"))
+    Ok(format!("could not resolve grouping column {name}").into())
 }
 
 /// Returns true if the grouped output has a column that PostgreSQL does not
@@ -226,32 +397,46 @@ fn unresolved_reason(
 /// all of these from one row of the group. The Tantivy backend has no row to
 /// read, so such a query goes to the DataFusion backend.
 pub unsafe fn has_ungrouped_column(args: &CreateUpperPathsHookArgs) -> bool {
-    let parse = (*args.root).parse;
-    if parse.is_null() || (*parse).groupClause.is_null() {
+    let Some(keys) = group_keys(args) else {
         return false;
-    }
-    let keys: Vec<*mut pg_sys::Node> = args
-        .group_by_pathkeys()
-        .into_iter()
-        .filter(|pathkey| !(**pathkey).pk_eclass.is_null())
-        .flat_map(|pathkey| {
-            PgList::<pg_sys::EquivalenceMember>::from_pg((*(*pathkey).pk_eclass).ec_members)
-                .iter_ptr()
-                .map(|member| strip_relabel((*member).em_expr.cast()))
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    };
     if keys.is_empty() {
         return true;
     }
+    output_exprs(args)
+        .into_iter()
+        .any(|expr| has_ungrouped_var(expr, &keys))
+}
 
+/// Returns the GROUP BY keys, or `None` if the query has no GROUP BY.
+unsafe fn group_keys(args: &CreateUpperPathsHookArgs) -> Option<Vec<*mut pg_sys::Node>> {
+    let parse = (*args.root).parse;
+    if parse.is_null() || (*parse).groupClause.is_null() {
+        return None;
+    }
+    Some(
+        args.group_by_pathkeys()
+            .into_iter()
+            .filter(|pathkey| !(**pathkey).pk_eclass.is_null())
+            .flat_map(|pathkey| {
+                PgList::<pg_sys::EquivalenceMember>::from_pg((*(*pathkey).pk_eclass).ec_members)
+                    .iter_ptr()
+                    .map(|member| strip_relabel((*member).em_expr.cast()))
+                    .collect::<Vec<_>>()
+            })
+            .collect(),
+    )
+}
+
+/// Returns the output expressions of the grouped relation.
+unsafe fn output_exprs(args: &CreateUpperPathsHookArgs) -> Vec<*mut pg_sys::Node> {
     let reltarget = args.output_rel().reltarget;
     if reltarget.is_null() {
-        return false;
+        return Vec::new();
     }
     PgList::<pg_sys::Node>::from_pg((*reltarget).exprs)
         .iter_ptr()
-        .any(|expr| has_ungrouped_var(expr, &keys))
+        .collect()
 }
 
 /// Returns true if `expr` reads a column outside of the GROUP BY keys and the

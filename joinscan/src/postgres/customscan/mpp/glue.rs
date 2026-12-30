@@ -40,6 +40,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use arrow_array::RecordBatch;
+use datafusion::execution::TaskContext;
 use datafusion::physical_plan::{ExecutionPlan, SendableRecordBatchStream};
 use datafusion_distributed::{DistributedExec, NetworkBoundaryExt};
 use pgrx::pg_sys;
@@ -633,14 +634,17 @@ pub fn shutdown_mpp_scan(
 
 /// Shared `EndCustomScan` and `ReScanCustomScan` teardown for `JoinScan` and `AggregateScan`:
 /// drops `stream`, shuts down the leader session (or quiesces serial tasks), transitions `mpp`
-/// according to `teardown`, clears `current_batch`, `physical_plan`, and `runtime` before the DSM
-/// is destroyed, and joins and destroys the parallel worker context while folding any worker spill
-/// flag into `spilled`. The parallel context still exists here only if `shutdown_mpp_scan` did not
-/// run for this launch, for example on a rescan in the middle of a scan.
+/// according to `teardown`, clears `current_batch`, `physical_plan`, `physical_task_ctx`, and
+/// `runtime` before the DSM is destroyed, and joins and destroys the parallel worker context while
+/// folding any worker spill flag into `spilled`. The parallel context still exists here only if
+/// `shutdown_mpp_scan` did not run for this launch, for example on a rescan in the middle of a
+/// scan.
+#[allow(clippy::too_many_arguments)]
 pub fn teardown_mpp_scan(
     stream: &mut Option<SendableRecordBatchStream>,
     current_batch: &mut Option<RecordBatch>,
     physical_plan: &mut Option<Arc<dyn ExecutionPlan>>,
+    physical_task_ctx: &mut Option<Arc<TaskContext>>,
     runtime: &mut Option<PgTokioRuntime>,
     mpp: &mut MppLifecycle,
     spilled: &AtomicBool,
@@ -671,26 +675,60 @@ pub fn teardown_mpp_scan(
     // the DSM is destroyed below, and the stream/plan must go before the runtime.
     *current_batch = None;
     *physical_plan = None;
+    *physical_task_ctx = None;
     *runtime = None;
     if let Some((finish, session)) = finish {
         finish_parallel_context(finish, &session, spilled);
     }
 }
 
-/// Rewrite the executed plan with the worker metrics collected in `DistributedExec.metrics_store`.
-/// Mesh-free, so it is safe at EXPLAIN-render time, after the DSM is gone.
-pub fn merge_worker_metrics(plan: &Arc<dyn ExecutionPlan>) -> Option<Arc<dyn ExecutionPlan>> {
+/// The executed plan rewritten for EXPLAIN ANALYZE by [`merge_worker_metrics`].
+pub struct MergedPlan {
+    pub plan: Arc<dyn ExecutionPlan>,
+    /// Why the plan shows its worker scans' dynamic filters as `empty`, if rewriting it with the
+    /// filters the workers reported failed. The plan still has the worker metrics.
+    pub dynamic_filter_error: Option<String>,
+}
+
+/// Rewrite the executed plan with the dynamic filters its tasks reported (when `task_ctx`, the
+/// context it executed with, is given), then with the worker metrics collected in
+/// `DistributedExec.metrics_store`. `datafusion-distributed` requires that order. Both read what
+/// the tasks already reported, so they are safe at EXPLAIN-render time, after the DSM is gone.
+///
+/// Returns `None` if the metrics could not be merged.
+pub fn merge_worker_metrics(
+    plan: &Arc<dyn ExecutionPlan>,
+    task_ctx: Option<&Arc<TaskContext>>,
+) -> Option<MergedPlan> {
     plan.downcast_ref::<DistributedExec>()?;
     let runtime = PgTokioRuntime::new().ok()?;
     runtime
         .block_on(async {
-            tokio::time::timeout(
-                std::time::Duration::from_millis(250),
-                datafusion_distributed::rewrite_distributed_plan_with_metrics(
-                    Arc::clone(plan),
+            tokio::time::timeout(std::time::Duration::from_millis(250), async {
+                let (plan, dynamic_filter_error) = match task_ctx {
+                    Some(task_ctx) => {
+                        match datafusion_distributed::rewrite_distributed_plan_with_dynamic_filters(
+                            Arc::clone(plan),
+                            task_ctx,
+                        )
+                        .await
+                        {
+                            Ok(rewritten) => (rewritten, None),
+                            Err(e) => (Arc::clone(plan), Some(e.to_string())),
+                        }
+                    }
+                    None => (Arc::clone(plan), None),
+                };
+                let plan = datafusion_distributed::rewrite_distributed_plan_with_metrics(
+                    plan,
                     datafusion_distributed::DistributedMetricsFormat::PerTask,
-                ),
-            )
+                )
+                .await?;
+                Ok::<_, datafusion::error::DataFusionError>(MergedPlan {
+                    plan,
+                    dynamic_filter_error,
+                })
+            })
             .await
         })
         .ok()?

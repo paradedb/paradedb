@@ -13,9 +13,14 @@ INSERT INTO test_table (uuid) VALUES
     ('c3d4e5f6-a7b8-49c0-01d2-3456789abcde');
 
 
--- verify default is literal
 CREATE INDEX idx_test_table_uuid ON test_table USING paradedb (id, uuid);
 SELECT * FROM pdb.schema('idx_test_table_uuid');
+DROP INDEX idx_test_table_uuid;
+
+-- An explicit keyword tokenizer needs text even when its options match the defaults.
+CREATE INDEX idx_test_table_uuid ON test_table USING paradedb (id, uuid)
+    WITH (text_fields = '{"uuid":{"tokenizer":{"type":"keyword"}}}');
+SELECT id FROM test_table WHERE uuid @@@ pdb.regex('987.*');
 DROP INDEX idx_test_table_uuid;
 
 -- use unicode

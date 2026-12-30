@@ -17,33 +17,41 @@ Run the following command from `docs/`, where `docs.json` is located:
 mint dev
 ```
 
-## Test the ORM Guides
+## Test the Search Guides
 
-The [docs workflow](../.github/workflows/test-paradedb-docs.yml) runs the Start
-tutorial and each ORM’s tabs in all four guides. To reproduce it locally, use a
-disposable PostgreSQL instance with the extension built from this checkout.
-Set `PGHOST`, `PGPORT`, `PGUSER`, and `PGPASSWORD` for a role that can create
-databases and enable `pg_search`. Install the runtimes for the frameworks you
-want to test. From the repository root, run
+The [docs workflow](../.github/workflows/test-paradedb-docs.yml) runs the guides
+alongside the reference examples. From the repository root, validate all seven
+variants and compare each client’s catalog setup SQL with the SQL example.
 
 ```bash
 python3 .github/scripts/extract_code_snippets.py
-python3 .github/scripts/smoke_test_getting_started.py django drizzle efcore rails sqlalchemy
 ```
 
-Pass a single framework name to run just that application. The runner creates
-a temporary project and database per framework, applies the migrations, checks
-the ParadeDB index, and compares the results against the same five products.
-Keep the sample insert outside the framework tabs in `guides/orm-migrations.mdx`
-so every framework runs the same SQL.
+To execute the examples, use a **disposable database** with ParadeDB installed.
+The runner drops sample tables and creates temporary databases for Getting Started.
+Unset `DATABASE_URL` if it points to another database. Set `PARADEDB_HOST`, `PARADEDB_PORT`, `PARADEDB_DATABASE`, `PARADEDB_USER` and
+`PARADEDB_PASSWORD` for a role with those privileges.
+
+```bash
+.github/scripts/smoke_test_code_snippets.sh sql django
+```
+
+Omit the arguments to run SQL and all six ORMs. The extractor uses the
+[product catalog](guides/product-catalog.mdx) to prepare a fresh table, index
+and model for each guide example.
 
 ## 😎 Publishing Changes
 
-Production documentation updates are deployed manually through the
-`Publish ParadeDB (Docs)` GitHub Actions workflow. The workflow asks Mintlify to
-rebuild the configured production branch.
+After a stable release updates `main`, the release workflow runs
+`Publish ParadeDB (Docs)` on `main` to rebuild the docs in Mintlify.
+Release candidates skip this step. You can also run the docs workflow manually.
 
-After Mintlify successfully deploys production docs from `main`, the workflow triggers a Vercel website rebuild, which downloads the published docs and refreshes `/mcp`.
+Keep `paradedb/paradedb` out of the Mintlify GitHub app's repository selection.
+Giving the app access publishes docs on pushes to `main`, independently of
+the release workflow.
+
+Once Mintlify reports success, the workflow triggers a Vercel rebuild to refresh
+`/mcp`. Select `refresh_only` to retry the website rebuild without publishing docs.
 
 ## Troubleshooting
 

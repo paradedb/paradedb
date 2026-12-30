@@ -209,7 +209,7 @@ fn run_launched_worker(seg: *mut pg_sys::dsm_segment, state_manager: ParallelSta
 /// Compute the effective [`MppBudget`] when a scan over `plan` qualifies for MPP, or `None` when
 /// MPP is ineligible or gated off.
 ///
-/// Enforces three checks in a single pass over `plan.sources()`:
+/// Checks parallel safety, the worker budget, and estimated work:
 /// 1. `parallel_mode_ok`: the statement, absorbed sources, and pushed-down expressions allow
 ///    parallel mode (`#6157`).
 /// 2. Participant budget: starts from PostgreSQL's global parallel worker GUCs ([`bg_worker_cap`]),

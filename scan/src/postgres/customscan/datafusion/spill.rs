@@ -515,7 +515,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(
-            off_msg.contains("raise work_mem")
+            off_msg.contains("needs more memory than work_mem allows")
                 || off_msg.contains("DiskManager is disabled")
                 || off_msg.contains("transport receiver detached"),
             "expected work_mem / spill failure with spill_to_disk=off, got: {off_msg}"

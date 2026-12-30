@@ -71,15 +71,34 @@ ORDER BY embedding <=> '[-0.01708,0.467566,-0.757486,0.134082,0.33933,0.04403,0.
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { eq } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+var source = await db
+  .query(
+    items
+      .select("embedding")
+      .where((f, fn) => fn.eq(f.id, 3))
+      .build(),
+  )
+  .firstOrThrow();
+if (!source.embedding) throw new Error("Missing source embedding");
+var queryEmbedding = source.embedding;
 
-const [source] = await db
+await db.query(
+  items
+    .select("id", "description")
+    .orderBy((f) => search.cosineDistance(f.embedding, queryEmbedding))
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+var [source] = await db
   .select({ embedding: mockItems.embedding })
   .from(mockItems)
   .where(eq(mockItems.id, 3));
-const queryEmbedding = source.embedding;
+if (!source?.embedding) throw new Error("Missing source embedding");
+var queryEmbedding = source.embedding;
 
 await db
   .select({ id: mockItems.id, description: mockItems.description })
@@ -100,21 +119,19 @@ MockItem.objects.order_by(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import vector
 
-with Session(engine) as session:
-    query_embedding = session.scalar(
-        select(MockItem.embedding).where(MockItem.id == 3)
-    )
+query_embedding = session.scalar(
+    select(MockItem.embedding).where(MockItem.id == 3)
+)
 
-    stmt = (
-        select(MockItem.id, MockItem.description)
-        .order_by(vector.cosine_distance(MockItem.embedding, query_embedding))
-        .limit(5)
-    )
+stmt = (
+    select(MockItem.id, MockItem.description)
+    .order_by(vector.cosine_distance(MockItem.embedding, query_embedding))
+    .limit(5)
+)
 
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -131,12 +148,12 @@ var queryEmbedding = await dbContext
     .Select(item => item.Embedding!)
     .SingleAsync();
 
-await dbContext
+PrintResults(await dbContext
     .MockItems
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>
@@ -165,15 +182,35 @@ ORDER BY embedding <=> '[-0.01708,0.467566,-0.757486,0.134082,0.33933,0.04403,0.
 LIMIT 5;
 ```
 
-```ts Drizzle
-import { eq } from "drizzle-orm";
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+var source = await db
+  .query(
+    items
+      .select("embedding")
+      .where((f, fn) => fn.eq(f.id, 3))
+      .build(),
+  )
+  .firstOrThrow();
+if (!source.embedding) throw new Error("Missing source embedding");
+var queryEmbedding = source.embedding;
 
-const [source] = await db
+await db.query(
+  items
+    .select("id", "description")
+    .where((f) => search.term(f.category, "footwear"))
+    .orderBy((f) => search.cosineDistance(f.embedding, queryEmbedding))
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+var [source] = await db
   .select({ embedding: mockItems.embedding })
   .from(mockItems)
   .where(eq(mockItems.id, 3));
-const queryEmbedding = source.embedding;
+if (!source?.embedding) throw new Error("Missing source embedding");
+var queryEmbedding = source.embedding;
 
 await db
   .select({ id: mockItems.id, description: mockItems.description })
@@ -198,22 +235,20 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import search, vector
 
-with Session(engine) as session:
-    query_embedding = session.scalar(
-        select(MockItem.embedding).where(MockItem.id == 3)
-    )
+query_embedding = session.scalar(
+    select(MockItem.embedding).where(MockItem.id == 3)
+)
 
-    stmt = (
-        select(MockItem.id, MockItem.description)
-        .where(search.term(MockItem.category, "footwear"))
-        .order_by(vector.cosine_distance(MockItem.embedding, query_embedding))
-        .limit(5)
-    )
+stmt = (
+    select(MockItem.id, MockItem.description)
+    .where(search.term(MockItem.category, "footwear"))
+    .order_by(vector.cosine_distance(MockItem.embedding, query_embedding))
+    .limit(5)
+)
 
-    session.execute(stmt).all()
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
@@ -232,12 +267,12 @@ var queryEmbedding = await dbContext
     .Select(item => item.Embedding!)
     .SingleAsync();
 
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item => EF.Functions.Term(item.Category, "footwear"))
     .OrderBy(item => EF.Functions.CosineDistance(item.Embedding, queryEmbedding))
     .Select(item => new { item.Id, item.Description })
     .Take(5)
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

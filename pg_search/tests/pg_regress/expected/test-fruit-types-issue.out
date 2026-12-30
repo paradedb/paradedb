@@ -36,7 +36,7 @@ GROUP BY name;
                                                                                                                                 QUERY PLAN                                                                                                                                 
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.users
-   Output: name, pdb.agg_fn('SUM'::text), pdb.agg_fn('MAX'::text), pdb.agg_fn('AVG'::text)
+   Output: name, (sum(price)), (max(rating)), (avg(age))
    Index: idxusers
    Tantivy Query: {"with_index":{"query":{"match":{"field":"color","value":"blue","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: SUM(price), MAX(rating), AVG(age)
@@ -69,7 +69,7 @@ GROUP BY name;
                                                                                                            QUERY PLAN                                                                                                           
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.users
-   Output: name, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('SUM'::text), pdb.agg_fn('MAX'::text)
+   Output: name, (count(*)), (sum(price)), (max(rating))
    Index: idxusers
    Tantivy Query: {"with_index":{"query":{"match":{"field":"color","value":"blue","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: COUNT(*), SUM(price), MAX(rating)
@@ -98,7 +98,7 @@ GROUP BY name;
                                                                                               QUERY PLAN                                                                                              
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.users
-   Output: name, pdb.agg_fn('COUNT(*)'::text), pdb.agg_fn('MAX'::text), pdb.agg_fn('AVG'::text)
+   Output: name, (count(*)), (max(rating)), (avg(age))
    Index: idxusers
    Tantivy Query: {"with_index":{"query":{"match":{"field":"color","value":"blue","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: COUNT(*), MAX(rating), AVG(age)

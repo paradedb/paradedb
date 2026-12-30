@@ -17,14 +17,25 @@ USING paradedb (id, description, category)
 WHERE description IS NOT NULL;
 ```
 
-```ts Drizzle
-import { isNotNull } from "drizzle-orm";
-import { indexing } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+await indexing.createIndex(
+  db,
+  "mock_items",
+  "search_idx",
+  ["id", "description", "category"],
+  {
+    where: sql`description IS NOT NULL`,
+  },
+);
+```
 
-indexing
-  .paradedbIndex("search_idx")
-  .on(mockItems.id, mockItems.description, mockItems.category)
-  .where(isNotNull(mockItems.description));
+```ts Drizzle
+await indexing.createIndex(db, mockItems, (table) =>
+  indexing
+    .paradedbIndex("search_idx")
+    .on(table.id, table.description, table.category)
+    .where(isNotNull(table.description)),
+);
 ```
 
 ```python Django
@@ -78,28 +89,30 @@ ActiveRecord::Base.connection.add_paradedb_index(
 ```
 
 ```cs EF Core
-modelBuilder.Entity<MockItem>()
-    .HasParadeDbIndex("search_idx", e => e.Id)
-    .HasField(e => e.Description)
-    .HasField(e => e.Category)
-    .HasFilter("description IS NOT NULL");
+await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
+    "search_idx",
+    e => e.Id,
+    index => index
+        .HasField(e => e.Description)
+        .HasField(e => e.Category)
+        .HasFilter("description IS NOT NULL")
+);
 ```
 
 </CodeGroup>
 
-An important note: if the ParadeDB index has a `WHERE` condition, queries **must have the same `WHERE` condition** in order for the index to be used.
-A query that does not contain the `WHERE` condition will fall back to a sequential scan, which does not support all of
-ParadeDB's query types and has poor performance.
+Postgres can use a partial index when it can prove that the query's `WHERE` clause implies the index predicate. For instance, a query with `rating > 3` can use an index defined with `WHERE rating > 1`.
 
-For example, the following query will not use the partial ParadeDB index defined above because it does not contain the
-`description IS NOT NULL` predicate:
+Otherwise, Postgres may fall back to a sequential scan, which can be slow and does not support all ParadeDB query types.
+
+For example, the following query will not use the partial ParadeDB index defined above because it does not contain the `description IS NOT NULL` predicate:
 
 ```sql
 SELECT * FROM mock_items
 WHERE description ||| 'running shoes';
 ```
 
-However, this query will use the ParadeDB index because it contains the predicate:
+Adding the predicate lets Postgres use the ParadeDB index:
 
 ```sql
 SELECT * FROM mock_items
@@ -107,4 +120,4 @@ WHERE description ||| 'running shoes'
 AND description IS NOT NULL;
 ```
 
-This behavior is consistent with other Postgres indexes and is necessary to ensure that the index returns correct results.
+This behavior is consistent with other Postgres indexes and is necessary to ensure that the index returns correct results. To verify that the query uses the partial index, run `EXPLAIN` and look for `ParadeDB Base Scan` with `Index: search_idx` in the plan.

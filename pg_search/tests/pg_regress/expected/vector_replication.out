@@ -82,6 +82,7 @@ SELECT q,
         AS same_top10
 FROM (VALUES (0), (7), (1000)) AS queries (q)
 ORDER BY q;
+WARNING:  ORDER BY on "emb" does not use the ParadeDB index because the query vector depends on the current row, so PostgreSQL sorts every matching row (tables: replication_off, replication_on)
   q   | same_top10 
 ------+------------
     0 | t

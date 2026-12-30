@@ -4,8 +4,7 @@ description: Apply different token configurations to the same field
 canonical: https://www.paradedb.com/docs/reference/tokenizers/multiple-per-field
 ---
 
-In many cases, a text field needs to be tokenized multiple ways. For instance, using the [unicode](/reference/tokenizers/available-tokenizers/unicode)
-tokenizer for search, and the [literal](/reference/tokenizers/available-tokenizers/literal) tokenizer for [Top K ordering](/reference/filtering-and-sorting/top-k).
+In many cases, a text field needs to be tokenized multiple ways. For instance, using the [unicode](/reference/tokenizers/available-tokenizers/unicode) tokenizer for search, and the [literal](/reference/tokenizers/available-tokenizers/literal) tokenizer for [Top K ordering](/reference/filtering-and-sorting/top-k).
 
 To tokenize a field in more than one way, append an `alias=<alias_name>` argument to the additional tokenizer configurations.
 The alias name can be any string you like. For instance, the following statement tokenizes `description` using both the simple and literal tokenizers.
@@ -19,8 +18,7 @@ USING paradedb (
 );
 ```
 
-Under the hood, two distinct fields are created in the index: a field called `description`, which uses the literal tokenizer,
-and an aliased field called `description_simple`, which uses the simple tokenizer.
+Under the hood, two distinct fields are created in the index: a field called `description`, which uses the literal tokenizer, and an aliased field called `description_simple`, which uses the simple tokenizer.
 
 To query against the aliased field, cast it to `pdb.alias('alias_name')`:
 
@@ -39,9 +37,30 @@ FROM mock_items
 WHERE description ||| 'Sleek running shoes';
 ```
 
-```ts Drizzle
-import { search } from "@paradedb/drizzle-paradedb";
+```ts Prisma
+// Query against `description_simple`
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) =>
+      search.matchAny(
+        search.alias(f.description, "description_simple"),
+        "Sleek running shoes",
+      ),
+    )
+    .build(),
+);
 
+// Query against `description`
+await db.query(
+  items
+    .select("description", "rating", "category")
+    .where((f) => search.matchAny(f.description, "Sleek running shoes"))
+    .build(),
+);
+```
+
+```ts Drizzle
 // Query against `description_simple`
 await db
   .select({
@@ -72,8 +91,8 @@ await db
 from paradedb import MatchAny, ParadeDB
 
 # Query against `description_simple`
-MockItem.objects.extra(
-    where=["(description::pdb.alias('description_simple')) ||| 'Sleek running shoes'"]
+MockItem.objects.filter(
+    description=ParadeDB(MatchAny('Sleek running shoes'), field_alias='description_simple')
 ).values('description', 'rating', 'category')
 
 # Query against `description`
@@ -84,31 +103,26 @@ MockItem.objects.filter(
 
 ```python SQLAlchemy
 from sqlalchemy import select
-from sqlalchemy.orm import Session
 from paradedb.sqlalchemy import pdb, search
 
 # Query against `description_simple`
-stmt_alias = (
+stmt = (
     select(MockItem.description, MockItem.rating, MockItem.category)
     .where(search.match_any(pdb.alias(MockItem.description, "description_simple"), "Sleek running shoes"))
 )
+session.execute(stmt).all()
 
 # Query against `description`
 stmt = (
     select(MockItem.description, MockItem.rating, MockItem.category)
     .where(search.match_any(MockItem.description, "Sleek running shoes"))
 )
-
-with Session(engine) as session:
-    {
-        "rows_alias": session.execute(stmt_alias).all(),
-        "rows": session.execute(stmt).all(),
-    }
+session.execute(stmt).all()
 ```
 
 ```ruby Rails
 # Query against `description_simple`
-MockItem.search(:description_simple)
+MockItem.search(:description, field_alias: "description_simple")
         .match_any("Sleek running shoes")
         .select(:description, :rating, :category)
 
@@ -120,7 +134,7 @@ MockItem.search(:description)
 
 ```cs EF Core
 // Query against `description_simple`
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(
             EF.Functions.Alias(item.Description, "description_simple"),
@@ -128,15 +142,15 @@ await dbContext
         )
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 
 // Query against `description`
-await dbContext
+PrintResults(await dbContext
     .MockItems.Where(item =>
         EF.Functions.MatchAny(item.Description, "Sleek running shoes")
     )
     .Select(item => new { item.Description, item.Rating, item.Category })
-    .ToListAsync();
+    .ToListAsync());
 ```
 
 </CodeGroup>

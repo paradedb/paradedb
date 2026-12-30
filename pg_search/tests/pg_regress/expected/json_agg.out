@@ -41,7 +41,7 @@ ORDER BY count DESC, value;
                                                        QUERY PLAN                                                        
 -------------------------------------------------------------------------------------------------------------------------
  Sort
-   Sort Key: (pdb.agg_fn('COUNT(*)'::text)) DESC, ((metadata_json ->> 'value'::text))
+   Sort Key: (count(*)) DESC, ((metadata_json ->> 'value'::text))
    ->  Custom Scan (ParadeDB Aggregate Scan) on json_test
          Index: json_test_idx
          Tantivy Query: {"with_index":{"query":{"exists":{"field":"metadata_json.value"}}}}
@@ -84,7 +84,7 @@ ORDER BY count DESC;
                                                                     QUERY PLAN                                                                     
 ---------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
-   Sort Key: (pdb.agg_fn('COUNT(*)'::text)) DESC
+   Sort Key: (count(*)) DESC
    ->  Custom Scan (ParadeDB Aggregate Scan) on json_test
          Index: json_test_idx
          Tantivy Query: {"with_index":{"query":{"exists":{"field":"metadata_json.value"}}}}

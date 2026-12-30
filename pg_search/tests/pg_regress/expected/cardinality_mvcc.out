@@ -14,15 +14,16 @@ CREATE TABLE card_mvcc (
 INSERT INTO card_mvcc (val, num)
 SELECT md5('cardtest' || ((x % 12) + 1))::uuid, (x % 12) + 1
 FROM generate_series(1, 10000) x;
+-- The visibility comparison requires both cardinality queries to run in Tantivy.
 CREATE INDEX idx_card_mvcc ON card_mvcc
-USING paradedb (id, val, num);
+USING paradedb (id, (val::pdb.literal), num);
 -- the aggregate form runs on the aggregate custom scan
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT pdb.agg('{"cardinality": {"field": "val"}}'::jsonb) FROM card_mvcc WHERE card_mvcc @@@ pdb.all();
                                       QUERY PLAN                                       
 ---------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.card_mvcc
-   Output: pdb.agg_fn('pdb.agg'::text)
+   Output: (pdb.agg('{"cardinality": {"field": "val"}}'::jsonb))
    Index: idx_card_mvcc
    Tantivy Query: {"with_index":{"query":{"const_score":{"query":"all","score":1.0}}}}
      Applies to Aggregates: CUSTOM_AGG({"cardinality":{"field":"val"}})
@@ -104,9 +105,9 @@ ORDER BY id DESC LIMIT 1 OFFSET 0;
                                                                                                                         QUERY PLAN                                                                                                                        
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
-   Output: id, (pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"cardinality":{"field":"val"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
+   Output: id, (pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"cardinality":{"field":"val"}},"filter":null,"indexrelid":0,"mvcc_visibility":{"Static":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text))
    ->  Custom Scan (ParadeDB Base Scan) on public.card_mvcc
-         Output: id, pdb.window_agg('{"entries":[{"Aggregate":{"Custom":{"agg_json":{"cardinality":{"field":"val"}},"filter":null,"indexrelid":0,"mvcc_visibility":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
+         Output: id, pdb.window_agg('{"aggregates":[{"Custom":{"agg_json":{"cardinality":{"field":"val"}},"filter":null,"indexrelid":0,"mvcc_visibility":{"Static":"Transaction"}}}],"groupby":{"grouping_columns":[]},"uses_our_operator":false}'::text)
          Table: card_mvcc
          Index: idx_card_mvcc
          Worker Selection: Row-capped

@@ -30,7 +30,7 @@ ORDER BY account_id, kind;
                                                                                                                QUERY PLAN                                                                                                               
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.having_items
-   Output: account_id, kind, pdb.agg_fn('COUNT(*)'::text)
+   Output: account_id, kind, (count(*))
    Index: having_items_idx
    Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"account_id","lower_bound":{"excluded":1},"upper_bound":null}}]}}
      Applies to Aggregates: COUNT(*)
@@ -68,16 +68,19 @@ FROM (
 ) AS grouped
 WHERE account_id > 1
 ORDER BY account_id, kind;
-                                                                                        QUERY PLAN                                                                                        
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Custom Scan (ParadeDB Aggregate Scan) on public.having_items
-   Output: having_items.account_id, having_items.kind, pdb.agg_fn('COUNT(*)'::text)
-   Index: having_items_idx
-   Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"account_id","lower_bound":{"excluded":1},"upper_bound":null}}]}}
-     Applies to Aggregates: COUNT(*)
-     Group By: account_id, kind
-     Aggregate Definition: {"grouped":{"aggs":{"grouped":{"terms":{"field":"kind","segment_size":65000,"size":65000}}},"terms":{"field":"account_id","segment_size":65000,"size":65000}}}
-(7 rows)
+                                                                                           QUERY PLAN                                                                                           
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: having_items.account_id, having_items.kind, (count(*))
+   Sort Key: having_items.account_id, having_items.kind
+   ->  Custom Scan (ParadeDB Aggregate Scan) on public.having_items
+         Output: having_items.account_id, having_items.kind, (count(*))
+         Index: having_items_idx
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"account_id","lower_bound":{"excluded":1},"upper_bound":null}}]}}
+           Applies to Aggregates: COUNT(*)
+           Group By: account_id, kind
+           Aggregate Definition: {"grouped":{"aggs":{"grouped":{"terms":{"field":"kind","segment_size":65000,"size":65000}}},"terms":{"field":"account_id","segment_size":65000,"size":65000}}}
+(10 rows)
 
 SELECT *
 FROM (
@@ -110,16 +113,19 @@ WITH grouped AS (
     GROUP BY account_id, kind
 )
 SELECT * FROM grouped WHERE kind >= 'c' ORDER BY account_id, kind;
-                                                                                        QUERY PLAN                                                                                        
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
- Custom Scan (ParadeDB Aggregate Scan) on public.having_items
-   Output: having_items.account_id, having_items.kind, pdb.agg_fn('COUNT(*)'::text)
-   Index: having_items_idx
-   Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"kind","lower_bound":{"included":"c"},"upper_bound":null}}]}}
-     Applies to Aggregates: COUNT(*)
-     Group By: account_id, kind
-     Aggregate Definition: {"grouped":{"aggs":{"grouped":{"terms":{"field":"kind","segment_size":65000,"size":65000}}},"terms":{"field":"account_id","segment_size":65000,"size":65000}}}
-(7 rows)
+                                                                                           QUERY PLAN                                                                                           
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Output: having_items.account_id, having_items.kind, (count(*))
+   Sort Key: having_items.account_id, having_items.kind
+   ->  Custom Scan (ParadeDB Aggregate Scan) on public.having_items
+         Output: having_items.account_id, having_items.kind, (count(*))
+         Index: having_items_idx
+         Tantivy Query: {"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"range":{"field":"kind","lower_bound":{"included":"c"},"upper_bound":null}}]}}
+           Applies to Aggregates: COUNT(*)
+           Group By: account_id, kind
+           Aggregate Definition: {"grouped":{"aggs":{"grouped":{"terms":{"field":"kind","segment_size":65000,"size":65000}}},"terms":{"field":"account_id","segment_size":65000,"size":65000}}}
+(10 rows)
 
 WITH grouped AS (
     SELECT account_id, kind, COUNT(*) AS n

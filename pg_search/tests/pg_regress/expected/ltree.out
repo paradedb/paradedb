@@ -45,7 +45,7 @@ SELECT count(*) FROM tbl_ltree WHERE category @@@ pdb.term('Top.Science.Biology'
                                               QUERY PLAN                                               
 -------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.tbl_ltree
-   Output: pdb.agg_fn('COUNT(*)'::text)
+   Output: (count(*))
    Index: idx_ltree
    Tantivy Query: {"with_index":{"query":{"term":{"field":"category","value":"Top.Science.Biology"}}}}
      Applies to Aggregates: COUNT(*)

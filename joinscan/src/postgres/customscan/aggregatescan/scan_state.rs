@@ -16,6 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
+use crate::api::{OrderByFeature, QueryVector};
 use crate::customscan::aggregatescan::AggregateCSClause;
 use crate::customscan::aggregatescan::exec::AggregationResultsRow;
 use crate::index::reader::index::{SearchIndexManifest, SegmentPruningEstimate};
@@ -27,18 +28,19 @@ use crate::postgres::customscan::aggregatescan::pdb_agg::PdbAggPlan;
 use crate::postgres::customscan::aggregatescan::privdat::{DataFusionTopK, FilterExpr};
 use crate::postgres::customscan::bitmap_intersection::BitmapExec;
 use crate::postgres::customscan::joinscan::build::RelNode;
-use crate::postgres::customscan::mpp::glue::{MppLaunchTiming, MppLifecycle};
+use crate::postgres::customscan::mpp::glue::{MppBudget, MppLaunchTiming, MppLifecycle};
 use crate::postgres::customscan::mpp::interrupt::PgTokioRuntime;
-use crate::postgres::customscan::projections::{PlaceholderColumn, PlaceholderProjection};
 use crate::postgres::customscan::solve_expr::SolvePostgresExpressions;
 use crate::postgres::heap::VisibilityStats;
 use crate::query::SearchQueryInput;
 use crate::query::tid_bitmap_stream::BitmapCell;
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use datafusion::physical_plan::SendableRecordBatchStream;
 use pgrx::pg_sys;
+use planner::postgres::customscan::vector_cost::{VectorParallelInputs, vector_parallel_wins};
 
 use super::AggIndexInfo;
 
@@ -70,10 +72,15 @@ pub struct DataFusionAggState {
     /// The executed physical plan, kept so EXPLAIN ANALYZE can merge the worker metrics that
     /// arrive over `coordinator_channel` into its display.
     pub physical_plan: Option<std::sync::Arc<dyn datafusion::physical_plan::ExecutionPlan>>,
+    /// The `TaskContext` `physical_plan` executed with. Under MPP, EXPLAIN ANALYZE needs it to
+    /// rewrite the plan with the dynamic filters its workers reported. Its session holds DSM
+    /// stream references, so it is dropped together with `physical_plan`.
+    pub physical_task_ctx: Option<std::sync::Arc<datafusion::execution::TaskContext>>,
     /// Runtime MPP lifecycle for this scan (#5667: the plan comes first; workers spawn only after
     /// it exists). Initialized from `PrivateData.parallel_mode_ok` and transitions to `Disabled`
     /// on budget rejection, launch fallback, or `EndCustomScan`.
     pub mpp: MppLifecycle,
+    pub vector_parallel_inputs: Option<Box<VectorParallelInputs>>,
     /// Tokio runtime for async DataFusion execution (dropped after `stream`, `physical_plan`,
     /// and `mpp` so background tasks are quiesced and deferred drops are drained first).
     pub runtime: Option<PgTokioRuntime>,
@@ -83,16 +90,19 @@ pub struct DataFusionAggState {
     pub targetlist: JoinAggregateTargetList,
     /// Optional TopK sort+limit pushed down from Postgres.
     pub topk: Option<DataFusionTopK>,
-    /// Raw PG Expr pointers from custom_exprs (after setrefs transforms
-    /// Var nodes to INDEX_VAR references). Used to translate non-@@@
-    /// cross-table predicates at execution time.
-    pub custom_exprs: *mut pg_sys::List,
+    /// Leading multi-table predicate Expr pointers sliced from `CustomScan.custom_exprs`
+    /// (after setrefs transforms Var nodes to INDEX_VAR references). Trailing entries
+    /// appended for PostgreSQL `finalize_plan` InitPlan tracking are excluded here.
+    /// Used to translate non-@@@ cross-table predicates at execution time.
+    pub custom_exprs: Vec<*mut pg_sys::Node>,
     /// The custom_scan_tlist from the CustomScan node. Used to resolve
     /// INDEX_VAR references in custom_exprs back to original (rti, attno)
     /// pairs during DataFusion expression translation.
     pub custom_scan_tlist: *mut pg_sys::List,
     /// HAVING clause filter applied after aggregation.
     pub having_filter: Option<FilterExpr>,
+    /// Pre-elision scan query for an InitPlan vector distinct source, restored if NULL.
+    pub vector_pre_elision_query: Option<Arc<SearchQueryInput>>,
     /// Pristine pre-solve snapshot for rescans when runtime expressions or parameters exist.
     pub base: Option<DataFusionAggBase>,
     /// Dedicated context where this DataFusion aggregate solves runtime expressions and
@@ -125,6 +135,19 @@ pub struct DataFusionAggState {
 }
 
 impl DataFusionAggState {
+    pub(super) fn vector_allows_mpp(&self, budget: &MppBudget) -> bool {
+        if self.plan.is_standalone_vector_distinct()
+            && let RelNode::Scan(source) = &self.plan
+        {
+            return vector_parallel_wins(
+                source.scan_info.mode.query().is_match_all(),
+                self.vector_parallel_inputs.as_deref(),
+                f64::from(budget.participants().get()),
+            );
+        }
+        true
+    }
+
     /// Visit every `SearchQueryInput` reachable from this aggregate: scan queries in `plan`,
     /// per-aggregate `FILTER` predicates in `targetlist`, and `having_filter`.
     /// `FilterExpr::SearchTag` locates its tag column by comparing its query against the scan's
@@ -155,22 +178,46 @@ impl DataFusionAggState {
     }
 
     pub fn has_postgres_expressions(&self) -> bool {
-        let mut found = false;
-        self.visit_queries(&mut |q| {
-            if q.has_postgres_expressions() {
-                found = true;
-            }
+        let mut found = self.plan.sources().into_iter().any(|s| {
+            s.scan_info.vector_order_by.as_ref().is_some_and(|ob| {
+                matches!(
+                    ob.feature,
+                    OrderByFeature::VectorDistance {
+                        query_vector: QueryVector::Expr(_) | QueryVector::InitPlan(_),
+                        ..
+                    }
+                )
+            })
         });
+        if !found {
+            self.visit_queries(&mut |q| {
+                if q.has_postgres_expressions() {
+                    found = true;
+                }
+            });
+        }
         found
     }
 
     pub fn has_parameters(&self) -> bool {
-        let mut found = false;
-        self.visit_queries(&mut |q| {
-            if q.has_parameters() {
-                found = true;
-            }
+        let mut found = self.plan.sources().into_iter().any(|s| {
+            s.scan_info.vector_order_by.as_ref().is_some_and(|ob| {
+                matches!(
+                    ob.feature,
+                    OrderByFeature::VectorDistance {
+                        query_vector: QueryVector::Param(_),
+                        ..
+                    }
+                )
+            })
         });
+        if !found {
+            self.visit_queries(&mut |q| {
+                if q.has_parameters() {
+                    found = true;
+                }
+            });
+        }
         found
     }
 }
@@ -214,21 +261,6 @@ impl SolvePostgresExpressions for DataFusionAggState {
     }
 }
 
-/// State for projecting wrapped aggregate expressions through Postgres' own
-/// `ExecBuildProjectionInfo`.
-///
-/// When the targetlist contains aggregates wrapped in `FuncExpr` calls, we
-/// build a copy of the targetlist with each `FuncExpr`'s aggregate replaced by
-/// a placeholder, and project that copy. Before each per-row projection we
-/// write the live aggregate values into the placeholder columns.
-pub struct WrappedAggregateProjection {
-    /// Projection of the targetlist copy, built one time for the scan.
-    pub projection: PlaceholderProjection,
-    /// The placeholder column and its type, indexed by target entry position
-    /// (0-based). `None` for entries without a placeholder.
-    pub placeholders: Vec<Option<(PlaceholderColumn, pg_sys::Oid)>>,
-}
-
 #[derive(Default)]
 pub struct AggregateScanState {
     pub state: ExecutionState,
@@ -244,19 +276,10 @@ pub struct AggregateScanState {
     pub aggregate_clause: AggregateCSClause,
     pub base_aggregate_clause: Option<AggregateCSClause>,
     /// Where the Tantivy path solves `aggregate_clause`; `None` when it has nothing to solve.
-    /// Separate from `ps_ExprContext`, which wrapped-aggregate projection resets per row: see the
-    /// rules in `solve_expr.rs`. Unused on the DataFusion path (which uses
+    /// Separate from `ps_ExprContext`, which per-row projection resets on each emitted row:
+    /// see the rules in `solve_expr.rs`. Unused on the DataFusion path (which uses
     /// `DataFusionAggState::runtime_context`).
     pub runtime_context: Option<NonNull<pg_sys::ExprContext>>,
-
-    /// Wrapped-aggregate projection state. `Some` only when the targetlist
-    /// has aggregates inside `FuncExpr` wrappers that need per-row projection.
-    pub wrapped_projection: Option<WrappedAggregateProjection>,
-
-    /// Tantivy-only reusable tuple slot for aggregate result rows.
-    /// Created once during begin_custom_scan and cleared/reused for each row
-    /// to avoid per-row memory allocation and leaks
-    pub scan_slot: Option<*mut pg_sys::TupleTableSlot>,
 
     /// Execution state for the child bitmap scan, if a bitmap intersection source was
     /// harvested at plan time.

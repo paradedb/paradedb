@@ -116,8 +116,8 @@ ANALYZE t2_c;
 -- ===========================================================================
 -- Q1: single-column filter (fk_a, the sorted/gallop-eligible column)
 -- ===========================================================================
--- Block A: confirm pushdown shape. Look for `dynamic_filters=1,
--- dynamic_filter_pushdown=<strategy>` on the inner PgSearchScan; the
+-- Block A: confirm pushdown shape. Look for a single filter in
+-- `dynamic_filters=[...]` and `dynamic_filter_pushdown=<strategy>` on the inner PgSearchScan; the
 -- strategy value is captured but not asserted on (last-writer-wins; Q1 has
 -- only one filter so the value is whatever fk_a's dispatch produced).
 EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, BUFFERS OFF, SUMMARY OFF)
@@ -127,8 +127,8 @@ JOIN t2_a ON t1.fk_a = t2_a.fk
 WHERE t1.body ||| 'doc'
 ORDER BY t1.id
 LIMIT 10;
-                                                                                                                                                                                                            QUERY PLAN                                                                                                                                                                                                            
-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                                         QUERY PLAN                                                                                                                                                                                                                                                                                          
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=10.00 loops=1)
    Relation Tree: t1 INNER t2_a
    Join Cond: t1.fk_a = t2_a.fk
@@ -142,7 +142,7 @@ LIMIT 10;
      :         CooperativeExec
      :           PgSearchScan: table=t2_a, segments=1, query="all", metrics=[output_rows=1.10 K, output_bytes=17.2 KB, output_batches=1]
      :         CooperativeExec
-     :           PgSearchScan: table=t1, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1.10 K, output_bytes=25.8 KB, output_batches=1, dynamic_filter_pushdown_gallop=1, rows_pruned=0, rows_scanned=1.10 K]
+     :           PgSearchScan: table=t1, segments=1, dynamic_filters=[DynamicFilter [ fk_a@1 >= 17 AND fk_a@1 <= 99836 AND fk_a@1 IN (SET) ([7919, 15838, 23757, 31676, 39595, 47514, 55433, 63352, 71271, 79190, ... 1090 more]) ], DynamicFilter [ id@2 < 10 ]], query={"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1.10 K, output_bytes=25.8 KB, output_batches=1, dynamic_filter_pushdown_gallop=1, rows_pruned=0, rows_scanned=1.10 K]
 (14 rows)
 
 -- Block B: correctness. Run the same query with gallop disabled and
@@ -203,8 +203,8 @@ JOIN t2_b ON t1.fk_b = t2_b.fk
 WHERE t1.body ||| 'doc'
 ORDER BY t1.id
 LIMIT 10;
-                                                                                                                                                                                                                 QUERY PLAN                                                                                                                                                                                                                 
---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                                           QUERY PLAN                                                                                                                                                                                                                                                                                           
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=10.00 loops=1)
    Relation Tree: (t1 INNER t2_a) INNER t2_b
    Join Cond: t1.fk_b = t2_b.fk, t1.fk_a = t2_a.fk
@@ -219,9 +219,9 @@ LIMIT 10;
      :           CooperativeExec
      :             PgSearchScan: table=t2_a, segments=1, query="all", metrics=[output_rows=1.10 K, output_bytes=17.2 KB, output_batches=1]
      :           CooperativeExec
-     :             PgSearchScan: table=t1, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1.10 K, output_bytes=34.4 KB, output_batches=1, dynamic_filter_pushdown_gallop=1, rows_pruned=0, rows_scanned=1.10 K]
+     :             PgSearchScan: table=t1, segments=1, dynamic_filters=[DynamicFilter [ fk_a@2 >= 17 AND fk_a@2 <= 99836 AND fk_a@2 IN (SET) ([7919, 15838, 23757, 31676, 39595, 47514, 55433, 63352, 71271, 79190, ... 1090 more]) ], DynamicFilter [ id@3 < 509 ]], query={"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1.10 K, output_bytes=34.4 KB, output_batches=1, dynamic_filter_pushdown_gallop=1, rows_pruned=0, rows_scanned=1.10 K]
      :         CooperativeExec
-     :           PgSearchScan: table=t2_b, segments=1, dynamic_filters=1, query="all", metrics=[output_rows=601, output_bytes=9.4 KB, output_batches=1, rows_pruned=499, rows_scanned=1.10 K]
+     :           PgSearchScan: table=t2_b, segments=1, dynamic_filters=[DynamicFilter [ fk@0 >= 23 AND fk@0 <= 99919 AND fk@0 IN (SET) ([39993, 79986, 18742, 58735, 97491, 37484, 76240, 16233, 54989, 94982, ... 1090 more]) ]], query="all", metrics=[output_rows=601, output_bytes=9.4 KB, output_batches=1, rows_pruned=499, rows_scanned=1.10 K]
 (17 rows)
 
 SET paradedb.term_set_gallop_enabled = OFF;
@@ -282,8 +282,8 @@ JOIN t2_c ON t1.fk_c = t2_c.fk
 WHERE t1.body ||| 'doc'
 ORDER BY t1.id
 LIMIT 10;
-                                                                                                                                                                                                                      QUERY PLAN                                                                                                                                                                                                                      
-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                                            QUERY PLAN                                                                                                                                                                                                                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=10.00 loops=1)
    Relation Tree: ((t1 INNER t2_a) INNER t2_b) INNER t2_c
    Join Cond: t1.fk_c = t2_c.fk, t1.fk_b = t2_b.fk, t1.fk_a = t2_a.fk
@@ -299,11 +299,11 @@ LIMIT 10;
      :             CooperativeExec
      :               PgSearchScan: table=t2_a, segments=1, query="all", metrics=[output_rows=1.10 K, output_bytes=17.2 KB, output_batches=1]
      :             CooperativeExec
-     :               PgSearchScan: table=t1, segments=1, dynamic_filters=2, query={"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1.10 K, output_bytes=43.0 KB, output_batches=1, dynamic_filter_pushdown_gallop=1, rows_pruned=0, rows_scanned=1.10 K]
+     :               PgSearchScan: table=t1, segments=1, dynamic_filters=[DynamicFilter [ fk_a@3 >= 17 AND fk_a@3 <= 99836 AND fk_a@3 IN (SET) ([7919, 15838, 23757, 31676, 39595, 47514, 55433, 63352, 71271, 79190, ... 1090 more]) ], DynamicFilter [ id@4 < 809 ]], query={"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=1.10 K, output_bytes=43.0 KB, output_batches=1, dynamic_filter_pushdown_gallop=1, rows_pruned=0, rows_scanned=1.10 K]
      :           CooperativeExec
-     :             PgSearchScan: table=t2_b, segments=1, dynamic_filters=1, query="all", metrics=[output_rows=601, output_bytes=9.4 KB, output_batches=1, rows_pruned=499, rows_scanned=1.10 K]
+     :             PgSearchScan: table=t2_b, segments=1, dynamic_filters=[DynamicFilter [ fk@0 >= 23 AND fk@0 <= 99919 AND fk@0 IN (SET) ([39993, 79986, 18742, 58735, 97491, 37484, 76240, 16233, 54989, 94982, ... 1090 more]) ]], query="all", metrics=[output_rows=601, output_bytes=9.4 KB, output_batches=1, rows_pruned=499, rows_scanned=1.10 K]
      :         CooperativeExec
-     :           PgSearchScan: table=t2_c, segments=1, dynamic_filters=1, query="all", metrics=[output_rows=301, output_bytes=4.7 KB, output_batches=1, rows_pruned=799, rows_scanned=1.10 K]
+     :           PgSearchScan: table=t2_c, segments=1, dynamic_filters=[DynamicFilter [ fk@0 >= 390 AND fk@0 <= 99851 AND fk@0 IN (SET) ([49500, 53599, 57698, 61797, 65896, 69995, 74094, 78193, 82292, 86391, ... 591 more]) ]], query="all", metrics=[output_rows=301, output_bytes=4.7 KB, output_batches=1, rows_pruned=799, rows_scanned=1.10 K]
 (20 rows)
 
 SET paradedb.term_set_gallop_enabled = OFF;
@@ -369,8 +369,8 @@ JOIN t2_a ON t1.fk_a = t2_a.fk
 WHERE t1.body ||| 'doc'
 ORDER BY t1.id
 LIMIT 10;
-                                                                                                                                                                                                   QUERY PLAN                                                                                                                                                                                                    
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                                  QUERY PLAN                                                                                                                                                                                                                                                                                   
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=10.00 loops=1)
    Relation Tree: t1 INNER t2_a
    Join Cond: t1.fk_a = t2_a.fk
@@ -384,7 +384,7 @@ LIMIT 10;
      :         PgSearchScan: table=t2_a, segments=1, query="all", metrics=[output_rows=1.10 K, output_bytes=17.2 KB, output_batches=1]
      :     VisibilityFilterExec: tables=[t1], metrics=[output_rows=20, output_bytes=480.0 B, output_batches=1, ctids_fetched=20, ctids_lazy=0]
      :       CooperativeExec
-     :         PgSearchScan: table=t1, segments=1, lazy_sort=20, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=20, output_bytes=480.0 B, output_batches=1, dynamic_filter_pushdown_gallop=1, queries=1, rows_pruned=0, rows_scanned=20]
+     :         PgSearchScan: table=t1, segments=1, lazy_sort=20, dynamic_filters=[DynamicFilter [ fk_a@1 >= 17 AND fk_a@1 <= 99836 AND fk_a@1 IN (SET) ([7919, 15838, 23757, 31676, 39595, 47514, 55433, 63352, 71271, 79190, ... 1090 more]) ]], query={"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=20, output_bytes=480.0 B, output_batches=1, dynamic_filter_pushdown_gallop=1, queries=1, rows_pruned=0, rows_scanned=20]
 (14 rows)
 
 SELECT t1.id
@@ -416,8 +416,8 @@ JOIN t2_c ON t1.fk_c = t2_c.fk
 WHERE t1.body ||| 'doc'
 ORDER BY t1.id
 LIMIT 10;
-                                                                                                                                                                                                       QUERY PLAN                                                                                                                                                                                                        
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                                                                                                                                                                                                                                                                                                                                 QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                                                                                                  
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan) (actual rows=10.00 loops=1)
    Relation Tree: ((t1 INNER t2_a) INNER t2_b) INNER t2_c
    Join Cond: t1.fk_c = t2_c.fk, t1.fk_b = t2_b.fk, t1.fk_a = t2_a.fk
@@ -439,7 +439,7 @@ LIMIT 10;
      :             PgSearchScan: table=t2_a, segments=1, query="all", metrics=[output_rows=1.10 K, output_bytes=17.2 KB, output_batches=1]
      :         VisibilityFilterExec: tables=[t1], metrics=[output_rows=20, output_bytes=800.0 B, output_batches=1, ctids_fetched=20, ctids_lazy=0]
      :           CooperativeExec
-     :             PgSearchScan: table=t1, segments=1, lazy_sort=20, dynamic_filters=3, query={"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=20, output_bytes=800.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, rows_pruned=0, rows_scanned=20]
+     :             PgSearchScan: table=t1, segments=1, lazy_sort=20, dynamic_filters=[DynamicFilter [ fk_a@3 >= 17 AND fk_a@3 <= 99836 AND fk_a@3 IN (SET) ([7919, 15838, 23757, 31676, 39595, 47514, 55433, 63352, 71271, 79190, ... 1090 more]) ], DynamicFilter [ fk_b@2 >= 23 AND fk_b@2 <= 99919 AND fk_b@2 IN (SET) ([75500, 81651, 87802, 93953, 104, 6255, 12406, 18557, 24708, 30859, ... 1090 more]) ], DynamicFilter [ fk_c@1 >= 7 AND fk_c@1 <= 99929 AND fk_c@1 IN (SET) ([79200, 83299, 87398, 91497, 95596, 99695, 3794, 7893, 11992, 16091, ... 1090 more]) ]], query={"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=20, output_bytes=800.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, rows_pruned=0, rows_scanned=20]
 (22 rows)
 
 SELECT t1.id

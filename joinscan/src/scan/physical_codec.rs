@@ -40,6 +40,7 @@ use crate::postgres::customscan::datafusion::udaf_by_name;
 use crate::postgres::customscan::joinscan::visibility_filter::VisibilityFilterExec;
 use crate::postgres::heap::TopKRetryState;
 use crate::scan::CtidResolver;
+use crate::scan::capped_counts_rule::CappedCountsExec;
 use crate::scan::execution_plan::PgSearchScanPlan;
 use crate::scan::rank_join_exec::RankJoinExec;
 use crate::scan::segmented_topk_exec::SegmentedTopKExec;
@@ -57,6 +58,7 @@ const TAG_SEGMENTED_TOPK: u8 = 6;
 const TAG_TANTIVY_DECODE: u8 = 7;
 const TAG_RANK_JOIN: u8 = 8;
 const TAG_DISTINCT_KEY_LIMIT: u8 = 9;
+const TAG_CAPPED_COUNTS: u8 = 10;
 
 #[derive(Debug, Default)]
 struct WorkerDecodeContext {
@@ -191,6 +193,13 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
                     self,
                     proto_converter,
                 ),
+                TAG_CAPPED_COUNTS => CappedCountsExec::decode_for_dispatch(
+                    payload,
+                    single_input(inputs)?,
+                    ctx,
+                    self,
+                    proto_converter,
+                ),
                 other => Err(DataFusionError::NotImplemented(format!(
                     "PgSearchPhysicalExtensionCodec: unknown physical node tag {other}"
                 ))),
@@ -238,6 +247,11 @@ impl PhysicalExtensionCodec for PgSearchPhysicalExtensionCodec {
             if let Some(limit) = node.downcast_ref::<DistinctKeyLimitExec>() {
                 buf.push(TAG_DISTINCT_KEY_LIMIT);
                 buf.extend_from_slice(&limit.encode_for_dispatch(self, proto_converter)?);
+                return Ok(());
+            }
+            if let Some(capped) = node.downcast_ref::<CappedCountsExec>() {
+                buf.push(TAG_CAPPED_COUNTS);
+                buf.extend_from_slice(&capped.encode_for_dispatch(self, proto_converter)?);
                 return Ok(());
             }
             Err(DataFusionError::NotImplemented(format!(

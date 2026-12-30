@@ -20,8 +20,7 @@ A good rule of thumb for `max_parallel_maintenance_workers` is `CPUs / 2 (minimu
 
 ### Configuring Indexing Memory
 
-The default Postgres `maintenance_work_mem` value of `64MB` is quite conservative and can slow down parallel index builds. A good starting value is `RAM / 16` and at least `64MB` per
-[parallel indexing worker](#increasing-parallel-indexing-workers).
+The default Postgres `maintenance_work_mem` value of `64MB` is quite conservative and can slow down parallel index builds. A good starting value is `RAM / 16` and at least `64MB` per [parallel indexing worker](#increasing-parallel-indexing-workers).
 
 ```sql
 SET maintenance_work_mem = '2GB';

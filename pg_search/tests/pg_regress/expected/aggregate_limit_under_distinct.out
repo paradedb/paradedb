@@ -187,7 +187,7 @@ SELECT * FROM (
    ->  Limit
          ->  Unique
                ->  Sort
-                     Sort Key: (pdb.agg_fn('COUNT(*)'::text))
+                     Sort Key: (count(*))
                      ->  Custom Scan (ParadeDB Aggregate Scan) on limit_under_distinct_items
                            Index: limit_under_distinct_items_idx
                            Tantivy Query: {"with_index":{"query":{"all":{"field":"id"}}}}

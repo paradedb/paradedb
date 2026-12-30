@@ -1683,7 +1683,7 @@ FROM numeric_unbounded_agg_test
 WHERE id @@@ pdb.all()
 GROUP BY category
 ORDER BY category;
-WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column numeric_unbounded_agg_test.category is not columnar indexed (table: numeric_unbounded_agg_test)
+WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column numeric_unbounded_agg_test.category is not columnar in index "numeric_unbounded_agg_idx". Enable columnar storage as shown in the HINT. (table: numeric_unbounded_agg_test)
                                     QUERY PLAN                                     
 -----------------------------------------------------------------------------------
  GroupAggregate
@@ -1708,7 +1708,7 @@ FROM numeric_unbounded_agg_test
 WHERE id @@@ pdb.all()
 GROUP BY category
 ORDER BY category;
-WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column numeric_unbounded_agg_test.category is not columnar indexed (table: numeric_unbounded_agg_test)
+WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column numeric_unbounded_agg_test.category is not columnar in index "numeric_unbounded_agg_idx". Enable columnar storage as shown in the HINT. (table: numeric_unbounded_agg_test)
  category |               total                
 ----------+------------------------------------
  A        | 301.111111110111111111011111111100
@@ -1720,7 +1720,7 @@ SELECT category, SUM(amount) as total
 FROM numeric_unbounded_agg_test
 GROUP BY category
 ORDER BY category;
-WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column numeric_unbounded_agg_test.category is not columnar indexed (table: numeric_unbounded_agg_test)
+WARNING:  Aggregate Scan (DataFusion) not used: GROUP BY column numeric_unbounded_agg_test.category is not columnar in index "numeric_unbounded_agg_idx". Enable columnar storage as shown in the HINT. (table: numeric_unbounded_agg_test)
  category |               total                
 ----------+------------------------------------
  A        | 301.111111110111111111011111111100

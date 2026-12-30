@@ -23,13 +23,14 @@ use datafusion::physical_plan::ExecutionPlan;
 
 use crate::aggregate::exec::AggregationExec;
 use crate::api::HashMap;
-use crate::api::MvccVisibilityExt;
 use crate::api::version::VersionInfo;
+use crate::api::{AggVisibility, MvccVisibility, MvccVisibilityExt};
 use crate::gucs;
 use crate::gucs::WorkMem;
 use crate::index::fast_fields_helper::{FFHelper, WhichFastField, build_arrow_schema};
 use crate::index::reader::index::TopKAuxiliaryCollector;
 use crate::postgres::customscan::aggregatescan::exec::AggregationResults;
+use crate::postgres::customscan::aggregatescan::filterquery::rewrite_uuid_filters;
 use crate::postgres::customscan::aggregatescan::{AggIndexInfo, AggregateType};
 use crate::postgres::customscan::basescan::exec_methods::{
     ExecMethod, ExecState, shared_task_context,
@@ -76,6 +77,9 @@ pub struct TopKScanExecState {
     visibility_selectivity: TopKSelectivity,
     // Window aggregates to compute
     window_aggregates: Vec<WindowAggregateInfo>,
+    /// The query-level visibility setting of the window aggregates, for this execution.
+    /// Resolved in `init`.
+    agg_visibility: Option<MvccVisibility>,
 
     stream: Option<SendableRecordBatchStream>,
     telemetry: Option<LazySortTelemetry>,
@@ -100,6 +104,7 @@ impl TopKScanExecState {
             stop_at_limit: true,
             visibility_selectivity,
             window_aggregates: Vec::new(),
+            agg_visibility: None,
             runtime: None,
             stream: None,
             telemetry: None,
@@ -135,27 +140,21 @@ impl TopKScanExecState {
             }
         }
 
-        // Determine the query-level visibility setting, erroring on contradicting
-        // settings, then resolve it against this execution. Only Custom aggregates
-        // (pdb.agg) carry a setting; standard SQL aggregates always use the default.
-        let mvcc_enabled = AggregateType::resolve_visibility(combined_agg_types.iter())
+        // Resolve the query-level visibility setting against this execution.
+        let mvcc_enabled = self
+            .agg_visibility
+            .expect("window aggregate visibility must be resolved before query execution")
             .resolve_filtering(state.indexrel(), state.search_query_input(), None);
 
         // Convert aggregates to Tantivy Aggregations
         let mut aggregations: tantivy::aggregation::agg_req::Aggregations = Default::default();
         for (idx, agg_type) in combined_agg_types.iter().enumerate() {
-            let mut agg = if let AggregateType::Custom { agg_json, .. } = agg_type {
-                // For Custom aggregates, Tantivy's deserializer handles nested "aggs" automatically
-                serde_json::from_value(agg_json.clone())
-                    .unwrap_or_else(|e| panic!("Failed to deserialize custom aggregate: {}", e))
-            } else {
-                // For standard aggregates, convert to variant and wrap with empty sub_aggregation
-                let agg_variant = agg_type.clone().into();
-                tantivy::aggregation::agg_req::Aggregation {
-                    agg: agg_variant,
-                    sub_aggregation: Default::default(),
-                }
-            };
+            let mut request = agg_type.clone();
+            if let AggregateType::Custom { agg_json, .. } = &mut request {
+                rewrite_uuid_filters(agg_json, state.indexrel())
+                    .unwrap_or_else(|e| pgrx::error!("{e}"));
+            }
+            let mut agg = request.into();
             if state
                 .indexrel()
                 .created_by_version()
@@ -392,10 +391,13 @@ impl ExecMethod for TopKScanExecState {
                 ..
             } = state.exec_method_type
         {
-            self.limit = limit_offset
-                .resolve_mut(estate)
-                .expect("LIMIT must be resolvable from EState (param missing or NULL)")
-                .static_fetch();
+            // LIMIT NULL is unbounded. The outer Limit node still applies OFFSET.
+            self.limit = Some(
+                limit_offset
+                    .resolve_mut(estate)
+                    .and_then(|lo| lo.static_fetch())
+                    .unwrap_or(usize::MAX),
+            );
         }
 
         let planstate = unsafe { &raw mut (*cstate).ss.ps };
@@ -410,6 +412,15 @@ impl ExecMethod for TopKScanExecState {
 
         // Transfer window aggregates from scan state to exec state
         self.window_aggregates = state.window_aggregates.clone();
+        // Only Custom aggregates (pdb.agg) carry a setting; standard SQL aggregates
+        // always use the default.
+        let window_infos = self.window_aggregates.iter();
+        self.agg_visibility = Some(AggVisibility::shared_at_execution(
+            window_infos
+                .flat_map(|info| info.targetlist.aggregates())
+                .filter_map(AggregateType::pdb_agg_call),
+            estate,
+        ));
     }
 
     fn query(&mut self, state: &mut BaseScanState) -> bool {

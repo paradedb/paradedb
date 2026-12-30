@@ -20,7 +20,7 @@ If a query does not meet the pushdown requirements, ParadeDB falls back to Postg
 
 ## Join Pushdown
 
-Join pushdown reduces query latency by answering as much of the query as possible using the index before fetching surviving table rows. This page focuses on row-returning Top K joins; for `GROUP BY`, SQL aggregates, and `pdb.agg` across joined tables (which do not require a `LIMIT`), see [Aggregates over Joins](/reference/aggregates/limitations#join-support). For guidance on when to join normalized tables versus denormalizing, see [Schema Modeling](/reference/indexing/schema-modeling).
+Join pushdown reduces query latency by answering as much of the query as possible using the index before fetching surviving table rows. This page focuses on row-returning Top K joins; for `GROUP BY`, SQL aggregates, and `pdb.agg` across joined tables (which do not require a `LIMIT`), see [Aggregates over Joins](/reference/aggregates/limitations#join-support). For guidance on when to join normalized tables versus denormalizing, see [Schema Modeling](/start/schema-modeling).
 
 <Note>
   To disable join pushdown for debugging, run `SET
@@ -37,11 +37,11 @@ Join pushdown is automatically used when a query meets the following conditions 
 | Search predicate | The query must contain a ParadeDB operator such as `&&&`, `===`, or a vector distance `ORDER BY` (`<->`, `<=>`, `<#>`).                                                                                                                                                                                      |
 | Indexed fields   | All join conditions, filters, `SELECT DISTINCT`, and `ORDER BY` columns must be present in the ParadeDB index. Text and JSON fields must be [columnar](/reference/indexing/field-types/scalar).                                                                                                              |
 | Ordering         | Optional `ORDER BY` on indexed columns or [expressions](/reference/indexing/field-types/expressions), [`pdb.score(...)`](/reference/full-text/score#joined-scores) (including positive `+` and `*` combinations; see [Score-Ordered Joins](#score-ordered-joins)), or vector distance (`<->`, `<=>`, `<#>`). |
-| LIMIT clause     | Row-returning joins must include a `LIMIT` ([aggregate joins](/reference/aggregates/limitations#join-support) do not require a `LIMIT`).                                                                                                                                                                     |
+| LIMIT clause     | Row-returning joins must include a `LIMIT` ([aggregate joins](/reference/aggregates/limitations#join-support) do not require a `LIMIT`). A subquery, CTE, or `UNION` branch needs its own `LIMIT`, unless it is an `EXISTS` subquery or a constant outer `LIMIT` applies directly to its rows.               |
 
 If any checks fail (including unsupported `ORDER BY` shapes), ParadeDB emits a `WARNING` controlled by `paradedb.planner_warnings` explaining why and falls back to Postgres' native join execution. Vector distance `ORDER BY` currently requires ascending order on `INNER` or `SEMI` joins and excludes rows with a `NULL` vector (matching Base Scan behavior).
 
-To demonstrate, let's create a second table called `orders` that can be joined with `mock_items`:
+To demonstrate, let's create a second table called `orders` that can be joined with `mock_items`. If you already set up `orders` in [Joined Scores](/reference/full-text/score#joined-scores), skip the following block.
 
 ```sql
 CALL pdb.create_paradedb_test_table(
@@ -50,13 +50,13 @@ CALL pdb.create_paradedb_test_table(
   table_type => 'Orders'
 );
 
+CREATE INDEX orders_idx ON orders
+USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+
 ALTER TABLE orders
 ADD CONSTRAINT foreign_key_product_id
 FOREIGN KEY (product_id)
 REFERENCES mock_items(id);
-
-CREATE INDEX orders_idx ON orders
-USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
 ```
 
 ```sql
@@ -73,6 +73,11 @@ SELECT * FROM orders ORDER BY order_id LIMIT 3;
 ```
 
 ## Supported Join Types
+
+<Note>
+  To verify join pushdown for any of the examples below, run `EXPLAIN` on the
+  query and look for `ParadeDB Join Scan` in the plan.
+</Note>
 
 ### Inner Join
 
@@ -97,9 +102,7 @@ LIMIT 5;
 (2 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                          QUERY PLAN
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.00 rows=5 width=44)
@@ -147,9 +150,7 @@ LIMIT 5;
 (5 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                  QUERY PLAN
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.00 rows=5 width=11)
@@ -197,9 +198,7 @@ LIMIT 5;
 (5 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                  QUERY PLAN
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.00 rows=5 width=11)
@@ -242,9 +241,7 @@ LIMIT 5;
 (2 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                           QUERY PLAN
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.00 rows=5 width=44)
@@ -290,9 +287,7 @@ LIMIT 5;
 (4 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                  QUERY PLAN
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.05 rows=5 width=44)
@@ -340,9 +335,7 @@ LIMIT 5;
 (5 rows)
 ```
 
-To verify join pushdown, run `EXPLAIN` on the query and look for a `ParadeDB Join Scan` in the output.
-
-```csv Expected Response
+```csv EXPLAIN
                                                                                                                                                                                               QUERY PLAN
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit  (cost=10.00..11.00 rows=5 width=44)
@@ -385,7 +378,7 @@ ORDER BY score DESC, o.order_id
 LIMIT 5;
 ```
 
-Each `pdb.score(...)` call computes a BM25 score against that table's index, and `+` sums the per-table scores in the same way a single-table BM25 query sums its clauses (unmatched `OR` branches contribute `0.0`). See [How Schema Shape Affects BM25 Scoring](/reference/indexing/schema-modeling#how-schema-shape-affects-bm25-scoring) for how corpus statistics behave across tables.
+Each `pdb.score(...)` call computes a BM25 score against that table's index, and `+` sums the per-table scores in the same way a single-table BM25 query sums its clauses (unmatched `OR` branches contribute `0.0`). See [How Schema Shape Affects BM25 Scoring](/start/schema-modeling#how-schema-shape-affects-bm25-scoring) for how corpus statistics behave across tables.
 
 Inside `ParadeDB Join Scan`, ParadeDB chooses between two execution strategies for score-ordered Top K joins:
 

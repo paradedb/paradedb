@@ -384,7 +384,7 @@ fn assert_spills_like_postgres(conn: &mut PgConnection, shape: SpillShape, mode:
     };
     let err_text = err.to_string();
     assert!(
-        err_text.contains("raise work_mem")
+        err_text.contains("needs more memory than work_mem allows")
             || err_text.contains("DiskManager")
             || err_text.contains("temporary files are not enabled")
             || err_text.contains("transport receiver detached"),

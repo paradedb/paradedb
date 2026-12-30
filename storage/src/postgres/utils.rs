@@ -35,25 +35,12 @@ use crate::vector::PgVector;
 use crate::vector::metric::VectorMetric;
 use pgrx::*;
 use rustc_hash::FxHashMap;
-use tokenizers::SearchNormalizer;
 
 /// Extracts the field attributes from the index relation.
 /// It returns a vector of tuples containing the field name and its type OID.
 pub unsafe fn extract_field_attributes(
     indexrel: pg_sys::Relation,
 ) -> HashMap<FieldName, ExtractedFieldAttribute> {
-    #[inline]
-    unsafe fn is_text_lower(expression: *mut pg_sys::Node) -> bool {
-        if let Some(coerce) = nodecast!(CoerceViaIO, expression)
-            && let Some(func_expr) = nodecast!(FuncExpr, (*coerce).arg)
-            && (*func_expr).funcid == text_lower_funcoid()
-        {
-            return true;
-        }
-
-        false
-    }
-
     let heap_relation = PgSearchRelation::from_pg(indexrel).heap_relation().unwrap();
     let heap_tupdesc = heap_relation.tuple_desc();
     let pg_search_indexrel = PgSearchRelation::from_pg(indexrel);
@@ -171,16 +158,10 @@ pub unsafe fn extract_field_attributes(
                                 strip_tokenizer_cast(expression.cast()),
                             ));
                         }
-                        if is_text_lower(expression.cast()) {
-                            normalizer = Some(SearchNormalizer::Lowercase);
-                        } else if let Some(relabel) = nodecast!(RelabelType, expression) {
-                            if is_a((*relabel).arg.cast(), pg_sys::NodeTag::T_CoerceViaIO) {
-                                inner_typoid = pg_sys::exprType((*relabel).arg.cast());
-                            }
-
-                            if is_text_lower((*relabel).arg.cast()) {
-                                normalizer = Some(SearchNormalizer::Lowercase);
-                            }
+                        if let Some(relabel) = nodecast!(RelabelType, expression)
+                            && is_a((*relabel).arg.cast(), pg_sys::NodeTag::T_CoerceViaIO)
+                        {
+                            inner_typoid = pg_sys::exprType((*relabel).arg.cast());
                         }
                         if attname.is_none() {
                             let heap_attname = heap_relation
@@ -337,6 +318,9 @@ pub unsafe fn row_to_search_document<'a>(
                 SearchFieldType::NumericBytes(..) => {
                     TantivyValue::try_from_numeric_array_bytes(actual_datum, created_by_version)
                 }
+                SearchFieldType::UuidBytes(_) => {
+                    TantivyValue::try_from_uuid_array_bytes(actual_datum)
+                }
                 // Legacy pre-v0.22.0 indexes stored NUMERIC arrays as F64 in the tantivy schema.
                 SearchFieldType::F64(oid) if oid == pg_sys::NUMERICOID => {
                     TantivyValue::try_from_numeric_array_f64(actual_datum)
@@ -353,11 +337,14 @@ pub unsafe fn row_to_search_document<'a>(
                 );
             }
         } else if *is_json {
-            for value in
-                TantivyValue::try_from_datum_json(actual_datum, *base_oid).unwrap_or_else(|e| {
-                    panic!("could not parse field `{}`: {e}", search_field.field_name())
-                })
-            {
+            for value in TantivyValue::try_from_datum_json(
+                actual_datum,
+                *base_oid,
+                search_field.json_dynamic(),
+            )
+            .unwrap_or_else(|e| {
+                panic!("could not parse field `{}`: {e}", search_field.field_name())
+            }) {
                 document.add_field_value(
                     search_field.field(),
                     &value.into_tantivy_value(created_by_version),

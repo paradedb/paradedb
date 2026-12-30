@@ -1,0 +1,117 @@
+-- A Join Scan that evaluates an expression of type `name` (a cast to name,
+-- current_schema, current_user, ...) must return Postgres's value. A name is a
+-- fixed-size 64-byte value, not text (#7691).
+\i common/common_setup.sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+-- Disable parallel workers to avoid differences in plans
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan to OFF;
+SET paradedb.enable_columnar_exec = true;
+CREATE TABLE issue_7691_a (id int PRIMARY KEY, label text, val text);
+CREATE TABLE issue_7691_b (id int PRIMARY KEY, a_id int);
+INSERT INTO issue_7691_a VALUES
+    (1, 'apple', 'val one'),
+    (2, 'banana', 'val two'),
+    (3, 'cherry', 'val three'),
+    (4, 'date', 'val four'),
+    (5, repeat('x', 70), 'val five');
+INSERT INTO issue_7691_b VALUES (11, 1), (12, 2), (13, 3), (14, 4), (15, 5);
+CREATE INDEX issue_7691_a_idx ON issue_7691_a
+USING paradedb (id, (label::pdb.literal), val);
+CREATE INDEX issue_7691_b_idx ON issue_7691_b
+USING paradedb (id, a_id);
+ANALYZE issue_7691_a;
+ANALYZE issue_7691_b;
+-- Postgres's rows. A name keeps the first 63 bytes of row 5's label.
+SET paradedb.enable_join_custom_scan = off;
+SELECT a.id, a.label::name AS label_name, current_schema AS schema_name
+FROM issue_7691_a a JOIN issue_7691_b b ON b.a_id = a.id
+WHERE a.val ||| 'val'
+ORDER BY a.id LIMIT 10;
+ id |                           label_name                            | schema_name 
+----+-----------------------------------------------------------------+-------------
+  1 | apple                                                           | public
+  2 | banana                                                          | public
+  3 | cherry                                                          | public
+  4 | date                                                            | public
+  5 | xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx | public
+(5 rows)
+
+SET paradedb.enable_join_custom_scan = on;
+EXPLAIN (COSTS OFF)
+SELECT a.id, a.label::name AS label_name
+FROM issue_7691_a a JOIN issue_7691_b b ON b.a_id = a.id
+WHERE a.val ||| 'val'
+ORDER BY a.id LIMIT 10;
+                                                                                                                            QUERY PLAN                                                                                                                             
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: a INNER b
+   Join Cond: b.a_id = a.id
+   Limit: 10
+   Order By: b.a_id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@1 as col_1, pdb_eval_expr_funcexpr_ab62cbda(label@2) as col_2, ctid_0@0 as ctid_0]
+     :   SortExec: TopK(fetch=10), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
+     :     VisibilityFilterExec: tables=[a, b], pruned=[b]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, a_id@0)]
+     :         CooperativeExec
+     :           PgSearchScan: table=a, segments=1, eager=[label], dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :         CooperativeExec
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=2, query="all"
+(14 rows)
+
+SELECT a.id, a.label::name AS label_name
+FROM issue_7691_a a JOIN issue_7691_b b ON b.a_id = a.id
+WHERE a.val ||| 'val'
+ORDER BY a.id LIMIT 10;
+ id |                           label_name                            
+----+-----------------------------------------------------------------
+  1 | apple
+  2 | banana
+  3 | cherry
+  4 | date
+  5 | xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+(5 rows)
+
+-- A function without arguments is evaluated while the query is planned, so
+-- EXPLAIN evaluates it too.
+EXPLAIN (COSTS OFF)
+SELECT a.id, current_schema AS schema_name
+FROM issue_7691_a a JOIN issue_7691_b b ON b.a_id = a.id
+WHERE a.val ||| 'val'
+ORDER BY a.id LIMIT 10;
+                                                                                                                     QUERY PLAN                                                                                                                     
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: a INNER b
+   Join Cond: b.a_id = a.id
+   Limit: 10
+   Order By: b.a_id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@1 as col_1, public as col_2, ctid_0@0 as ctid_0]
+     :   SortExec: TopK(fetch=10), expr=[id@1 ASC NULLS LAST], preserve_partitioning=[false]
+     :     VisibilityFilterExec: tables=[a, b], pruned=[b]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@1, a_id@0)]
+     :         CooperativeExec
+     :           PgSearchScan: table=a, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"val","value":"val","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+     :         CooperativeExec
+     :           PgSearchScan: table=b, segments=1, dynamic_filters=2, query="all"
+(14 rows)
+
+SELECT a.id, current_schema AS schema_name
+FROM issue_7691_a a JOIN issue_7691_b b ON b.a_id = a.id
+WHERE a.val ||| 'val'
+ORDER BY a.id LIMIT 10;
+ id | schema_name 
+----+-------------
+  1 | public
+  2 | public
+  3 | public
+  4 | public
+  5 | public
+(5 rows)
+
+RESET paradedb.enable_join_custom_scan;
+DROP TABLE issue_7691_a;
+DROP TABLE issue_7691_b;

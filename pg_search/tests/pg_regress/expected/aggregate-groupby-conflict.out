@@ -44,7 +44,7 @@ ORDER BY rating;
                                                                                           QUERY PLAN                                                                                           
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.groupby_conflict_test
-   Output: rating, pdb.agg_fn('AVG'::text), pdb.agg_fn('COUNT(*)'::text)
+   Output: rating, (avg(rating)), (count(*))
    Index: groupby_conflict_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"title","value":"Product","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: AVG(rating), COUNT(*)
@@ -79,7 +79,7 @@ ORDER BY price;
                                                                                                 QUERY PLAN                                                                                                
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.groupby_conflict_test
-   Output: price, pdb.agg_fn('SUM'::text), pdb.agg_fn('COUNT(*)'::text)
+   Output: price, (sum(price)), (count(*))
    Index: groupby_conflict_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"title","value":"Product","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: SUM(price), COUNT(*)
@@ -120,7 +120,7 @@ ORDER BY views;
                                                                                                           QUERY PLAN                                                                                                           
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.groupby_conflict_test
-   Output: views, pdb.agg_fn('MAX'::text), pdb.agg_fn('MIN'::text)
+   Output: views, (max(views)), (min(views))
    Index: groupby_conflict_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"title","value":"Product","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: MAX(views), MIN(views)
@@ -166,7 +166,7 @@ ORDER BY rating;
                                                                                                                                    QUERY PLAN                                                                                                                                   
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Aggregate Scan) on public.groupby_conflict_test
-   Output: rating, pdb.agg_fn('AVG'::text), pdb.agg_fn('MIN'::text), pdb.agg_fn('MAX'::text), pdb.agg_fn('COUNT(*)'::text)
+   Output: rating, (avg(rating)), (min(rating)), (max(rating)), (count(*))
    Index: groupby_conflict_idx
    Tantivy Query: {"with_index":{"query":{"match":{"field":"category","value":"electronics","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      Applies to Aggregates: AVG(rating), MIN(rating), MAX(rating), COUNT(*)
@@ -204,7 +204,7 @@ FROM groupby_conflict_test
 WHERE category ||| 'electronics'
 GROUP BY title
 ORDER BY title;
-WARNING:  Aggregate Scan not used: grouping column title exists, but is not columnar. To disable this warning: SET paradedb.planner_warnings = 'off' (table: groupby_conflict_test)
+WARNING:  Aggregate Scan not used: grouping column "title" is not columnar in index "groupby_conflict_idx". Enable columnar storage as shown in the HINT. (table: groupby_conflict_test)
                                                                                                     QUERY PLAN                                                                                                    
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  GroupAggregate
@@ -232,7 +232,7 @@ WHERE category ||| 'electronics'
 GROUP BY title
 ORDER BY title
 LIMIT 5;
-WARNING:  Aggregate Scan not used: grouping column title exists, but is not columnar. To disable this warning: SET paradedb.planner_warnings = 'off' (table: groupby_conflict_test)
+WARNING:  Aggregate Scan not used: grouping column "title" is not columnar in index "groupby_conflict_idx". Enable columnar storage as shown in the HINT. (table: groupby_conflict_test)
    title    |       avg_rating       | count 
 ------------+------------------------+-------
  Product A1 | 1.00000000000000000000 |     1

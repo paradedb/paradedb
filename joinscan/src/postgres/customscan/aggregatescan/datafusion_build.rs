@@ -41,6 +41,8 @@ use crate::api::operator::{SearchPredicate, expr_contains_search_predicate};
 use crate::index::fast_fields_helper::WhichFastField;
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::SearchIndexReader;
+use crate::postgres::columnar_remedy::UnreadableField;
+use crate::postgres::customscan::aggregatescan::CustomScanBuildError;
 use crate::postgres::customscan::builders::custom_path::RestrictInfoType;
 use crate::postgres::customscan::datafusion::translator::PredicateTranslator;
 use crate::postgres::customscan::joinscan::build::{
@@ -145,6 +147,30 @@ pub fn resolve_source_field(
     }
 }
 
+/// The field that [`resolve_source_field`] turns down as `field`, when columnar storage is all
+/// that it lacks. `None` when several tables have one, because the query needs an alias first.
+pub fn not_columnar_field(sources: &[SourceContext], field: &str) -> Option<UnreadableField> {
+    let find = |alias: Option<&str>, name: &str| -> Vec<UnreadableField> {
+        sources
+            .iter()
+            .filter(|source| {
+                let shown = RelationAlias::new(source.alias.as_deref());
+                alias.is_none_or(|alias| shown.display(source.heap_rti as usize) == alias)
+            })
+            .filter_map(|source| {
+                source.lacks_columnar(format!("field \"{name}\""), ResTarget::Field(name))
+            })
+            .collect()
+    };
+    let mut found = find(None, field);
+    if found.is_empty()
+        && let Some((alias, name)) = field.split_once('.')
+    {
+        found = find(Some(alias), name);
+    }
+    found.pop().filter(|_| found.is_empty())
+}
+
 /// The sources that carry `field`, and the reasons the others turned it down.
 fn source_field_candidates<'a>(
     sources: &'a [SourceContext],
@@ -235,7 +261,20 @@ fn check_json_sub_field_is_text(index: &PgSearchRelation, field: &str) -> Result
     Ok(())
 }
 
-/// Extract all tables participating in the join from `input_rel.relids` and look up
+/// Get the base relations of `input_rel`. A grouped relation has no `relids`, so this returns all
+/// base relations of the query for it.
+pub unsafe fn input_relids(
+    root: *mut pg_sys::PlannerInfo,
+    input_rel: &pg_sys::RelOptInfo,
+) -> *mut pg_sys::Bitmapset {
+    if pg_sys::bms_num_members(input_rel.relids) > 0 {
+        input_rel.relids
+    } else {
+        (*root).all_baserels
+    }
+}
+
+/// Extract all tables participating in the join from [`input_relids`] and look up
 /// their RTE / ParadeDB index information.
 ///
 /// Delegates per-relation metadata lookup to the shared [`lookup_base_rel_info`]
@@ -245,14 +284,7 @@ pub unsafe fn collect_join_agg_sources(
     input_rel: &pg_sys::RelOptInfo,
 ) -> Vec<SourceContext> {
     let mut sources = Vec::new();
-    let relids = if !input_rel.relids.is_null() && pg_sys::bms_num_members(input_rel.relids) > 0 {
-        input_rel.relids
-    } else if !root.is_null() && !(*root).all_baserels.is_null() {
-        (*root).all_baserels
-    } else {
-        std::ptr::null_mut()
-    };
-    let rtis: Vec<pg_sys::Index> = bms_iter(relids).collect();
+    let rtis: Vec<pg_sys::Index> = bms_iter(input_relids(root, input_rel)).collect();
 
     for rti in rtis {
         let Some((relid, alias, paradedb_index)) = lookup_base_rel_info(root, rti) else {
@@ -292,7 +324,7 @@ pub unsafe fn extract_join_tree_from_parse(
     root: *mut pg_sys::PlannerInfo,
     sources: &[SourceContext],
     path_info: PathRestrictInfo,
-) -> Result<JoinTreeResult, String> {
+) -> Result<JoinTreeResult, CustomScanBuildError> {
     let parse = (*root).parse;
     if parse.is_null() {
         return Err("parse tree is null".into());
@@ -442,7 +474,7 @@ unsafe fn build_relnode_from_fromexpr(
     root: *mut pg_sys::PlannerInfo,
     from: *mut pg_sys::FromExpr,
     sources: &[SourceContext],
-) -> Result<RelNode, String> {
+) -> Result<RelNode, CustomScanBuildError> {
     let from_list = PgList::<pg_sys::Node>::from_pg((*from).fromlist);
 
     if from_list.is_empty() {
@@ -508,7 +540,7 @@ unsafe fn build_relnode_from_node(
     root: *mut pg_sys::PlannerInfo,
     node: *mut pg_sys::Node,
     sources: &[SourceContext],
-) -> Result<RelNode, String> {
+) -> Result<RelNode, CustomScanBuildError> {
     if node.is_null() {
         return Err("null node in FROM clause".into());
     }
@@ -529,7 +561,7 @@ unsafe fn build_relnode_from_node(
         let from = node as *mut pg_sys::FromExpr;
         build_relnode_from_fromexpr(root, from, sources)
     } else {
-        Err(format!("unexpected node type {:?} in join tree", tag))
+        Err(format!("unexpected node type {:?} in join tree", tag).into())
     }
 }
 
@@ -538,7 +570,7 @@ unsafe fn build_scan_node(
     root: *mut pg_sys::PlannerInfo,
     rti: pg_sys::Index,
     sources: &[SourceContext],
-) -> Result<RelNode, String> {
+) -> Result<RelNode, CustomScanBuildError> {
     let source = match sources.iter().find(|s| s.heap_rti == rti) {
         Some(s) => s,
         None => {
@@ -560,7 +592,8 @@ unsafe fn build_scan_node(
             return Err(match rel_name {
                 Some(name) => format!("relation '{name}' not found in join sources"),
                 None => "relation not found in join sources".to_string(),
-            });
+            }
+            .into());
         }
     };
 
@@ -594,8 +627,8 @@ unsafe fn build_scan_node(
         let rel = *rel_array.offset(rti as isize);
         if !rel.is_null() {
             let baserestrictinfo = PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo);
-            if missing_partial_index_predicate(paradedb_index.rd_indpred, &baserestrictinfo) {
-                return Err("query does not imply the partial index predicate".into());
+            if missing_partial_index_predicate(paradedb_index.rd_indpred, rti, &baserestrictinfo) {
+                return Err(CustomScanBuildError::PartialIndex(paradedb_index.clone()));
             }
             classified = classify_base_restrictinfo(root, (*rel).baserestrictinfo);
 
@@ -685,7 +718,7 @@ unsafe fn build_join_node(
     root: *mut pg_sys::PlannerInfo,
     join_expr: *mut pg_sys::JoinExpr,
     sources: &[SourceContext],
-) -> Result<RelNode, String> {
+) -> Result<RelNode, CustomScanBuildError> {
     let join = &*join_expr;
 
     // The planner removes an outer join whose nullable side is unique on the
@@ -703,7 +736,7 @@ unsafe fn build_join_node(
 
     let try_unnest = |node_arg: *mut pg_sys::Node,
                       other_arg: *mut pg_sys::Node|
-     -> Result<Option<RelNode>, String> {
+     -> Result<Option<RelNode>, CustomScanBuildError> {
         if !node_arg.is_null() && (*node_arg).type_ == pg_sys::NodeTag::T_RangeTblRef {
             let rti = (*(node_arg as *mut pg_sys::RangeTblRef)).rtindex as pg_sys::Index;
             if let Some(mut unnest_info) =
@@ -762,16 +795,13 @@ unsafe fn build_join_node(
         | JoinType::RightSemi
         | JoinType::RightAnti => {}
         _ => {
-            return Err(format!(
-                "aggregate-on-join does not support {} JOIN",
-                join_type
-            ));
+            return Err(format!("aggregate-on-join does not support {} JOIN", join_type).into());
         }
     }
 
     // Extract equi-join keys from ON clause (join.quals)
     let mut equi_keys = if !join.quals.is_null() {
-        extract_equi_keys_from_expr(join.quals, sources)?
+        extract_equi_keys_from_expr(join.quals, sources, PlannerRootId::from(root))?
     } else {
         Vec::new()
     };
@@ -848,12 +878,13 @@ unsafe fn extract_non_equi_filter_from_quals(
         .iter()
         .map(|s| s.scan_info.heap_rti)
         .collect();
+    let root_id = PlannerRootId::from(root);
 
     let mut non_equi_nodes = Vec::new();
 
     for node in conjuncts {
         if (*node).type_ == pg_sys::NodeTag::T_OpExpr
-            && try_extract_one_equi_key(node as *mut pg_sys::OpExpr, sources).is_some()
+            && try_extract_one_equi_key(node as *mut pg_sys::OpExpr, sources, root_id).is_some()
         {
             continue;
         }
@@ -931,6 +962,7 @@ unsafe fn extract_non_equi_filter_from_quals(
     Ok(Some(JoinLevelExpr::PgExpression {
         pg_node_string,
         input_vars,
+        root_id,
     }))
 }
 
@@ -941,6 +973,7 @@ unsafe fn extract_non_equi_filter_from_quals(
 fn extract_equi_keys_from_expr(
     node: *mut pg_sys::Node,
     sources: &[SourceContext],
+    root_id: PlannerRootId,
 ) -> Result<Vec<JoinKeyPair>, String> {
     let mut keys = Vec::new();
 
@@ -951,7 +984,8 @@ fn extract_equi_keys_from_expr(
     let tag = unsafe { (*node).type_ };
 
     if tag == pg_sys::NodeTag::T_OpExpr {
-        if let Some(key) = unsafe { try_extract_one_equi_key(node as *mut pg_sys::OpExpr, sources) }
+        if let Some(key) =
+            unsafe { try_extract_one_equi_key(node as *mut pg_sys::OpExpr, sources, root_id) }
         {
             keys.push(key);
         }
@@ -961,7 +995,7 @@ fn extract_equi_keys_from_expr(
         if bool_expr.boolop == pg_sys::BoolExprType::AND_EXPR {
             let args = unsafe { PgList::<pg_sys::Node>::from_pg(bool_expr.args) };
             for arg in args.iter_ptr() {
-                keys.extend(extract_equi_keys_from_expr(arg, sources)?);
+                keys.extend(extract_equi_keys_from_expr(arg, sources, root_id)?);
             }
         }
     } else if tag == pg_sys::NodeTag::T_List {
@@ -969,7 +1003,7 @@ fn extract_equi_keys_from_expr(
         // On PG18 this is the common path even for single-condition ON clauses.
         let list = unsafe { PgList::<pg_sys::Node>::from_pg(node as *mut pg_sys::List) };
         for item in list.iter_ptr() {
-            keys.extend(extract_equi_keys_from_expr(item, sources)?);
+            keys.extend(extract_equi_keys_from_expr(item, sources, root_id)?);
         }
     }
 
@@ -983,9 +1017,10 @@ fn extract_equi_keys_from_expr(
 unsafe fn try_extract_one_equi_key(
     op: *mut pg_sys::OpExpr,
     sources: &[SourceContext],
+    root_id: PlannerRootId,
 ) -> Option<JoinKeyPair> {
     let valid_rtis: Vec<pg_sys::Index> = sources.iter().map(|s| s.heap_rti).collect();
-    try_extract_equi_key(op, &valid_rtis)
+    try_extract_equi_key(op, &valid_rtis, root_id)
 }
 
 /// Walk the WHERE clause quals and attach equi-join keys to the appropriate
@@ -1016,7 +1051,7 @@ fn extract_equi_keys_from_quals(
     sources: &[SourceContext],
     plan: &mut RelNode,
 ) -> Result<(), String> {
-    let mut keys = extract_equi_keys_from_expr(quals, sources)?;
+    let mut keys = extract_equi_keys_from_expr(quals, sources, PlannerRootId::from(root))?;
     if keys.is_empty() {
         return Ok(());
     }
@@ -1186,15 +1221,21 @@ fn and_pg_expressions(a: JoinLevelExpr, b: JoinLevelExpr) -> JoinLevelExpr {
         JoinLevelExpr::PgExpression {
             pg_node_string: a_string,
             mut input_vars,
+            root_id: a_root_id,
         },
         JoinLevelExpr::PgExpression {
             pg_node_string: b_string,
             input_vars: b_vars,
+            root_id: b_root_id,
         },
     ) = (a, b)
     else {
         unreachable!("join_filter_rtis admits only PgExpression filters");
     };
+    assert_eq!(
+        a_root_id, b_root_id,
+        "ANDed expressions should always come from the same root"
+    );
     let pg_node_string = unsafe {
         let mut list = PgList::<pg_sys::Expr>::new();
         for string in [a_string, b_string] {
@@ -1214,6 +1255,7 @@ fn and_pg_expressions(a: JoinLevelExpr, b: JoinLevelExpr) -> JoinLevelExpr {
     JoinLevelExpr::PgExpression {
         pg_node_string,
         input_vars,
+        root_id: a_root_id,
     }
 }
 
@@ -1520,6 +1562,7 @@ unsafe fn classify_path_restrictinfo(
     info: &mut PathRestrictInfo,
 ) {
     let restrict_list = PgList::<pg_sys::RestrictInfo>::from_pg(restrictinfo);
+    let root_id = PlannerRootId::from(cx.root);
 
     for ri in restrict_list.iter_ptr() {
         let clause = (*ri).clause as *mut pg_sys::Node;
@@ -1536,7 +1579,8 @@ unsafe fn classify_path_restrictinfo(
 
         // 1. Equi-join key?
         if (*clause).type_ == pg_sys::NodeTag::T_OpExpr
-            && let Some(key) = try_extract_one_equi_key(clause as *mut pg_sys::OpExpr, cx.sources)
+            && let Some(key) =
+                try_extract_one_equi_key(clause as *mut pg_sys::OpExpr, cx.sources, root_id)
         {
             let destination = match equi_key_source {
                 EquiKeySource::Ignore => None,
@@ -1976,6 +2020,11 @@ impl FilterExpr {
                         let s: Option<String> =
                             unsafe { pgrx::FromDatum::from_datum(datum, false) };
                         Some(Self::LitString(s?))
+                    }
+                    pg_sys::UUIDOID => {
+                        let uuid: Option<pgrx::Uuid> =
+                            unsafe { pgrx::FromDatum::from_datum(datum, false) };
+                        Some(Self::LitUuid(*uuid?.as_bytes()))
                     }
                     _ => None,
                 }

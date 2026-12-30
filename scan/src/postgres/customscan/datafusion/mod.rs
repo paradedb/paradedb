@@ -22,6 +22,7 @@ use datafusion::logical_expr::function::AccumulatorArgs;
 use datafusion::physical_plan::expressions::Literal;
 use std::sync::Arc;
 
+pub mod capped_count;
 pub mod cardinality_agg;
 pub mod carry_value;
 pub mod float_div;

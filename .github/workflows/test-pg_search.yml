@@ -27,11 +27,13 @@ on:
       - "pg_search/**"
       - "!pg_search/README.md"
       - "planner/**"
+      - "s3/**"
       - "scan/**"
       - "storage/**"
       - "tests/**"
       - "tokenizers/**"
       - "Cargo.toml"
+      - "Cargo.lock"
       - "rust-toolchain.toml"
   workflow_dispatch:
 
@@ -293,6 +295,15 @@ jobs:
             RUST_BACKTRACE=1 cargo test --jobs $(nproc) "${CRATES[@]}" --features pg${{ matrix.pg_version }} --no-default-features
             cargo llvm-cov report --lcov --output-path ../coverage-unit-${{ matrix.pg_version }}-${{ matrix.pg_impl }}-${{ matrix.arch }}.lcov
           fi
+
+      - name: Run Rust S3 storage and vector tests
+        if: matrix.pg_impl == 'system' && matrix.pg_version == 18
+        env:
+          PG_CONFIG: ${{ steps.postgres-system.outputs.pg_config }}
+        run: |
+          cargo pgrx install -p pg_search --pg-config "$PG_CONFIG" --no-default-features --features pg18,pg_test
+          cargo test -p s3-tests --locked -- --test-threads=1
+          cargo run -p s3-tests --locked --example s3_benchmark
 
       - name: Run pg_search Integration Tests (pgrx-managed)
         if: matrix.pg_impl == 'pgrx'

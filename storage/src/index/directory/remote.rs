@@ -31,7 +31,6 @@ use crate::postgres::storage::block::{
     SegmentMetaEntryImmutable,
 };
 use crate::postgres::storage::metadata::MetaPage;
-use crate::schema::SearchFieldType;
 use anyhow::{Context, Result, ensure};
 use cache::Probe;
 pub use cache::Scratch;
@@ -42,7 +41,7 @@ use pgrx::{PgXactCallbackEvent, register_xact_callback};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::ffi::CString;
+use std::ffi::{CString, c_char};
 use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -171,16 +170,8 @@ pub fn validate_index(index: &PgSearchRelation) -> Result<()> {
         return Ok(());
     };
     ensure!(
-        unsafe { (*index.rd_rel).relpersistence } == pg_sys::RELPERSISTENCE_PERMANENT as i8,
+        unsafe { (*index.rd_rel).relpersistence } == pg_sys::RELPERSISTENCE_PERMANENT as c_char,
         "S3 requires a permanent logged index"
-    );
-    ensure!(
-        !index
-            .options()
-            .attributes()
-            .values()
-            .any(|a| matches!(a.tantivy_type, SearchFieldType::Vector(..))),
-        "S3 storage does not support vector indexes"
     );
     Store::new(profile(&name)?, interrupted, stalled).validate()
 }

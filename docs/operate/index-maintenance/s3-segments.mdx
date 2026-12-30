@@ -4,7 +4,9 @@ description: Store immutable search segments in S3 while PostgreSQL owns queries
 canonical: https://www.paradedb.com/docs/operate/index-maintenance/s3-segments
 ---
 
-S3 storage is experimental and opt-in per index. It supports permanent, logged ParadeDB indexes without vector fields. The heap, visibility map, recent mutable CTIDs and index directory stay in PostgreSQL. Each finished segment goes into one immutable object. A separate object holds the current delete mask.
+S3 storage is experimental and opt-in per index. It supports permanent, logged ParadeDB indexes for text, vectors or both. The heap, visibility map, recent mutable CTIDs and index directory stay in PostgreSQL. Each finished segment goes into one immutable object. A separate object holds the current delete mask.
+
+For vector indexes, use the same operator class, distance operator and quantization settings as for a local index. PostgreSQL groups vectors using local temporary files, which count toward `paradedb.s3_scratch_size`. The upload includes the finished vectors and any cluster centroids. Cold searches may fetch additional blocks to rerank candidates at full precision.
 
 Queries still execute in PostgreSQL. Planning uses local metadata. Executing a cold query, writing a finished segment, merging, and vacuuming can all require S3 access. Even a one-row immutable segment must finish uploading before the write can succeed. A small write to the mutable CTID log remains searchable before it is flushed.
 

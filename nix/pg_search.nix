@@ -93,10 +93,9 @@ buildPgrxExtension (finalAttrs: {
     echo "Lindera cache prepared at $LINDERA_BUILD_DICTIONARY_CACHE_DIR"
   '';
 
-  # Use the zstd version bundled with zstd-sys. The compiler environment can
-  # set this variable even when libzstd is absent from the pkg-config path.
+  # Use the bundled zstd and AWS-LC sources.
   preBuild = ''
-    unset ZSTD_SYS_USE_PKG_CONFIG
+    unset ZSTD_SYS_USE_PKG_CONFIG AWS_LC_SYS_USE_SYSTEM
   '';
 
   cargoPgrxFlags = [

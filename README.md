@@ -102,7 +102,7 @@ ALTER INDEX products_search SET (s3_profile = 'archive');
 
 ### Which queries work?
 
-**S3 supports permanent, logged ParadeDB indexes without vector fields.** Existing searches on eligible indexes use the same operators and functions. For example, this query ranks matching products and filters by category.
+**S3 supports permanent, logged ParadeDB indexes for text, vectors, or both.** Existing searches on eligible indexes use the same operators and functions. For example, this query ranks matching products and filters by category.
 
 ```sql
 SELECT id, pdb.score(id)
@@ -112,11 +112,20 @@ ORDER BY pdb.score(id) DESC, id
 LIMIT 10;
 ```
 
-We verified representative searches, exact filters, BM25 ranking, highlighting, grouped counts, joins, and parallel scans against a local S3 test server. We haven't verified every query or plan. Vector search and hybrid queries that require a vector field in the same index are outside this release.
+For a table with a pgvector `embedding` column, the same setting works for a combined text and vector index.
+
+```sql
+CREATE INDEX products_hybrid ON products
+USING paradedb (id, description, (category::pdb.literal), embedding vector_cosine_ops)
+WITH (s3_profile = 'archive');
+```
+
+The test suite covers representative text searches, exact filters, BM25 ranking, highlighting, grouped counts, joins, parallel scans, nearest neighbors, filtered vector search and hybrid ranking. We haven't verified every query or plan. Plans can change because the planner skips estimates that would require reading S3.
 
 ### What changes under the hood?
 
 - **Writes** upload each finished segment to S3. Postgres records the exact version after verifying the upload. Recent small writes can stay searchable locally until a segment is ready.
+- **Vector builds** group similar vectors using temporary files on the server. Only the finished files go to S3. Vector search uses the same distance operators, clustering and quantization settings as local indexes.
 - **Existing indexes** move to S3 in the background, largest segment first. Searches can read local and remote segments together.
 - **Reads** fetch the parts of each file the query needs. An optional shared disk cache lets later queries reuse those bytes. A query fails if required data is missing from the cache and S3 is unavailable.
 - **Deletes** take effect through Postgres. VACUUM records removed rows in a separate S3 file so it can leave the original segment intact.

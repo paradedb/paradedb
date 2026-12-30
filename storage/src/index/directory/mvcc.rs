@@ -1023,6 +1023,9 @@ impl Directory for MVCCDirectory {
     /// reader opens once bytes follow the checkpoint: the writer buffers, so those bytes could
     /// reach the prefix's last page under it.
     fn open_unfinished(&self, path: &Path, len: usize) -> Result<FileSlice, OpenReadError> {
+        if let Some(stage) = self.stage.as_ref().and_then(|stage| stage.get()) {
+            return stage.open_unfinished(path, len);
+        }
         let refused = |reason: String| {
             OpenReadError::wrap_io_error(
                 io::Error::new(io::ErrorKind::InvalidInput, reason),
@@ -1687,6 +1690,36 @@ mod tests {
     use crate::postgres::rel::PgSearchRelation;
     use pgrx::prelude::*;
 
+    use tantivy::directory::TerminatingWrite;
+
+    #[pg_test]
+    fn test_stage_checkpoint_through_mvcc() {
+        Spi::run(
+            "CREATE TABLE staged (id int PRIMARY KEY, body text);
+                  CREATE INDEX staged_idx ON staged USING paradedb(id,body)",
+        )
+        .unwrap();
+        let oid = Spi::get_one::<pg_sys::Oid>("SELECT 'staged_idx'::regclass::oid")
+            .unwrap()
+            .unwrap();
+        let index = PgSearchRelation::open(oid);
+        let mut directory = MvccSatisfies::Snapshot.directory(&index);
+        directory.stage = Some(Default::default());
+        let path = Path::new("first.vec");
+        let mut writer = directory.open_write(path).unwrap();
+        let mut other = directory.open_write(Path::new("second.vec")).unwrap();
+        writer.write_all(b"prefix").unwrap();
+        other.write_all(b"other").unwrap();
+        writer.checkpoint().unwrap();
+        let prefix = directory.open_unfinished(path, 6).unwrap();
+        assert_eq!(prefix.read_bytes().unwrap().as_slice(), b"prefix");
+        other.terminate().unwrap();
+        drop(prefix);
+        writer.write_all(b"tail").unwrap();
+        writer.terminate().unwrap();
+        assert!(directory.open_unfinished(path, 6).is_err());
+    }
+
     #[pg_test]
     fn snapshot_conflict_horizon_only_includes_retired_segments() {
         let retired = SegmentId::generate_random();
@@ -1755,7 +1788,6 @@ mod tests {
         use crate::postgres::storage::LinkedBytesList;
         use crate::postgres::storage::block::bm25_max_free_space;
         use tantivy::HasLen;
-        use tantivy::directory::TerminatingWrite;
 
         Spi::run("CREATE TABLE checkpointed (id SERIAL, data TEXT);").unwrap();
         Spi::run("CREATE INDEX checkpointed_idx ON checkpointed USING paradedb (id, data)")

@@ -2168,7 +2168,9 @@ impl CustomScan for BaseScan {
     ) {
         let begin_start = std::time::Instant::now();
         let explain_analyze = unsafe { (*estate).es_instrument != 0 };
-        state.custom_state_mut().io_trace = explain_analyze.then(Trace::default);
+        let buffers = unsafe {
+            (*estate).es_instrument & pg_sys::InstrumentOption::INSTRUMENT_BUFFERS as i32 != 0
+        };
         state.custom_state_mut().explain_stage_accounting = explain_analyze;
         unsafe {
             // open the heap and index relations with the proper locks
@@ -2177,6 +2179,13 @@ impl CustomScan for BaseScan {
             let lockmode = (*rte).rellockmode as pg_sys::LOCKMODE;
 
             state.custom_state_mut().open_relations(lockmode);
+            state.custom_state_mut().io_trace = if buffers {
+                Some(Trace::default())
+            } else if explain_analyze && state.custom_state().indexrel().uses_s3() {
+                Some(Trace::s3_only())
+            } else {
+                None
+            };
 
             // Initialize the harvested child bitmap scan, if any; registering it in
             // custom_ps lets EXPLAIN render it.

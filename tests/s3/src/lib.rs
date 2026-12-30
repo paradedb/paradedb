@@ -1,0 +1,369 @@
+// Copyright (c) 2026 ParadeDB, Inc.
+// SPDX-License-Identifier: AGPL-3.0
+
+mod store;
+
+use serde_json::{Value, json};
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::MutexGuard;
+use std::thread;
+use std::time::{Duration, Instant};
+pub use store::{Bucket, Object, Request, Store};
+use tempfile::TempDir;
+use tokio::runtime::Runtime;
+use uuid::Uuid;
+
+pub const TIMEOUT: Duration = Duration::from_secs(30);
+pub const SHORT_WAIT: Duration = Duration::from_secs(8);
+pub const BLOCK: usize = 256 * 1024;
+pub const ROWS: usize = 2000;
+pub const PAYLOAD_ROWS: usize = 20_000;
+pub const BUDGET: &str = "8MB";
+pub const QUERY: &str =
+    "SELECT id FROM docs WHERE body === 'match' AND category = 'shoe' ORDER BY id LIMIT 4";
+pub const EXPECTED: &str = "1\n2\n3\n4";
+pub const COUNT: &str = "SELECT count(*) FROM docs WHERE body === 'match' AND category = 'shoe'";
+pub const VACUUM: &str = "VACUUM (INDEX_CLEANUP ON) docs";
+pub const MERGE: &str = "SELECT paradedb.test_merge_index('idx')";
+pub const OPT_IN: &str = "ALTER INDEX idx SET(s3_profile='test')";
+pub const RESET: &str = "ALTER INDEX idx RESET(s3_profile)";
+const POLL: Duration = Duration::from_millis(20);
+const STATEMENT_TIMEOUT_MS: usize = 25_000;
+
+#[track_caller]
+pub fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + timeout;
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out after {timeout:?}");
+        thread::sleep(POLL);
+    }
+}
+
+pub fn nodes(plan: &Value) -> Vec<&Value> {
+    let mut nodes = vec![&plan[0]["Plan"]];
+    let mut i = 0;
+    while i < nodes.len() {
+        if let Some(children) = nodes[i]["Plans"].as_array() {
+            nodes.extend(children);
+        }
+        i += 1;
+    }
+    nodes
+}
+
+pub struct Cluster {
+    root: TempDir,
+    pub data: PathBuf,
+    pub cache: PathBuf,
+    bin: PathBuf,
+    pub store: Store,
+    _server: Runtime,
+    pub database: &'static str,
+    live: bool,
+}
+
+impl Cluster {
+    pub fn new() -> Self {
+        Self::with_cache("0")
+    }
+    pub fn with_cache(budget: &str) -> Self {
+        Self::configured(budget, "1s")
+    }
+    pub fn configured(budget: &str, sweep: &str) -> Self {
+        let root = tempfile::tempdir_in("/tmp").unwrap();
+        let data = root.path().join("data");
+        let cache = root.path().join("cache");
+        fs::create_dir(&cache).unwrap();
+        fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
+        let pg_config =
+            env::var_os("PG_CONFIG").expect("Set PG_CONFIG to a PostgreSQL 18 pg_config");
+        let out = Command::new(pg_config).arg("--bindir").output().unwrap();
+        assert!(out.status.success());
+        let bin = PathBuf::from(String::from_utf8(out.stdout).unwrap().trim());
+        let store = Store::default();
+        let (server, endpoint) = store.start();
+        let db = Self {
+            root,
+            data,
+            cache,
+            bin,
+            store,
+            _server: server,
+            database: "postgres",
+            live: false,
+        };
+        let profiles = json!({"test":{"bucket":"search-test","prefix":"primary","region":"us-east-1","endpoint":endpoint}});
+        db.run(
+            "initdb",
+            &[
+                "-U",
+                "postgres",
+                "-D",
+                db.data.to_str().unwrap(),
+                "--no-locale",
+                "-E",
+                "UTF8",
+            ],
+        );
+        db.configure(&format!(
+            "
+listen_addresses = ''
+unix_socket_directories = '{}'
+shared_preload_libraries = 'pg_search'
+paradedb.s3_profiles = '{profiles}'
+paradedb.s3_cache_dir = '{}'
+paradedb.s3_cache_size = '{budget}'
+paradedb.mutable_sweep_interval = '{sweep}'
+max_parallel_workers_per_gather = 0
+max_prepared_transactions = 4
+autovacuum = off
+wal_keep_size = '128MB'",
+            db.root().display(),
+            db.cache.display()
+        ));
+        db.ctl("start");
+        db.sql("CREATE EXTENSION pg_search");
+        db
+    }
+
+    pub fn root(&self) -> &Path {
+        self.root.path()
+    }
+    pub fn bucket(&self) -> MutexGuard<'_, Bucket> {
+        self.store.lock()
+    }
+    pub fn gets(&self) -> Vec<Request> {
+        self.bucket().gets()
+    }
+    pub fn objects(&self) -> Vec<Object> {
+        self.bucket().objects.clone()
+    }
+    pub fn offline(&self) {
+        let mut bucket = self.bucket();
+        bucket.clear();
+        bucket.offline = true;
+    }
+    pub fn configure(&self, settings: &str) {
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(self.data.join("postgresql.conf"))
+            .unwrap();
+        writeln!(file, "\n{settings}").unwrap();
+    }
+    pub fn restart_with(&self, settings: &str) {
+        self.ctl("stop");
+        self.configure(settings);
+        self.ctl("start");
+    }
+    pub fn live(&mut self, profile: Value) -> String {
+        let prefix = profile["prefix"].as_str().unwrap().to_owned();
+        self.live = true;
+        self.restart_with(&format!(
+            "paradedb.s3_profiles='{}'",
+            json!({"test":profile})
+        ));
+        prefix
+    }
+
+    fn command(&self, name: &str) -> Command {
+        let mut cmd = Command::new(self.bin.join(name));
+        cmd.env("PGHOST", self.root())
+            .env("PGUSER", "postgres")
+            .env("PGDATABASE", self.database)
+            .env("PGPORT", "5432")
+            .env(
+                "PGOPTIONS",
+                format!("-c statement_timeout={STATEMENT_TIMEOUT_MS}"),
+            )
+            .env("PGCONNECT_TIMEOUT", TIMEOUT.as_secs().to_string());
+        if !self.live {
+            cmd.env("AWS_ACCESS_KEY_ID", "fixture")
+                .env("AWS_SECRET_ACCESS_KEY", "fixture")
+                .env_remove("AWS_SESSION_TOKEN")
+                .env("AWS_EC2_METADATA_DISABLED", "true");
+        }
+        cmd
+    }
+
+    pub fn log(&self) -> String {
+        fs::read_to_string(self.root().join("pg.log")).unwrap_or_default()
+    }
+
+    #[track_caller]
+    fn check(&self, output: Output) -> String {
+        if !output.status.success() {
+            let log = self.log();
+            panic!(
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stderr),
+                log.lines().rev().take(12).collect::<Vec<_>>().join("\n")
+            );
+        }
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    }
+
+    #[track_caller]
+    pub fn run(&self, name: &str, args: &[&str]) -> String {
+        self.check(self.command(name).args(args).output().unwrap())
+    }
+
+    pub fn ctl(&self, action: &str) {
+        let (command, mode) = if action == "crash" {
+            ("stop", "immediate")
+        } else {
+            (action, "fast")
+        };
+        self.run(
+            "pg_ctl",
+            &[
+                "-D",
+                self.data.to_str().unwrap(),
+                "-l",
+                self.root().join("pg.log").to_str().unwrap(),
+                "-w",
+                "-t",
+                &TIMEOUT.as_secs().to_string(),
+                "-m",
+                mode,
+                command,
+            ],
+        );
+    }
+
+    pub fn wait_ready(&self) {
+        wait_until(TIMEOUT, || {
+            self.command("pg_isready")
+                .output()
+                .unwrap()
+                .status
+                .success()
+        });
+    }
+
+    fn psql(&self) -> Command {
+        let mut cmd = self.command("psql");
+        cmd.args(["-XqAt", "-v", "ON_ERROR_STOP=1"]);
+        cmd
+    }
+    pub fn client(&self) -> Child {
+        self.psql()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+    pub fn finish(&self, mut child: Child, query: &str) -> String {
+        writeln!(child.stdin.take().unwrap(), "{query}").unwrap();
+        self.check(child.wait_with_output().unwrap())
+    }
+    #[track_caller]
+    pub fn sql(&self, query: &str) -> String {
+        self.run("psql", &["-XqAt", "-v", "ON_ERROR_STOP=1", "-c", query])
+    }
+    pub fn notices(&self, query: &str) -> String {
+        let out = self.psql().arg("-c").arg(query).output().unwrap();
+        let notices = String::from_utf8_lossy(&out.stderr).into_owned();
+        self.check(out);
+        notices
+    }
+    #[track_caller]
+    pub fn error(&self, query: &str) -> String {
+        let result = self.psql().arg("-c").arg(query).output().unwrap();
+        assert!(!result.status.success(), "unexpected success: {query}");
+        let err = String::from_utf8(result.stderr).unwrap();
+        assert!(!err.is_empty());
+        err
+    }
+    pub fn json(&self, sql: &str) -> Value {
+        serde_json::from_str(&self.sql(sql)).unwrap()
+    }
+    pub fn number(&self, sql: &str) -> usize {
+        self.sql(sql).parse().unwrap()
+    }
+    pub fn count(&self) -> usize {
+        self.number(COUNT)
+    }
+    pub fn create(&self, rows: usize, remote: bool, mutable: usize) {
+        self.sql("CREATE TABLE docs (id bigint PRIMARY KEY, body text, category text, note text)");
+        if rows > 0 {
+            self.insert(1, rows);
+        }
+        self.index(remote, mutable);
+    }
+    pub fn index(&self, remote: bool, mutable: usize) {
+        let profile = if remote { ",s3_profile='test'" } else { "" };
+        self.sql(&format!("CREATE INDEX idx ON docs USING paradedb (id, body, (category::pdb.literal))
+                   WITH (mutable_segment_rows={mutable},layer_sizes='0',background_layer_sizes='0'{profile})"));
+    }
+    pub fn insert(&self, first: usize, last: usize) {
+        self.sql(&format!(
+            "INSERT INTO docs SELECT i, 'match ' || md5(i::text), 'shoe', 'initial'
+             FROM generate_series({first},{last}) i"
+        ));
+    }
+    pub fn cache_file(&self) -> PathBuf {
+        let entries: Vec<_> = fs::read_dir(&self.cache)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        assert_eq!(entries.len(), 1);
+        entries[0].clone()
+    }
+}
+
+impl Default for Cluster {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for Cluster {
+    fn drop(&mut self) {
+        self.store.read.release();
+        self.store.verify.release();
+        if self.data.join("postmaster.pid").exists() {
+            let _ = self
+                .command("pg_ctl")
+                .arg("-D")
+                .arg(&self.data)
+                .args(["-w", "-m", "immediate", "stop"])
+                .output();
+        }
+    }
+}
+
+pub fn live_profile(input: &str) -> Result<Value, &'static str> {
+    let mut profile: Value = serde_json::from_str(input).map_err(|_| "invalid profile")?;
+    if profile.as_object().is_none_or(|o| o.len() != 3)
+        || ["region", "bucket", "prefix"].iter().any(|key| {
+            profile[*key].as_str().is_none_or(|v| {
+                v.trim_matches('/').is_empty()
+                    || v.contains(['\'', '\\'])
+                    || v.chars().any(char::is_control)
+            })
+        })
+    {
+        return Err("set a dedicated region, bucket and nonempty prefix");
+    }
+    profile["prefix"] = json!(format!(
+        "{}/{}",
+        profile["prefix"].as_str().unwrap(),
+        Uuid::new_v4().simple()
+    ));
+    Ok(profile)
+}
+
+impl Object {
+    pub fn footer(&self) -> (Value, &[u8]) {
+        let (content, trailer) = self.data.split_at(self.data.len() - size_of::<u64>());
+        let len = u64::from_le_bytes(trailer.try_into().unwrap()) as usize;
+        let (payload, footer) = content.split_at(content.len() - len);
+        (serde_json::from_slice(footer).unwrap(), payload)
+    }
+}

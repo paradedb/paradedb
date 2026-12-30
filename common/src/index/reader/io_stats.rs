@@ -191,6 +191,7 @@ fn json_key(component: &str) -> String {
 #[derive(Debug, Default)]
 struct Data {
     s3: S3Stats,
+    s3_only: bool,
     total: u64,
     components: BTreeMap<String, u64>,
     vector_hits: [u64; 3],
@@ -286,6 +287,13 @@ impl Drop for ScanInitGuard {
 }
 
 impl Trace {
+    pub fn s3_only() -> Self {
+        Self(Arc::new(Mutex::new(Data {
+            s3_only: true,
+            ..Default::default()
+        })))
+    }
+
     pub fn record_s3(&self, stats: S3Stats) {
         self.0.lock().s3.merge(stats);
     }
@@ -342,6 +350,9 @@ impl Trace {
     pub fn end_segment(&self, segment_id: SegmentId) {
         let mut data = self.0.lock();
         let current = std::mem::take(&mut data.current);
+        if data.s3_only {
+            return;
+        }
         data.per_segment
             .entry(segment_id)
             .or_default()

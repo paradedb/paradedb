@@ -137,13 +137,9 @@ WHERE (description || ' ' || category) &&& 'running shoes';
 
 ## Using Your Own Functions
 
-An index expression can call a function that you wrote. PostgreSQL runs it when a row is written, as the user who writes
-the row. ParadeDB may run it again later, for example while merging the index in the background or searching new rows.
-It then runs as the owner of the table. A call with only constant arguments, such as `clean_name('x')`, can also run while
-PostgreSQL plans a query, as the user running the query.
-
-Because these later runs use a restricted `search_path`, include the schema when your function calls other functions or
-reads your own types and operators:
+An index expression can call a function that you wrote. ParadeDB may run it again after the row is written, as the owner
+of the table and with a restricted `search_path`. If your function uses other functions, types, or operators of your own,
+include their schema:
 
 ```sql
 CREATE FUNCTION public.clean_name(name text) RETURNS text
@@ -153,7 +149,7 @@ BEGIN
 END $$;
 ```
 
-For an existing function, you can set its `search_path` instead:
+Or set the `search_path` of the function:
 
 ```sql
 ALTER FUNCTION public.clean_name(text) SET search_path = public;

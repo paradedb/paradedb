@@ -121,6 +121,7 @@ use tantivy::{ProbeCost, ProbePerDocCost, ProbeSetupCost, Score, SegmentOrdinal}
 
 use crate::api::HashSet;
 use crate::index::fast_fields_helper::{FFHelper, FFType, NULL_TERM_ORDINAL};
+use crate::index::reader::index::RaMatchFilter;
 use crate::postgres::pdb_owned_value::{PdbOwnedValue, PdbOwnedValueScalarExt};
 use crate::postgres::types_arrow::datetime_to_pg_micros;
 use crate::query::value_to_term;
@@ -177,16 +178,15 @@ use tantivy::schema::{DATE_TIME_PRECISION_INDEXED, FieldType, IndexRecordOption}
 ///    and `with_new_children()` rebuilding `cols`), DataFusion's `FilterPushdown` pass and
 ///    intermediate `ProjectionExec` nodes automatically remap its `Column` indices as it travels
 ///    down the physical plan. In a cascading multi-way rank join, an inner `RankJoinExec`
-///    intercepts its parent's `DynamicFilterPhysicalExpr`, translates `score_threshold` via
-///    `ScoreCombiner::threshold_for`, and forwards a remapped `RankLookupPhysicalExpr` to its own
-///    children.
+///    intercepts its parent's `DynamicFilterPhysicalExpr`, propagates `match_filter`
+///    (`RaMatchFilter::MatchedOnly` vs `RaMatchFilter::All`) across its children, and forwards a
+///    remapped `RankLookupPhysicalExpr` to its own children.
 ///
 /// 4. **Dual execution mode (leaf Tantivy query vs intermediate in-memory `evaluate`):**
 ///    - At a leaf `PgSearchScanPlan`, `PhysicalExpr::evaluate` is never called on
 ///      `RankLookupPhysicalExpr`. Instead, [`try_convert_rank_lookup_to_query`] converts `cols`
 ///      and `keys` into a Tantivy `TermSetQuery` (or `BooleanQuery` for composite keys), and
-///      `score_threshold` (`score > threshold`) is passed directly into
-///      `SearchIndexReader::search_ra_lookup` to drive Tantivy's `PruningScorer` (Block-Max WAND).
+///      `match_filter` is passed directly into `SearchIndexReader::search_ra_lookup`.
 ///    - At an intermediate `RankJoinExec` (`find_matching_buffered_rows`),
 ///      `RankLookupPhysicalExpr::evaluate(&batch)` *is* called as an Arrow [`PhysicalExpr`] to
 ///      filter batches that the inner join already buffered in memory during prior `SA` pulls.
@@ -194,9 +194,9 @@ use tantivy::schema::{DATE_TIME_PRECISION_INDEXED, FieldType, IndexRecordOption}
 pub struct RankLookupPhysicalExpr {
     cols: Vec<Arc<dyn PhysicalExpr>>,
     keys: Vec<Vec<ScalarValue>>,
-    /// Optional minimum score threshold using strict greater-than (`score > threshold`) semantics,
-    /// matching Tantivy's `PruningScorer`.
-    score_threshold: Option<Score>,
+    /// Whether to restrict a disjunctive leaf lookup to disjunct-matched rows (`MatchedOnly`) or
+    /// return all rows matching `base_query` (`All`).
+    match_filter: RaMatchFilter,
 }
 
 impl RankLookupPhysicalExpr {
@@ -204,12 +204,12 @@ impl RankLookupPhysicalExpr {
         Self {
             cols,
             keys,
-            score_threshold: None,
+            match_filter: RaMatchFilter::All,
         }
     }
 
-    pub fn with_score_threshold(mut self, score_threshold: Option<Score>) -> Self {
-        self.score_threshold = score_threshold;
+    pub fn with_match_filter(mut self, match_filter: RaMatchFilter) -> Self {
+        self.match_filter = match_filter;
         self
     }
 
@@ -218,15 +218,15 @@ impl RankLookupPhysicalExpr {
         self
     }
 
-    pub fn with_keys_and_threshold(
+    pub fn with_keys_and_filter(
         &self,
         keys: Vec<Vec<ScalarValue>>,
-        score_threshold: Option<Score>,
+        match_filter: RaMatchFilter,
     ) -> Self {
         Self {
             cols: self.cols.clone(),
             keys,
-            score_threshold,
+            match_filter,
         }
     }
 
@@ -234,8 +234,8 @@ impl RankLookupPhysicalExpr {
         &self.keys
     }
 
-    pub fn score_threshold(&self) -> Option<Score> {
-        self.score_threshold
+    pub fn match_filter(&self) -> RaMatchFilter {
+        self.match_filter
     }
 }
 
@@ -248,10 +248,11 @@ impl std::fmt::Display for RankLookupPhysicalExpr {
             }
             write!(f, "{c}")?;
         }
-        if let Some(t) = self.score_threshold {
-            write!(f, "], keys={}, score_threshold={t})", self.keys.len())
-        } else {
-            write!(f, "], keys={})", self.keys.len())
+        match self.match_filter {
+            RaMatchFilter::MatchedOnly => {
+                write!(f, "], keys={}, matched_only=true)", self.keys.len())
+            }
+            RaMatchFilter::All => write!(f, "], keys={})", self.keys.len()),
         }
     }
 }
@@ -265,7 +266,7 @@ impl PartialEq for RankLookupPhysicalExpr {
                 .zip(other.cols.iter())
                 .all(|(a, b)| a.as_ref() == b.as_ref())
             && self.keys == other.keys
-            && self.score_threshold.map(f32::to_bits) == other.score_threshold.map(f32::to_bits)
+            && self.match_filter == other.match_filter
     }
 }
 
@@ -278,7 +279,7 @@ impl std::hash::Hash for RankLookupPhysicalExpr {
             c.as_ref().hash(state);
         }
         self.keys.hash(state);
-        self.score_threshold.map(f32::to_bits).hash(state);
+        self.match_filter.hash(state);
     }
 }
 
@@ -358,7 +359,7 @@ impl PhysicalExpr for RankLookupPhysicalExpr {
         Ok(Arc::new(Self {
             cols: children,
             keys: self.keys.clone(),
-            score_threshold: self.score_threshold,
+            match_filter: self.match_filter,
         }))
     }
 

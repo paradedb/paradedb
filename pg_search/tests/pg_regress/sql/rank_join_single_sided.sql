@@ -360,6 +360,15 @@ WHERE u.bio @@@ 'rust' OR p.title @@@ 'bm25'
 ORDER BY pdb.score(u.id) DESC
 LIMIT 5;
 
+-- 6e-offset: Additive constant offset over cross-table OR -> plans RankJoinExec
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE u.bio @@@ 'rust' OR p.title @@@ 'bm25'
+ORDER BY pdb.score(u.id) + pdb.score(p.id) + 10.0::real DESC, u.id ASC, p.id ASC
+LIMIT 5;
+
 -- 6f: Gate 3 unscored RA selectivity (< 0.08 uses HashJoinExec(fetch=K) over lazy_sort probe vs >= 0.08 uses RankJoinExec when rank_join_min_rows > 0)
 SET paradedb.rank_join_min_rows = 1;
 

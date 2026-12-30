@@ -603,7 +603,7 @@ LIMIT 5;
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(u)@0 + pdb.score(p)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
      :   GlobalLimitExec: skip=0, fetch=5
      :     VisibilityFilterExec: tables=[u, p]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@3, ctid_1@4, id@6]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@4, ctid_1@5, id@7]
      :         CooperativeExec
      :           PgSearchScan: table=u, segments=2, lazy_sort=10, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
@@ -636,7 +636,7 @@ LIMIT 5;
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(u)@0 + pdb.score(p)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
      :   GlobalLimitExec: skip=0, fetch=5
      :     VisibilityFilterExec: tables=[u, p]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@3, ctid_1@4, id@6]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@4, ctid_1@5, id@7]
      :         CooperativeExec
      :           PgSearchScan: table=u, segments=2, lazy_sort=10, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
@@ -669,7 +669,7 @@ LIMIT 5;
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, 2 * CAST(pdb.score(u)@0 AS Float64) + CAST(pdb.score(p)@3 AS Float64) as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
      :   GlobalLimitExec: skip=0, fetch=5
      :     VisibilityFilterExec: tables=[u, p]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[2 * pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@3, ctid_1@4, id@6]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[2 * pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@4, ctid_1@5, id@7]
      :         CooperativeExec
      :           PgSearchScan: table=u, segments=2, lazy_sort=10, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
@@ -702,6 +702,33 @@ WARNING:  RankJoinExec not used: ORDER BY scores only one side of a cross-table 
      :           PgSearchScan: table=u, segments=2, dynamic_filters=1, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
      :           PgSearchScan: table=p, segments=2, dynamic_filters=1, tag_0={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}
+(15 rows)
+
+-- 6e-offset: Additive constant offset over cross-table OR -> plans RankJoinExec
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT u.id AS u_id, p.id AS p_id
+FROM rj_users u
+JOIN rj_posts p ON u.id = p.user_id
+WHERE u.bio @@@ 'rust' OR p.title @@@ 'bm25'
+ORDER BY pdb.score(u.id) + pdb.score(p.id) + 10.0::real DESC, u.id ASC, p.id ASC
+LIMIT 5;
+                                                                                                                                     QUERY PLAN                                                                                                                                     
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: u INNER p
+   Join Cond: u.id = p.user_id
+   Join Predicate: (u:{"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}} OR p:{"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}})
+   Limit: 5
+   Order By: pdb.score(u) + pdb.score(p) + 10 desc, u.id asc, p.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(u)@0 + pdb.score(p)@3 + 10 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
+     :   GlobalLimitExec: skip=0, fetch=5
+     :     VisibilityFilterExec: tables=[u, p]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 + pdb.score(p)@3 + 10 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@4, ctid_1@5, id@7]
+     :         CooperativeExec
+     :           PgSearchScan: table=u, segments=2, lazy_sort=10, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :         CooperativeExec
+     :           PgSearchScan: table=p, segments=2, lazy_sort=10, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}
 (15 rows)
 
 -- 6f: Gate 3 unscored RA selectivity (< 0.08 uses HashJoinExec(fetch=K) over lazy_sort probe vs >= 0.08 uses RankJoinExec when rank_join_min_rows > 0)
@@ -876,7 +903,7 @@ LIMIT 5;
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(u)@0 + pdb.score(p)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
      :   GlobalLimitExec: skip=0, fetch=5
      :     VisibilityFilterExec: tables=[u, p]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@3, ctid_1@4, id@6]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@4, ctid_1@5, id@7]
      :         CooperativeExec
      :           PgSearchScan: table=u, segments=2, lazy_sort=10, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
@@ -904,7 +931,7 @@ LIMIT 5;
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(u)@0 + pdb.score(p)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
      :   GlobalLimitExec: skip=0, fetch=5
      :     VisibilityFilterExec: tables=[u, p]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@3, ctid_1@4, id@6]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@4, ctid_1@5, id@7]
      :         CooperativeExec
      :           PgSearchScan: table=u, segments=2, lazy_sort=14, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
@@ -948,7 +975,7 @@ LIMIT 5;
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(u)@0 + pdb.score(p)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
      :   GlobalLimitExec: skip=0, fetch=5
      :     VisibilityFilterExec: tables=[u, p]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@3, ctid_1@4, id@6]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@4, ctid_1@5, id@7]
      :         CooperativeExec
      :           PgSearchScan: table=u, segments=2, lazy_sort=13, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
@@ -1111,7 +1138,7 @@ LIMIT 5;
      :   ┌───── Stage 1 ── tasks=2, partitions=2
      :   │ LocalLimitExec: fetch=5
      :   │   VisibilityFilterExec: tables=[u, p]
-     :   │     RankJoinExec: mode=Partitioned, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@3, ctid_1@4, id@6]
+     :   │     RankJoinExec: mode=Partitioned, on=[(id@2, user_id@2)], order=[pdb.score(u)@0 + pdb.score(p)@3 DESC, id@2 ASC NULLS LAST, id@5 ASC NULLS LAST], projection=[pdb.score(u)@0, ctid_0@1, id@2, pdb.score(p)@4, ctid_1@5, id@7]
      :   │       DistributedLeafExec:
      :   │         t0: PgSearchScan: table=u, segments={partial=1, included=1, pruned=1}, partition=id[-∞..25), lazy_sort=10, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
      :   │         t1: PgSearchScan: table=u, segments={partial=1, included=1, pruned=1}, partition=id[25..∞), lazy_sort=10, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}

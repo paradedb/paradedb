@@ -203,8 +203,8 @@ LIMIT 10;
 
 -- ============================================================
 -- Test 5: an OR of two constant filters scores once per matching branch, so job 1, which
--- matches both, outranks job 8, which matches one. The rank join would score both 0.0 and
--- swap them, so it declines and the hash join keeps the branch count.
+-- matches both, outranks job 8, which matches one. The rank join requires a constant base score
+-- across matching rows, so it declines and the hash join keeps the branch count.
 -- ============================================================
 SELECT explain_redact_oid($$
 SELECT j.id, c.id
@@ -374,8 +374,7 @@ WHERE (j.body @@@ 'zebra' OR c.name @@@ 'zebra')
 ORDER BY pdb.score(j.id) + pdb.score(c.id) DESC, j.id
 LIMIT 10;
 
--- The hash join adds the range's constant score to every row it keeps, so the rows and their
--- order are the same and only the job score differs by that constant.
+-- Both plans must return the same scores as well as the same rows.
 SET paradedb.enable_rank_join = off;
 SELECT j.id AS job, c.id AS client, pdb.score(j.id) AS job_score, pdb.score(c.id) AS client_score
 FROM rjf_jobs j JOIN rjf_clients c ON c.id = j.client_id

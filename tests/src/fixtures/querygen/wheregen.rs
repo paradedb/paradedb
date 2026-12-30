@@ -250,13 +250,13 @@ impl Expr {
         }
     }
 
-    /// True when `self.to_sql(" = ")` lowers to a `0.0`-score pushdown restriction accepted by
+    /// True when `self.to_sql(" = ")` lowers to a constant-score pushdown restriction accepted by
     /// `SearchQueryInput::is_pushdown_filter` (`=`, `IS NOT NULL`, or an `AND` of those on
     /// indexed literal/fast-field columns).
     pub fn is_pushdown_filter_shape(&self) -> bool {
         match self {
             Expr::Atom { is_indexed, .. } => *is_indexed,
-            Expr::IsNotNull(_) => true,
+            Expr::IsNotNull(_) | Expr::All { .. } => true,
             Expr::And(l, r) => l.is_pushdown_filter_shape() && r.is_pushdown_filter_shape(),
             _ => false,
         }

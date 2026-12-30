@@ -19,14 +19,14 @@
 use crate::index::fast_fields_helper::{
     FFHelper, FFType, FieldCardinality, FieldDelivery, TermKind, WhichFastField,
 };
-use crate::index::reader::index::MultiSegmentSearchResults;
+use crate::index::reader::index::{MultiSegmentSearchResults, RaLookupHit, SearchIndexScore};
 use crate::postgres::heap::{VisibilityChecker, VisibilityCtids, VisibilityMask};
 use crate::scan::deferred_encode::pack_doc_addresses;
 use arrow_array::builder::{BooleanBuilder, UInt64Builder};
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Float32Array, RecordBatch, RecordBatchOptions, UInt64Array,
 };
-use arrow_buffer::BooleanBufferBuilder;
+use arrow_buffer::{BooleanBuffer, BooleanBufferBuilder};
 use arrow_schema::SchemaRef;
 use datafusion::arrow::compute;
 use std::sync::Arc;
@@ -115,6 +115,7 @@ fn ensure_column_fetched(
         | WhichFastField::TableOid
         | WhichFastField::Junk(_)
         | WhichFastField::MatchTag(_)
+        | WhichFastField::DisjunctMatch(_)
         | WhichFastField::DocAddress => {}
         WhichFastField::DeferredCtid(alias) => {
             panic!(
@@ -491,7 +492,8 @@ impl Scanner {
         }
     }
 
-    /// Populates `memoized_columns` for requested `MatchTag`, `Score`, and `VectorScore` fields.
+    /// Populates `memoized_columns` for requested `MatchTag`, `DisjunctMatch`, `Score`, and
+    /// `VectorScore` fields.
     ///
     /// For tagged scans with a BM25 `Score` column, evaluating each match tag mutates `scores`
     /// by accumulating the matched tag's BM25 score onto the base query score in-place for each row.
@@ -499,6 +501,7 @@ impl Scanner {
         &mut self,
         ids: &[DocId],
         mut scores: Vec<Score>,
+        disjunct_matches: Option<Vec<bool>>,
         memoized_columns: &mut [Option<ArrayRef>],
     ) {
         let has_bm25_score = self.which_fast_fields.iter().any(|ff| ff.is_score());
@@ -520,6 +523,22 @@ impl Scanner {
                     &self.which_fast_fields,
                     memoized_columns,
                 );
+            }
+        }
+
+        if self
+            .which_fast_fields
+            .iter()
+            .any(|ff| matches!(ff, WhichFastField::DisjunctMatch(_)))
+        {
+            let matched_array: ArrayRef = match disjunct_matches {
+                Some(flags) => Arc::new(BooleanArray::from(flags)),
+                None => Arc::new(BooleanArray::new(BooleanBuffer::new_set(ids.len()), None)),
+            };
+            for (idx, ff) in self.which_fast_fields.iter().enumerate() {
+                if matches!(ff, WhichFastField::DisjunctMatch(_)) {
+                    memoized_columns[idx] = Some(Arc::clone(&matched_array));
+                }
             }
         }
 
@@ -561,6 +580,7 @@ impl Scanner {
             scores,
             ids,
             None,
+            None,
             ffhelper,
             visibility,
             pre_filters,
@@ -570,15 +590,58 @@ impl Scanner {
     /// Materializes a Top-K window of `(SearchIndexScore, DocAddress)` hits across segments into
     /// a single `RecordBatch` preserving the input Top-K row ordering.
     ///
-    /// Hits are grouped by segment and sorted by `DocId` for sequential fast-field reads,
-    /// visibility checks, and pre-filter evaluation, then interleaved back into Top-K order.
-    /// Returns `Ok(None)` if `results` is empty or if all rows in the window are filtered out.
+    /// Any `WhichFastField::DisjunctMatch` column is populated as `true` for every row because
+    /// `SA` pulls on `ScanMode::Disjunctive` scans only visit disjunct-matching documents.
     pub fn materialize_topk_window(
         &mut self,
-        results: &[(
-            crate::index::reader::index::SearchIndexScore,
-            tantivy::DocAddress,
-        )],
+        results: &[(SearchIndexScore, tantivy::DocAddress)],
+        ffhelper: &Arc<FFHelper>,
+        visibility: &mut VisibilityChecker,
+        pre_filters: Option<&crate::scan::pre_filter::PreFilters<'_>>,
+        schema: &SchemaRef,
+    ) -> datafusion::common::Result<Option<RecordBatch>> {
+        self.materialize_hits_window(
+            results.len(),
+            results.iter().enumerate().map(|(i, (_, addr))| (i, *addr)),
+            |orig_idx| results[orig_idx].0.bm25,
+            None,
+            ffhelper,
+            visibility,
+            pre_filters,
+            schema,
+        )
+    }
+
+    /// Materializes Random Access (`RA`) [`RaLookupHit`]s across segments into a single
+    /// `RecordBatch`, populating any `WhichFastField::DisjunctMatch` column from each hit's
+    /// `matched_disjunct` flag.
+    pub fn materialize_ra_hits(
+        &mut self,
+        hits: &[RaLookupHit],
+        ffhelper: &Arc<FFHelper>,
+        visibility: &mut VisibilityChecker,
+        pre_filters: Option<&crate::scan::pre_filter::PreFilters<'_>>,
+        schema: &SchemaRef,
+    ) -> datafusion::common::Result<Option<RecordBatch>> {
+        self.materialize_hits_window(
+            hits.len(),
+            hits.iter().enumerate().map(|(i, hit)| (i, hit.doc_address)),
+            |orig_idx| hits[orig_idx].score.bm25,
+            Some(&|orig_idx| hits[orig_idx].matched_disjunct),
+            ffhelper,
+            visibility,
+            pre_filters,
+            schema,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn materialize_hits_window(
+        &mut self,
+        len: usize,
+        doc_addresses: impl Iterator<Item = (usize, tantivy::DocAddress)>,
+        score_at: impl Fn(usize) -> Score,
+        matched_at: Option<&dyn Fn(usize) -> bool>,
         ffhelper: &Arc<FFHelper>,
         visibility: &mut VisibilityChecker,
         pre_filters: Option<&crate::scan::pre_filter::PreFilters<'_>>,
@@ -587,7 +650,7 @@ impl Scanner {
         if crate::postgres::customscan::mpp::check_for_interrupts_or_cancel() {
             return Err(crate::postgres::customscan::mpp::interrupted());
         }
-        if results.is_empty() {
+        if len == 0 {
             return Ok(None);
         }
         // Consecutive SA windows or RA lookups on a single-segment index can revisit the same
@@ -596,13 +659,8 @@ impl Scanner {
         self.current_segment_ord = None;
 
         let num_segments = ffhelper.num_segments();
-        let mut slot_by_orig_idx: Vec<Option<(usize, usize)>> = vec![None; results.len()];
+        let mut slot_by_orig_idx: Vec<Option<(usize, usize)>> = vec![None; len];
         let mut seg_batches: Vec<RecordBatch> = Vec::new();
-
-        let doc_addresses = results
-            .iter()
-            .enumerate()
-            .map(|(orig_idx, (_, doc_addr))| (orig_idx, *doc_addr));
 
         crate::index::fast_fields_helper::for_each_segment(
             num_segments,
@@ -611,15 +669,20 @@ impl Scanner {
                 let mut orig_indices = Vec::with_capacity(rows.len());
                 let mut ids = Vec::with_capacity(rows.len());
                 let mut scores = Vec::with_capacity(rows.len());
+                let mut disjunct_matches = matched_at.map(|_| Vec::with_capacity(rows.len()));
                 for (orig_idx, doc_id) in rows {
                     orig_indices.push(orig_idx);
                     ids.push(doc_id);
-                    scores.push(results[orig_idx].0.bm25);
+                    scores.push(score_at(orig_idx));
+                    if let (Some(flags), Some(get_matched)) = (&mut disjunct_matches, matched_at) {
+                        flags.push(get_matched(orig_idx));
+                    }
                 }
                 let batch = self.materialize_segment_batch(
                     segment_ord,
                     scores,
                     ids,
+                    disjunct_matches,
                     Some(&mut orig_indices),
                     ffhelper,
                     visibility,
@@ -677,6 +740,7 @@ impl Scanner {
         segment_ord: SegmentOrdinal,
         scores: Vec<Score>,
         mut ids: Vec<DocId>,
+        disjunct_matches: Option<Vec<bool>>,
         mut orig_indices: Option<&mut Vec<usize>>,
         ffhelper: &Arc<FFHelper>,
         visibility: &mut VisibilityChecker,
@@ -695,7 +759,7 @@ impl Scanner {
 
         // TODO: Determine which pre-filters can safely be applied before calculating
         // scores/match-tags to avoid evaluating tag scorers on rows that will be pruned.
-        self.populate_scores_for_batch(&ids, scores, &mut memoized_columns);
+        self.populate_scores_for_batch(&ids, scores, disjunct_matches, &mut memoized_columns);
 
         // Apply pre-materialization filters before visibility checks (which require the ctid), and
         // before dictionary lookups.
@@ -854,13 +918,13 @@ impl Scanner {
                 WhichFastField::DocAddress => {
                     Some(Arc::new(pack_doc_addresses(segment_ord, &ids)) as ArrayRef)
                 }
-                WhichFastField::MatchTag(tag_name) => Some(
-                    memoized_columns[ff_index].clone().unwrap_or_else(|| {
+                WhichFastField::MatchTag(tag_name) | WhichFastField::DisjunctMatch(tag_name) => {
+                    Some(memoized_columns[ff_index].clone().unwrap_or_else(|| {
                         panic!(
-                            "MatchTag column '{tag_name}' at index {ff_index} was not populated during batch scan in segment {segment_ord}"
+                            "Match column '{tag_name}' at index {ff_index} was not populated during batch scan in segment {segment_ord}"
                         )
-                    }),
-                ),
+                    }))
+                }
             })
             .collect();
 

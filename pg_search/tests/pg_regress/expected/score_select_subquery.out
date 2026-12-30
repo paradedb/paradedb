@@ -207,7 +207,7 @@ LIMIT 5;
      : ProjectionExec: expr=[id@2 as col_1, NULL as col_2, pdb.score(a)@0 + pdb.score(s)@3 as col_3, pdb.score(a)@0 as col_4, ctid_0@1 as ctid_0]
      :   GlobalLimitExec: skip=0, fetch=5
      :     VisibilityFilterExec: tables=[a, s], pruned=[s]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, animal_id@1)], order=[pdb.score(a)@0 + pdb.score(s)@3 DESC, animal_id@4 ASC NULLS LAST]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, animal_id@1)], order=[pdb.score(a)@0 + pdb.score(s)@3 DESC, animal_id@4 ASC NULLS LAST], projection=[pdb.score(a)@0, ctid_0@1, id@2, pdb.score(s)@4, animal_id@5, ctid_1@7]
      :         CooperativeExec
      :           PgSearchScan: table=a, segments=1, lazy_sort=10, dynamic_filters=1, disjunct={"with_index":{"query":{"match":{"field":"description","value":"dog","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec
@@ -256,7 +256,7 @@ EXECUTE join_score_param(1.0);
      : ProjectionExec: expr=[id@2 as col_1, NULL as col_2, pdb.score(a)@0 + pdb.score(s)@3 as col_3, pdb.score(a)@0 as col_4, ctid_0@1 as ctid_0]
      :   GlobalLimitExec: skip=0, fetch=5
      :     VisibilityFilterExec: tables=[a, s], pruned=[s]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, animal_id@1)], order=[pdb.score(a)@0 + pdb.score(s)@3 DESC, animal_id@4 ASC NULLS LAST]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, animal_id@1)], order=[pdb.score(a)@0 + pdb.score(s)@3 DESC, animal_id@4 ASC NULLS LAST], projection=[pdb.score(a)@0, ctid_0@1, id@2, pdb.score(s)@4, animal_id@5, ctid_1@7]
      :         CooperativeExec
      :           PgSearchScan: table=a, segments=1, lazy_sort=10, dynamic_filters=1, disjunct={"with_index":{"query":{"match":{"field":"description","value":"dog","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
      :         CooperativeExec

@@ -135,16 +135,20 @@ pub enum ScanMode {
         /// The single-table search predicates lifted from this scan, if any.
         local_queries: Vec<TaggedQuery>,
     },
-    /// Scan participating in a tagless disjunctive `RankJoinExec`.
-    /// `SA` filters by `base_query` and scores by the union of `disjunct_queries`, while `RA`
-    /// matches `base_query` and scores by `disjunct_queries` (`0.0` when no disjunct matches).
-    /// `base_query` is a `0.0`-score filter and never contributes. No tag columns are emitted.
+    /// Scan participating in a disjunctive `RankJoinExec`.
+    /// `SA` restricts to documents matching `base_query` and at least one of `disjunct_queries`,
+    /// while `RA` probes `base_query` (optionally restricted to `disjunct_queries` for Tier-1
+    /// lookups) and emits `match_column` to signal whether each row matched a local disjunct.
+    /// `base_query` retains its constant score so `RankJoinExec` matches `HashJoinExec`.
     Disjunctive {
-        /// Constant-score filter answered by the index (e.g. a row-level security policy on an
-        /// indexed column), or `All`.
+        /// Constant-score filter answered by the index (e.g. a row-level security policy or
+        /// pushed SQL filter), or `All`.
         base_query: Arc<SearchQueryInput>,
         /// Local disjunct search queries from the cross-table `OR`.
         disjunct_queries: Vec<Arc<SearchQueryInput>>,
+        /// Name of the synthetic boolean column signaling whether a row matched at least one of
+        /// `disjunct_queries`, decoupled from `pdb.score`.
+        match_column: String,
     },
 }
 
@@ -167,15 +171,17 @@ impl ScanMode {
         }
     }
 
-    /// Creates a tagless disjunctive scan mode for `RankJoinExec` with a base filter and local
-    /// disjuncts.
+    /// Creates a disjunctive scan mode for `RankJoinExec` with a base filter, local disjuncts,
+    /// and a synthetic boolean `match_column`.
     pub fn disjunctive(
         base_query: Arc<SearchQueryInput>,
         disjunct_queries: Vec<Arc<SearchQueryInput>>,
+        match_column: String,
     ) -> Self {
         Self::Disjunctive {
             base_query,
             disjunct_queries,
+            match_column,
         }
     }
 
@@ -188,10 +194,13 @@ impl ScanMode {
                 local_queries,
             },
             Self::Disjunctive {
-                disjunct_queries, ..
+                disjunct_queries,
+                match_column,
+                ..
             } => Self::Disjunctive {
                 base_query,
                 disjunct_queries,
+                match_column,
             },
         }
     }
@@ -220,6 +229,7 @@ impl ScanMode {
             Self::Disjunctive {
                 base_query,
                 disjunct_queries,
+                ..
             } => (base_query, Box::new(disjunct_queries.iter().map(|q| &**q))),
         };
         std::iter::once(&**first).chain(rest)
@@ -243,6 +253,7 @@ impl ScanMode {
             Self::Disjunctive {
                 base_query,
                 disjunct_queries,
+                ..
             } => (
                 Arc::make_mut(base_query),
                 Box::new(disjunct_queries.iter_mut().map(Arc::make_mut)),

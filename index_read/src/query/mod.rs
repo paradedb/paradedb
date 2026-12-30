@@ -538,17 +538,21 @@ impl SearchQueryInput {
         }
     }
 
-    /// Whether the rank join can keep this as a `0.0`-score filter: a query that scores every
-    /// row it matches the same, so dropping its score reorders nothing. That is a pushed SQL
-    /// restriction (`=`, `= ANY`, a range, `IS NOT NULL`, `<>`), an explicit `@@@` of a
-    /// constant-score shape (a range, a term set, `exists`), an AND or NOT of those, or a
-    /// `0.0` constant over anything without a score condition, which is how a row-level
-    /// security policy and a `::pdb.const(0)` arrive. An OR is admitted only when every branch
-    /// already scores `0.0`: a row matching two branches of a scored OR outranks a row matching
-    /// one, which the rank join cannot reproduce. A term counts only on a field
+    /// Whether the rank join can use this as a constant-score base filter. Eligible filters
+    /// include a pushed SQL restriction (`=`, `= ANY`, a range, `IS NOT NULL`, `<>`), an explicit
+    /// `@@@` of a constant-score shape (a range, a term set, `exists`, `pdb.all()`), an AND or NOT
+    /// of those, or a `0.0` constant over anything without a score condition, which is how a
+    /// row-level security policy and a `::pdb.const(0)` arrive. An OR is admitted only when every
+    /// branch already scores `0.0`: a row matching two branches of a scored OR outranks a row
+    /// matching one, so its score is not constant across matches. A term counts only on a field
     /// `term_is_filter` accepts. A `PostgresExpression` is accepted for plain `EXPLAIN` (before
     /// `solve_postgres_expressions` resolves it at execution). A text search, a boost, and a
     /// non-zero constant score are refused.
+    // TODO: Now that disjunctive `RankJoinExec` preserves `base_query`'s constant score via an
+    // explicit `DisjunctMatch` column instead of zeroing `base_query` to `0.0`, this check can be
+    // relaxed to admit nonzero `ConstScore` (without `ScoreFilter`), `Boost` over a constant-score
+    // filter, `Boolean.must_not` over any clause without `ScoreFilter`, and single-branch
+    // `Boolean.should` over a constant-score filter.
     pub fn is_pushdown_filter(&self, term_is_filter: &dyn Fn(&FieldName) -> bool) -> bool {
         match self {
             SearchQueryInput::All
@@ -577,14 +581,33 @@ impl SearchQueryInput {
         }
     }
 
+    /// Whether this base filter can contribute a nonzero score in a disjunctive `RankJoinExec`.
+    /// A bare `SearchQueryInput::All` is the absent-base placeholder and lowers to `0.0`, while
+    /// an explicit `pdb.all()` (`FieldedQuery { query: pdb::Query::All }`) scores `1.0`.
+    pub fn rank_join_base_has_score(&self) -> bool {
+        !self.is_zero_constant()
+    }
+
     /// Every row this query matches scores exactly `0.0` in every plan. A policy, a
-    /// `::pdb.const(0)` and the match-all inside a negation arrive this way.
+    /// `::pdb.const(0)`, an absent-base `SearchQueryInput::All`, and the match-all inside a
+    /// negation arrive this way.
     fn is_zero_constant(&self) -> bool {
         match self {
+            SearchQueryInput::All | SearchQueryInput::Empty | SearchQueryInput::Null => true,
             SearchQueryInput::ConstScore { query, score } => {
                 *score == 0.0 && !query.has_score_filter()
             }
             SearchQueryInput::WithIndex { query, .. } => query.is_zero_constant(),
+            Self::Boolean {
+                must,
+                should,
+                must_not,
+                ..
+            } => {
+                (!must.is_empty() || !should.is_empty())
+                    && must.iter().chain(should).all(Self::is_zero_constant)
+                    && !must_not.iter().any(Self::has_score_filter)
+            }
             _ => false,
         }
     }
@@ -2697,6 +2720,30 @@ mod tests {
         assert!(zero_const_over_or.is_pushdown_filter(&no_filter));
         assert!(!zero_const_over_score_filter.is_pushdown_filter(&filter));
         assert!(!const_over_text.is_pushdown_filter(&no_filter));
+
+        // `rank_join_base_has_score` distinguishes 0.0-scoring bases (absent `All`, `Empty`,
+        // `Null`, `ConstScore(0.0)`, and boolean combinations thereof) from constant filters that
+        // contribute a nonzero score (`pdb.all()`, `TermSet`, `Term`, `Range`, `Exists`).
+        let explicit_all = SearchQueryInput::FieldedQuery {
+            field: "id".into(),
+            query: pdb::Query::All,
+        };
+        let nested_zero_base = SearchQueryInput::Boolean {
+            must: vec![SearchQueryInput::All, zero_const_over_filter.clone()],
+            should: vec![],
+            must_not: vec![term.clone()],
+            minimum_should_match: None,
+        };
+        assert!(!SearchQueryInput::All.rank_join_base_has_score());
+        assert!(!SearchQueryInput::Empty.rank_join_base_has_score());
+        assert!(!SearchQueryInput::Null.rank_join_base_has_score());
+        assert!(!zero_const_over_filter.rank_join_base_has_score());
+        assert!(!or_of_zero_consts.rank_join_base_has_score());
+        assert!(!nested_zero_base.rank_join_base_has_score());
+        assert!(explicit_all.rank_join_base_has_score());
+        assert!(term_set.rank_join_base_has_score());
+        assert!(term.rank_join_base_has_score());
+        assert!(and.rank_join_base_has_score());
     }
 
     fn create_term_query() -> SearchQueryInput {

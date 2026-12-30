@@ -431,7 +431,7 @@ impl AggregateCSClause {
         Ok((builder, clause, raw_scan_tlist))
     }
 
-    fn from_pg_with_scan_tlist(
+    pub fn from_pg_with_scan_tlist(
         args: &CreateUpperPathsHookArgs,
         context: &SourceContext,
     ) -> Result<(Self, PgList<pg_sys::TargetEntry>), CustomScanBuildError> {

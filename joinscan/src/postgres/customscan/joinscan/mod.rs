@@ -1118,7 +1118,7 @@ impl JoinScan {
                         WindowAggDef::Sql(_) => None,
                     });
             PdbAggRequest::resolve_json_fields(requests, source_manifests)
-                .unwrap_or_else(|e| pgrx::error!("Cannot execute pdb.agg: {e}"))
+                .unwrap_or_else(|e| e.report())
         } else {
             false
         };

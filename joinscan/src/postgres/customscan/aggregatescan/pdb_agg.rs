@@ -25,12 +25,14 @@
 //! order, `size`, `min_doc_count`, `sum_other_doc_count`, and the result shape are its
 //! own, so a query reads the same on either backend.
 
+use super::CustomScanBuildError;
 use crate::aggregate::{NULL_SENTINEL_MAX, scrub_missing_sentinel_value};
 use crate::api::{AggVisibility, HashMap, HashSet};
 use crate::index::reader::index::SearchIndexManifest;
 use crate::postgres::customscan::aggregatescan::json_rewrite::rewrite_aggregate_result_json_timestamps_with;
 use crate::postgres::customscan::datafusion::cardinality_agg::decode_sketch;
 use crate::postgres::pdb_owned_value::{PdbOwnedValue, PdbOwnedValueScalarExt};
+use crate::postgres::planner_warnings::report_warning_text;
 use crate::postgres::types::is_pgoid_datetime_type;
 use crate::schema::SearchFieldType;
 use arrow_array::cast::AsArray;
@@ -40,7 +42,7 @@ use arrow_array::{
 use arrow_schema::{DataType, Schema, SchemaRef};
 use datafusion::common::{DataFusionError, Result};
 use decimal_bytes::Decimal;
-use pgrx::pg_sys;
+use pgrx::{PgLogLevel, pg_sys};
 use serde::{Deserialize, Serialize};
 use std::hash::Hash;
 use std::slice::{from_mut, from_ref};
@@ -131,6 +133,23 @@ impl PdbAggField {
 }
 
 pub type PdbAggFieldResolver<'a> = dyn Fn(&str) -> Result<PdbAggField, String> + 'a;
+
+pub enum JsonFieldError {
+    NonText(String),
+    Invalid(CustomScanBuildError),
+}
+
+impl JsonFieldError {
+    pub fn report(self) -> ! {
+        let error = match self {
+            Self::NonText(reason) => reason.into(),
+            Self::Invalid(error) => error,
+        };
+        let text = error.text(|reason| format!("Cannot execute pdb.agg: {reason}"));
+        report_warning_text(&text, PgLogLevel::ERROR);
+        unreachable!("PostgreSQL ERROR does not return")
+    }
+}
 
 /// The types DataFusion's grouping or metric accumulators cannot take. NUMERIC
 /// passes; its storage is grouped as-is and summed through the decimal
@@ -315,7 +334,7 @@ impl PdbAggRequest {
     pub fn resolve_json_fields<'a>(
         requests: impl Iterator<Item = &'a mut Self>,
         manifests: &[SearchIndexManifest],
-    ) -> Result<bool, String> {
+    ) -> Result<bool, JsonFieldError> {
         let mut types = HashMap::default();
         let mut changed = false;
         for request in requests {
@@ -333,7 +352,10 @@ impl PdbAggRequest {
                         Some(ty) => *ty,
                         None => {
                             let ty = manifests[field.plan_position]
-                                .non_text_json_type(&field.field_name)?;
+                                .non_text_json_type(&field.field_name)
+                                .map_err(|e| {
+                                    JsonFieldError::Invalid(CustomScanBuildError::Fixable(e))
+                                })?;
                             types.insert(key, ty);
                             ty
                         }
@@ -341,14 +363,16 @@ impl PdbAggRequest {
                     if let Some(ty) = ty {
                         rejected.get_or_insert(ty);
                     } else if selected.replace(index).is_some() {
-                        return Err(PdbAggField::ambiguous(name));
+                        return Err(JsonFieldError::Invalid(CustomScanBuildError::Fixable(
+                            PdbAggField::ambiguous(name),
+                        )));
                     }
                 }
                 let index = selected.ok_or_else(|| {
-                    PdbAggField::non_text(
+                    JsonFieldError::NonText(PdbAggField::non_text(
                         &candidates[0].field_name,
                         rejected.expect("no text candidate"),
-                    )
+                    ))
                 })?;
                 changed |= index != 0;
                 candidates.swap(0, index);
@@ -360,7 +384,8 @@ impl PdbAggRequest {
                     &|name| Ok(PdbAggField::Resolved(request.field(name).clone())),
                     &mut HashMap::default(),
                     &mut Vec::new(),
-                )?;
+                )
+                .map_err(|e| JsonFieldError::Invalid(e.into()))?;
             }
         }
         Ok(changed)

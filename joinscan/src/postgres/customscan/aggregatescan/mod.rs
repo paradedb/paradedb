@@ -71,7 +71,7 @@ use crate::api::{
     AggVisibility, MvccVisibility, OrderByFeature, OrderByInfo, QueryVector, SortDirection,
 };
 use crate::gucs;
-use crate::postgres::customscan::joinscan::build::{JoinLevelExpr, RelNode};
+use crate::postgres::customscan::joinscan::build::{JoinLevelExpr, RelNode, lookup_base_rel_info};
 use crate::postgres::customscan::joinscan::vector_explain;
 
 use crate::aggregate::{AggregateRequest, NULL_SENTINEL_MAX, NULL_SENTINEL_MIN, execute_aggregate};
@@ -96,7 +96,9 @@ use crate::postgres::customscan::aggregatescan::join_targetlist::{
     AggKind, ExtractedDataFusionTarget, GroupingTransform, PdbAggRoute,
     extract_aggregate_targetlist, pdb_agg_route,
 };
-use crate::postgres::customscan::aggregatescan::pdb_agg::{PdbAggRequest, assemble_pdb_agg_rows};
+use crate::postgres::customscan::aggregatescan::pdb_agg::{
+    JsonFieldError, PdbAggRequest, assemble_pdb_agg_rows,
+};
 use crate::postgres::customscan::aggregatescan::privdat::PrivateData;
 use crate::postgres::customscan::aggregatescan::scan_state::{AggregateScanState, ExecutionState};
 use crate::postgres::customscan::bitmap_intersection::{self, BitmapPlanner};
@@ -422,6 +424,46 @@ unsafe fn validate_grouping_pushdown(
     }
 
     Ok(())
+}
+
+/// Remote searches skip selectivity sampling, so the filtered row estimate can
+/// hide a bucket overflow. Check the grouping keys' unfiltered catalog estimates.
+unsafe fn remote_groups_exceed_cap(
+    args: &CreateUpperPathsHookArgs,
+    input_rel: &pg_sys::RelOptInfo,
+    max_buckets: f64,
+) -> bool {
+    let parse = args.root().parse;
+    if input_rel.tuples <= max_buckets
+        || input_rel.rows >= input_rel.tuples
+        || parse.is_null()
+        || (*parse).groupClause.is_null()
+    {
+        return false;
+    }
+    let Some((_, _, Some(index))) = lookup_base_rel_info(args.root, input_rel.relid) else {
+        return false;
+    };
+    if !index.uses_s3() {
+        return false;
+    }
+    let keys = PgList::<pg_sys::SortGroupClause>::from_pg((*parse).groupClause);
+    let mut groups = 1.0;
+    for key in keys.iter_ptr() {
+        let expr = pg_sys::get_sortgroupclause_expr(key, (*parse).targetList);
+        let mut stats = pg_sys::VariableStatData::default();
+        pg_sys::examine_variable(args.root, expr, 0, &mut stats);
+        let mut is_default = false;
+        groups *= pg_sys::get_variable_numdistinct(&mut stats, &mut is_default);
+        // ReleaseVariableStats is a PostgreSQL macro.
+        if !stats.statsTuple.is_null() {
+            stats.freefunc.expect("missing statistics release function")(stats.statsTuple);
+        }
+        if groups > max_buckets {
+            return true;
+        }
+    }
+    false
 }
 
 /// Returns whether ordering a single grouping key can be delegated to ParadeDB.
@@ -826,7 +868,6 @@ impl CustomScan for AggregateScan {
                         // prefix has exact counts past the cap; an unordered or
                         // count-ordered LIMIT would silently return approximate counts.
                         let max_buckets = gucs::max_term_agg_buckets() as f64;
-                        let exceeds_cap = builder.args().estimate_group_count() > max_buckets;
                         let bounded_on_tantivy = builder.args().is_single_grouping_column()
                             && builder.args().orders_by_grouping_key()
                             && grouping_key_order_is_pushdown_safe(builder.args())
@@ -834,7 +875,11 @@ impl CustomScan for AggregateScan {
                                 .args()
                                 .limit_plus_offset()
                                 .is_some_and(|fetch| fetch as f64 <= max_buckets);
-                        (exceeds_cap && !bounded_on_tantivy)
+                        (!bounded_on_tantivy
+                            && (builder.args().estimate_group_count() > max_buckets
+                                || (tantivy_candidate && remote_groups_exceed_cap(
+                                    builder.args(), input_rel, max_buckets,
+                                ))))
                             // Prefer native TopK unless the JSON types are unknown. Tantivy
                             // can aggregate non-text paths when no other gate requires DataFusion.
                             || (build::has_aggregate_orderby_with_limit(builder.args())
@@ -1085,6 +1130,7 @@ impl CustomScan for AggregateScan {
             PrivateData::DataFusion {
                 plan,
                 targetlist,
+                tantivy_fallback,
                 topk,
                 multi_table_clause_count,
                 having_filter,
@@ -1133,6 +1179,8 @@ impl CustomScan for AggregateScan {
                         having_filter: df_state.having_filter.clone(),
                     });
                 }
+                builder.custom_state().base_aggregate_clause =
+                    tantivy_fallback.map(|clause| *clause);
                 builder.custom_state().datafusion_state = Some(df_state);
                 builder.build()
             }
@@ -2190,9 +2238,29 @@ impl AggregateScan {
         // Build the custom path with DataFusion private data
         let multi_table_clause_count = multi_table_clauses.len();
         let (targetlist, raw_scan_tlist) = unsafe { extracted_target.into_parts() };
+        // A selective predicate can put the actual group count under the bucket
+        // cap. Keep Tantivy available for JSON types that DataFusion cannot read.
+        let tantivy_fallback = if !is_join
+            && builder.args().stage == pg_sys::UpperRelationKind::UPPERREL_GROUP_AGG
+            && multi_table_clauses.is_empty()
+            && let [source] = sources.as_slice()
+            && targetlist
+                .pdb_agg_requests()
+                .any(PdbAggRequest::has_deferred_json)
+            && let Ok((clause, raw)) =
+                AggregateCSClause::from_pg_with_scan_tlist(builder.args(), source)
+            && unsafe { pg_sys::equal(raw.as_ptr().cast(), raw_scan_tlist.as_ptr().cast()) }
+        {
+            Some(Box::new(clause))
+        } else {
+            None
+        };
+        // PostgreSQL must retain its sort unless both executors guarantee the order.
+        let has_pushed_order = has_pushed_order && tantivy_fallback.is_none();
         let mut custom_path = builder.build(PrivateData::DataFusion {
             plan,
             targetlist: Box::new(targetlist),
+            tantivy_fallback,
             topk,
             multi_table_clause_count,
             having_filter,
@@ -2307,6 +2375,31 @@ impl AggregateScan {
         row
     }
 
+    fn resolve_json_aggregate(state: &mut CustomScanStateWrapper<Self>) {
+        Self::ensure_source_manifests(state);
+        let estate = state.csstate.ss.ps.state;
+        let custom = state.custom_state_mut();
+        let df_state = custom.datafusion_state.as_mut().expect("DataFusion state");
+        match PdbAggRequest::resolve_json_fields(
+            df_state.targetlist.pdb_agg_requests_mut(),
+            &custom.source_manifests,
+        ) {
+            Ok(_) => {}
+            Err(JsonFieldError::NonText(_)) if custom.base_aggregate_clause.is_some() => {
+                custom.indexrelid = df_state.plan.sources()[0].scan_info.indexrelid;
+                custom.runtime_context = df_state.runtime_context;
+                custom.datafusion_state = None;
+                custom.source_manifests.clear();
+                custom.init_search_query_input();
+                custom.open_relations(pg_sys::AccessShareLock as _);
+                if custom.runtime_context.is_none() {
+                    custom.runtime_context = unsafe { custom.init_expr_context(estate) };
+                }
+            }
+            Err(error) => error.report(),
+        }
+    }
+
     /// Execute the DataFusion aggregate path: build plan, consume Arrow batches,
     /// project each row to a Postgres TupleTableSlot.
     fn exec_datafusion_aggregate(
@@ -2346,8 +2439,27 @@ impl AggregateScan {
                 .datafusion_state
                 .as_mut()
                 .expect("DataFusion state must be initialized");
-            let runtime_context = df_state.runtime_context;
             df_state.init_search_query_input();
+            let snapshot = unsafe { pg_sys::GetActiveSnapshot() };
+            for source in df_state.plan.sources() {
+                predicate_lock_read_oid(source.scan_info.heaprelid, snapshot);
+            }
+            let check_json = df_state
+                .targetlist
+                .pdb_agg_requests()
+                .any(PdbAggRequest::has_deferred_json);
+            if check_json {
+                Self::resolve_json_aggregate(state);
+                if !state.custom_state().is_datafusion_backend() {
+                    return Self::exec_tantivy_aggregate(state);
+                }
+            }
+            let df_state = state
+                .custom_state_mut()
+                .datafusion_state
+                .as_mut()
+                .expect("DataFusion state");
+            let runtime_context = df_state.runtime_context;
             let mut vector_ordered = false;
             for source in df_state.plan.sources_mut() {
                 if let Some(order_by) = &mut source.scan_info.vector_order_by {
@@ -2412,8 +2524,6 @@ impl AggregateScan {
                 create_serial_execution_context(collect_vector_metrics)
             };
 
-            // Lock before pinning the manifests.
-            let snapshot = unsafe { pg_sys::GetActiveSnapshot() };
             for source in state
                 .custom_state()
                 .datafusion_state
@@ -2422,21 +2532,12 @@ impl AggregateScan {
                 .plan
                 .sources()
             {
-                predicate_lock_read_oid(source.scan_info.heaprelid, snapshot);
                 if source.scan_info.indexrelid != pg_sys::InvalidOid {
                     count_index_scan(&PgSearchRelation::open(source.scan_info.indexrelid));
                 }
             }
             // Capture before the `df_state` borrow below. The providers build their readers
             // from these manifests, and `launch_mpp` ships their views to the workers.
-            let check_json = state
-                .custom_state()
-                .datafusion_state
-                .as_ref()
-                .expect("DataFusion state must be initialized")
-                .targetlist
-                .pdb_agg_requests()
-                .any(PdbAggRequest::has_deferred_json);
             let source_manifests = (is_mpp || check_json).then(|| {
                 Self::ensure_source_manifests(state);
                 state.custom_state().source_manifests.to_vec()
@@ -2451,15 +2552,6 @@ impl AggregateScan {
                     .expect("DataFusion state must be initialized");
                 Self::resolve_visibility(df_state, estate);
                 Self::resolve_threshold_visibility(df_state);
-                if let Some(manifests) = &source_manifests
-                    && check_json
-                {
-                    PdbAggRequest::resolve_json_fields(
-                        df_state.targetlist.pdb_agg_requests_mut(),
-                        manifests,
-                    )
-                    .unwrap_or_else(|e| pgrx::error!("Cannot execute pdb.agg: {e}"));
-                }
                 Self::build_agg_physical_plan(
                     df_state,
                     &runtime,

@@ -240,43 +240,60 @@ fn aggregate_display_skips_remote_pruning_and_synonyms() {
     }
 }
 
+const NUMERIC_TERMS: &str = r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.qty","order":{"_key":"asc"}}}')
+        FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY count(*) DESC LIMIT 2"#;
+
 #[test]
 fn profiled_json_grouping_preserves_tantivy_numeric_terms() {
     let db = Cluster::new();
     aggregate_tables(&db, false);
-    let query = r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.qty","order":{"_key":"asc"}}}')
-        FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY count(*) DESC LIMIT 2"#;
-    let expected = db.sql(&format!("{AGG_SETTINGS}; {query}"));
+    let expected = db.sql(&format!("{AGG_SETTINGS}; {NUMERIC_TERMS}"));
     assert!(
         expected.contains("electronics|2|") && expected.contains("toys|1|"),
         "{expected}"
     );
-    db.sql("ALTER INDEX products_idx SET(s3_profile='test',s3_min_segment_size='10MB')");
-    assert_eq!(db.sql(&format!("{AGG_SETTINGS}; {query}")), expected);
-    assert!(db.objects().is_empty());
-    db.sql("ALTER INDEX products_idx SET(s3_min_segment_size=0); REINDEX INDEX products_idx");
-    db.offline();
-    let plan = db.sql(&format!("{AGG_SETTINGS}; EXPLAIN (VERBOSE) {query}"));
-    assert!(
-        plan.contains("ParadeDB Aggregate Scan") && !plan.contains("DataFusion"),
-        "{plan}"
-    );
-    assert!(db.bucket().requests.is_empty());
-    db.bucket().offline = false;
-    assert_eq!(db.sql(&format!("{AGG_SETTINGS}; {query}")), expected);
-    assert!(!db.gets().is_empty());
+    check_profiled_grouping(&db, AGG_SETTINGS, NUMERIC_TERMS, &expected, false);
 }
 
-fn check_required_datafusion(settings: &str, query: &str) {
+#[test]
+fn profiled_json_grouping_below_bucket_cap_on_larger_table() {
+    const BUCKET_CAP: usize = 16;
+    let db = Cluster::new();
+    aggregate_tables(&db, false);
+    db.sql(&format!(
+        "INSERT INTO products SELECT -i,'laptop','electronics',jsonb_build_object('qty',1)
+         FROM generate_series(1,{BUCKET_CAP}) i; ANALYZE products"
+    ));
+    let settings = format!("{AGG_SETTINGS}; SET paradedb.max_term_agg_buckets={BUCKET_CAP}");
+    let expected = db.sql(&format!("{settings}; {NUMERIC_TERMS}"));
+    assert!(
+        expected.contains(&format!("electronics|{}|", BUCKET_CAP + 2)),
+        "{expected}"
+    );
+    check_profiled_grouping(&db, &settings, NUMERIC_TERMS, &expected, false);
+}
+
+fn check_required_datafusion(settings: &str, query: &str, values: [&str; 2]) {
     let db = Cluster::new();
     aggregate_tables(&db, false);
     let settings = format!("{AGG_SETTINGS}; {settings}");
     let sql = format!("{settings}; {query}");
     let expected = db.sql(&sql);
     assert!(
-        expected.contains("black") && expected.contains("silver"),
+        values.iter().all(|value| expected.contains(value)),
         "{expected}"
     );
+    check_profiled_grouping(&db, &settings, query, &expected, true);
+}
+
+fn check_profiled_grouping(
+    db: &Cluster,
+    settings: &str,
+    query: &str,
+    expected: &str,
+    datafusion: bool,
+) {
+    let sql = format!("{settings}; {query}");
     db.sql("ALTER INDEX products_idx SET(s3_profile='test',s3_min_segment_size='10MB')");
     assert_eq!(db.sql(&sql), expected);
     assert!(db.objects().is_empty());
@@ -284,9 +301,10 @@ fn check_required_datafusion(settings: &str, query: &str) {
     db.offline();
     let plan = db.sql(&format!("{settings}; EXPLAIN (VERBOSE) {query}"));
     assert!(
-        plan.contains("DataFusion") && !plan.contains("rebuild failed"),
+        plan.contains("ParadeDB Aggregate Scan") && !plan.contains("rebuild failed"),
         "{plan}"
     );
+    assert_eq!(plan.contains("DataFusion"), datafusion, "{plan}");
     assert!(db.bucket().requests.is_empty(), "{plan}");
     db.bucket().offline = false;
     assert_eq!(db.sql(&sql), expected);
@@ -299,6 +317,7 @@ fn profiled_json_text_grouping_above_bucket_cap() {
         "SET paradedb.max_term_agg_buckets=1",
         r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.key","order":{"_key":"asc"}}}')
         FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY category"#,
+        ["black", "silver"],
     );
 }
 
@@ -308,6 +327,40 @@ fn profiled_json_text_grouping_with_functional_dependency() {
         "",
         r#"SELECT id,category,pdb.agg('{"terms":{"field":"metadata.key"}}')
         FROM products WHERE id @@@ pdb.all() GROUP BY id ORDER BY id"#,
+        ["black", "silver"],
+    );
+}
+
+#[test]
+fn profiled_grouping_above_bucket_cap() {
+    check_required_datafusion(
+        "SET paradedb.max_term_agg_buckets=1",
+        "SELECT category,count(*) FROM products WHERE body ||| 'laptop'
+         GROUP BY category ORDER BY count(*) DESC",
+        ["electronics|2", "toys|1"],
+    );
+}
+
+#[test]
+fn selective_json_terms_choose_backend_at_execution() {
+    const BUCKET_CAP: usize = 10;
+    const CATEGORIES: usize = BUCKET_CAP * 8;
+    let db = Cluster::new();
+    db.sql(&format!(r#"CREATE TABLE products(id int PRIMARY KEY, body text, category text, metadata jsonb);
+        INSERT INTO products SELECT id, CASE WHEN id=1 THEN 'laptop' ELSE 'mobile' END,
+            'group'||id,'{{"qty":1}}'::jsonb FROM generate_series(1,{CATEGORIES}) id;
+        CREATE INDEX products_idx ON products USING paradedb(id,body,(category::pdb.literal),(metadata::pdb.simple('columnar=true')))
+            WITH(mutable_segment_rows=0); ANALYZE products"#));
+    let settings = format!("{AGG_SETTINGS}; SET paradedb.max_term_agg_buckets={BUCKET_CAP}");
+    let query = r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.qty"}}')
+        FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY category"#;
+    let expected = db.sql(&format!("{settings}; {query}"));
+    assert!(expected.contains("group1|1|"), "{expected}");
+    check_profiled_grouping(&db, &settings, query, &expected, true);
+    let plan = db.sql(&format!("{settings}; EXPLAIN (ANALYZE, VERBOSE) {query}"));
+    assert!(
+        plan.contains("ParadeDB Aggregate Scan") && !plan.contains("DataFusion"),
+        "{plan}"
     );
 }
 
@@ -337,6 +390,11 @@ fn check_nested_terms(query: &str, tag_value: &str, scan: &str, reason: &str) {
     db.bucket().offline = false;
     let error = db.error(&sql);
     assert!(error.contains(reason), "{error}");
+    assert_eq!(
+        error.lines().find(|line| line.starts_with("HINT:")),
+        local.lines().find(|line| line.starts_with("HINT:")),
+        "{error}"
+    );
 }
 
 #[test]

@@ -345,6 +345,9 @@ pub enum PrivateData {
         plan: RelNode,
         /// The aggregate target list (GROUP BY columns + aggregate functions).
         targetlist: Box<JoinAggregateTargetList>,
+        /// A single-table alternative with the same raw scan tuple, for non-text JSON.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tantivy_fallback: Option<Box<AggregateCSClause>>,
         /// Optional TopK sort+limit pushed down from Postgres.
         topk: Option<DataFusionTopK>,
         /// Number of raw PG Expr pointers stored in custom_private after the

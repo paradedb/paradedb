@@ -1,12 +1,12 @@
 ---
-title: Build an Autocomplete Dropdown
+title: Build an Autocomplete Endpoint
 description: Suggest up to five available products as users type the start of a word.
 canonical: https://www.paradedb.com/docs/guides/autocomplete
 ---
 
-A shopper types `sh`. We want the dropdown to suggest “Running shoes” and “Running shorts”, even though neither title starts with `sh`.
+A shopper types `sh`. We want to suggest “Running shoes” and “Running shorts”, even though neither title starts with `sh`.
 
-We’ll search the start of each word in the title, expose that search through a suggestions endpoint, and connect it to a search box. Shoppers can pick a suggestion or submit their own search.
+We’ll build a `GET /suggestions` endpoint that matches the start of any word in a product title and returns up to five suggestions as JSON.
 
 ## Before You Start
 
@@ -18,15 +18,13 @@ Check that your index includes these fields.
 - `in_stock` for filtering
 - `rating` and `id` for sorting
 
-To test the dropdown, you also need a page where you can add a search form and a results page that accepts the `q` query parameter.
-
 ## 1. Get Suggestions from ParadeDB
 
 We want suggestions to appear while the shopper is still typing. The index already stores the first 2 to 10 characters of each word under `title_prefix`. For “shoes”, it stores `sh`, `sho`, `shoe`, and `shoes`.
 
 That lets us use an [exact term lookup](/reference/full-text/term) for `sh` and return the full product title. Pass one lowercase prefix at a time. A phrase like `running sh` won’t match a single indexed prefix.
 
-We’ll keep the dropdown short by returning up to five in-stock products, highest rated first. If ratings are equal, the product with the lower ID comes first.
+We’ll return up to five in-stock products, highest rated first. If ratings are equal, the product with the lower ID comes first.
 
 <CodeGroup>
 ```sql SQL
@@ -145,64 +143,24 @@ foreach (var title in await Suggest("sh")) Console.WriteLine(title);
 
 ## 2. Add a Suggestions Endpoint
 
-1. Add a GET route at `/suggestions` that runs the lookup from step 1. For SQL, bind the prefix as a query parameter in place of `'sh'`.
-2. Pass the `prefix` query parameter to the function. Return the titles as a JSON array of strings, or `[]` if nothing matches.
-3. Open `/suggestions?prefix=sh`. With the sample products, the response should be `["Running shoes", "Running shorts"]`.
+Add a `GET /suggestions` route to your application. We’ll use the prefix from each request to look up matching titles.
 
-## 3. Connect the Search Box
-
-Add the following form and script to a page served by the same application. Set the form’s `action` to your search results URL.
-
-```html
-<form action="/search" role="search">
-  <label for="product-search">Search products</label>
-  <input
-    type="search"
-    id="product-search"
-    name="q"
-    list="suggestions"
-    autocomplete="off"
-  />
-  <datalist id="suggestions"></datalist>
-  <button type="submit">Search</button>
-</form>
-
-<script type="module">
-  const input = document.querySelector("#product-search");
-  const list = document.querySelector("#suggestions");
-  let pending;
-
-  input.addEventListener("input", async () => {
-    pending?.abort();
-    list.replaceChildren();
-    const prefix = input.value.trim().toLowerCase();
-    if (prefix.length < 2) return;
-
-    const request = new AbortController();
-    pending = request;
-    const params = new URLSearchParams({ prefix });
-    try {
-      const response = await fetch(`/suggestions?${params}`, {
-        signal: request.signal,
-      });
-      if (!response.ok) return;
-      const titles = await response.json();
-      if (request.signal.aborted) return;
-      list.replaceChildren(...titles.map((title) => new Option(title, title)));
-    } catch (error) {
-      if (error.name !== "AbortError") console.error(error);
-    }
-  });
-</script>
-```
-
-The script updates the browser’s `datalist` on each input change. It cancels the previous request so a slow response for `sh` cannot overwrite the suggestions for `shoe`. If a request fails, the user can still submit the form.
+1. Read the `prefix` query parameter. If it’s missing, return `[]`.
+2. Trim whitespace and lowercase the prefix. If fewer than two characters remain, return `[]` without querying the database.
+3. Run the suggestions query with that prefix. If you’re using SQL, bind it as a query parameter in place of `'sh'`.
+4. Return the matching titles in order as a JSON array, or `[]` if nothing matches.
 
 ## Check the Results
 
-Enter each input in the search box. Check the order of the titles in the `/suggestions` response and confirm that the dropdown offers the matching titles.
+Request `GET /suggestions?prefix=sh`. With the sample products, you should get this response.
 
-| Input                                   | Expected suggestions in order |
+```json
+["Running shoes", "Running shorts"]
+```
+
+Try the other prefixes below and compare the results.
+
+| Prefix                                  | Expected suggestions in order |
 | --------------------------------------- | ----------------------------- |
 | `r`                                     | No matches                    |
 | `ru`                                    | Running shoes, Running shorts |
@@ -212,15 +170,13 @@ Enter each input in the search box. Check the order of the titles in the `/sugge
 | `train`                                 | Trail trainers                |
 | `unning`{/* codespell:ignore unning */} | No matches                    |
 
-The search box skips requests for prefixes shorter than two characters, and `unning` starts in the middle of a word. “Running shoes pro” never appears because it’s out of stock.{/* codespell:ignore unning */}
-
-Clear the input and check that the suggestions disappear. Then type `sh`, select “Running shoes”, and submit the form. Check that the results page receives the full title in `q`.
+The prefix `unning` starts in the middle of a word, so it won’t match “Running”. “Running shoes pro” never appears because it’s out of stock.{/* codespell:ignore unning */}
 
 ## Troubleshooting
 
-- **The dropdown is empty.** Open `/suggestions?prefix=sh` directly. If the request fails, check the route and the server logs. If it returns `[]`, check the `title_prefix` alias and confirm that a product in stock has a word starting with `sh` in its title.
-- **A suggestion disappears after submission.** Compare the filters in both queries. For example, “Running shorts” appears in the dropdown but has a rating of 2. If the results page requires a rating of at least 3, apply that minimum to suggestions too.
+- **The endpoint returns no suggestions.** Try `/suggestions?prefix=sh`. If the request fails, check the route and the server logs. If it returns `[]`, check the `title_prefix` alias and confirm that a product in stock has a word starting with `sh` in its title.
+- **A suggested product is missing from the search results.** Compare the filters in both queries. For example, “Running shorts” matches `sh` but has a rating of 2. If the results page requires a rating of at least 3, apply that minimum to suggestions too.
 
 ## Next Steps
 
-Use [full-text search](/guides/full-text-search) to rank results for the complete query when the user submits the form.
+Use [full-text search](/guides/full-text-search) to rank results for the complete query when the shopper submits a search.

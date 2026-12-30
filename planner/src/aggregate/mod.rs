@@ -38,7 +38,8 @@ use crate::parallel_worker::{ParallelProcess, ParallelState, ParallelStateType, 
 use crate::parallel_worker::{QueryWorkerStyle, WorkerStyle, chunk_range};
 use crate::postgres::customscan::aggregatescan::aggregate_type::AggregateType;
 use crate::postgres::customscan::aggregatescan::build::{
-    AggregateCSClause, AggregationKey, CollectAggregations, DocCountKey, GroupedKey,
+    AggregateCSClause, AggregationKey, CollectAggregations, DocCountKey, FilterSentinelKey,
+    GroupedKey,
 };
 use crate::postgres::customscan::aggregatescan::explain::AggregateParallelism;
 use crate::postgres::customscan::aggregatescan::filterquery::rewrite_uuid_filters;
@@ -714,16 +715,25 @@ pub fn execute_aggregate(
          -> Result<AggregationResults, Box<dyn Error>> {
             // After finalization, sum_other_doc_count also includes groups
             // intentionally omitted by LIMIT.
-            if check_group_count
-                && let Some(IntermediateAggregationResult::Bucket(
+            if check_group_count {
+                let groups = match merged.get(FilterSentinelKey::NAME) {
+                    Some(IntermediateAggregationResult::Bucket(
+                        IntermediateBucketResult::Filter {
+                            sub_aggregations, ..
+                        },
+                    )) => sub_aggregations,
+                    _ => &merged,
+                };
+                if let Some(IntermediateAggregationResult::Bucket(
                     IntermediateBucketResult::Terms { buckets },
-                )) = merged.get(GroupedKey::NAME)
-                && (buckets.entries().len() > bucket_limit as usize
-                    || buckets.sum_other_doc_count() != 0)
-            {
-                return Err(format!(
-                    "GROUP BY produced more than paradedb.max_term_agg_buckets ({bucket_limit}) groups. Raise paradedb.max_term_agg_buckets to cover the group cardinality."
-                ).into());
+                )) = groups.get(GroupedKey::NAME)
+                    && (buckets.entries().len() > bucket_limit as usize
+                        || buckets.sum_other_doc_count() != 0)
+                {
+                    return Err(format!(
+                        "GROUP BY produced more than paradedb.max_term_agg_buckets ({bucket_limit}) groups. Raise paradedb.max_term_agg_buckets to cover the group cardinality."
+                    ).into());
+                }
             }
             Ok(merged.into_final_result(
                 aggregations,

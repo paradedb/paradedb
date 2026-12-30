@@ -601,6 +601,65 @@ fn grouped_limits_keep_filtered_srf_counts() {
 }
 
 #[test]
+fn grouped_limits_bound_filtered_srf_buckets() {
+    const TIGHT_BUCKET_LIMIT: usize = 5;
+    let db = Cluster::new();
+    skewed_array_groups(&db);
+    let query = r#"SELECT UNNEST(tags),count(*) FILTER (WHERE id < 5),pdb.agg('{"value_count":{"field":"id"}}')
+        FROM products WHERE id @@@ pdb.all() GROUP BY UNNEST(tags) LIMIT 1"#;
+    let check = || {
+        let missing = query
+            .replace("id < 5", "id < 4")
+            .replace("LIMIT 1", "LIMIT 2");
+        let rows = db.sql(&format!("{AGG_SETTINGS}; {missing}"));
+        assert!(rows.lines().any(|row| row.starts_with("a|0|")), "{rows}");
+        assert!(rows.lines().any(|row| row.starts_with("z|3|")), "{rows}");
+        let ordered = query
+            .replace(r#""field":"id""#, r#""field":"tags""#)
+            .replace("LIMIT 1", "ORDER BY 2 DESC LIMIT 1");
+        let row = db.sql(&format!("{AGG_SETTINGS}; {ordered}"));
+        assert!(row.starts_with("z|3|"), "{row}");
+        let offset = db.sql(&format!("{AGG_SETTINGS}; {query} OFFSET 1"));
+        let bounded = db.sql(&format!(
+            "{AGG_SETTINGS}; SET paradedb.max_term_agg_buckets={TIGHT_BUCKET_LIMIT}; {query}"
+        ));
+        for row in [offset, bounded] {
+            let (counts, total) = row.rsplit_once('|').unwrap();
+            let total = total.parse::<Value>().unwrap()["value"].as_f64().unwrap();
+            assert!(
+                matches!((counts, total), ("z|3", 3.0) | ("a|1", 2.0)),
+                "{row}"
+            );
+        }
+    };
+    check();
+    db.sql(REMOTE_PRODUCTS);
+    check();
+}
+
+#[test]
+fn grouped_limits_check_filtered_srf_cap_before_pruning() {
+    const BUCKETS_PER_GROUP: usize = 3;
+    let db = Cluster::new();
+    skewed_array_groups(&db);
+    db.sql("INSERT INTO products VALUES (6,ARRAY['b','c']); REINDEX INDEX products_idx; ANALYZE products");
+    let query = r#"SELECT UNNEST(tags),count(*) FILTER (WHERE id < 5),pdb.agg('{"value_count":{"field":"tags"}}')
+        FROM products WHERE id @@@ pdb.all() GROUP BY UNNEST(tags) LIMIT 1"#;
+    let check = || {
+        let error = db.error(&format!(
+            "{AGG_SETTINGS}; SET paradedb.max_term_agg_buckets={BUCKETS_PER_GROUP}; {query}"
+        ));
+        assert!(
+            error.contains("GROUP BY produced more than paradedb.max_term_agg_buckets"),
+            "{error}"
+        );
+    };
+    check();
+    db.sql(REMOTE_PRODUCTS);
+    check();
+}
+
+#[test]
 fn grouped_limits_reject_truncated_srf_groups() {
     let db = Cluster::new();
     skewed_array_groups(&db);

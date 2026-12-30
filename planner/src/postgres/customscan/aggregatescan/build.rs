@@ -47,7 +47,7 @@ use pgrx::pg_sys;
 use std::sync::Arc;
 use tantivy::aggregation::agg_req::Aggregations;
 use tantivy::aggregation::agg_req::{Aggregation, AggregationVariants};
-use tantivy::aggregation::bucket::{CustomOrder, OrderTarget, TermsAggregation};
+use tantivy::aggregation::bucket::{CustomOrder, Order, OrderTarget, TermsAggregation};
 use tantivy::aggregation::metric::CountAggregation;
 
 pub trait AggregationKey {
@@ -324,9 +324,7 @@ impl AggregateCSClause {
         if self.orderby.has_pushed_orders() || self.limit_offset.is_none() {
             return;
         }
-        // Only the single, unfiltered GROUP BY has one merged terms result
-        // to check before Tantivy selects the requested prefix.
-        if !self.has_filter() && self.bucket_fetch(self.grouping_columns().len()).is_some() {
+        if self.bucket_fetch(self.grouping_columns().len()).is_some() {
             self.check_group_count = true;
         } else {
             self.limit_offset = None;
@@ -707,6 +705,7 @@ impl CollectNested<GroupedKey> for AggregateCSClause {
         let size = self
             .bucket_fetch(grouping_columns.len())
             .map_or(max_buckets, |fetch| fetch.min(max_buckets as usize) as u32);
+        let align_filtered_groups = self.check_group_count && self.has_filter();
 
         // Only apply aggregate ordering for single grouping column
         let aggregate_orderby = if grouping_columns.len() == 1 {
@@ -744,6 +743,12 @@ impl CollectNested<GroupedKey> for AggregateCSClause {
                     terms_agg.order = Some(CustomOrder {
                         target: OrderTarget::Key,
                         order: order.direction.into(),
+                    });
+                } else if align_filtered_groups {
+                    // A key in the sentinel's first K ranks no later in any filtered subset.
+                    terms_agg.order = Some(CustomOrder {
+                        target: OrderTarget::Key,
+                        order: Order::Asc,
                     });
                 }
 

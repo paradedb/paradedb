@@ -75,6 +75,15 @@ DOCS_JSON_PATH = DOCS_ROOT / "docs.json"
 ENVIRONMENT_PAGE = "start/configure-your-environment.mdx"
 INDEX_PAGE = "start/create-your-first-index.mdx"
 SETUP_PAGES = (ENVIRONMENT_PAGE, INDEX_PAGE)
+GUIDE_PAGE = "guides/orm-migrations.mdx"
+GUIDE_MODELS = {
+    "prisma": "ts REPL",
+    "drizzle": "ts schema.ts",
+    "django": "python myapp/models.py",
+    "sqlalchemy": "python job.py",
+    "rails": "ruby app/models/job.rb",
+    "efcore": "cs Job.cs",
+}
 
 
 @cache
@@ -180,6 +189,13 @@ def inventory(docs_root=DOCS_ROOT):
                 "body": body,
                 "sha256": fence_digest(info, body),
             }
+    for path in sorted((docs_root / "guides/migrations").glob("*.sql")):
+        body = path.read_text()
+        outside[path.relative_to(docs_root).as_posix()] = {
+            "info": "sql",
+            "body": body,
+            "sha256": fence_digest("sql", body),
+        }
     return groups, outside
 
 
@@ -208,7 +224,10 @@ def resolve_coverage(outside, exceptions):
     for key, fence in outside.items():
         if key in coverage:
             continue
-        if key.partition("::")[0] in SETUP_PAGES:
+        page = key.partition("::")[0]
+        if page in SETUP_PAGES or (
+            page == GUIDE_PAGE and fence["info"] in GUIDE_MODELS.values()
+        ):
             mode = "setup"
         elif fence["info"].split()[0].lower() == "sql":
             mode = "sql"
@@ -223,6 +242,27 @@ def resolve_coverage(outside, exceptions):
                 raise ValueError(f"Unknown scenario fixture {dependency} for {key}")
         coverage[key].update(entry)
     return coverage
+
+
+def guide_fixtures(outside):
+    """Load the model definitions from the migration guide for query tests."""
+
+    def source(label):
+        matches = [
+            fence["body"]
+            for key, fence in outside.items()
+            if key.partition("::")[0] == GUIDE_PAGE and fence["info"] == label
+        ]
+        if len(matches) != 1:
+            raise ValueError(f"Expected one {label} in {GUIDE_PAGE}")
+        return matches[0]
+
+    models = {target: source(info) for target, info in GUIDE_MODELS.items()}
+    fixtures = OUTPUT_ROOT / "fixtures"
+    (fixtures / "Job.cs").write_text(models.pop("efcore"))
+    (fixtures / "drizzle/schema.ts").write_text(models["drizzle"])
+    models["drizzle"] = 'import { jobs } from "./schema.ts";'
+    return models
 
 
 def sql_sources(outside, setups):
@@ -277,7 +317,9 @@ def write_standalone_snippets(outputs, outside, coverage, sources):
                 + body
                 + "\nROLLBACK;\n"
             )
-        filename = key.replace("/", "__").replace(".mdx::", "__") + ".sql"
+        filename = (
+            key.removesuffix(".sql").replace("/", "__").replace(".mdx::", "__") + ".sql"
+        )
         setup = snippet_setup(body, sources)
         (outputs["sql"] / filename).write_text(setup + body + "\n")
         if entry.get("warning"):
@@ -422,6 +464,7 @@ def setup_examples(groups):
 
 
 TYPESCRIPT_TABLES = {
+    "Job": "jobs",
     "Order": "orders",
     "MockItemGeo": "mockItemsGeo",
     "MockItemPath": "mockItemsPaths",
@@ -454,33 +497,45 @@ def prepare_outputs():
     return outputs
 
 
-def extract():
-    """Validate coverage and emit snippets for the smoke-test harnesses."""
-    groups, outside = inventory()
-    if not groups:
-        raise ValueError("No documentation CodeGroups found")
-    exceptions = json.loads(COVERAGE_PATH.read_text())
-    coverage = resolve_coverage(outside, exceptions)
-    outputs = prepare_outputs()
-    program = write_tutorial_fixtures()
-    setups, models = setup_examples(groups)
-    sources = sql_sources(outside, setups)
-    counts = Counter()
-    group_setup = exceptions["group_setup"]
-    for name in group_setup:
-        if name not in groups:
-            raise ValueError(f"Unknown setup target: {name}")
+def codegroup_examples(groups, setups, models, guide_models):
+    """Resolve setup commands and query examples with their own model definitions."""
     for name, group in groups.items():
         if name in IGNORED_CODEGROUPS or not any(
             classify(info) for info, _ in FENCE_PATTERN.findall(group)
         ):
             continue
+        if name in setups:
+            yield name, setups[name]
+            continue
         try:
-            snippets = setups[name] if name in setups else extract_snippets(group)
+            snippets = extract_snippets(group)
         except ValueError as error:
             raise ValueError(f"{name}: {error}") from error
+        # Guide models belong to the job board, separate from the tutorial models.
+        scope = guide_models if name.startswith("guides__") else models
+        yield (
+            name,
+            {
+                target: with_models(target, body, scope)
+                for target, body in snippets.items()
+            },
+        )
+
+
+def write_codegroups(groups, outside, outputs, group_setup):
+    """Emit client examples and their shared SQL fixtures from the setup tabs."""
+    program = write_tutorial_fixtures()
+    setups, models = setup_examples(groups)
+    guide_models = {"Job": guide_fixtures(outside)}
+    sources = sql_sources(outside, setups)
+    counts = Counter()
+    for name, snippets in codegroup_examples(groups, setups, models, guide_models):
         setup = "".join(
-            (extract_snippets(groups[key])["sql"] if key in groups else outside[key]["body"])
+            (
+                extract_snippets(groups[key])["sql"]
+                if key in groups
+                else outside[key]["body"]
+            )
             + "\n"
             for key in group_setup.get(name, [])
         )
@@ -492,12 +547,27 @@ def extract():
                 body = body.replace(
                     "synonyms.txt", str(OUTPUT_ROOT / "fixtures/synonyms.txt")
                 )
-            if name not in setups:
-                body = with_models(target, body, models)
             if target == "efcore":
                 body = efcore_program(body, program)
             (outputs[target] / f"{name}.{TARGET_SUFFIXES[target]}").write_text(body)
             counts[target] += 1
+    return counts, sources
+
+
+def extract():
+    """Validate coverage and emit snippets for the smoke-test harnesses."""
+    groups, outside = inventory()
+    if not groups:
+        raise ValueError("No documentation CodeGroups found")
+    exceptions = json.loads(COVERAGE_PATH.read_text())
+    coverage = resolve_coverage(outside, exceptions)
+    for name in exceptions["group_setup"]:
+        if name not in groups:
+            raise ValueError(f"Unknown setup target: {name}")
+    outputs = prepare_outputs()
+    counts, sources = write_codegroups(
+        groups, outside, outputs, exceptions["group_setup"]
+    )
     for name, warning in exceptions["group_warnings"].items():
         if not (outputs["sql"] / f"{name}.sql").is_file():
             raise ValueError(f"Unknown SQL CodeGroup: {name}")

@@ -1,0 +1,320 @@
+---
+title: Build Faceted Navigation
+description: Return a page of job listings and location counts for all matches in one query.
+canonical: https://www.paradedb.com/docs/guides/faceted-search
+---
+
+A candidate searches for `software` and sees two jobs in New York. They want to work in Boston. How can we show them there’s a matching opening on the next page?
+
+We’ll add a location filter beside the listings. With **faceting**, one query returns the jobs on the current page and the number of matches in each city across all pages. That saves a second database round trip for the counts.
+
+## Before You Start
+
+[Migrate the jobs table and search index](/guides/orm-migrations) before running these queries. To reproduce the results, load the [sample jobs](/guides/orm-migrations#sample-jobs).
+
+The index uses [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode) to search titles and descriptions. It uses [`literal`](/reference/tokenizers/available-tokenizers/literal) for `location` so “New York” appears as one filter option.
+
+## 1. Count Jobs Across All Pages
+
+We’ll show two openings per page. If we build the filter from those two jobs alone, Boston won’t appear. We’ll ask ParadeDB to count matches before pagination.
+
+1. **Find open jobs.** Search the title and description for `software`. Three jobs match, including “Backend Developer” because its description mentions a software engineer.
+2. **Count the matches in each city.** Use [`pdb.agg(...) OVER ()`](/reference/aggregates/facets) with a `terms` aggregation on `location`. The `OVER ()` clause attaches the same counts to each matching row. We get **New York (2)** and **Boston (1)**.
+3. **Return the first page.** Sort by salary, highest first, and take two rows. Each row carries the counts for all three matches.
+
+Use `LIMIT 2` to show two listings per page and `size: 10` in the `terms` aggregation to show up to ten locations in the filter.
+
+Call `browse` once per page request. Each call runs **one search query**. The example makes five calls to simulate the actions in [Check the Results](#check-the-results).
+
+<CodeGroup>
+```sql SQL
+PREPARE browse(text, text, integer) AS
+SELECT title, pdb.agg('{"terms":{"field":"location","size":10}}') OVER () AS locations
+FROM guide_jobs
+WHERE is_open AND (title ||| $1 OR description ||| $1)
+  AND ($2 IS NULL OR location = $2)
+ORDER BY salary DESC, id
+LIMIT 2 OFFSET (($3 - 1) * 2);
+EXECUTE browse('software', NULL, 1);
+EXECUTE browse('software', NULL, 2);
+EXECUTE browse('software', 'Boston', 1);
+EXECUTE browse('software', 'New York', 1);
+EXECUTE browse('software', NULL, 1);
+DEALLOCATE browse;
+```
+
+```ts Prisma
+async function browse(query = "", location = "", page = 1) {
+  const matches = jobs
+    .select((f) => ({
+      title: f.title,
+      locations: facets.terms("location", 10).over(),
+    }))
+    .where((f, fn) =>
+      fn.and(
+        fn.eq(f.is_open, true),
+        fn.or(
+          search.matchAny(f.title, query),
+          search.matchAny(f.description, query),
+        ),
+      ),
+    );
+  const filtered = location
+    ? matches.where((f, fn) => fn.eq(f.location, location))
+    : matches;
+  return jobBoard.query(
+    filtered
+      .orderBy("salary", { direction: "desc" })
+      .orderBy("id")
+      .limit(2)
+      .offset((page - 1) * 2)
+      .build(),
+  );
+}
+
+const first = await browse("software");
+const second = await browse("software", undefined, 2);
+const boston = await browse("software", "Boston");
+const nyc = await browse("software", "New York");
+const cleared = await browse("software");
+console.dir([first, second, boston, nyc, cleared], { depth: null });
+```
+
+```ts Drizzle
+async function browse(query = "", location = "", page = 1) {
+  return db
+    .select({
+      title: jobs.title,
+      locations: search.agg({ terms: { field: "location", size: 10 } }).over(),
+    })
+    .from(jobs)
+    .where(
+      and(
+        eq(jobs.isOpen, true),
+        or(
+          search.matchAny(jobs.title, query),
+          search.matchAny(jobs.description, query),
+        ),
+        location ? eq(jobs.location, location) : undefined,
+      ),
+    )
+    .orderBy(desc(jobs.salary), jobs.id)
+    .limit(2)
+    .offset((page - 1) * 2);
+}
+
+const first = await browse("software");
+const second = await browse("software", undefined, 2);
+const boston = await browse("software", "Boston");
+const nyc = await browse("software", "New York");
+const cleared = await browse("software");
+console.dir([first, second, boston, nyc, cleared], { depth: null });
+```
+
+```python Django
+from django.db.models import Q, Window
+from paradedb import Agg, MatchAny, ParadeDB
+
+
+def browse(query, location=None, page=1):
+    term = ParadeDB(MatchAny(query))
+    matches = Job.objects.filter(
+        Q(title=term) | Q(description=term), is_open=True
+    )
+    if location is not None:
+        matches = matches.filter(location=location)
+
+    offset = (page - 1) * 2
+    rows = list(
+        matches.values("title")
+        .annotate(locations=Window(Agg('{"terms": {"field": "location", "size": 10}}')))
+        .order_by("-salary", "id")[offset : offset + 2]
+    )
+    buckets = rows[0]["locations"]["buckets"] if rows else []
+    return {
+        "counts": {b["key"]: b["doc_count"] for b in buckets},
+        "titles": [row["title"] for row in rows],
+    }
+
+
+first = browse("software")
+print(first)
+
+second = browse("software", page=2)
+boston = browse("software", location="Boston")
+nyc = browse("software", location="New York")
+cleared = browse("software")
+print(second, boston, nyc, cleared)
+```
+
+```python SQLAlchemy
+from sqlalchemy import or_, select
+from paradedb.sqlalchemy import facets, search
+
+
+def browse(query, location=None, page=1):
+    stmt = select(Job.title).where(
+        Job.is_open.is_(True),
+        or_(
+            search.match_any(Job.title, query),
+            search.match_any(Job.description, query),
+        ),
+    )
+    if location is not None:
+        stmt = stmt.where(Job.location == location)
+
+    stmt = stmt.order_by(Job.salary.desc(), Job.id).limit(2).offset((page - 1) * 2)
+    stmt = facets.with_rows(
+        stmt, agg=facets.terms(field="location", size=10), field=Job.id
+    )
+    rows = session.execute(stmt).all()
+    buckets = rows[0].facets["buckets"] if rows else []
+    return {
+        "counts": {b["key"]: b["doc_count"] for b in buckets},
+        "titles": [row.title for row in rows],
+    }
+
+first = browse("software")
+print(first)
+
+second = browse("software", page=2)
+boston = browse("software", location="Boston")
+nyc = browse("software", location="New York")
+cleared = browse("software")
+print(second, boston, nyc, cleared)
+```
+
+```ruby Rails
+def browse(query, location: nil, page: 1)
+  matches = Job.search(:title)
+    .match_any(query)
+    .or(Job.search(:description).match_any(query))
+    .where(is_open: true)
+  matches = matches.where(location: location) unless location.nil?
+
+  spec = { terms: { field: "location", size: 10 } }
+  locations = matches.builder.agg(spec.to_json).over.as("locations")
+  rows = matches.select(:title, locations)
+    .order(salary: :desc, id: :asc)
+    .limit(2)
+    .offset((page - 1) * 2)
+    .to_a
+
+  buckets = rows.first&.locations&.fetch("buckets") || []
+  counts = buckets.to_h { |b| [b["key"], b["doc_count"]] }
+  { counts: counts, titles: rows.map(&:title) }
+end
+
+first = browse("software")
+p first
+
+second = browse("software", page: 2)
+boston = browse("software", location: "Boston")
+nyc = browse("software", location: "New York")
+cleared = browse("software")
+p second, boston, nyc, cleared
+```
+
+```cs EF Core
+async Task<(Dictionary<string, long> Counts, List<string> Titles)> Browse(
+    string query, string? location = null, int page = 1)
+{
+    var matches = dbContext.Set<Job>()
+        .Where(p => p.IsOpen && (EF.Functions.MatchAny(p.Title, query) ||
+                                  EF.Functions.MatchAny(p.Description, query)));
+    if (location != null)
+        matches = matches.Where(p => p.Location == location);
+
+    var rows = await matches
+        .OrderByDescending(p => p.Salary)
+        .ThenBy(p => p.Id)
+        .Select(p => new
+        {
+            p.Title,
+            Locations = EF.Functions.AggOver(new
+            {
+                terms = new { field = "location", size = 10 }
+            })
+        })
+        .Skip((page - 1) * 2)
+        .Take(2)
+        .ToListAsync();
+
+    var counts = new Dictionary<string, long>();
+    if (rows.FirstOrDefault()?.Locations is { } locations)
+    {
+        var buckets = locations.GetProperty("buckets");
+        foreach (var bucket in buckets.EnumerateArray())
+            counts[bucket.GetProperty("key").GetString()!] =
+                bucket.GetProperty("doc_count").GetInt64();
+    }
+    return (counts, rows.Select(row => row.Title).ToList());
+}
+
+var first = await Browse("software");
+foreach (var count in first.Counts) Console.WriteLine(count);
+foreach (var title in first.Titles) Console.WriteLine(title);
+
+var second = await Browse("software", page: 2);
+var boston = await Browse("software", location: "Boston");
+var nyc = await Browse("software", location: "New York");
+var cleared = await Browse("software");
+foreach (var result in new[] { second, boston, nyc, cleared })
+{
+    Console.WriteLine(string.Join(", ", result.Titles));
+    foreach (var count in result.Counts) Console.WriteLine(count);
+}
+```
+
+</CodeGroup>
+
+## 2. Build the Location Filter from the First Response
+
+For the first page of `software`, PostgreSQL returns two rows. Here are the job titles and a summary of the counts in each row.
+
+| `title`           | `locations.buckets`  |
+| ----------------- | -------------------- |
+| Software Engineer | New York 2, Boston 1 |
+| Backend Developer | New York 2, Boston 1 |
+
+The title belongs to **one listing**. The counts describe **the entire search**. Both jobs on page 1 are in New York. The Boston count comes from “Junior Software Developer” on page 2.
+
+- **Job listings.** Render one card per row, using `title` as the heading on each card.
+- **Location filter.** Build the filter once from `locations.buckets` in the first row. Each bucket gives you one option. For example, `{"key": "Boston", "doc_count": 1}` becomes **Boston (1)**. Adding the counts from both rows would double them.
+
+The Django, SQLAlchemy, and Rails examples already split the response into `titles` for the listings and `counts` for the filter. EF Core returns `Titles` and `Counts`.
+
+## 3. Let Candidates Switch Locations
+
+Go to page 2. The only listing is “Junior Software Developer”. The location counts stay the same.
+
+Select **Boston**. Keep `software` as the search term, pass `Boston` as the location, and reset the page to 1. Only one opening matches, so staying on page 2 would show an empty list.
+
+The query now returns “Junior Software Developer” and a single count, **Boston (1)**. Update the listings and mark Boston as selected. Keep the original options visible so the candidate can switch directly to **New York**.
+
+When the candidate clears the location, request page 1 with no location selected. If they change the search term or salary range, fetch fresh counts and replace the saved options.
+
+## Check the Results
+
+Try these actions in order. Keep **New York (2)** and **Boston (1)** visible in the filter throughout. The last column shows the counts each query returns.
+
+| Action              | Jobs on the page                     | Counts returned by the query |
+| ------------------- | ------------------------------------ | ---------------------------- |
+| Open page 1         | Software Engineer, Backend Developer | New York 2, Boston 1         |
+| Open page 2         | Junior Software Developer            | New York 2, Boston 1         |
+| Select Boston       | Junior Software Developer            | Boston 1                     |
+| Switch to New York  | Software Engineer, Backend Developer | New York 2                   |
+| Clear the selection | Software Engineer, Backend Developer | New York 2, Boston 1         |
+
+“Senior Software Engineer” is closed, so it never appears in the results or counts.
+
+## Troubleshooting
+
+- **Boston is missing on page 1.** Check that you count matches before pagination. The salary filter in the [ranked search guide](/guides/full-text-search) would exclude the Boston opening.
+- **An empty page has no counts.** The query needs a row to carry the counts. If a new search returns no matches, clear the filter options. If a later page is empty, keep the options and let the candidate return to the previous page.
+
+## Next Steps
+
+Try grouping by `department` or `employment_type`. Change both the `terms` field and the equality filter to the new column. For `software`, the same three jobs give you **Engineering (2)** and **Education (1)** by department, or **Full time (2)** and **Contract (1)** by employment type.
+
+Use [full-text search](/guides/full-text-search) to rank listings by relevance or [add autocomplete](/guides/autocomplete) to the search box.

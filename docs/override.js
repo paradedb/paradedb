@@ -44,15 +44,20 @@
   document.head.appendChild(script);
 })();
 
-// Keep the Start flow's framework choice consistent between regular Tabs and
+// Keep the framework choice consistent across Start and Guides, including
 // CodeGroups. Mintlify reads CodeGroup choices into Tabs, but Tabs do not write
 // back to CodeGroups.
 (function () {
   const storageKey = "paradedb-docs-framework-tab";
-  const startPaths = new Set([
+  const frameworkPaths = new Set([
     "/start/configure-your-environment",
     "/start/create-your-first-index",
     "/start/run-queries",
+    "/start/migrations",
+    "/guides/orm-migrations",
+    "/guides/full-text-search",
+    "/guides/autocomplete",
+    "/guides/faceted-search",
   ]);
   const frameworks = new Set([
     "SQL",
@@ -74,12 +79,12 @@
   let applyingStoredTab = false;
   let applyQueued = false;
 
-  function isStartFlowPage() {
+  function isFrameworkPage() {
     const pathname = window.location.pathname
       .replace(/\/$/, "")
       .replace(/^\/docs(?=\/)/, "");
 
-    return startPaths.has(pathname);
+    return frameworkPaths.has(pathname);
   }
 
   function normalizeLabel(value) {
@@ -202,7 +207,7 @@
   function rememberFrameworkTab(event) {
     if (
       applyingStoredTab ||
-      !isStartFlowPage() ||
+      !isFrameworkPage() ||
       !(event.target instanceof Element)
     ) {
       return;
@@ -231,7 +236,7 @@
     window.requestAnimationFrame(() => {
       applyQueued = false;
 
-      if (!isStartFlowPage()) {
+      if (!isFrameworkPage()) {
         return;
       }
 

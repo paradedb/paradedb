@@ -1,0 +1,330 @@
+---
+title: Advanced Full-Text Search
+description: Rank results by relevance and find matches for misspelled search terms.
+canonical: https://www.paradedb.com/docs/guides/full-text-search
+---
+
+A candidate searches for `software engineer`. We want “Software Engineer” to appear first. We also want to include “Backend Developer” because the description invites candidates to join the team as a software engineer.
+
+We’ll give title matches more weight. Then we’ll try a separate fuzzy search to help candidates who mistype a word.
+
+## Before You Start
+
+[Migrate the jobs table and search index](/guides/orm-migrations) before running these queries. To reproduce the results, load the [sample jobs](/guides/orm-migrations#sample-jobs).
+
+The index uses [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode) for `title` and `description`. It also includes `is_open` and `salary` for filtering, and `id` and `location` for the results list.
+
+## 1. Rank Openings by Relevance
+
+A single word in a job title can be a useful match. In a longer description, a word like “software” could refer to a tool that anyone in the company uses. We’ll match any search word in the title, require all the words for a description match, and double the weight of title matches.
+
+Search for `software engineer` among open jobs that pay more than 100,000 USD a year. Sort by BM25 score and use the job ID to break ties.
+
+<CodeGroup>
+```sql SQL
+SELECT id, title, location, pdb.score(id) AS score
+FROM guide_jobs
+WHERE (title ||| 'software engineer'::pdb.boost(2) OR description &&& 'software engineer')
+  AND is_open AND salary > 100000
+ORDER BY score DESC, id
+LIMIT 20;
+```
+
+```ts Prisma
+const query = "software engineer";
+const ranked = await jobBoard.query(
+  jobs
+    .select((f) => ({
+      id: f.id,
+      title: f.title,
+      location: f.location,
+      score: search.score(f.id),
+    }))
+    .where((f, fn) =>
+      fn.and(
+        fn.or(
+          search.matchAny(f.title, search.boost(query, 2)),
+          search.matchAll(f.description, query),
+        ),
+        fn.eq(f.is_open, true),
+        fn.gt(f.salary, 100000),
+      ),
+    )
+    .orderBy("score", { direction: "desc" })
+    .orderBy("id")
+    .limit(20)
+    .build(),
+);
+console.log(ranked);
+```
+
+```ts Drizzle
+const query = "software engineer";
+const ranked = await db
+  .select({
+    id: jobs.id,
+    title: jobs.title,
+    location: jobs.location,
+    score: search.score(jobs.id),
+  })
+  .from(jobs)
+  .where(
+    and(
+      or(
+        search.matchAny(jobs.title, search.boost(query, 2)),
+        search.matchAll(jobs.description, query),
+      ),
+      eq(jobs.isOpen, true),
+      gt(jobs.salary, 100000),
+    ),
+  )
+  .orderBy(desc(search.score(jobs.id)), jobs.id)
+  .limit(20);
+console.log(ranked);
+```
+
+```python Django
+from django.db.models import Q
+from paradedb import Boost, MatchAll, MatchAny, ParadeDB, Score
+
+
+def search_jobs(query: str):
+    return (
+        Job.objects.filter(
+            Q(title=ParadeDB(MatchAny(Boost(query, 2))))
+            | Q(description=ParadeDB(MatchAll(query))),
+            is_open=True,
+            salary__gt=100000,
+        )
+        .annotate(score=Score())
+        .values("id", "title", "location", "score")
+        .order_by("-score", "id")[:20]
+    )
+
+
+ranked = list(search_jobs("software engineer"))
+print(ranked)
+```
+
+```python SQLAlchemy
+from sqlalchemy import or_, select
+from paradedb.sqlalchemy import pdb, search
+
+query = "software engineer"
+score = pdb.score(Job.id)
+available = select(Job.id, Job.title).where(Job.is_open.is_(True))
+
+ranked = session.execute(
+    available.add_columns(Job.location, score.label("score"))
+    .where(
+        or_(
+            search.match_any(Job.title, search.boost(query, 2.0)),
+            search.match_all(Job.description, query),
+        ),
+        Job.salary > 100000,
+    )
+    .order_by(score.desc(), Job.id)
+    .limit(20)
+).all()
+print(ranked)
+```
+
+```ruby Rails
+ranked = Job.search(:title)
+  .match_any(ParadeDB.boost("software engineer", 2))
+  .or(Job.search(:description).match_all("software engineer"))
+  .where(is_open: true)
+  .where("salary > ?", 100000)
+  .with_score
+  .select(:id, :title, :location)
+  .order(search_score: :desc, id: :asc)
+  .limit(20)
+
+puts ranked.map { |job| [job.title, job.search_score] }.inspect
+```
+
+```cs EF Core
+var query = "software engineer";
+var available = dbContext.Set<Job>().Where(p => p.IsOpen);
+var ranked = await available
+    .Where(p => p.Salary > 100000 && (
+        EF.Functions.MatchAny(p.Title, Pdb.Boost(query, 2)) ||
+        EF.Functions.MatchAll(p.Description, query)))
+    .OrderByDescending(p => EF.Functions.Score(p.Id))
+    .ThenBy(p => p.Id)
+    .Select(p => new { p.Id, p.Title, p.Location, Score = EF.Functions.Score(p.Id) })
+    .Take(20)
+    .ToListAsync();
+
+foreach (var row in ranked) Console.WriteLine($"{row.Title}: {row.Score}");
+```
+
+</CodeGroup>
+
+You should see “Software Engineer” first and “Backend Developer” second. “Junior Software Developer” matches a title word but pays only 85,000 USD. “Senior Software Engineer” is closed.
+
+Use each result’s `id` to link the title to the job listing. Show the location alongside it.
+
+## 2. Handle Typos in Job Titles
+
+A candidate types `enginere` and gets no exact matches. The last two letters of `engineer` are swapped. We’ll use fuzzy search to allow one edit and count that swap as a single edit.
+
+Run this search on its own to find up to ten open positions at any salary. If you use it as a fallback for the ranked search, apply the same salary filter so the results still meet the candidate’s requirements.
+
+<CodeGroup>
+```sql SQL
+SELECT id, title
+FROM guide_jobs
+WHERE title === 'enginere'::pdb.fuzzy(1, f, t) AND is_open
+ORDER BY id
+LIMIT 10;
+```
+
+```ts Prisma
+const fuzzy = await jobBoard.query(
+  jobs
+    .select("id", "title")
+    .where((f, fn) =>
+      fn.and(
+        search.term(f.title, search.fuzzy("enginere", 1, false, true)),
+        fn.eq(f.is_open, true),
+      ),
+    )
+    .orderBy("id")
+    .limit(10)
+    .build(),
+);
+console.log(fuzzy);
+```
+
+```ts Drizzle
+const fuzzy = await db
+  .select({ id: jobs.id, title: jobs.title })
+  .from(jobs)
+  .where(
+    and(
+      search.term(jobs.title, search.fuzzy("enginere", 1, false, true)),
+      eq(jobs.isOpen, true),
+    ),
+  )
+  .orderBy(jobs.id)
+  .limit(10);
+console.log(fuzzy);
+```
+
+```python Django
+from paradedb import Fuzzy, ParadeDB, Term
+
+
+def fuzzy_lookup(term: str):
+    return (
+        Job.objects.filter(
+            title=ParadeDB(
+                Fuzzy(Term(term), 1, prefix=False, transposition_cost_one=True)
+            ),
+            is_open=True,
+        )
+        .values("id", "title")
+        .order_by("id")[:10]
+    )
+
+
+fuzzy = list(fuzzy_lookup("enginere"))
+print(fuzzy)
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from paradedb.sqlalchemy import search
+
+fuzzy = session.execute(
+    select(Job.id, Job.title)
+    .where(
+        Job.is_open.is_(True),
+        search.term(Job.title, search.fuzzy("enginere", 1, transpose_cost_one=True)),
+    )
+    .order_by(Job.id)
+    .limit(10)
+).all()
+print(fuzzy)
+```
+
+```ruby Rails
+fuzzy = Job.search(:title)
+  .term(ParadeDB.fuzzy("enginere", 1, transposition_cost_one: true))
+  .where(is_open: true)
+  .select(:id, :title)
+  .order(:id)
+  .limit(10)
+
+puts fuzzy.map(&:title).inspect
+```
+
+```cs EF Core
+var fuzzy = await dbContext.Set<Job>()
+    .Where(p => p.IsOpen)
+    .Where(p => EF.Functions.Term(p.Title, Pdb.Fuzzy("enginere", 1, false, true)))
+    .OrderBy(p => p.Id)
+    .Select(p => new { p.Id, p.Title })
+    .Take(10)
+    .ToListAsync();
+
+foreach (var row in fuzzy) Console.WriteLine(row.Title);
+```
+
+</CodeGroup>
+
+You should see only “Software Engineer”. The typo also matches “Senior Software Engineer”, but that position is closed.
+
+## Troubleshooting
+
+<Tabs>
+<Tab title="SQL">
+
+- **A filtered search is slow.** Run `EXPLAIN` on the ranked query and look for a ParadeDB scan. Check that the search index includes `is_open`, `salary`, and `id`.
+- **The fuzzy search misses “Software Engineer”.** Check the last argument to `pdb.fuzzy(1, f, t)`. The `t` counts the swapped letters in `enginere` as one edit.
+
+</Tab>
+<Tab title="Prisma">
+
+- **A filtered search is slow.** Check that the search index includes `is_open` and `salary` for the filters and `id` for breaking ties.
+- **`guide_jobs` is missing from `jobBoard.sql.public`.** Check that the `Job` model has `@@map("guide_jobs")` and that your client uses the latest contract.
+- **The migration plan omits the search index.** Check that `Job` declares `@@index` with `type: "paradedb"`. Run `npx prisma contract emit` after updating the schema and before generating the plan.
+
+</Tab>
+<Tab title="Drizzle">
+
+- **A filtered search is slow.** Check that the index includes the columns used by `eq()`, `gt()`, and `orderBy()`. In the ranked query, those include `is_open`, `salary`, and `id`.
+- **Drizzle Kit tries to create `guide_jobs` again.** Check the schema path and migration history before applying the index migration.
+- **PostgreSQL can’t find the `paradedb` access method.** Check that ParadeDB is installed on the server and that the migration enables `pg_search` before creating the index.
+
+</Tab>
+<Tab title="Django">
+
+- **A filtered search is slow.** Run `search_jobs("software engineer").explain()` in the Django shell. Look for a ParadeDB scan and check that the index includes `is_open`, `salary`, and `id`.
+- **A custom manager method is missing.** Check whether assigning `ParadeDBManager()` to `Job.objects` replaced your custom manager. Preserve its methods when adding search support.
+- **Django can’t find the `paradedb` access method.** Check that `migrations.RunSQL` enables `pg_search` before `migrations.AddIndex` runs and that the migration role can enable the extension.
+
+</Tab>
+<Tab title="SQLAlchemy">
+
+**A later Alembic revision drops `guide_jobs_idx`.** The index is managed by a migration outside the `Job` model. Remove the unintended drop before applying the revision. In `env.py`, use Alembic’s `include_object` hook to exclude the reflected index named `guide_jobs_idx` from autogeneration.
+
+</Tab>
+<Tab title="Rails">
+
+- **A filtered search is slow.** Run `ranked.explain` in the Rails console. Check that the search index includes both columns used by `.where`, `is_open` and `salary`.
+- **PostgreSQL can’t find the `paradedb` access method.** Check that the migration enabled `pg_search` in the database for the current Rails environment.
+- **The test database has no search index.** If you load it from `db/schema.rb`, check that the file includes `add_paradedb_index` for `guide_jobs`.
+
+</Tab>
+<Tab title="EF Core">
+
+**EF Core can’t translate the LINQ query.** Check that `dbContext` uses `UseParadeDb()`. Apply the filters and sort order to `IQueryable` before calling `ToListAsync()` so PostgreSQL can evaluate the query.
+
+</Tab>
+</Tabs>
+
+## Next Steps
+
+Use the same index to [suggest titles as users type](/guides/autocomplete) or [let users filter results by location](/guides/faceted-search).

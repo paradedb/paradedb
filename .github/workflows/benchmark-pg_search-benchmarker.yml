@@ -150,8 +150,12 @@ jobs:
       - name: Prepare HN index
         if: env.SEGMENT_MODE != ''
         run: |
+          set -eo pipefail
           cd benchmarker/datasets/hackernews
-          find . -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum | jq -R 'split(" ")[0]' > "$SEGMENT_OUTPUT/heap.json"
+          {
+            sed -E '/^(assets_)?pulled_at:/d' dataset.yaml | sha256sum
+            find . -type f ! -path ./dataset.yaml -print0 | sort -z | xargs -0 sha256sum
+          } | sha256sum | jq -R 'split(" ")[0]' > "$SEGMENT_OUTPUT/heap.json"
           node "$SEGMENT_SCRIPT" indexes paradedb/post.sql
 
       - name: Load Data (paradedb)

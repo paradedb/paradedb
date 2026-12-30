@@ -387,7 +387,6 @@ impl IoPolicy {
 struct ConnectionIo {
     runtime: Runtime,
     connection: AbortHandle,
-    cancel: tokio_postgres::CancelToken,
     policy: IoPolicy,
 }
 
@@ -402,19 +401,7 @@ impl ConnectionIo {
                 return result;
             }
             eprintln!("stressgres: database operation exceeded its deadline, closing connection (outcome may be unknown)");
-            // Closing the socket alone can leave Postgres holding locks until the
-            // statement finishes. Stop polling the connection first so the caller
-            // still sees a closed connection and retries on a fresh session.
             self.connection.abort();
-            // Shutdown already sends its own cancellation requests.
-            if self.policy.operation_timeout.is_some() && self.policy.shutdown.read().is_none() {
-                let cancel = self.cancel.cancel_query(Conn::tls_connector());
-                match self.policy.wait(tokio::time::timeout(Duration::from_secs(1), cancel)).await {
-                    Some(Ok(Ok(()))) => {}
-                    Some(Ok(Err(err))) => eprintln!("stressgres: query cancellation failed: {err}"),
-                    _ => eprintln!("stressgres: query cancellation timed out"),
-                }
-            }
             operation.await
         })
     }
@@ -437,14 +424,12 @@ impl WorkerClient {
                     "database connection exceeded its deadline",
                 )
             })??;
-        let cancel = client.cancel_token();
         let connection = runtime.spawn(connection).abort_handle();
         Ok(Self {
             client,
             io: ConnectionIo {
                 runtime,
                 connection,
-                cancel,
                 policy: policy.clone(),
             },
         })

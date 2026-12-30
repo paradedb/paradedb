@@ -34,15 +34,6 @@ fn read_packet(stream: &mut TcpStream) -> Vec<u8> {
 
 #[test]
 fn shutdown_closes_query_socket_after_cancel_request_is_sent() {
-    check_query_cancellation(None);
-}
-
-#[test]
-fn operation_timeout_cancels_query_and_closes_socket() {
-    check_query_cancellation(Some(Duration::from_millis(250)));
-}
-
-fn check_query_cancellation(operation_timeout: Option<Duration>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let addr = listener.local_addr().unwrap();
     let (query_seen, wait_for_query) = mpsc::channel();
@@ -77,7 +68,6 @@ fn check_query_cancellation(operation_timeout: Option<Duration>) {
     });
 
     let policy = IoPolicy {
-        operation_timeout,
         interrupt_shutdown: true,
         ..IoPolicy::default()
     };
@@ -101,27 +91,23 @@ fn check_query_cancellation(operation_timeout: Option<Duration>) {
     });
 
     wait_for_query.recv_timeout(TEST_TIMEOUT).unwrap();
-    if operation_timeout.is_none() {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        tokio::time::timeout(TEST_TIMEOUT, token.cancel_query(Conn::tls_connector()))
+            .await
+            .unwrap()
             .unwrap();
-        runtime.block_on(async {
-            tokio::time::timeout(TEST_TIMEOUT, token.cancel_query(Conn::tls_connector()))
-                .await
-                .unwrap()
-                .unwrap();
-        });
-        wait_for_cancel.recv_timeout(TEST_TIMEOUT).unwrap();
-        assert!(matches!(
-            wait_for_result.try_recv(),
-            Err(mpsc::TryRecvError::Empty)
-        ));
+    });
+    wait_for_cancel.recv_timeout(TEST_TIMEOUT).unwrap();
+    assert!(matches!(
+        wait_for_result.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
 
-        *policy.shutdown.write() = Some(Instant::now());
-    } else {
-        wait_for_cancel.recv_timeout(TEST_TIMEOUT).unwrap();
-    }
+    *policy.shutdown.write() = Some(Instant::now());
     wait_for_result.recv_timeout(TEST_TIMEOUT).unwrap();
     worker.join().unwrap();
     proxy.join().unwrap();

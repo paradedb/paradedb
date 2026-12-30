@@ -6,7 +6,9 @@ canonical: https://www.paradedb.com/docs/start/ai-agents
 
 ## MCP Server
 
-The ParadeDB [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server lets your agent search the docs and website, look up SQL examples, and manage ParadeDB Cloud resources. Public content is available without signing in. The server doesn't run SQL against your database.
+The ParadeDB [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server lets your agent search the docs and website, look up SQL examples, and manage ParadeDB Cloud resources. Public content is available without signing in, while managing Cloud resources requires OAuth.
+
+The MCP server currently has no direct access to your database and can't run SQL against it.
 
 <Tabs>
 <Tab title="Claude Code">

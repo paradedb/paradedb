@@ -268,22 +268,27 @@ foreach (var result in new[] { second, clothing, footwear, cleared })
 
 </CodeGroup>
 
-## 2. Show the Filter Beside the Results
+## 2. Build the Category Filter from the First Response
 
-Show the titles in the order the query returns them. On page 1, you should see “Running shoes” and “Trail trainers”. The query uses the product ID to break ties when two ratings are equal.
+For the first page of `running`, PostgreSQL returns two rows. Here are the product names and a summary of the category counts in each row.
 
-To build the filter, read `categories.buckets` from the first row. Every row on the page carries the same counts. Use each bucket’s `key` as the label and `doc_count` as the number beside it. The Django, SQLAlchemy, Rails, and EF Core examples already turn those pairs into a dictionary.
+| `title`        | `categories.buckets`   |
+| -------------- | ---------------------- |
+| Running shoes  | Footwear 2, Clothing 1 |
+| Trail trainers | Footwear 2, Clothing 1 |
 
-| Filter option | Products counted              |
-| ------------- | ----------------------------- |
-| Footwear (2)  | Running shoes, Trail trainers |
-| Clothing (1)  | Running shorts                |
+The title belongs to **one product**. The counts describe **the entire search**. “Running shoes” and “Trail trainers” are both footwear. The Clothing count comes from “Running shorts” on page 2.
 
-Save these options for the current search. We’ll need them when the shopper switches categories.
+- **Product list.** Render one product card per row, using `title` as the heading on each card.
+- **Category filter.** Build the filter once from `categories.buckets` in the first row. Each bucket gives you one option. For example, `{"key": "Clothing", "doc_count": 1}` becomes **Clothing (1)**. Adding the counts from both rows would double them.
+
+The Django, SQLAlchemy, and Rails examples already split the response into `titles` for the product list and `counts` for the filter. EF Core returns `Titles` and `Counts`.
 
 ## 3. Let the Shopper Switch Categories
 
-Select **Clothing** on page 2. Keep `running` as the search term, pass `Clothing` as the category, and reset the page to 1. Only one product matches, so staying on page 2 would show an empty list.
+Go to page 2. The product list now contains only “Running shorts”. The category counts stay the same.
+
+Select **Clothing**. Keep `running` as the search term, pass `Clothing` as the category, and reset the page to 1. Only one product matches, so staying on page 2 would show an empty list.
 
 The query now returns “Running shorts” and a single category count, **Clothing (1)**. Update the product list and mark Clothing as selected. Keep the original filter options visible so the shopper can switch directly to **Footwear**.
 

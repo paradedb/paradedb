@@ -372,7 +372,8 @@ pub unsafe fn do_merge(index: &PgSearchRelation, style: MergeStyle) -> anyhow::R
     #[cfg(feature = "pg_test")]
     crate::postgres::storage::coordination_test::selection_pause();
     merge_policy.set_mergeable_segment_entries(&metadata, &merge_lock, &merger);
-    let (candidates, largest_layer_size, skipped) = merge_policy.simulate_supported(&merger)?;
+    let (merge_lock, candidates, largest_layer_size, skipped) =
+        merge_policy.simulate_supported(&merger, &metadata, merge_lock)?;
     warn_unsupported_vector_merge(index, skipped);
     let no_candidates = matches!(style, MergeStyle::Background)
         && candidates.is_empty()
@@ -410,14 +411,15 @@ pub unsafe fn do_merge(index: &PgSearchRelation, style: MergeStyle) -> anyhow::R
                 .min_by_key(|(layer, _)| *layer)
         };
         merge_policy.prepare_backpressure(layer_sizes.backpressure_layer_size);
-        let (backpressure_candidates, _, skipped) = merge_policy.simulate_supported(&merger)?;
+        let (merge_lock, backpressure_candidates, _, skipped) =
+            merge_policy.simulate_supported(&merger, &metadata, merge_lock)?;
         warn_unsupported_vector_merge(index, skipped);
         let candidate = backpressure(
             &backpressure_candidates,
             layer_sizes.visible_segment_count,
             target_segment_count,
         )
-        .or(foreground_candidate);
+        .or_else(|| foreground_candidate.filter(|candidate| merge_policy.is_mergeable(candidate)));
         if let Some(candidate) = candidate {
             merge_index(
                 index,
@@ -546,8 +548,8 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
             #[cfg(feature = "pg_test")]
             crate::postgres::storage::coordination_test::selection_pause();
             merge_policy.set_mergeable_segment_entries(&metadata, &merge_lock, &merger);
-            let (mut candidates, _, skipped) = merge_policy
-                .simulate_supported(&merger)
+            let (merge_lock, mut candidates, _, skipped) = merge_policy
+                .simulate_supported(&merger, &metadata, merge_lock)
                 .expect("should be able to validate merge candidates");
             warn_unsupported_vector_merge(&index, skipped);
             if validating {
@@ -1039,7 +1041,9 @@ mod tests {
         assert_eq!(layers.visible_segment_count, ids.len());
         let mut policy = LayeredMergePolicy::new(layers.combined());
         policy.set_mergeable_segment_entries(&metadata, &merge_lock, &merger);
-        let (candidates, _, _) = policy.simulate_supported(&merger).unwrap();
+        let (merge_lock, candidates, _, _) = policy
+            .simulate_supported(&merger, &metadata, merge_lock)
+            .unwrap();
         assert_eq!(
             candidates
                 .iter()

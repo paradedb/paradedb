@@ -520,6 +520,14 @@ impl MVCCDirectory {
         &self.indexrel
     }
 
+    pub(crate) fn build_directory(&self) -> BuildDirectory {
+        self.stage
+            .as_ref()
+            .map_or_else(BuildDirectory::new, |stage| {
+                stage.get_or_init(BuildDirectory::for_s3).clone()
+            })
+    }
+
     pub fn with_mvcc_style(index_relation: &PgSearchRelation, mvcc_style: MvccSatisfies) -> Self {
         let target = Target::from(index_relation);
         Self {
@@ -858,7 +866,13 @@ impl MVCCDirectory {
 
             match entry {
                 LoadedSegmentMetaEntry::Persisted { meta, entry } => {
+                    if entry.remote.base {
+                        self.remote.remove(entry.pintest_blockno());
+                    }
                     if let Some(mask) = entry.delete {
+                        if entry.remote.mask {
+                            self.remote.remove(mask.file_entry.starting_block);
+                        }
                         pin_cushion.remove(mask.file_entry.starting_block);
                     }
                     for path in meta.get_component_paths() {

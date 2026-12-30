@@ -31,13 +31,17 @@ use crate::postgres::storage::block::{
     SegmentMetaEntryImmutable,
 };
 use crate::postgres::storage::metadata::MetaPage;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use cache::Probe;
 pub use cache::Scratch;
-use paradedb_s3::{BLOCK_BYTES, DigestBytes, Object, Profile, Store, digest};
+use paradedb_s3::{
+    BLOCK_BYTES, DigestBytes, MalformedGet, Object, Profile, Store, digest, part_bytes,
+};
 use parking_lot::Mutex;
 use pgrx::{GucContext, GucFlags, GucRegistry, GucSetting, pg_sys};
-use pgrx::{PgXactCallbackEvent, register_xact_callback};
+use pgrx::{
+    PgSubXactCallbackEvent, PgXactCallbackEvent, register_subxact_callback, register_xact_callback,
+};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -54,8 +58,8 @@ use tantivy::{Directory, HasLen, IndexMeta};
 
 const FORMAT: u8 = 1;
 const RANGE_BLOCKS: usize = 32;
-// Tantivy interleaves the term dictionary, postings and positions while merging.
-const STREAM_BLOCKS: usize = 3;
+const WINDOW_BYTES: usize = 8 * 1024 * 1024;
+const WINDOW_ENTRIES: usize = 64;
 const VERIFY_ATTEMPTS: usize = 2;
 const TRAILER: usize = size_of::<u64>();
 static PROFILES: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
@@ -146,23 +150,37 @@ impl Target {
     }
 }
 
+type OriginalTargets = HashMap<(pg_sys::Oid, pg_sys::Oid), (pg_sys::SubTransactionId, Target)>;
+
 thread_local! {
-    static ORIGINAL_TARGETS: RefCell<HashMap<pg_sys::Oid, Target>> = RefCell::default();
+    static ORIGINAL_TARGETS: RefCell<Option<OriginalTargets>> = const { RefCell::new(None) };
 }
 
 pub fn defer_profile_change(index: &PgSearchRelation) {
     let target = Target::from(index);
+    let subid = unsafe { pg_sys::GetCurrentSubTransactionId() };
     ORIGINAL_TARGETS.with_borrow_mut(|saved| {
-        if saved.is_empty() {
+        let targets = saved.get_or_insert_with(|| {
             for event in [
                 PgXactCallbackEvent::Commit,
                 PgXactCallbackEvent::Abort,
                 PgXactCallbackEvent::Prepare,
             ] {
-                register_xact_callback(event, || ORIGINAL_TARGETS.with_borrow_mut(HashMap::clear));
+                register_xact_callback(event, || ORIGINAL_TARGETS.set(None));
             }
-        }
-        saved.entry(index.oid()).or_insert(target);
+            // Subtransaction IDs increase, including across released nested savepoints.
+            register_subxact_callback(PgSubXactCallbackEvent::AbortSub, |aborted, _| {
+                ORIGINAL_TARGETS.with_borrow_mut(|saved| {
+                    if let Some(targets) = saved {
+                        targets.retain(|_, (subid, _)| *subid < aborted);
+                    }
+                });
+            });
+            HashMap::default()
+        });
+        targets
+            .entry((target.index, target.file))
+            .or_insert((subid, target));
     });
 }
 
@@ -178,9 +196,9 @@ impl From<&PgSearchRelation> for Target {
         let file = index.rd_locator.relNumber;
         ORIGINAL_TARGETS.with_borrow(|saved| {
             saved
-                .get(&index.oid())
-                .filter(|previous| previous.file == file)
-                .cloned()
+                .as_ref()
+                .and_then(|targets| targets.get(&(index.oid(), file)))
+                .map(|(_, target)| target.clone())
                 .unwrap_or_else(|| Self {
                     index: index.oid(),
                     file,
@@ -281,6 +299,11 @@ fn upload(index: &PgSearchRelation, files: Files, prepared: &mut Prepared) -> Re
             .checked_add(file.len())
             .context("S3 segment too large")?;
     }
+    part_bytes(
+        offset
+            .checked_add(TRAILER)
+            .context("S3 segment too large")?,
+    )?;
     for first in (0..offset).step_by(BLOCK_BYTES) {
         pgrx::check_for_interrupts();
         footer.checksums.push(digest(&read_parts(
@@ -291,12 +314,7 @@ fn upload(index: &PgSearchRelation, files: Files, prepared: &mut Prepared) -> Re
     let mut tail = serde_json::to_vec(&footer)?;
     tail.extend_from_slice(&(tail.len() as u64).to_le_bytes());
     let uuid = SegmentId::generate_random().uuid_string();
-    let prefix = location.prefix.trim_matches('/');
-    let key = if prefix.is_empty() {
-        uuid
-    } else {
-        format!("{prefix}/{uuid}")
-    };
+    let key = format!("{}{uuid}", location.key_prefix());
     let object = store.upload(key, offset + tail.len(), |range| {
         let mut bytes = read_parts(&files, range.start.min(offset)..range.end.min(offset))?;
         ensure!(
@@ -358,11 +376,21 @@ pub(super) fn prepare(
     prepared: &mut Prepared,
 ) -> Result<()> {
     let mut local_files = Files::new();
+    let mut staged: HashMap<SegmentId, Vec<PathBuf>> = HashMap::default();
+    for path in stage.segment_files(meta.segments.iter().map(|s| s.id())) {
+        staged
+            .entry(path.segment_id().unwrap())
+            .or_default()
+            .push(path);
+    }
     for segment in &meta.segments {
         let id = segment.id();
+        let Some(paths) = staged.remove(&id) else {
+            continue;
+        };
         let mut base = Files::new();
         let mut masks = Files::new();
-        for path in stage.segment_files([id]) {
+        for path in paths {
             let group = match path.component_type() {
                 Some(SegmentComponent::Delete) => &mut masks,
                 Some(SegmentComponent::Store | SegmentComponent::TempStore) => {
@@ -412,21 +440,70 @@ pub(super) fn prepare(
     Ok(())
 }
 
+#[derive(Debug, Default)]
+struct Window<K, V> {
+    entries: VecDeque<(K, V, usize)>,
+    bytes: usize,
+}
+
+impl<K: Eq, V> Window<K, V> {
+    const fn new() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            bytes: 0,
+        }
+    }
+
+    fn get(&mut self, key: &K) -> Option<&V> {
+        let slot = self.entries.iter().position(|(k, _, _)| k == key)?;
+        if slot > 0 {
+            let entry = self.entries.remove(slot).unwrap();
+            self.entries.push_front(entry);
+        }
+        Some(&self.entries[0].1)
+    }
+
+    fn insert(&mut self, key: K, value: V, bytes: usize) {
+        if bytes > WINDOW_BYTES {
+            return;
+        }
+        if let Some(slot) = self.entries.iter().position(|(k, _, _)| *k == key) {
+            self.bytes -= self.entries.remove(slot).unwrap().2;
+        }
+        while self.entries.len() >= WINDOW_ENTRIES || self.bytes + bytes > WINDOW_BYTES {
+            self.bytes -= self.entries.pop_back().unwrap().2;
+        }
+        self.bytes += bytes;
+        self.entries.push_front((key, value, bytes));
+    }
+}
+
+// Interleaved reads of terms, postings and positions share a single budget per directory.
+type StreamWindow = Arc<Mutex<Window<(DigestBytes, usize), Vec<u8>>>>;
+static FOOTERS: Mutex<Window<DigestBytes, Arc<Footer>>> = Mutex::new(Window::new());
+
 #[derive(Debug)]
 struct Reader {
     identity: DigestBytes,
     descriptor: Descriptor,
     store: Store,
-    footer: OnceLock<Footer>,
+    footer: OnceLock<Arc<Footer>>,
     admit: bool,
     trace: Option<Trace>,
-    window: Mutex<VecDeque<(usize, Vec<u8>)>>,
+    window: StreamWindow,
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Readers(Mutex<HashMap<pg_sys::BlockNumber, Arc<Reader>>>);
+pub(super) struct Readers {
+    readers: Mutex<HashMap<pg_sys::BlockNumber, Arc<Reader>>>,
+    window: StreamWindow,
+}
 
 impl Readers {
+    pub fn remove(&self, block: pg_sys::BlockNumber) {
+        self.readers.lock().remove(&block);
+    }
+
     pub fn open(
         &self,
         index: &PgSearchRelation,
@@ -435,10 +512,10 @@ impl Readers {
         style: &MvccSatisfies,
         trace: Option<Trace>,
     ) -> Result<Arc<dyn FileHandle>> {
-        let mut map = self.0.lock();
+        let mut map = self.readers.lock();
         let block = entry.starting_block;
         if let Entry::Vacant(slot) = map.entry(block) {
-            let (descriptor, store) = run_on_main_thread(|_| -> Result<_> {
+            let (identity, descriptor, store) = run_on_main_thread(|_| -> Result<_> {
                 let bytes = unsafe { LinkedBytesList::open(index, block).read_all() };
                 let descriptor: Descriptor = serde_json::from_slice(&bytes)?;
                 ensure!(descriptor.format == FORMAT, "unsupported S3 descriptor");
@@ -450,20 +527,20 @@ impl Readers {
                     "S3 profile no longer matches stored location"
                 );
                 let store = Store::new(current, interrupted, stalled);
-                Ok((descriptor, store))
+                Ok((digest(&bytes), descriptor, store))
             })?;
             let admit = matches!(
                 style,
                 MvccSatisfies::Snapshot | MvccSatisfies::ParallelWorker(_)
             );
             slot.insert(Arc::new(Reader {
-                identity: digest(&serde_json::to_vec(&descriptor)?),
+                identity,
                 descriptor,
                 store,
                 footer: OnceLock::new(),
                 admit,
                 trace,
-                window: Default::default(),
+                window: self.window.clone(),
             }));
         }
         Ok(Arc::new(Handle {
@@ -487,6 +564,7 @@ impl Reader {
 
     fn download(&self, range: Range<usize>, expected: &[DigestBytes]) -> Result<Vec<u8>> {
         for attempt in 1..=VERIFY_ATTEMPTS {
+            ensure!(!interrupted(), "S3 request cancelled");
             let start = Instant::now();
             let result = self.store.read(&self.descriptor.object, range.clone());
             self.record(S3Stats {
@@ -495,18 +573,22 @@ impl Reader {
                 download_us: start.elapsed().as_micros() as u64,
                 ..Default::default()
             });
-            let data = result?;
-            if data
-                .chunks(BLOCK_BYTES)
-                .map(digest)
-                .eq(expected.iter().copied())
-            {
-                return Ok(data);
+            let failure = match result {
+                Ok(data)
+                    if data
+                        .chunks(BLOCK_BYTES)
+                        .map(digest)
+                        .eq(expected.iter().copied()) =>
+                {
+                    return Ok(data);
+                }
+                Ok(_) => anyhow!("S3 checksum mismatch"),
+                Err(error) if error.is::<MalformedGet>() => error,
+                Err(error) => return Err(error),
+            };
+            if attempt == VERIFY_ATTEMPTS {
+                return Err(failure);
             }
-            ensure!(
-                attempt < VERIFY_ATTEMPTS && !interrupted(),
-                "S3 checksum mismatch"
-            );
         }
         unreachable!()
     }
@@ -517,11 +599,12 @@ impl Reader {
         limit: usize,
         hashes: &[DigestBytes],
         mut emit: impl FnMut(usize, &[u8]),
-    ) -> Result<()> {
+    ) -> Result<bool> {
         ensure!(
             start <= limit && (limit - start).div_ceil(BLOCK_BYTES) == hashes.len(),
             "invalid S3 block span"
         );
+        let mut cacheable = self.admit;
         let mut i = 0;
         while i < hashes.len() {
             ensure!(!interrupted(), "S3 read cancelled");
@@ -533,7 +616,10 @@ impl Reader {
                 key.extend_from_slice(&pos.to_le_bytes());
                 key.extend_from_slice(hash);
                 match cache::probe(digest(&key), self.admit) {
-                    Probe::Bypass => pins.push(None),
+                    Probe::Bypass => {
+                        cacheable = false;
+                        pins.push(None);
+                    }
                     Probe::Fill(pin) => pins.push(Some(pin)),
                     Probe::Busy if pins.is_empty() => {
                         let begin = Instant::now();
@@ -573,7 +659,7 @@ impl Reader {
                 }
             }
         }
-        Ok(())
+        Ok(cacheable)
     }
 
     fn footer(&self) -> Result<&Footer> {
@@ -582,13 +668,17 @@ impl Reader {
         }
         let d = &self.descriptor;
         let mut tail = Vec::new();
-        self.blocks(
+        let cacheable = self.blocks(
             d.footer_start,
             d.object.length,
             &d.footer_blocks,
             |_, bytes| tail.extend_from_slice(bytes),
         )?;
         ensure!(digest(&tail) == d.footer_hash, "invalid S3 footer hash");
+        // Reuse only the decode. Every open still checks the profile and verifies the cached bytes.
+        if cacheable && let Some(footer) = FOOTERS.lock().get(&self.identity).cloned() {
+            return Ok(self.footer.get_or_init(|| footer));
+        }
         ensure!(tail.len() >= TRAILER, "truncated S3 footer");
         let (body, trailer) = tail.split_at(tail.len() - TRAILER);
         ensure!(
@@ -607,8 +697,18 @@ impl Reader {
             offset == d.footer_start && footer.checksums.len() == offset.div_ceil(BLOCK_BYTES),
             "invalid S3 footer"
         );
-        let _ = self.footer.set(footer);
-        Ok(self.footer.get().unwrap())
+        let footer = Arc::new(footer);
+        if cacheable {
+            let bytes = footer.checksums.capacity() * size_of::<DigestBytes>()
+                + footer.files.capacity() * size_of::<Component>()
+                + footer
+                    .files
+                    .iter()
+                    .map(|f| f.name.capacity())
+                    .sum::<usize>();
+            FOOTERS.lock().insert(self.identity, footer.clone(), bytes);
+        }
+        Ok(self.footer.get_or_init(|| footer))
     }
 }
 
@@ -644,20 +744,29 @@ impl Handle {
         let start = file.offset + range.start;
         let end = file.offset + range.end;
         let mut result = Vec::with_capacity(range.len());
-        let first = start / BLOCK_BYTES;
+        let mut first = start / BLOCK_BYTES;
         let last = end.div_ceil(BLOCK_BYTES);
         ensure!(!interrupted(), "S3 read cancelled");
-        if first + 1 == last {
+        // A logical file block can straddle two packed blocks. Reuse the preceding read's tail.
+        {
             let mut window = self.reader.window.lock();
-            if let Some(slot) = window.iter().position(|(idx, _)| *idx == first) {
-                window.swap(0, slot);
+            while first < last {
+                let Some(bytes) = window.get(&(self.reader.identity, first)) else {
+                    break;
+                };
                 let base = first * BLOCK_BYTES;
-                return Ok(OwnedBytes::new(
-                    window[0].1[start - base..end - base].to_vec(),
-                ));
+                result.extend_from_slice(
+                    &bytes[start.saturating_sub(base)..(end - base).min(bytes.len())],
+                );
+                first += 1;
             }
         }
-        let limit = (last * BLOCK_BYTES).min(self.reader.descriptor.footer_start);
+        if first == last {
+            return Ok(OwnedBytes::new(result));
+        }
+        let limit = last
+            .saturating_mul(BLOCK_BYTES)
+            .min(self.reader.descriptor.footer_start);
         self.reader.blocks(
             first * BLOCK_BYTES,
             limit,
@@ -667,10 +776,11 @@ impl Handle {
                     &data[start.saturating_sub(base)..end.min(base + data.len()) - base],
                 );
                 if base + data.len() == limit {
-                    let mut window = self.reader.window.lock();
-                    window.retain(|(idx, _)| *idx != last - 1);
-                    window.push_front((last - 1, data.to_vec()));
-                    window.truncate(STREAM_BLOCKS);
+                    self.reader.window.lock().insert(
+                        (self.reader.identity, last - 1),
+                        data.to_vec(),
+                        BLOCK_BYTES,
+                    );
                 }
             },
         )?;
@@ -678,6 +788,10 @@ impl Handle {
     }
 }
 impl FileHandle for Handle {
+    fn storage_block_len(&self) -> Option<usize> {
+        Some(BLOCK_BYTES)
+    }
+
     fn read_bytes(&self, range: Range<usize>) -> io::Result<OwnedBytes> {
         self.bytes(range)
             .map_err(|e| io::Error::other(format!("S3 component {}: {e:#}", self.file)))
@@ -690,6 +804,7 @@ pub fn usage(name: &str) -> Result<(i64, i64, i64)> {
         "S3 usage requires a superuser"
     );
     let location = profile(name)?;
+    let prefix = location.key_prefix();
     let mut active = HashSet::default();
     let mut local_bytes = 0i64;
     for oid in paradedb_index_oids() {
@@ -722,6 +837,7 @@ pub fn usage(name: &str) -> Result<(i64, i64, i64)> {
                 let reference: Descriptor = serde_json::from_slice(&bytes)?;
                 if reference.location.bucket == location.bucket
                     && reference.location.endpoint == location.endpoint
+                    && reference.object.key.starts_with(&prefix)
                 {
                     active.insert((reference.object.key, reference.object.version));
                     included = true;
@@ -796,4 +912,38 @@ pub fn migrate(index: &PgSearchRelation, source: SegmentMetaEntry) -> Result<()>
     upload(index, masks, &mut entries)?;
     directory.save_metas(&meta, &previous, &mut entries)?;
     Ok(())
+}
+
+#[cfg(any(test, feature = "pg_test"))]
+#[pgrx::pg_schema]
+mod tests {
+    use super::*;
+    use pgrx::prelude::*;
+
+    #[pg_test]
+    fn test_s3_read_window_limits() {
+        let readers = Readers::default();
+        let mut window = readers.window.lock();
+        let capacity = WINDOW_BYTES / BLOCK_BYTES;
+        let key = |i: usize| (digest(&i.to_le_bytes()), 0);
+        for i in 0..capacity {
+            window.insert(key(i), i.to_le_bytes().to_vec(), BLOCK_BYTES);
+        }
+        assert_eq!(window.get(&key(0)).unwrap(), &0usize.to_le_bytes());
+        window.insert(key(capacity), vec![1], BLOCK_BYTES);
+        assert!(window.get(&key(1)).is_none());
+        assert!(window.get(&key(0)).is_some());
+        assert_eq!(window.bytes, WINDOW_BYTES);
+
+        let mut footers = Window::new();
+        for i in 0..=WINDOW_ENTRIES {
+            footers.insert(i, (), 1);
+        }
+        assert!(footers.get(&0).is_none());
+        footers.insert(1, (), WINDOW_BYTES);
+        assert_eq!(footers.entries.len(), 1);
+        footers.insert(2, (), WINDOW_BYTES + 1);
+        assert!(footers.get(&2).is_none());
+        assert_eq!(footers.bytes, WINDOW_BYTES);
+    }
 }

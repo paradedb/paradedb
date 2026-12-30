@@ -17,6 +17,8 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use crate::api::HashSet;
+#[cfg(feature = "pg_test")]
+use crate::index::directory::check_stale_mask_publication;
 use crate::index::merge_policy::LayeredMergePolicy;
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::writer::index::SearchIndexMerger;
@@ -27,6 +29,13 @@ use crate::postgres::storage::coordination_test::{live_segments, merge_pause, se
 use crate::postgres::storage::metadata::MetaPage;
 use pgrx::{PgRelation, pg_extern, pg_sys};
 use tantivy::index::SegmentId;
+
+#[cfg(feature = "pg_test")]
+#[pg_extern(sql = false)]
+unsafe fn test_s3_stale_mask_publication(index: PgRelation) {
+    let index = PgSearchRelation::with_lock(index.oid(), pg_sys::AccessShareLock as _);
+    check_stale_mask_publication(&index);
+}
 
 /// Runs a foreground `merge_index` whose single layer admits every live segment, and returns how
 /// many of the segments live beforehand it consumed. A lone mutable segment converted to an
@@ -48,7 +57,9 @@ unsafe fn test_merge_index(index: PgRelation) -> i64 {
     selection_pause();
     let mut policy = LayeredMergePolicy::new(vec![layer_size]);
     policy.set_mergeable_segment_entries(&metadata, &merge_lock, &merger);
-    let (candidates, _, _) = policy.simulate_supported(&merger).unwrap();
+    let (merge_lock, candidates, _, _) = policy
+        .simulate_supported(&merger, &metadata, merge_lock)
+        .unwrap();
     let selected: HashSet<SegmentId> = candidates
         .iter()
         .flat_map(|(_, candidate)| candidate.0.iter().copied())

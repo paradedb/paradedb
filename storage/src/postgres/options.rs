@@ -17,7 +17,7 @@
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
 use crate::index::remote;
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::ffi::{CStr, c_char};
 use std::mem::offset_of;
 use std::num::NonZeroUsize;
@@ -238,14 +238,38 @@ fn cstr_to_rust_str(value: *const std::os::raw::c_char) -> String {
         .to_string()
 }
 
+thread_local! {
+    static S3_OPTIONS_ALLOWED: Cell<bool> = const { Cell::new(false) };
+}
+
+// DefineIndex switches to the table owner before validating reloptions.
+pub struct S3OptionsGuard(bool);
+
+impl S3OptionsGuard {
+    pub fn new(allowed: bool) -> Self {
+        Self(S3_OPTIONS_ALLOWED.replace(allowed))
+    }
+
+    fn check() {
+        if !S3_OPTIONS_ALLOWED.get() {
+            pgrx::error!("changing S3 settings requires a superuser");
+        }
+    }
+}
+
+// We intentionally do NOT use `impl_safe_drop!` here because the thread-local permission must reset during unwinding.
+impl Drop for S3OptionsGuard {
+    fn drop(&mut self) {
+        S3_OPTIONS_ALLOWED.set(self.0);
+    }
+}
+
 #[pg_guard]
 extern "C-unwind" fn validate_s3_profile(value: *const c_char) {
     if value.is_null() {
         return;
     }
-    if !unsafe { pg_sys::superuser() } {
-        pgrx::error!("configuring an S3 profile requires a superuser");
-    }
+    S3OptionsGuard::check();
     let name = cstr_to_rust_str(value);
     remote::profile(&name).unwrap_or_else(|e| pgrx::error!("{e}"));
 }
@@ -255,9 +279,7 @@ extern "C-unwind" fn validate_s3_min_segment_size(value: *const c_char) {
     if value.is_null() {
         return;
     }
-    if !unsafe { pg_sys::superuser() } {
-        pgrx::error!("configuring s3_min_segment_size requires a superuser");
-    }
+    S3OptionsGuard::check();
     if size_in_bytes(&cstr_to_rust_str(value)) < 0 {
         pgrx::error!("s3_min_segment_size must be non-negative");
     }

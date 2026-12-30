@@ -67,6 +67,10 @@ impl BuildDirectory {
         }
     }
 
+    pub(crate) fn is_s3(&self) -> bool {
+        self.remote
+    }
+
     pub fn new() -> Self {
         Self {
             remote: false,

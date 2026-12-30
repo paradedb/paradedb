@@ -4,7 +4,7 @@
 use s3_tests::*;
 use serde_json::{Value, from_slice};
 use std::fs;
-use std::process::Command;
+use std::process::{Command, Output};
 
 fn benchmark_cluster() -> Cluster {
     let db = Cluster::with_cache(BUDGET);
@@ -14,8 +14,8 @@ fn benchmark_cluster() -> Cluster {
     db
 }
 
-fn run_experiment(db: &Cluster, mode: &str, args: &[&str]) {
-    let result = output(
+fn experiment(db: &Cluster, mode: &str, workload: &str, args: &[&str]) -> Output {
+    output(
         Command::new("node")
             .arg("../../benchmarks/s3/experiment.mjs")
             .args(args)
@@ -27,10 +27,15 @@ fn run_experiment(db: &Cluster, mode: &str, args: &[&str]) {
             .env_remove("SEGMENT_DOCKER")
             .env("SEGMENT_PREFIX", "experiment/test")
             .env("SEGMENT_OUTPUT", db.root())
+            .env("SEGMENT_WORKLOAD", workload)
             .env("BENCH_URL", "postgres")
             .env("SEGMENT_MODE", mode),
     )
-    .unwrap();
+    .unwrap()
+}
+
+fn run_experiment(db: &Cluster, mode: &str, args: &[&str]) {
+    let result = experiment(db, mode, "", args);
     assert!(
         result.status.success(),
         "{}",
@@ -58,29 +63,46 @@ fn verify_segment_evidence() {
     }
 }
 
-#[test]
-fn partitioned_stressgres_placement() {
-    let db = benchmark_cluster();
+fn partitioned_suite(db: &Cluster, mutation: Option<&str>) -> Output {
     let root = db.root().to_str().unwrap();
-    let run = |args: &[&str]| run_experiment(&db, "s3", args);
-    run(&[
-        "suite",
-        "../../stressgres/suites/partitioned-table.toml",
-        root,
-    ]);
+    run_experiment(
+        db,
+        "s3",
+        &[
+            "suite",
+            "../../stressgres/suites/partitioned-table.toml",
+            root,
+        ],
+    );
     let fixture = fs::read_to_string(db.root().join("suite.toml")).unwrap();
-    for section in ["setup", "teardown"] {
-        let prefix = format!("[server.{section}]\nsql = \"\"\"");
-        let sql = fixture
+    let section = |name: &str| {
+        let prefix = format!("[server.{name}]\nsql = \"\"\"");
+        fixture
             .split_once(&prefix)
             .unwrap()
             .1
             .split_once("\"\"\"")
             .unwrap()
-            .0;
+            .0
+    };
+    db.sql(section("setup"));
+    if let Some(sql) = mutation {
         db.sql(sql);
+        assert!(db.number("SELECT active_bytes FROM pdb.s3_storage('bench')") > 0);
     }
-    run(&["verify-suite", root]);
+    db.sql(section("teardown"));
+    experiment(db, "s3", "", &["verify-suite", root])
+}
+
+#[test]
+fn partitioned_stressgres_placement() {
+    let db = benchmark_cluster();
+    let result = partitioned_suite(&db, None);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
     let report: Value = from_slice(&fs::read(db.root().join("placement.json")).unwrap()).unwrap();
     assert_eq!(report["Primary"]["indexes"].as_array().unwrap().len(), 3);
 }
@@ -96,4 +118,94 @@ fn cohere_expression_index() {
         WITH (s3_profile='bench',s3_min_segment_size=0)");
     db.restart_with("");
     run_experiment(&db, "s3", &["probe"]);
+}
+
+#[test]
+fn reject_missing_or_unplaced_stressgres_targets() {
+    for mutation in [
+        "DROP TABLE documents_low",
+        "DROP INDEX tenants_idx",
+        "DROP INDEX tenants_idx; CREATE INDEX tenants_idx ON tenants USING paradedb (id,name)
+         WITH (s3_profile='bench',s3_min_segment_size='10MB')",
+    ] {
+        let db = benchmark_cluster();
+        let result = partitioned_suite(&db, Some(mutation));
+        assert!(!result.status.success(), "accepted {mutation}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("index"));
+    }
+}
+
+#[test]
+fn hacker_news_replays_dashboard_terms() {
+    let db = benchmark_cluster();
+    db.sql(
+        "CREATE TABLE hn_items (id bigint, text text);
+        INSERT INTO hn_items VALUES (1,'rust'),(2,'postgresql');
+        CREATE INDEX hn_items_idx ON hn_items USING paradedb(id,text)",
+    );
+    let root = db.root();
+    let path = root.join("topk.json");
+    fs::write(&path, r#"{"runs":{"paradedb (single_topk)":{"queries":{"paradedb_single":{"query":"SELECT * FROM hn_items WHERE text ||| $1 ORDER BY pdb.score(id) DESC LIMIT 10"}}}}}"#).unwrap();
+    fs::write(root.join("search_terms_1.json"), r#"["postgresql","rust"]"#).unwrap();
+    run_experiment(
+        &db,
+        "local",
+        &["hn-results", path.to_str().unwrap(), root.to_str().unwrap()],
+    );
+    let answers: Value = from_slice(&fs::read(root.join("topk.answers.json")).unwrap()).unwrap();
+    assert_eq!(answers[0]["ids"][0][0], "2");
+    assert_eq!(answers[0]["ids"][1][0], "1");
+}
+
+#[test]
+fn stackoverflow_requires_active_synonym_storage() {
+    let db = benchmark_cluster();
+    // The loopback store lists all versions regardless of prefix.
+    let (_server, endpoint) = Store::default().start();
+    let mut profiles = db.json("SHOW paradedb.s3_profiles");
+    profiles["bench_synonyms"] = profiles["bench"].clone();
+    profiles["bench_synonyms"]["endpoint"] = Value::from(endpoint);
+    profiles["bench_synonyms"]["prefix"] = Value::from("synonyms");
+    db.restart_with(&format!("paradedb.s3_profiles='{profiles}'"));
+    for table in ["stackoverflow_posts", "users", "badges", "comments"] {
+        db.sql(&format!(
+            "CREATE TABLE {table} (id bigint, body text);
+            INSERT INTO {table} SELECT i,'exception' FROM generate_series(1,100) i;
+            CREATE INDEX {table}_idx ON {table} USING paradedb(id,body)
+            WITH (s3_profile='bench',s3_min_segment_size=0)"
+        ));
+    }
+    let file = db.root().join("after_create_index.sql");
+    fs::copy(
+        "../../benchmarks/datasets/stackoverflow/after_create_index.sql",
+        &file,
+    )
+    .unwrap();
+    run_experiment(&db, "s3", &["indexes", file.to_str().unwrap()]);
+    let fixture = fs::read_to_string(&file).unwrap();
+    let rule = fixture
+        .split_once("DO\n$$")
+        .unwrap()
+        .1
+        .split_once("END $$;")
+        .unwrap()
+        .0;
+    db.sql(&format!("DO $$ {rule} END $$;"));
+    db.restart_with("");
+    let probe = || experiment(&db, "s3", "stackoverflow-bm25", &["probe"]);
+    let result = probe();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    db.sql(
+        "DROP INDEX bench_synonyms_idx;
+        CREATE INDEX bench_synonyms_idx ON bench_synonyms USING paradedb ((rule::pdb.unicode_words))
+        WITH (s3_profile='bench_synonyms',s3_min_segment_size='10MB')",
+    );
+    let result = probe();
+    assert!(!result.status.success());
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(error.contains("Missing remote synonym index"), "{error}");
 }

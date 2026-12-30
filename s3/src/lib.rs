@@ -27,6 +27,8 @@ use base64::prelude::{BASE64_STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
+use std::error::Error;
+use std::fmt::{self, Display, Formatter};
 use std::future::Future;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock, mpsc};
@@ -36,7 +38,8 @@ use tokio::sync::OnceCell;
 
 pub type DigestBytes = [u8; 32];
 pub const BLOCK_BYTES: usize = 256 * 1024;
-const PART_BYTES: usize = 8 * 1024 * 1024;
+const MIN_PART_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PART_BYTES: usize = 5 * 1024 * 1024 * 1024;
 const MAX_PARTS: usize = 10_000;
 const POLL: Duration = Duration::from_millis(20);
 const STALL_WARNING: Duration = Duration::from_secs(5);
@@ -56,6 +59,26 @@ pub struct Profile {
     pub prefix: String,
     pub endpoint: Option<String>,
 }
+
+impl Profile {
+    pub fn key_prefix(&self) -> String {
+        match self.prefix.trim_matches('/') {
+            "" => String::new(),
+            prefix => format!("{prefix}/"),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct MalformedGet;
+
+impl Display for MalformedGet {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("S3 response has wrong version, length or range")
+    }
+}
+
+impl Error for MalformedGet {}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Object {
@@ -84,6 +107,15 @@ static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
         .build()
         .expect("S3 runtime")
 });
+
+pub fn part_bytes(length: usize) -> Result<usize> {
+    let required = length.div_ceil(MAX_PARTS);
+    ensure!(
+        (1..=MAX_PART_BYTES).contains(&required),
+        "invalid S3 upload length"
+    );
+    Ok(required.max(MIN_PART_BYTES).next_multiple_of(BLOCK_BYTES))
+}
 
 impl Store {
     pub fn new(profile: Profile, cancelled: fn() -> bool, stalled: fn()) -> Self {
@@ -215,12 +247,7 @@ impl Store {
     }
 
     pub fn visit_versions(&self, mut visit: impl FnMut(String, String, i64)) -> Result<()> {
-        let prefix = self.profile.prefix.trim_matches('/');
-        let prefix = if prefix.is_empty() {
-            String::new()
-        } else {
-            format!("{prefix}/")
-        };
+        let prefix = self.profile.key_prefix();
         let mut marker = None;
         let mut version = None;
         loop {
@@ -276,10 +303,10 @@ impl Store {
                 response.version_id() == Some(&object.version)
                     && response.content_range() == Some(&expected)
                     && response.content_length() == Some(range.len() as i64),
-                "S3 response has wrong version or range"
+                MalformedGet
             );
             let data = response.body.collect().await?.into_bytes();
-            ensure!(data.len() == range.len(), "short S3 read");
+            ensure!(data.len() == range.len(), MalformedGet);
             Ok(data.to_vec())
         })
     }
@@ -290,9 +317,8 @@ impl Store {
         length: usize,
         mut read: impl FnMut(Range<usize>) -> Result<Vec<u8>>,
     ) -> Result<Object> {
-        let parts = length.div_ceil(PART_BYTES);
-        ensure!((1..=MAX_PARTS).contains(&parts), "invalid S3 upload length");
-        let (version, checksum) = if parts == 1 {
+        let part_bytes = part_bytes(length)?;
+        let (version, checksum) = if length <= part_bytes {
             let data = read(0..length)?;
             let key = key.clone();
             self.run(move |client, bucket| async move {
@@ -323,7 +349,7 @@ impl Store {
                     .upload_id
                     .context("missing upload ID")
             })?;
-            let result = self.multipart(&key, &upload, length, &mut read);
+            let result = self.multipart(&key, &upload, length, part_bytes, &mut read);
             if result.is_err() {
                 let key = key.clone();
                 let _ = self.run(move |client, bucket| async move {
@@ -374,12 +400,13 @@ impl Store {
         key: &str,
         upload: &str,
         length: usize,
+        part_bytes: usize,
         read: &mut impl FnMut(Range<usize>) -> Result<Vec<u8>>,
     ) -> Result<(Option<String>, String)> {
         let mut parts = Vec::new();
         let mut composite = Sha256::new();
-        for start in (0..length).step_by(PART_BYTES) {
-            let bytes = read(start..(start + PART_BYTES).min(length))?;
+        for start in (0..length).step_by(part_bytes) {
+            let bytes = read(start..(start + part_bytes).min(length))?;
             let hash = digest(&bytes);
             composite.update(hash);
             let number = i32::try_from(parts.len() + 1)?;
@@ -430,5 +457,32 @@ impl Store {
                 .context("completing S3 upload")?;
             Ok((response.version_id, checksum))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_object_parts() {
+        const GIB: usize = 1024 * 1024 * 1024;
+        const MAX_BYTES: usize = 5 * GIB * MAX_PARTS;
+        let fixed_limit = MIN_PART_BYTES * MAX_PARTS;
+        for (length, expected) in [
+            (1, MIN_PART_BYTES),
+            (fixed_limit, MIN_PART_BYTES),
+            (fixed_limit + 1, MIN_PART_BYTES + BLOCK_BYTES),
+            (95 * GIB, 39 * BLOCK_BYTES),
+            (MAX_BYTES, 5 * GIB),
+        ] {
+            let bytes = part_bytes(length).unwrap();
+            assert_eq!(bytes, expected);
+            assert!(bytes.is_multiple_of(BLOCK_BYTES));
+            assert!(length.div_ceil(bytes) <= MAX_PARTS);
+        }
+        for invalid in [0, MAX_BYTES + 1, usize::MAX] {
+            assert!(part_bytes(invalid).is_err());
+        }
     }
 }

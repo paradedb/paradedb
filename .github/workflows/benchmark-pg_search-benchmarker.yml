@@ -203,6 +203,13 @@ jobs:
             mv "${dashboard_json[0]}" "$root/results/${name}.json"
             mv "${dashboard_html[0]}" "$root/results/${name}.html"
           done
+          if [[ -n "${SEGMENT_MODE:-}" ]]; then
+            export SEGMENT_DOCKER=true
+            export BENCH_URL="${PARADEDB_URL:-postgresql://postgres:postgres@127.0.0.1:5432/benchmark}"
+            for script in "${scripts[@]}"; do
+              node "$SEGMENT_SCRIPT" hn-results "$root/results/$(basename "$script" .js).json" "$(dirname "$script")"
+            done
+          fi
 
       - name: Dump Database Logs on Failure
         if: failure() || cancelled()

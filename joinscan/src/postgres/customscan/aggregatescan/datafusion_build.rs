@@ -71,7 +71,6 @@ use crate::schema::SearchFieldType;
 use bigdecimal::BigDecimal;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
 use pgrx::{PgList, pg_sys};
-use tantivy::columnar::ColumnType;
 
 /// Result type for `extract_join_tree_from_parse`: the plan tree and raw PG Expr clause pointers.
 type JoinTreeResult = (RelNode, Vec<*mut pg_sys::Expr>);
@@ -225,40 +224,16 @@ fn validate_source_field_candidate(
         let Some(index) = context.indexrel.as_ref() else {
             return Ok(None);
         };
-        check_json_sub_field_is_text(index, candidate_name)?;
-    }
-    Ok(Some(resolved))
-}
-
-/// A columnar scan reads every JSON sub-field as text, while the index stores
-/// each sub-field in the type of its values. A numeric sub-field would come back
-/// as numbers and fail the scan's schema at execution, so it is turned down
-/// here. Only the column metadata is read; no values are loaded.
-fn check_json_sub_field_is_text(index: &PgSearchRelation, field: &str) -> Result<(), String> {
-    let reader = SearchIndexReader::open(
-        index,
-        Arc::new(SearchQueryInput::All),
-        false,
-        MvccSatisfies::Snapshot,
-    )
-    .map_err(|e| format!("could not open index to inspect field '{field}': {e}"))?;
-    for segment in reader.segment_readers() {
-        let handles = segment
-            .fast_fields()
-            .dynamic_column_handles(field)
-            .map_err(|e| format!("could not inspect field '{field}': {e}"))?;
-        if let Some(handle) = handles
-            .iter()
-            .find(|handle| handle.column_type() != ColumnType::Str)
-        {
-            return Err(format!(
-                "Field '{field}' is a JSON sub-field holding {} values; only a text sub-field \
-                 can be read as a column",
-                handle.column_type()
-            ));
+        // For S3 the provider checks the executing scan's pinned segments instead.
+        if !index.uses_s3() {
+            SearchIndexReader::empty(index, MvccSatisfies::Snapshot)
+                .map_err(|e| {
+                    format!("could not open index to inspect field '{candidate_name}': {e}")
+                })?
+                .check_json_sub_field_is_text(candidate_name)?;
         }
     }
-    Ok(())
+    Ok(Some(resolved))
 }
 
 /// Get the base relations of `input_rel`. A grouped relation has no `relids`, so this returns all

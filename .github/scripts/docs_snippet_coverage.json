@@ -3,8 +3,8 @@
     {
       "reason": "The S3 operator examples need a preloaded server and versioned bucket. tests/s3/tests/segments.rs runs the SQL in operator_guide.",
       "fences": [
-        ["operate/index-maintenance/s3-segments.mdx::fence-002", "3517ba9932e15800349b29fa2cb4176cdd9f8bd9d27da38167c8dbfe456d04f3"],
-        ["operate/index-maintenance/s3-segments.mdx::fence-003", "d547f0b41c35c0465a4c1e2534afd1a5f5677d985c99b77faf5e366dc844ab38"],
+        ["operate/index-maintenance/s3-segments.mdx::fence-002", "21d9d16f2b786b956282d5ef3cd7046d0ba2230e9bec999956a110f4bf370257"],
+        ["operate/index-maintenance/s3-segments.mdx::fence-003", "eba1172ad67248628449aa6346f9a918974ab2c4c2985cabdf262a26d1bbc39a"],
         ["operate/index-maintenance/s3-segments.mdx::fence-004", "42921ff31e743679b250cf69912f16ae4373006ce530d21ae5f020b4c9fe7500"],
         ["operate/index-maintenance/s3-segments.mdx::fence-005", "3f0a71b7beb7e6096e82ca46a31ffcfc5491449984a474111b42ea5f0a7dd89e"]
       ]

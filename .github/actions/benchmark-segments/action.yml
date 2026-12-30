@@ -42,6 +42,7 @@ runs:
         {
           echo "SEGMENT_PREFIX=$prefix"
           echo "SEGMENT_WORK=$work"
+          echo "SEGMENT_WORKLOAD=$WORKLOAD"
           echo "SEGMENT_OUTPUT=$output"
           echo "SEGMENT_SCRIPT=$GITHUB_WORKSPACE/benchmarks/s3/experiment.mjs"
         } >> "$GITHUB_ENV"

@@ -37,10 +37,10 @@ use heap_field_filter::HeapFieldFilter;
 use crate::api::FieldName;
 use crate::api::operator::searchqueryinput_typoid;
 use crate::api::version::{Version, VersionInfo};
+use crate::index::synonym_index::open_synonym_index;
 use crate::postgres::customscan::explain::{ExplainFormat, format_for_explain};
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
-use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::types::parse_json_dynamic_timestamp;
 pub use crate::query::more_like_this::MoreLikeThisOptions;
 use crate::query::more_like_this::MoreLikeThisQueryBuilder;
@@ -1163,8 +1163,9 @@ impl SearchQueryInput {
 
     pub fn has_remote_synonyms(&self) -> bool {
         self.synonym_indexes().into_iter().any(|oid| {
-            PgSearchRelation::try_open(oid, pg_sys::AccessShareLock as _)
-                .is_none_or(|index| index.uses_s3())
+            open_synonym_index(oid)
+                .unwrap_or_else(|err| pgrx::error!("{err}"))
+                .uses_s3()
         })
     }
 

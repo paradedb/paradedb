@@ -21,6 +21,7 @@
 
 use crate::index::remote;
 use crate::postgres::catalog::{OidExt, PgClassRow, is_paradedb_am_name};
+use crate::postgres::options::S3OptionsGuard;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::pg_search_extension_installed;
 use common::gucs;
@@ -76,7 +77,8 @@ unsafe extern "C-unwind" fn process_utility_hook(
     };
     let top_level = context == pg_sys::ProcessUtilityContext::PROCESS_UTILITY_TOPLEVEL;
     let new_partition = before_statement((*pstmt).utilityStmt, top_level);
-    let profile_index = changing_s3_options((*pstmt).utilityStmt);
+    let (allowed, profile_index) = s3_ddl((*pstmt).utilityStmt);
+    let _s3_guard = S3OptionsGuard::new(allowed);
 
     if let Some(prev_hook) = PREV_PROCESS_UTILITY_HOOK {
         prev_hook(pstmt, query_string, read_only_tree, context, params, query_env, dest, qc);
@@ -92,42 +94,51 @@ unsafe extern "C-unwind" fn process_utility_hook(
     }
 }
 
-unsafe fn changing_s3_options(statement: *mut pg_sys::Node) -> Option<pg_sys::Oid> {
-    if statement.is_null() || (*statement).type_ != pg_sys::NodeTag::T_AlterTableStmt {
-        return None;
+unsafe fn s3_ddl(statement: *mut pg_sys::Node) -> (bool, Option<pg_sys::Oid>) {
+    if statement.is_null() {
+        return (false, None);
+    }
+    match (*statement).type_ {
+        pg_sys::NodeTag::T_IndexStmt | pg_sys::NodeTag::T_CreateStmt => {
+            return (pg_sys::superuser(), None);
+        }
+        pg_sys::NodeTag::T_AlterTableStmt => {}
+        _ => return (false, None),
     }
     let stmt = &*statement.cast::<pg_sys::AlterTableStmt>();
-    if !matches!(
-        stmt.objtype,
-        pg_sys::ObjectType::OBJECT_INDEX | pg_sys::ObjectType::OBJECT_TABLE
-    ) || !PgList::<pg_sys::AlterTableCmd>::from_pg(stmt.cmds)
-        .iter_ptr()
-        .any(|cmd| {
-            matches!(
-                (*cmd).subtype,
-                pg_sys::AlterTableType::AT_SetRelOptions
-                    | pg_sys::AlterTableType::AT_ResetRelOptions
-            ) && PgList::<pg_sys::DefElem>::from_pg((*cmd).def.cast())
-                .iter_ptr()
-                .any(|opt| {
-                    [c"s3_profile", c"s3_min_segment_size"]
-                        .contains(&CStr::from_ptr((*opt).defname))
-                })
-        })
-    {
-        return None;
+    let mut options_only = true;
+    let mut changing_s3 = false;
+    for cmd in PgList::<pg_sys::AlterTableCmd>::from_pg(stmt.cmds).iter_ptr() {
+        if !matches!(
+            (*cmd).subtype,
+            pg_sys::AlterTableType::AT_SetRelOptions | pg_sys::AlterTableType::AT_ResetRelOptions
+        ) {
+            options_only = false;
+            continue;
+        }
+        changing_s3 |= PgList::<pg_sys::DefElem>::from_pg((*cmd).def.cast())
+            .iter_ptr()
+            .any(|opt| {
+                [c"s3_profile", c"s3_min_segment_size"].contains(&CStr::from_ptr((*opt).defname))
+            });
     }
-    let oid = resolve_relation(stmt.relation, pg_sys::AccessShareLock as _)?;
+    // SET and RESET revalidate the entire options list, including unchanged values.
+    if !changing_s3 {
+        return (options_only || pg_sys::superuser(), None);
+    }
+    let Some(oid) = resolve_relation(stmt.relation, pg_sys::AccessShareLock as _) else {
+        return (false, None);
+    };
     qualify(stmt.relation, oid);
     let index = PgSearchRelation::open(oid);
     if !(*index.rd_rel).relam.is_paradedb_am() {
-        return None;
+        return (false, None);
     }
     if !pg_sys::superuser() {
         pgrx::error!("changing S3 settings requires a superuser");
     }
     remote::defer_profile_change(&index);
-    Some(oid)
+    (true, Some(oid))
 }
 
 unsafe fn may_change(stmt: *const pg_sys::Node) -> bool {

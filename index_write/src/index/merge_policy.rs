@@ -17,7 +17,7 @@
 
 use crate::api::{HashMap, HashSet};
 use crate::index::writer::index::SearchIndexMerger;
-use crate::postgres::storage::block::SegmentMetaEntry;
+use crate::postgres::storage::block::{SegmentMetaEntry, SegmentMetaEntryContent};
 use crate::postgres::storage::merge::MergeLock;
 use crate::postgres::storage::metadata::MetaPage;
 use pgrx::pg_sys;
@@ -82,6 +82,11 @@ impl LayeredMergePolicy {
         merge_lock: &MergeLock,
         merger: &SearchIndexMerger,
     ) {
+        self.mergeable_segments = merger.all_entries();
+        self.retain_mergeable(metadata, merge_lock);
+    }
+
+    fn retain_mergeable(&mut self, metadata: &MetaPage, merge_lock: &MergeLock) {
         let mut non_mergeable_segments = metadata.vacuum_list().read_list();
         // `list_segment_ids` borrows the `MergeList`, so it needs a binding that outlives the
         // `extend` call rather than a temporary.
@@ -102,16 +107,14 @@ impl LayeredMergePolicy {
             .map(|entry| (entry.segment_id(), entry))
             .collect();
 
-        // tell the MergePolicy which segments it's initially allowed to consider for merging
-        self.mergeable_segments = merger
-            .all_entries()
-            .into_iter()
-            .filter(|(segment_id, entry)| {
-                // skip segments that are already being vacuumed or merged
-                !non_mergeable_segments.contains(segment_id)
-                    && live_entries.get(segment_id) == Some(entry)
-            })
-            .collect();
+        self.mergeable_segments.retain(|id, entry| {
+            !non_mergeable_segments.contains(id) && live_entries.get(id) == Some(entry)
+        });
+    }
+
+    pub(crate) fn is_mergeable(&self, (_, MergeCandidate(ids)): &LayeredMergeCandidate) -> bool {
+        ids.iter()
+            .all(|id| self.mergeable_segments.contains_key(id))
     }
 
     #[cfg(any(test, feature = "pg_test"))]
@@ -163,10 +166,40 @@ impl LayeredMergePolicy {
     /// Writes without merge candidates do not read vector components.
     /// Leaves the eligible inputs intact so another layer order can reuse them.
     pub fn simulate_supported(
-        &self,
+        &mut self,
         merger: &SearchIndexMerger,
-    ) -> tantivy::Result<(Vec<LayeredMergeCandidate>, u64, usize)> {
-        self.simulate_with_validation(|candidates| merger.unsupported_vector_segments(candidates))
+        metadata: &MetaPage,
+        merge_lock: MergeLock,
+    ) -> tantivy::Result<(MergeLock, Vec<LayeredMergeCandidate>, u64, usize)> {
+        let mut lock = Some(merge_lock);
+        let (mut candidates, largest_layer, skipped) =
+            self.simulate_with_validation(|selected| {
+                if lock.is_some()
+                    && selected.values().any(|entry| match &entry.content {
+                        SegmentMetaEntryContent::Immutable(files) => {
+                            files.remote.base && (files.vec.is_some() || files.centroids.is_some())
+                        }
+                        SegmentMetaEntryContent::Mutable(_) => false,
+                    })
+                {
+                    // Keep the merger's pins while remote vector headers load.
+                    drop(lock.take());
+                }
+                merger.unsupported_vector_segments(selected)
+            })?;
+        if let Some(lock) = lock {
+            return Ok((lock, candidates, largest_layer, skipped));
+        }
+
+        let lock = unsafe { metadata.acquire_merge_lock() };
+        self.retain_mergeable(metadata, &lock);
+        candidates.retain(|candidate| self.is_mergeable(candidate));
+        let largest_layer = candidates
+            .iter()
+            .map(|(layer, _)| *layer)
+            .max()
+            .unwrap_or(0);
+        Ok((lock, candidates, largest_layer, skipped))
     }
 
     fn simulate_with_validation(

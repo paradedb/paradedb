@@ -1071,6 +1071,7 @@ type Index = usize;
 #[derive(Debug, Clone)]
 pub struct RuntimeStats {
     pub count: usize,
+    pub completed: usize,
     cumulative_duration: Duration,
     pub cpu_usage: f32,
     pub mem_usage: u64,
@@ -1082,6 +1083,7 @@ impl Default for RuntimeStats {
     fn default() -> Self {
         Self {
             count: 0,
+            completed: 0,
             cumulative_duration: Default::default(),
             cpu_usage: 0.0,
             mem_usage: 0,
@@ -1104,6 +1106,9 @@ impl RuntimeStats {
         assert_error: Option<String>,
     ) {
         self.count += 1;
+        if results.is_ok() && assert_error.is_none() {
+            self.completed += 1;
+        }
         self.cumulative_duration += duration;
         self.results = results;
         self.assert_error = assert_error;
@@ -1641,10 +1646,20 @@ fn is_ignorable_error(e: &postgres::Error, ignore_patterns: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        AtomicWorkerState, IoPolicy, QueryGuard, WorkerGuard, WorkerState, connection_endpoint,
-        tokio_connstr,
+        AtomicWorkerState, IoPolicy, QueryGuard, RuntimeStats, WorkerGuard, WorkerState,
+        connection_endpoint, tokio_connstr,
     };
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn completed_iterations_exclude_assertion_failures_without_changing_tps() {
+        let mut stats = RuntimeStats::default();
+        stats.update(Duration::from_secs(1), Ok(vec![]), None);
+        stats.update(Duration::from_secs(1), Ok(vec![]), Some("failed".into()));
+        assert_eq!(stats.count, 2);
+        assert_eq!(stats.tps(), 1.0);
+        assert_eq!(stats.completed, 1);
+    }
 
     #[test]
     fn io_deadline_preserves_a_ready_response_and_bounds_a_stalled_response() {

@@ -74,7 +74,7 @@ use tantivy::collector::sort_key::{
     SortByString,
 };
 use tantivy::collector::{Collector, SegmentCollector, SortKeyComputer, TopDocs};
-use tantivy::columnar::Cardinality;
+use tantivy::columnar::{Cardinality, ColumnType};
 use tantivy::index::{Index, Order, SegmentId, SegmentMetaInventory};
 use tantivy::query::{
     BooleanQuery, BoostQuery, ConstScoreQuery, EnableScoring, QueryParser, Scorer,
@@ -1716,6 +1716,27 @@ impl SearchIndexReader {
     /// The full frozen view, including segments excluded from this reader's search.
     pub fn segment_readers(&self) -> &[SegmentReader] {
         self.searcher.segment_readers()
+    }
+
+    /// JSON sub-fields in a columnar aggregate must have the text type in every segment.
+    pub fn check_json_sub_field_is_text(&self, field: &str) -> Result<(), String> {
+        for segment in self.segment_readers() {
+            let handles = segment
+                .fast_fields()
+                .dynamic_column_handles(field)
+                .map_err(|e| format!("could not inspect field '{field}': {e}"))?;
+            if let Some(handle) = handles
+                .iter()
+                .find(|handle| handle.column_type() != ColumnType::Str)
+            {
+                return Err(format!(
+                    "Field '{field}' is a JSON sub-field holding {} values; only a text sub-field \
+                     can be read as a column",
+                    handle.column_type()
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn schema(&self) -> &SearchIndexSchema {

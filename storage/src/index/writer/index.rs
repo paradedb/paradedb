@@ -350,17 +350,14 @@ impl SerialIndexWriter {
         config: IndexWriterConfig,
         worker_number: i32,
     ) -> Result<Self> {
-        let mut writer = Self::open(index_relation, config, worker_number)?;
+        let mvcc = MvccSatisfies::Snapshot.directory(index_relation);
+        let directory = mvcc.build_directory();
+        let mut writer = Self::with_directory(index_relation, mvcc, config, worker_number)?;
         crate::index::set_ivf_clusterer(
             &mut writer.index,
             index_relation.options(),
             writer.config.memory_budget.get(),
         );
-        let directory = if upload_profile(index_relation).is_some() {
-            BuildDirectory::for_s3()
-        } else {
-            BuildDirectory::new()
-        };
         let mut index = writer.index.clone();
         *index.directory_mut() = ManagedDirectory::wrap(Box::new(directory.clone()))?;
         writer.build = Some(BuildSegments {
@@ -404,8 +401,8 @@ impl SerialIndexWriter {
         });
     }
 
-    /// Makes `metas`, staged by this build, into one final segment of the index: copied when it is a
-    /// single segment that needs no clustering, merged otherwise. `None` when `metas` is empty.
+    /// Persists a single run directly when it needs no clustering, otherwise merges it.
+    /// Returns `None` when `metas` is empty.
     ///
     /// A merge reports each of its phases to `progress` before it begins, on this thread; a copy
     /// reports none.
@@ -465,14 +462,17 @@ impl SerialIndexWriter {
                 "build segment {} has no files",
                 meta.id()
             );
-            for path in paths {
-                let source = build.index.directory().open_read(&path)?;
-                let mut target = self.index.directory().open_write(&path)?;
-                for chunk in source.stream_file_chunks() {
-                    pgrx::check_for_interrupts();
-                    target.write_all(&chunk?)?;
+            // S3 builds already share their staged files with the publishing directory.
+            if !build.directory.is_s3() {
+                for path in paths {
+                    let source = build.index.directory().open_read(&path)?;
+                    let mut target = self.index.directory().open_write(&path)?;
+                    for chunk in source.stream_file_chunks() {
+                        pgrx::check_for_interrupts();
+                        target.write_all(&chunk?)?;
+                    }
+                    target.terminate()?;
                 }
-                target.terminate()?;
             }
             (self.index.segment(meta.clone()), None)
         } else {
@@ -617,6 +617,20 @@ impl SerialIndexWriter {
         config: IndexWriterConfig,
         worker_number: i32,
     ) -> Result<Self> {
+        Self::with_directory(
+            index_relation,
+            mvcc_satisfies.directory(index_relation),
+            config,
+            worker_number,
+        )
+    }
+
+    fn with_directory(
+        index_relation: &PgSearchRelation,
+        directory: MVCCDirectory,
+        config: IndexWriterConfig,
+        worker_number: i32,
+    ) -> Result<Self> {
         let schema = index_relation.schema()?;
 
         if unsafe { pg_sys::message_level_is_interesting(pg_sys::DEBUG1 as _) } {
@@ -624,11 +638,10 @@ impl SerialIndexWriter {
                 "writer {}: opening index writer with config: {:?}, satisfies: {:?}",
                 worker_number,
                 config,
-                mvcc_satisfies
+                directory.mvcc_style
             );
         }
 
-        let directory = mvcc_satisfies.directory(index_relation);
         let mut index = crate::index::open_index(directory)?;
         stats::register(&mut index);
         ctid_map::register(&mut index);

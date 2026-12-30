@@ -8,7 +8,7 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, Method, Response, Uri};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
@@ -35,6 +35,13 @@ pub struct Object {
     pub checksum: String,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum GetFault {
+    Version,
+    Range,
+    Length,
+}
+
 #[derive(Default)]
 pub struct Bucket {
     pub requests: Vec<Request>,
@@ -51,6 +58,7 @@ pub struct Bucket {
     pub null_version: bool,
     pub corrupt: bool,
     pub transient: bool,
+    pub malformed: VecDeque<GetFault>,
     pub pause_key: Option<String>,
 }
 
@@ -84,10 +92,15 @@ impl Bucket {
 
     fn metadata(&self, params: &HashMap<String, String>) -> Option<String> {
         if params.contains_key("versions") {
-            let listing: String = self.objects.iter().map(|o| {
-                let key = o.key.splitn(3, '/').nth(2).unwrap();
-                format!("<Version><Key>{key}</Key><VersionId>{}</VersionId><Size>{}</Size></Version>",o.version, o.data.len())
-            }).collect();
+            let prefix = params.get("prefix").map_or("", String::as_str);
+            let listing: String = self.objects.iter()
+                .map(|o| (o.key.splitn(3, '/').nth(2).unwrap(), o))
+                .filter(|(key, _)| key.starts_with(prefix))
+                .map(|(key, o)| format!(
+                    "<Version><Key>{key}</Key><VersionId>{}</VersionId><Size>{}</Size></Version>",
+                    o.version, o.data.len()
+                ))
+                .collect();
             Some(format!(
                 "<ListVersionsResult><IsTruncated>false</IsTruncated>{listing}</ListVersionsResult>"
             ))
@@ -300,11 +313,11 @@ async fn handle(
             bucket.pause_key.as_ref().is_none_or(|key| key == &o.key),
         )
     };
-    let response = Response::builder().header("x-amz-version-id", object.version);
     let len = object.data.len();
     if req.method == Method::HEAD {
         store.verify.arrive().await;
-        return response
+        return Response::builder()
+            .header("x-amz-version-id", object.version)
             .header(
                 "x-amz-checksum-sha256",
                 if store.lock().bad_digest {
@@ -337,7 +350,15 @@ async fn handle(
     }
     let mut data = object.data.slice(first..=last);
     let mut bucket = store.lock();
-    if bucket.corrupt
+    let mut version = object.version;
+    let mut range = format!("bytes {first}-{last}/{len}");
+    if let Some(fault) = bucket.malformed.pop_front() {
+        match fault {
+            GetFault::Version => version.push_str("-wrong"),
+            GetFault::Range => range = format!("bytes {first}-{last}/{}", len + 1),
+            GetFault::Length => data.truncate(data.len() - 1),
+        }
+    } else if bucket.corrupt
         || bucket.transient
         || bucket
             .corrupt_offset
@@ -349,9 +370,10 @@ async fn handle(
         data = bytes.into();
     }
     bucket.downloaded += data.len();
-    response
+    Response::builder()
         .status(206)
-        .header("content-range", format!("bytes {first}-{last}/{len}"))
+        .header("x-amz-version-id", version)
+        .header("content-range", range)
         .body(Body::from(data))
         .unwrap()
 }

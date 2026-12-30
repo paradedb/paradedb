@@ -313,3 +313,148 @@ test("Stressgres replication lag uses a quoted multiline job title", async () =>
     ),
   );
 });
+
+test("dashboard rates require the same query IDs and SQL with valid samples", async () => {
+  const { dashboardMetrics } = await import("./report.mjs");
+  const { compare } = await api();
+  const one = {
+    query: "SELECT 1",
+    latencies: [2],
+    timestamps: [12],
+    hitCounts: [1],
+  };
+  const two = { ...one, query: "SELECT 2", latencies: [10] };
+  const metrics = (queries) =>
+    dashboardMetrics("topk", {
+      meta: { measurement_seconds: 1 },
+      runs: { run: { queries } },
+    });
+  const rates = metrics({ one, two }).filter((m) => m.key.endsWith("QPS"));
+  assert.equal(rates.length, 2);
+  assert.deepEqual(
+    rates.map((m) => m.value),
+    [1, 1],
+  );
+  assert.equal(compare(rates[0], metrics({ other: one })[0]).delta, null);
+  assert.equal(compare(rates[0], metrics({ one: two })[0]).delta, null);
+  for (const change of [
+    { latencies: [], timestamps: [], hitCounts: [] },
+    { latencies: [-1] },
+    { timestamps: [NaN] },
+    { hitCounts: [] },
+    { hitCounts: [-1] },
+    { query: "" },
+  ])
+    assert.throws(() => metrics({ one, two: { ...two, ...change } }));
+});
+
+test("vector scans without pushdown count as omissions", async () => {
+  const { omitted } = await import("./report.mjs");
+  assert.equal(omitted("| `v` | No vector pushdown | — | — |")[0]?.errors, 1);
+});
+
+test("Stack Overflow comparisons require matching query results including aggregates", async () => {
+  const { queryMetrics } = await import("./report.mjs");
+  const { compare } = await api();
+  const row = (answer, sql = "SELECT count(*) FROM posts") =>
+    queryMetrics([
+      {
+        name: "join_aggregate_count",
+        unit: "mean ms",
+        value: 2,
+        extra: "n=10; p50=2; query=" + sql,
+        answer,
+      },
+    ])[0];
+  const digest = "a".repeat(64);
+  assert.equal(compare(row(digest), row(digest)).delta, 0);
+  assert.equal(compare(row(digest), row("b".repeat(64))).delta, null);
+  assert.equal(compare(row(), row()).delta, null);
+  assert.equal(compare(row(digest), row(digest, "SELECT 1")).delta, null);
+});
+
+test("HN comparisons require answers for every term even when probe IDs match", async () => {
+  const { pair } = await import("./report.mjs");
+  const a = {
+    sha: "abc",
+    workload: "hn-text",
+    mode: "local",
+    ok: true,
+    ids: ["10"],
+    metrics: [{ key: "topk QPS", value: 2, samples: 4, errors: 0 }],
+    answers: [{ term: "rust", ids: ["12"] }],
+  };
+  const b = { ...a, mode: "s3" };
+  assert.equal(pair(a, b)[0].delta, 0);
+  assert.throws(() =>
+    pair(a, { ...b, answers: [{ term: "rust", ids: ["11"] }] }),
+  );
+  for (const answers of [undefined, []])
+    assert.throws(() => pair({ ...a, answers }, { ...b, answers }));
+});
+
+test("Stressgres operations count completed work separately from CSV polls", async () => {
+  const { stressMetrics } = await import("./report.mjs");
+  const csv =
+    "job_title,server_name,metric_name,min,avg,median,max,count\nread,a,tps,1,2,3,4,100";
+  const job = { job_title: "read", server_name: "a", completed: 8, elapsed: 2 };
+  const values = stressMetrics(csv, [job]);
+  const rate = values.find((m) => m.key === "read a ops/s");
+  assert.equal(rate?.value, 4);
+  assert.equal(rate.samples, 8);
+  assert.equal(rate.elapsed, 2);
+  assert.equal(values.find((m) => m.key.endsWith("median tps")).samples, 100);
+  for (const bad of [
+    [],
+    [{ ...job, completed: 0 }],
+    [{ ...job, elapsed: 0 }],
+    [{ ...job, server_name: "b" }],
+  ])
+    assert.throws(() => stressMetrics(csv, bad));
+});
+
+test("dashboard samples must match the vector operating point", async () => {
+  const { dashboardMetrics } = await import("./report.mjs");
+  const point = {
+    reached: true,
+    sql: "SELECT id FROM v LIMIT 2",
+    neighbors: 2,
+    require_full_neighbors: true,
+  };
+  const query = {
+    query: point.sql,
+    latencies: [2],
+    timestamps: [12],
+    hitCounts: [2],
+  };
+  const metrics = (q) =>
+    dashboardMetrics(
+      "neighbors",
+      { runs: { run: { queries: { search: q } } } },
+      point,
+    );
+  assert.equal(metrics(query).length, 4);
+  assert.throws(() => metrics({ ...query, query: "SELECT 1" }));
+  assert.throws(() => metrics({ ...query, hitCounts: [1] }));
+});
+
+test("expected placements include all search indexes and partition leaves", async () => {
+  const { workloadTargets } = await api();
+  assert.deepEqual(workloadTargets("stressgres-partitioned-table.toml"), {
+    Primary: [
+      "documents_idx/documents_high",
+      "documents_idx/documents_low",
+      "tenants_idx/tenants",
+    ],
+  });
+  for (const layout of [
+    "bm25",
+    "vector_by_join_key",
+    "vector_by_embedding",
+    "vector_unpartitioned",
+  ]) {
+    const expected = workloadTargets("stackoverflow-" + layout);
+    assert(expected.includes("bench_synonyms_idx/bench_synonyms"));
+    assert.equal(expected.length, layout === "bm25" ? 5 : 4);
+  }
+});

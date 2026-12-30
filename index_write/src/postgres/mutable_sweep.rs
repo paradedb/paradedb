@@ -397,8 +397,8 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                                 policy.retain(
                                     frozen.iter().map(|entry| entry.segment_id()).collect(),
                                 );
-                                let (candidates, _, skipped) = policy
-                                    .simulate_supported(&merger)
+                                let (merge_lock, candidates, _, skipped) = policy
+                                    .simulate_supported(&merger, &metadata, merge_lock)
                                     .expect("should be able to validate mutable sweep candidates");
                                 warn_unsupported_vector_merge(&index, skipped);
                                 let xid = pg_sys::GetCurrentFullTransactionId();

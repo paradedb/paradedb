@@ -20,6 +20,9 @@ use crate::runner::{HARDCODED_IGNORE_ERRORS, SuiteRunner, WorkerState};
 use postgres::Row;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
+use serde_json::{json, to_writer};
+use std::collections::BTreeMap;
+use std::env::var_os;
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
@@ -59,6 +62,7 @@ pub fn run(
     };
 
     let log_interval = std::time::Duration::from_millis(log_interval_ms);
+    let operations = var_os("STRESSGRES_OPERATIONS").map(|file| (file, completed(&suite_runner)));
     let start_time = std::time::Instant::now();
     eprintln!("Running suite...");
     let mut last_progress = 0;
@@ -136,6 +140,18 @@ pub fn run(
     }
     writer.flush()?;
     drop(writer);
+    if let Some((file, before)) = operations {
+        let after = completed(&suite_runner);
+        let elapsed = start_time.elapsed().as_secs_f64();
+        let mut jobs = Vec::new();
+        for (key, initial) in before {
+            let count = after[&key] - initial;
+            let (job_title, server_name, logged) = key;
+            jobs.push(json!({ "job_title": job_title, "server_name": server_name,
+                "logged": logged, "completed": count, "elapsed": elapsed }));
+        }
+        to_writer(File::create(file)?, &jobs)?;
+    }
 
     if suite_runner.errored() {
         for runner in suite_runner.monitor_runners().chain(suite_runner.runners()) {
@@ -238,4 +254,19 @@ pub fn run(
     }
 
     Ok(())
+}
+
+fn completed(suite: &SuiteRunner) -> BTreeMap<(String, String, bool), usize> {
+    let mut totals = BTreeMap::new();
+    for runner in suite.runners().chain(suite.monitor_runners()) {
+        if runner.job().sql.trim().is_empty() {
+            continue;
+        }
+        let logged = !runner.is_monitor() || !runner.job().log_columns.is_empty();
+        for (conn, stats) in runner.runtime_stats() {
+            let key = (runner.title(), conn.server().name.clone(), logged);
+            *totals.entry(key).or_default() += stats.completed;
+        }
+    }
+    totals
 }

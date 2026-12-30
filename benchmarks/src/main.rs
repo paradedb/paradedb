@@ -19,9 +19,11 @@ use anyhow::{Context, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use paradedb::{Window, confidence_interval_half_width, mean, percentile};
 use regex::Regex;
+use sha2::{Digest, Sha256, digest::Output};
 use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::env;
 use std::fs::File;
 use std::io::Write;
 use std::num::NonZeroUsize;
@@ -40,6 +42,7 @@ mod utils;
 mod visibility;
 
 use config::{DEFAULT_QUERY_SET, LoadFormat, load_dataset_config};
+use fingerprint::to_hex;
 
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
@@ -434,6 +437,7 @@ pub struct QueryRunResults {
     pub num_results: usize,
     /// The last run reached its `statement_timeout`, and its sample is the timeout.
     pub timed_out: bool,
+    answer: Option<String>,
 }
 
 enum IndexCreationResult {
@@ -517,6 +521,8 @@ struct JSONBenchmarkResult {
     value: f64,
     range: String,
     extra: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    answer: Option<String>,
 }
 
 const TRACKED_PERCENTILES: [(&str, f64); 3] = [("p50", 0.50), ("p95", 0.95), ("p99", 0.99)];
@@ -559,6 +565,7 @@ impl JSONBenchmarkResult {
             value,
             range,
             extra,
+            answer: res.results.answer,
         }]
     }
 
@@ -579,6 +586,7 @@ impl JSONBenchmarkResult {
                 value: result.duration_min_ms(),
                 range: String::new(),
                 extra: extra.clone(),
+                answer: None,
             },
             Self::index_size_only(
                 result.index_name(),
@@ -598,6 +606,7 @@ impl JSONBenchmarkResult {
             value: index_size as f64,
             range: String::new(),
             extra,
+            answer: None,
         }
     }
 }
@@ -2410,8 +2419,44 @@ async fn execute_query_multiple_times(
     if clearing != CacheClearing::EveryRun {
         log_executed_plan(&mut conn, query_type, measured_query, true).await;
     }
+    if matches!(env::var("SEGMENT_MODE").as_deref(), Ok("local" | "s3")) {
+        let rows = sqlx::raw_sql(AssertSqlSafe(measured_query))
+            .fetch_all(&mut conn)
+            .await
+            .with_context(|| format!("Failed to verify {query_type}"))?;
+        if rows.len() != results.num_results {
+            bail!("Row count changed during replay of {query_type}");
+        }
+        let mut hashes = Vec::with_capacity(rows.len());
+        for row in rows {
+            let mut hash = Sha256::new();
+            for column in 0..row.len() {
+                // The simple query protocol returns every non-null column as text.
+                if let Some(value) = row.try_get_unchecked::<Option<&str>, _>(column)? {
+                    hash.update((value.len() as u64).to_le_bytes());
+                    hash.update(value.as_bytes());
+                } else {
+                    hash.update(u64::MAX.to_le_bytes());
+                }
+            }
+            hashes.push(hash.finalize());
+        }
+        let ordered = measured_query.to_ascii_uppercase().contains("ORDER BY");
+        results.answer = Some(result_digest(hashes, ordered));
+    }
 
     Ok(Some(results))
+}
+
+fn result_digest(mut hashes: Vec<Output<Sha256>>, ordered: bool) -> String {
+    if !ordered {
+        hashes.sort_unstable();
+    }
+    let mut hash = Sha256::new();
+    for row in hashes {
+        hash.update(row);
+    }
+    to_hex(&hash.finalize())
 }
 
 /// Log the plan the timings measured, so a benchmark run's logs show which execution path
@@ -2545,6 +2590,24 @@ async fn evict_postgres_buffer_cache(conn: &mut PgConnection) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn segment_result_digest_preserves_order_when_requested_and_row_multiplicity() {
+        let first = Sha256::digest("one");
+        let second = Sha256::digest("two");
+        assert_eq!(
+            result_digest(vec![first, second], false),
+            result_digest(vec![second, first], false)
+        );
+        assert_ne!(
+            result_digest(vec![first, second], true),
+            result_digest(vec![second, first], true)
+        );
+        assert_ne!(
+            result_digest(vec![first, first], false),
+            result_digest(vec![first], false)
+        );
+    }
     #[test]
     fn parquet_progress_uses_rows_instead_of_shard_count() {
         let progress = parquet_load_progress((1, 2), (10, 100), Duration::from_secs(10), 2.0);
@@ -2576,6 +2639,7 @@ mod tests {
                 samples: vec![10.0, 12.0, 14.0],
                 num_results: 1,
                 timed_out: false,
+                answer: None,
             },
         });
 
@@ -2599,6 +2663,7 @@ mod tests {
                 samples: vec![5000.0, 60000.0],
                 num_results: 0,
                 timed_out: true,
+                answer: None,
             },
         });
 

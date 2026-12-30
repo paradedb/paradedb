@@ -41,6 +41,7 @@ runs:
         if [[ -n "${SEGMENT_MODE:-}" ]]; then
           node "$SEGMENT_SCRIPT" suite "$suite" "$SEGMENT_WORK"
           suite="$SEGMENT_WORK/suite.toml"
+          export STRESSGRES_OPERATIONS="$SEGMENT_OUTPUT/operations.json"
           if [[ "$SEGMENT_MODE" == s3 ]]; then
             export AWS_SHARED_CREDENTIALS_FILE="$SEGMENT_WORK/credentials"
           fi

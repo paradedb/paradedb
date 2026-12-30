@@ -38,7 +38,7 @@ use super::join_targetlist::{AggOrderByEntry, GroupingTransform};
 use super::pdb_agg::{
     PdbAggColumn, PdbAggFieldRef, PdbAggPlan, PdbAggRequest, PdbKeySpec, PdbMetricSpec, PdbStat,
 };
-use crate::api::HashMap;
+use crate::api::{FieldName, HashMap};
 use crate::index::fast_fields_helper::WhichFastField;
 use crate::index::reader::index::SearchIndexManifest;
 use crate::postgres::customscan::aggregatescan::join_targetlist::{
@@ -143,7 +143,7 @@ pub async fn build_join_aggregate_plan(
         custom_exprs,
         custom_scan_tlist,
         expr_context,
-        planstate.is_none(),
+        planstate.map(|_| targetlist),
         mpp_manifests,
     )
     .await?;
@@ -1155,7 +1155,7 @@ fn build_relnode_df<'a>(
     custom_exprs: &'a [*mut pg_sys::Node],
     custom_scan_tlist: *mut pg_sys::List,
     expr_context: Option<*mut pg_sys::ExprContext>,
-    explain_only: bool,
+    execution_targets: Option<&'a JoinAggregateTargetList>,
     mpp_manifests: Option<&'a [SearchIndexManifest]>,
 ) -> LocalBoxFuture<'a, Result<DataFrame>> {
     async move {
@@ -1168,7 +1168,7 @@ fn build_relnode_df<'a>(
                     top_level_plan,
                     plan_position,
                     expr_context,
-                    explain_only,
+                    execution_targets,
                     mpp_manifests,
                 )
                 .await?;
@@ -1184,7 +1184,7 @@ fn build_relnode_df<'a>(
                     custom_exprs,
                     custom_scan_tlist,
                     expr_context,
-                    explain_only,
+                    execution_targets,
                     mpp_manifests,
                 )
                 .await?;
@@ -1195,7 +1195,7 @@ fn build_relnode_df<'a>(
                     custom_exprs,
                     custom_scan_tlist,
                     expr_context,
-                    explain_only,
+                    execution_targets,
                     mpp_manifests,
                 )
                 .await?;
@@ -1212,7 +1212,7 @@ fn build_relnode_df<'a>(
                     custom_exprs,
                     custom_scan_tlist,
                     expr_context,
-                    explain_only,
+                    execution_targets,
                     mpp_manifests,
                 )
                 .await?;
@@ -1265,7 +1265,7 @@ fn build_relnode_df<'a>(
                     custom_exprs,
                     custom_scan_tlist,
                     expr_context,
-                    explain_only,
+                    execution_targets,
                     mpp_manifests,
                 )
                 .await?;
@@ -1516,7 +1516,7 @@ async fn build_source_df(
     plan: &RelNode,
     plan_position: usize,
     expr_context: Option<*mut pg_sys::ExprContext>,
-    explain_only: bool,
+    execution_targets: Option<&JoinAggregateTargetList>,
     mpp_manifests: Option<&[SearchIndexManifest]>,
 ) -> Result<DataFrame> {
     let scan_info = source.scan_info.clone();
@@ -1553,7 +1553,17 @@ async fn build_source_df(
     // Thread `expr_context` for per-row HeapFilter evaluation. Runtime Postgres expressions
     // and parameters are pre-solved before `build_join_aggregate_plan` enters `block_on`.
     provider.set_expr_context(expr_context);
-    provider.set_explain_only(explain_only);
+    provider.set_explain_only(execution_targets.is_none());
+    if let Some(targets) = execution_targets {
+        provider.text_json_fields = targets
+            .pdb_agg_requests()
+            .flat_map(PdbAggRequest::fields)
+            .filter(|field| field.plan_position == plan_position)
+            .map(|field| &field.field_name)
+            .filter(|name| FieldName::from(name.as_str()).root() != **name)
+            .cloned()
+            .collect();
+    }
 
     // Strings leave the scan deferred, so the placement rule can put each half of their
     // lookup where it pays and the aggregate can group on term ordinals. Visibility stays in

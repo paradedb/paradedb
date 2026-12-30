@@ -620,7 +620,7 @@ fn update_kv(hasher: &mut Sha256, key: &str, value: &str) {
     hasher.update(value.as_bytes());
 }
 
-fn to_hex(bytes: &[u8]) -> String {
+pub(crate) fn to_hex(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         let _ = write!(&mut out, "{byte:02x}");

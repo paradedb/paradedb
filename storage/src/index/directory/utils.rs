@@ -19,6 +19,8 @@
 use super::remote::{Prepared, Target, save_reference};
 use crate::api::{HashMap, HashSet};
 use crate::index::mvcc::{MvccSatisfies, PinCushion, SegmentViewDocs};
+#[cfg(feature = "pg_test")]
+use crate::index::open_index;
 use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{
@@ -414,6 +416,50 @@ pub(super) unsafe fn save_new_metas(
     linked_list.commit();
 
     Ok(())
+}
+
+#[cfg(feature = "pg_test")]
+pub unsafe fn check_stale_mask_publication(index: &PgSearchRelation) {
+    let directory = MvccSatisfies::Mergeable.directory(index);
+    let previous = open_index(directory.clone()).unwrap().load_metas().unwrap();
+    let mut inputs = directory.all_entries();
+    let mut masks = inputs.values_mut().map(|entry| {
+        let SegmentMetaEntryContent::Immutable(files) = &mut entry.content else {
+            panic!("expected immutable inputs");
+        };
+        assert!(files.remote.mask);
+        files.delete.as_mut().unwrap()
+    });
+    let first = masks.next().unwrap();
+    let second = masks.next().unwrap();
+    assert_eq!(first.num_deleted_docs, second.num_deleted_docs);
+    assert_eq!(first.file_entry.total_bytes, second.file_entry.total_bytes);
+    assert_ne!(
+        first.file_entry.starting_block,
+        second.file_entry.starting_block
+    );
+    first.file_entry.starting_block = second.file_entry.starting_block;
+
+    let target = Target::from(index);
+    assert!(target.enabled());
+    let new = IndexMeta {
+        segments: Vec::new(),
+        ..previous.clone()
+    };
+    let metadata = MetaPage::open(index);
+    let before = metadata.segment_metas().list(None);
+    let error = save_new_metas(
+        index,
+        &new,
+        &previous,
+        &mut HashMap::default(),
+        &[],
+        (&target, Prepared::default()),
+        &inputs,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("S3 publication rejected"));
+    assert_eq!(metadata.segment_metas().list(None), before);
 }
 
 pub struct LoadedMetas {

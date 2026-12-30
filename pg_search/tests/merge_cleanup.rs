@@ -1167,11 +1167,12 @@ fn periodic_sweep_cancellation_releases_vacuum_barriers() {
             .simple_query("SELECT pg_reload_conf()")
             .unwrap();
         let mut pid = 0;
+        let mut transaction = String::new();
         wait_until("periodic sweep reaching merge publication", || {
             let row = fixture
                 .controller
                 .query_opt(
-                    "SELECT a.pid FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
+                    "SELECT a.pid, a.xact_start::text FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
                  WHERE a.backend_type='pg_search mutable sweep' AND a.datname=current_database() AND a.query='merging'
                    AND l.locktype='advisory' AND l.objid::bigint=$1 AND l.granted",
                     &[&ready],
@@ -1179,6 +1180,7 @@ fn periodic_sweep_cancellation_releases_vacuum_barriers() {
                 .unwrap();
             if let Some(row) = row {
                 pid = row.get(0);
+                transaction = row.get(1);
                 true
             } else {
                 false
@@ -1191,15 +1193,28 @@ fn periodic_sweep_cancellation_releases_vacuum_barriers() {
              END $$"
         ).unwrap();
         fixture.cancel_pid(pid, terminate);
-        wait_until("cancelled sweep releasing its backend", || {
+        wait_until("interrupted sweep ending its transaction", || {
             fixture
                 .controller
                 .query_one(
-                    "SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1)",
-                    &[&pid],
+                    "SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1 AND xact_start::text=$2)",
+                    &[&pid, &transaction],
                 )
                 .unwrap()
                 .get(0)
+        });
+        // Only a terminated worker exits. A cancelled one goes on with the next index.
+        wait_until("terminated sweep releasing its backend", || {
+            let running: bool = fixture
+                .controller
+                .query_one(
+                    "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1)",
+                    &[&pid],
+                )
+                .unwrap()
+                .get(0);
+            assert!(running || terminate, "cancelled worker exited");
+            running != terminate
         });
         fixture
             .controller
@@ -1210,13 +1225,7 @@ fn periodic_sweep_cancellation_releases_vacuum_barriers() {
             .batch_execute(&format!("VACUUM {table}"))
             .unwrap();
         fixture.assert_rows(50);
-        // Wake the launcher on one pass only. The other pass waits for its 30-second check.
-        if terminate {
-            fixture
-                .controller
-                .simple_query("SELECT pg_reload_conf()")
-                .unwrap();
-        }
+        // The launcher replaces a terminated worker at its 30-second check.
         let deadline = Instant::now() + Duration::from_secs(45);
         while !fixture.value::<bool>(&format!(
             "SELECT NOT EXISTS(SELECT FROM pdb.index_info('{}') WHERE visible AND mutable)",
@@ -1224,7 +1233,7 @@ fn periodic_sweep_cancellation_releases_vacuum_barriers() {
         )) {
             assert!(
                 Instant::now() < deadline,
-                "cancelled worker was not rediscovered"
+                "interrupted sweep was not retried"
             );
             sleep(Duration::from_millis(20));
         }

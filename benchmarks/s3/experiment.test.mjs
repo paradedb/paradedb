@@ -293,3 +293,27 @@ test("workflows pass the role to the composite action", () => {
     );
   }
 });
+
+test("Stressgres replication lag uses a quoted multiline job title", async () => {
+  const { stressMetrics } = await import("./report.mjs");
+  const title =
+    'SELECT\n  pid,\n  replay_lsn AS "lag"\nFROM pg_stat_replication;';
+  const rows = stressMetrics(
+    [
+      "job_title,server_name,metric_name,min,avg,median,max,count",
+      '"' +
+        title.replaceAll('"', '""') +
+        '",Publisher,replication_lag:MB,0,1,0,13,42',
+      "Index Size Info,Subscriber,segment_count,2,8,9,18,42",
+    ].join("\r\n"),
+  );
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].key, title + " Publisher median replication_lag:MB");
+  assert.equal(rows[0].value, 0);
+  assert.equal(rows[1].value, 9);
+  assert.throws(() =>
+    stressMetrics(
+      'job_title,server_name,metric_name,min,avg,median,max,count\n"unfinished,a,tps,1,2,3,4,5',
+    ),
+  );
+});

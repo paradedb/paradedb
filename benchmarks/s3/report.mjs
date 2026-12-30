@@ -91,13 +91,19 @@ export function queryMetrics(rows) {
 }
 
 export function stressMetrics(text) {
-  const [header, ...rows] = text.trim().split(/\r?\n/);
+  const csv = text.trim() + "\n";
+  const field = /("(?:[^"]|"")*"|[^,"\r\n]*)(,|\r?\n)/y;
+  const records = [[]];
+  while (field.lastIndex < csv.length) {
+    const match = field.exec(csv);
+    assert(match, "Malformed Stressgres CSV");
+    const [, value, delimiter] = match;
+    records.at(-1).push(value.replace(/^"|"$/g, "").replaceAll('""', '"'));
+    if (delimiter !== "," && field.lastIndex < csv.length) records.push([]);
+  }
+  const [columns, ...rows] = records;
   assert(rows.length, "Empty Stressgres results");
-  const columns = header.split(",");
-  return rows.map((line) => {
-    const values = [...line.matchAll(/(?:^|,)("(?:[^"]|"")*"|[^,]*)/g)].map(
-      (m) => m[1].replace(/^"|"$/g, "").replaceAll('""', '"'),
-    );
+  return rows.map((values) => {
     assert.equal(values.length, columns.length);
     const row = Object.fromEntries(columns.map((c, i) => [c, values[i]]));
     assert(Number(row.count) > 0 && Number.isFinite(Number(row.median)));

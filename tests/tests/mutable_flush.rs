@@ -252,8 +252,15 @@ async fn background_merge_restricts_search_path(
         "CREATE EXTENSION IF NOT EXISTS pg_search;
          CREATE FUNCTION public.fold_name(t text) RETURNS text LANGUAGE sql IMMUTABLE
              AS 'SELECT lower(t)';
+         CREATE SEQUENCE public.failed_lookups;
          CREATE FUNCTION public.clean_name(t text) RETURNS text LANGUAGE plpgsql IMMUTABLE {setting}
-             AS $$ BEGIN RETURN {helper}(t); END $$;
+         AS $$ BEGIN
+             IF to_regproc('{helper}') IS NULL THEN
+                 -- Unlike a table, a sequence keeps this when the merge fails.
+                 PERFORM nextval('public.failed_lookups');
+             END IF;
+             RETURN {helper}(t);
+         END $$;
          CREATE TABLE nested (id serial PRIMARY KEY, name text);
          CREATE INDEX nested_idx ON nested
              USING paradedb (id, (public.clean_name(name)::pdb.simple('alias=clean_name')))
@@ -266,11 +273,19 @@ async fn background_merge_restricts_search_path(
         conn.execute("INSERT INTO nested (name) SELECT 'Name ' || g FROM generate_series(1, 10) g")
             .await?;
     }
-    let timeout = Duration::from_secs(if merges { 20 } else { 2 });
-    assert_eq!(
-        wait_until_merged(&mut conn, "nested_idx", timeout).await?,
-        merges
-    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let merged = wait_until_merged(&mut conn, "nested_idx", Duration::ZERO).await?;
+        let failed: bool = sqlx::query_scalar("SELECT is_called FROM public.failed_lookups")
+            .fetch_one(&mut conn)
+            .await?;
+        if merged || failed {
+            assert_eq!((merged, failed), (merges, !merges));
+            break;
+        }
+        anyhow::ensure!(Instant::now() < deadline, "no background merge ran");
+        async_std::task::sleep(Duration::from_millis(100)).await;
+    }
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM nested WHERE id @@@ pdb.all()")
         .fetch_one(&mut conn)
         .await?;

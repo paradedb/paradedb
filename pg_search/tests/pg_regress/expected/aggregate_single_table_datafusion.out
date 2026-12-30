@@ -81,6 +81,85 @@ ORDER BY category;
  Toys        |     1
 (11 rows)
 
+-- Arithmetic alone routes both global and grouped aggregates to DataFusion.
+EXPLAIN (COSTS OFF)
+SELECT SUM(rating), SUM(rating + 1), SUM(rating + 2)
+FROM df_fallback_products WHERE id @@@ pdb.all();
+                                                                                                QUERY PLAN                                                                                                
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: df_fallback_products_idx (df_fallback_products)
+   Aggregates: SUM(rating), SUM((df_fallback_products.rating + 1)), SUM((df_fallback_products.rating + 2))
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[], aggr=[sum(df_fallback_products_0.rating) as agg_0, sum(pdb_int_add(__common_expr_1, Int32(1))) as agg_1, sum(pdb_int_add(__common_expr_1, Int32(2))) as agg_2]
+     :   ProjectionExec: expr=[CAST(rating@0 AS Int32) as __common_expr_1, rating@0 as rating]
+     :     CooperativeExec
+     :       PgSearchScan: table=df_fallback_products, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+(9 rows)
+
+SELECT SUM(rating), SUM(rating + 1), SUM(rating + 2), COUNT(rating + 1),
+       MIN(2 * rating), MAX((rating + 1) * 2)
+FROM df_fallback_products WHERE id @@@ pdb.all();
+ sum  | sum  | sum  | count | min | max 
+------+------+------+-------+-----+-----
+ 2094 | 4154 | 6214 |  2060 |   2 |  12
+(1 row)
+
+EXPLAIN (COSTS OFF)
+SELECT rating, rating - 1 AS shifted, rating - 2, COUNT(*) AS n
+FROM df_fallback_products WHERE id @@@ pdb.all()
+GROUP BY rating, rating - 1, rating - 2 ORDER BY n DESC, shifted LIMIT 10;
+                                                                              QUERY PLAN                                                                               
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Aggregate Scan)
+         Backend: DataFusion
+         Indexes: df_fallback_products_idx (df_fallback_products)
+         Group By: (df_fallback_products.rating - 1), (df_fallback_products.rating - 2), rating
+         Aggregates: COUNT(*)
+         DataFusion Physical Plan: 
+           : SortExec: TopK(fetch=10), expr=[agg_0@3 DESC, group_1@1 ASC NULLS LAST], preserve_partitioning=[false]
+           :   ProjectionExec: expr=[rating@1 as rating, pdb_int_sub(__common_expr_1@0, 1) as group_1, pdb_int_sub(__common_expr_1@0, 2) as group_2, agg_0@2 as agg_0]
+           :     ProjectionExec: expr=[CAST(rating@0 AS Int32) as __common_expr_1, rating@0 as rating, agg_0@1 as agg_0]
+           :       AggregateExec: mode=Single, gby=[rating@0 as rating], aggr=[count(1) as agg_0]
+           :         CooperativeExec
+           :           PgSearchScan: table=df_fallback_products, segments=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+(13 rows)
+
+SELECT rating, rating - 1 AS shifted, rating - 2, COUNT(*) AS n
+FROM df_fallback_products WHERE id @@@ pdb.all()
+GROUP BY rating, rating - 1, rating - 2 ORDER BY n DESC, shifted LIMIT 10;
+ rating | shifted | ?column? |  n   
+--------+---------+----------+------
+      1 |       0 |       -1 | 2048
+      4 |       3 |        2 |    5
+      3 |       2 |        1 |    3
+      5 |       4 |        3 |    3
+        |         |          |    2
+      2 |       1 |        0 |    1
+(6 rows)
+
+-- All non-null ratings collapse into one key, also referenced by HAVING.
+SELECT rating * 0 AS k, SUM(rating - 1)
+FROM df_fallback_products WHERE id @@@ pdb.all()
+GROUP BY rating * 0 HAVING MIN(rating) > rating * 0;
+ k | sum 
+---+-----
+ 0 |  34
+(1 row)
+
+-- Check overflow before SUM widens its input. FILTER must skip the same rows.
+SELECT SUM(rating + 2147483647) FROM df_fallback_products WHERE id @@@ pdb.all();
+ERROR:  integer out of range
+SELECT SUM(rating + 2147483647) FILTER (WHERE rating < 0)
+FROM df_fallback_products WHERE id @@@ pdb.all();
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate arithmetic can overflow on rows skipped by FILTER (table: df_fallback_products)
+ sum 
+-----
+    
+(1 row)
+
 -- =====================================================================
 -- SECTION 2: Force DataFusion fallback with low bucket limit
 -- =====================================================================

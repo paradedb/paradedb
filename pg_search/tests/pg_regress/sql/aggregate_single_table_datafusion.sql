@@ -65,6 +65,34 @@ WHERE (description ||| 'laptop' OR description ||| 'shoes' OR description ||| 'j
 GROUP BY category
 ORDER BY category;
 
+-- Arithmetic alone routes both global and grouped aggregates to DataFusion.
+EXPLAIN (COSTS OFF)
+SELECT SUM(rating), SUM(rating + 1), SUM(rating + 2)
+FROM df_fallback_products WHERE id @@@ pdb.all();
+
+SELECT SUM(rating), SUM(rating + 1), SUM(rating + 2), COUNT(rating + 1),
+       MIN(2 * rating), MAX((rating + 1) * 2)
+FROM df_fallback_products WHERE id @@@ pdb.all();
+
+EXPLAIN (COSTS OFF)
+SELECT rating, rating - 1 AS shifted, rating - 2, COUNT(*) AS n
+FROM df_fallback_products WHERE id @@@ pdb.all()
+GROUP BY rating, rating - 1, rating - 2 ORDER BY n DESC, shifted LIMIT 10;
+
+SELECT rating, rating - 1 AS shifted, rating - 2, COUNT(*) AS n
+FROM df_fallback_products WHERE id @@@ pdb.all()
+GROUP BY rating, rating - 1, rating - 2 ORDER BY n DESC, shifted LIMIT 10;
+
+-- All non-null ratings collapse into one key, also referenced by HAVING.
+SELECT rating * 0 AS k, SUM(rating - 1)
+FROM df_fallback_products WHERE id @@@ pdb.all()
+GROUP BY rating * 0 HAVING MIN(rating) > rating * 0;
+
+-- Check overflow before SUM widens its input. FILTER must skip the same rows.
+SELECT SUM(rating + 2147483647) FROM df_fallback_products WHERE id @@@ pdb.all();
+SELECT SUM(rating + 2147483647) FILTER (WHERE rating < 0)
+FROM df_fallback_products WHERE id @@@ pdb.all();
+
 -- =====================================================================
 -- SECTION 2: Force DataFusion fallback with low bucket limit
 -- =====================================================================

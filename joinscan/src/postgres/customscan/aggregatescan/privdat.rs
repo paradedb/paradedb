@@ -285,6 +285,9 @@ impl TopKSortTarget {
                 };
 
                 match gc.transform {
+                    GroupingTransform::Arithmetic(_) => {
+                        Column::new_unqualified(targetlist.group_name(*idx))
+                    }
                     GroupingTransform::Identity => {
                         // A LATERAL unnest column reaches the aggregate under its
                         // projected name, with no source qualifier to bind to.

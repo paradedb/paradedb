@@ -76,7 +76,7 @@ unsafe extern "C-unwind" fn process_utility_hook(
     };
     let top_level = context == pg_sys::ProcessUtilityContext::PROCESS_UTILITY_TOPLEVEL;
     let new_partition = before_statement((*pstmt).utilityStmt, top_level);
-    let profile_index = changing_profile((*pstmt).utilityStmt);
+    let profile_index = changing_s3_options((*pstmt).utilityStmt);
 
     if let Some(prev_hook) = PREV_PROCESS_UTILITY_HOOK {
         prev_hook(pstmt, query_string, read_only_tree, context, params, query_env, dest, qc);
@@ -92,23 +92,28 @@ unsafe extern "C-unwind" fn process_utility_hook(
     }
 }
 
-unsafe fn changing_profile(statement: *mut pg_sys::Node) -> Option<pg_sys::Oid> {
+unsafe fn changing_s3_options(statement: *mut pg_sys::Node) -> Option<pg_sys::Oid> {
     if statement.is_null() || (*statement).type_ != pg_sys::NodeTag::T_AlterTableStmt {
         return None;
     }
     let stmt = &*statement.cast::<pg_sys::AlterTableStmt>();
-    if stmt.objtype != pg_sys::ObjectType::OBJECT_INDEX
-        || !PgList::<pg_sys::AlterTableCmd>::from_pg(stmt.cmds)
-            .iter_ptr()
-            .any(|cmd| {
-                matches!(
-                    (*cmd).subtype,
-                    pg_sys::AlterTableType::AT_SetRelOptions
-                        | pg_sys::AlterTableType::AT_ResetRelOptions
-                ) && PgList::<pg_sys::DefElem>::from_pg((*cmd).def.cast())
-                    .iter_ptr()
-                    .any(|opt| CStr::from_ptr((*opt).defname) == c"s3_profile")
-            })
+    if !matches!(
+        stmt.objtype,
+        pg_sys::ObjectType::OBJECT_INDEX | pg_sys::ObjectType::OBJECT_TABLE
+    ) || !PgList::<pg_sys::AlterTableCmd>::from_pg(stmt.cmds)
+        .iter_ptr()
+        .any(|cmd| {
+            matches!(
+                (*cmd).subtype,
+                pg_sys::AlterTableType::AT_SetRelOptions
+                    | pg_sys::AlterTableType::AT_ResetRelOptions
+            ) && PgList::<pg_sys::DefElem>::from_pg((*cmd).def.cast())
+                .iter_ptr()
+                .any(|opt| {
+                    [c"s3_profile", c"s3_min_segment_size"]
+                        .contains(&CStr::from_ptr((*opt).defname))
+                })
+        })
     {
         return None;
     }
@@ -117,6 +122,9 @@ unsafe fn changing_profile(statement: *mut pg_sys::Node) -> Option<pg_sys::Oid> 
     let index = PgSearchRelation::open(oid);
     if !(*index.rd_rel).relam.is_paradedb_am() {
         return None;
+    }
+    if !pg_sys::superuser() {
+        pgrx::error!("changing S3 settings requires a superuser");
     }
     remote::defer_profile_change(&index);
     Some(oid)

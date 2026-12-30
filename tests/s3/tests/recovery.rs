@@ -21,7 +21,7 @@ fn corpus(db: &Cluster, vector: bool) -> (&'static str, &'static str) {
         CREATE TABLE docs(id bigint PRIMARY KEY,v vector(3));
         INSERT INTO docs SELECT i,ARRAY[i,1,0]::vector FROM generate_series(1,{ROWS}) i;
         CREATE INDEX idx ON docs USING paradedb(id,v vector_l2_ops)
-        WITH(s3_profile='test',target_segment_count=1,mutable_segment_rows=0,layer_sizes='0',background_layer_sizes='0')"));
+        WITH(s3_profile='test',s3_min_segment_size=0,target_segment_count=1,mutable_segment_rows=0,layer_sizes='0',background_layer_sizes='0')"));
     (VECTOR_RANK, "INSERT INTO docs VALUES(0,'[0,1,0]')")
 }
 

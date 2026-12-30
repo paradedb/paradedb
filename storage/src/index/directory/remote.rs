@@ -31,7 +31,7 @@ use crate::postgres::storage::block::{
     SegmentMetaEntryImmutable,
 };
 use crate::postgres::storage::metadata::MetaPage;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use cache::Probe;
 pub use cache::Scratch;
 use paradedb_s3::{BLOCK_BYTES, DigestBytes, Object, Profile, Store, digest};
@@ -48,7 +48,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
-use tantivy::directory::{FileHandle, OwnedBytes};
+use tantivy::directory::{FileHandle, FileSlice, OwnedBytes};
 use tantivy::index::{SegmentComponent, SegmentId, SegmentMetaInventory};
 use tantivy::{Directory, HasLen, IndexMeta};
 
@@ -114,11 +114,36 @@ fn interrupted() -> bool {
     is_main_thread() && cancel_pending()
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Target {
     index: pg_sys::Oid,
     file: pg_sys::Oid,
     profile: Option<String>,
+    min_segment_size: u64,
+}
+
+impl Target {
+    pub fn enabled(&self) -> bool {
+        self.profile.is_some()
+    }
+
+    fn should_upload(&self, bytes: u64) -> bool {
+        self.enabled() && bytes >= self.min_segment_size
+    }
+
+    pub fn migration_size(&self, entry: &SegmentMetaEntry) -> Option<u64> {
+        let SegmentMetaEntryContent::Immutable(content) = &entry.content else {
+            return None;
+        };
+        if content.remote.base || entry.is_deleted() {
+            return None;
+        }
+        let bytes = entry.byte_size()
+            - content
+                .delete
+                .map_or(0, |mask| mask.file_entry.total_bytes as u64);
+        self.should_upload(bytes).then_some(bytes)
+    }
 }
 
 thread_local! {
@@ -151,18 +176,18 @@ impl From<&PgSearchRelation> for Target {
         let file = index.rd_node.relNode;
         #[cfg(not(feature = "pg15"))]
         let file = index.rd_locator.relNumber;
-        Self {
-            index: index.oid(),
-            file,
-            profile: ORIGINAL_TARGETS
-                .with_borrow(|saved| {
-                    saved
-                        .get(&index.oid())
-                        .filter(|previous| previous.file == file)
-                        .map(|previous| previous.profile.clone())
+        ORIGINAL_TARGETS.with_borrow(|saved| {
+            saved
+                .get(&index.oid())
+                .filter(|previous| previous.file == file)
+                .cloned()
+                .unwrap_or_else(|| Self {
+                    index: index.oid(),
+                    file,
+                    profile: index.options().s3_profile(),
+                    min_segment_size: index.options().s3_min_segment_size(),
                 })
-                .unwrap_or_else(|| index.options().s3_profile()),
-        }
+        })
     }
 }
 
@@ -325,25 +350,64 @@ pub(super) fn save_reference(
 
 pub(super) fn prepare(
     index: &PgSearchRelation,
+    target: &Target,
     stage: &BuildDirectory,
     meta: &IndexMeta,
+    inputs: &HashMap<SegmentId, SegmentMetaEntry>,
+    local: &mut HashMap<PathBuf, FileEntry>,
     prepared: &mut Prepared,
 ) -> Result<()> {
+    let mut local_files = Files::new();
     for segment in &meta.segments {
-        let paths = stage.segment_files([segment.id()]);
-        let (masks, base): (Vec<_>, Vec<_>) = paths
-            .iter()
-            .partition(|path| path.component_type() == Some(SegmentComponent::Delete));
-        for group in [base, masks] {
-            let files = group
-                .into_iter()
-                .map(|path| Ok((path.clone(), stage.get_file_handle(path)?)))
-                .collect::<Result<_>>()?;
-            upload(index, files, prepared)?;
-        }
-        for path in paths {
+        let id = segment.id();
+        let mut base = Files::new();
+        let mut masks = Files::new();
+        for path in stage.segment_files([id]) {
+            let group = match path.component_type() {
+                Some(SegmentComponent::Delete) => &mut masks,
+                Some(SegmentComponent::Store | SegmentComponent::TempStore) => {
+                    stage.delete(&path)?;
+                    continue;
+                }
+                _ => &mut base,
+            };
+            let file = stage.get_file_handle(&path)?;
             stage.delete(&path)?;
+            group.push((path, file));
         }
+        let remote = if !base.is_empty() {
+            target.should_upload(base.iter().map(|(_, file)| file.len() as u64).sum())
+        } else if !masks.is_empty() {
+            let entry = inputs.get(&id).context("missing base for delete mask")?;
+            let SegmentMetaEntryContent::Immutable(content) = &entry.content else {
+                bail!("delete mask requires an immutable base");
+            };
+            content.remote.base
+        } else {
+            continue;
+        };
+        for group in [base, masks] {
+            if remote {
+                upload(index, group, prepared)?;
+            } else {
+                local_files.extend(group);
+            }
+        }
+    }
+    // Verify every upload before allocating permanent pages for a mixed VACUUM.
+    for (path, file) in local_files {
+        let source = FileSlice::new(file);
+        let mut writer = LinkedBytesList::create_with_fsm(index).writer();
+        let entry = FileEntry {
+            starting_block: writer.header_blockno(),
+            total_bytes: source.len(),
+        };
+        for chunk in source.stream_file_chunks() {
+            pgrx::check_for_interrupts();
+            writer.write_all(&chunk?)?;
+        }
+        writer.finalize_and_write()?;
+        local.insert(path, entry);
     }
     Ok(())
 }

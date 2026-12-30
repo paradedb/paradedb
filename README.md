@@ -124,11 +124,11 @@ We've checked representative text searches, exact filters, BM25 ranking, highlig
 
 ### What changes under the hood?
 
-- **Writes** upload each finished segment to S3. Postgres records the exact version after verifying the upload. Recent small writes can stay searchable locally until a segment is ready.
+- **Writes** flush on the usual schedule. Postgres keeps finished segments smaller than 100 KiB locally. It uploads larger segments directly from temporary files and records the verified version in WAL. Set `s3_min_segment_size` on the index to change the cutoff. Zero uploads every finished segment.
 - **Vector builds** group similar vectors using temporary files on the server. Only the finished files go to S3. Vector search uses the same distance operators, clustering and quantization settings as local indexes.
-- **Existing indexes** move to S3 in the background, largest segment first. Searches can read local and remote segments together.
+- **Existing indexes** move eligible segments to S3 in the background, largest first. Searches can read local and remote segments together.
 - **Reads** fetch the parts of each file the query needs. An optional shared disk cache lets later queries reuse those bytes. A query fails if required data is missing from the cache and S3 is unavailable.
-- **Deletes** take effect through Postgres. VACUUM records removed rows in a separate S3 file so it can leave the original segment intact.
+- **Deletes** take effect through Postgres. VACUUM writes a separate delete mask wherever the segment lives.
 
 Use `EXPLAIN ANALYZE` to see S3 reads and cache hits on base scans. A superuser can run `SELECT * FROM pdb.s3_storage('archive');` to inspect storage usage.
 

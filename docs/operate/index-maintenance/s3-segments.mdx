@@ -4,11 +4,21 @@ description: Store immutable search segments in S3 while PostgreSQL owns queries
 canonical: https://www.paradedb.com/docs/operate/index-maintenance/s3-segments
 ---
 
-S3 storage is experimental and opt-in per index. It supports permanent, logged ParadeDB indexes for text, vectors or both. The heap, visibility map, recent mutable CTIDs and index directory stay in PostgreSQL. Each finished segment goes into one immutable object. A separate object holds the current delete mask.
+S3 storage is experimental and opt-in per index. It supports permanent, logged ParadeDB indexes for text, vectors or both. The heap, visibility map, recent mutable CTIDs and index directory stay in PostgreSQL. By default, PostgreSQL keeps finished segments smaller than 100 KiB locally. Each larger segment goes into one immutable S3 object.
 
 For vector indexes, use the same operator class, distance operator and quantization settings as for a local index. PostgreSQL groups vectors using local temporary files, which count toward `paradedb.s3_scratch_size`. The upload includes the finished vectors and any cluster centroids. Cold searches may fetch additional blocks to rerank candidates at full precision.
 
-Queries still execute in PostgreSQL. Planning uses local metadata. Executing a cold query, writing a finished segment, merging, and vacuuming can all require S3 access. Even a one-row immutable segment must finish uploading before the write can succeed. A small write to the mutable CTID log remains searchable before it is flushed.
+Queries still execute in PostgreSQL. Planning uses local metadata. A cold query, a write, a merge or VACUUM can require S3 access. Small writes are searchable immediately and flush on the usual schedule.
+
+## How placement works
+
+PostgreSQL stages new segments in temporary files. After a build, flush or merge, it adds up the finished files for each segment, including vector data, centroids and statistics. Temporary files, delete masks and S3 packaging do not count.
+
+- Below `s3_min_segment_size`, PostgreSQL writes the segment to local index pages with normal WAL.
+- At or above the cutoff, PostgreSQL uploads the segment directly from staging, verifies it and records the exact object version in WAL. The segment payload stays out of WAL.
+- VACUUM writes a replacement delete mask alongside its base. A delete mask cannot push a local segment over the cutoff.
+
+The default is `100kB` (102,400 bytes). The setting accepts PostgreSQL sizes such as `1MB` or a byte count. It has no effect without an S3 profile. A small segment can stay local indefinitely. A later merge may produce an output large enough for S3.
 
 ## Configure a profile
 
@@ -32,21 +42,23 @@ paradedb.s3_scratch_size = '16GB'
 
 ## Enable an index
 
-A superuser can choose the profile when creating an index.
+A superuser can choose the profile and cutoff. These examples use zero so even a one-row segment exercises S3. Omit `s3_min_segment_size` to use the default on a new index.
 
 ```sql
 CREATE INDEX products_search ON products
 USING paradedb (id, description)
-WITH (s3_profile = 'archive');
+WITH (s3_profile = 'archive', s3_min_segment_size = 0);
 ```
 
 For an existing index, run the following command instead.
 
 ```sql
-ALTER INDEX products_search SET (s3_profile = 'archive');
+ALTER INDEX products_search SET (s3_profile = 'archive', s3_min_segment_size = 0);
 ```
 
-After commit, the background worker moves existing immutable segments, largest first. Local and remote segments remain searchable together. A failed move leaves the previous segment available for retry. PostgreSQL can reuse retired pages once readers release them. Rebuilding the index can shrink the relation.
+After commit, the background worker moves eligible local segments, largest first. Lowering the cutoff makes more local segments eligible. Raising it leaves existing S3 objects in place. Use `ALTER INDEX products_search RESET (s3_min_segment_size)` to restore the default.
+
+Local and remote segments remain searchable together. A failed move leaves the previous segment available for retry. PostgreSQL can reuse retired pages once readers release them. Rebuilding the index can shrink the relation.
 
 ## Monitor reads and storage
 

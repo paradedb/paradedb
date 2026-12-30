@@ -471,7 +471,7 @@ fn synonym_offline_planning() {
     db.sql(
         "CREATE TABLE synonyms(rule pdb.synonym_rule NOT NULL);
         INSERT INTO synonyms VALUES ('sofa, couch, divan');
-        CREATE INDEX synonym_idx ON synonyms USING paradedb(rule) WITH(s3_profile='test');
+        CREATE INDEX synonym_idx ON synonyms USING paradedb(rule) WITH(s3_profile='test',s3_min_segment_size=0);
         CREATE TABLE items(id bigint PRIMARY KEY, body text);
         INSERT INTO items VALUES (1,'red couch'),(2,'green sofa');
         CREATE INDEX item_idx ON items USING paradedb(id,body)",

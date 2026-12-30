@@ -18,13 +18,18 @@ function remote(mode) {
 }
 
 // Only the checked-in benchmark fixtures and the pinned HN loader use this syntax.
-export function indexes(text, mode) {
+export function indexes(text, mode, { allSegments = false } = {}) {
   assert(!/s3_profile\s*=/i.test(text), "Unexpected existing storage option");
   assert(text.match(create), "No ParadeDB indexes in fixture");
   if (!remote(mode)) return text;
   return text.replace(create, (ddl, name) => {
     const quote = name === "bench_synonyms_idx" ? "''" : "'";
-    const option = "s3_profile=" + quote + profile + quote;
+    const option =
+      "s3_profile=" +
+      quote +
+      profile +
+      quote +
+      (allSegments ? ", s3_min_segment_size=0" : "");
     const withClause = /\)\s+WITH\s*\(/i;
     return withClause.test(ddl)
       ? ddl.replace(withClause, "$&" + option + ", ")
@@ -100,7 +105,7 @@ export function suite(input, mode, prefix, dir) {
       const name = section.match(/^name = "(\w+)"$/m)?.[1];
       assert(name && !servers.includes(name));
       servers.push(name);
-      let sql = indexes(section, mode);
+      let sql = indexes(section, mode, { allSegments: true });
       if (remote(mode)) {
         const role = section.match(/^postgresql_conf = "(\w+)"$/m)?.[1];
         assert(!role || role === "Subscriber");

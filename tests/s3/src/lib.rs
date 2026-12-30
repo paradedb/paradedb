@@ -22,6 +22,7 @@ use wait_timeout::ChildExt;
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 pub const SHORT_WAIT: Duration = Duration::from_secs(8);
 pub const BLOCK: usize = 256 * 1024;
+pub const DEFAULT_BYTES: usize = 100 * 1024;
 pub const ROWS: usize = 2000;
 pub const PAYLOAD_ROWS: usize = 20_000;
 pub const BUDGET: &str = "8MB";
@@ -31,7 +32,7 @@ pub const EXPECTED: &str = "1\n2\n3\n4";
 pub const COUNT: &str = "SELECT count(*) FROM docs WHERE body === 'match' AND category = 'shoe'";
 pub const VACUUM: &str = "VACUUM (INDEX_CLEANUP ON) docs";
 pub const MERGE: &str = "SELECT paradedb.test_merge_index('idx')";
-pub const OPT_IN: &str = "ALTER INDEX idx SET(s3_profile='test')";
+pub const OPT_IN: &str = "ALTER INDEX idx SET(s3_profile='test',s3_min_segment_size=0)";
 pub const RESET: &str = "ALTER INDEX idx RESET(s3_profile)";
 const POLL: Duration = Duration::from_millis(20);
 const STATEMENT_TIMEOUT_MS: usize = 25_000;
@@ -347,7 +348,11 @@ wal_keep_size = '128MB'",
         self.index(remote, mutable);
     }
     pub fn index(&self, remote: bool, mutable: usize) {
-        let profile = if remote { ",s3_profile='test'" } else { "" };
+        let profile = if remote {
+            ",s3_profile='test',s3_min_segment_size=0"
+        } else {
+            ""
+        };
         self.sql(&format!("CREATE INDEX idx ON docs USING paradedb (id, body, (category::pdb.literal))
                    WITH (mutable_segment_rows={mutable},layer_sizes='0',background_layer_sizes='0'{profile})"));
     }

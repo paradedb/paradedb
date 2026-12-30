@@ -19,7 +19,7 @@ const CONTENTS: &str = "SELECT contents FROM pdb.storage_info('idx') s,
                     LATERAL pdb.page_info('idx',s.block) WHERE visible";
 const PARTITION: &str = "SET maintenance_work_mem='15MB'; SET max_parallel_maintenance_workers=0;
                    CREATE INDEX idx ON docs USING paradedb(id) WITH
-                   (partition_by='id', target_segment_count=1, s3_profile='test')";
+                   (partition_by='id', target_segment_count=1, s3_profile='test',s3_min_segment_size=0)";
 const ALL: &str = "SELECT count(*) FROM docs WHERE id @@@ pdb.all()";
 const LOW_SCRATCH: &str = "paradedb.s3_scratch_size='64kB'";
 
@@ -35,7 +35,7 @@ fn large_object_layout() {
     db.sql("ALTER TABLE docs ADD PRIMARY KEY(id)");
     db.sql(
         "CREATE INDEX idx ON docs USING paradedb(id,body,(category::pdb.literal))
-                      WITH (s3_profile='test',target_segment_count=1)",
+                      WITH (s3_profile='test',s3_min_segment_size=0,target_segment_count=1)",
     );
     assert!(db.objects().iter().any(|o| o.data.len() > PART_BYTES));
     assert!(db.bucket().requests.iter().any(|r| r.method == "POST"));
@@ -115,7 +115,7 @@ fn partition_spill_budget() {
     assert!(
         db.error(
             "CREATE INDEX idx ON docs USING paradedb(id) WITH
-                    (partition_by='id', target_segment_count=4, s3_profile='test')"
+                    (partition_by='id', target_segment_count=4, s3_profile='test',s3_min_segment_size=0)"
         )
         .contains("CTID spill")
     );
@@ -123,7 +123,7 @@ fn partition_spill_budget() {
     db.sql("DELETE FROM docs WHERE id>5");
     db.sql(
         "CREATE INDEX idx ON docs USING paradedb(id) WITH
-                    (partition_by='id', target_segment_count=1, s3_profile='test')",
+                    (partition_by='id', target_segment_count=1, s3_profile='test',s3_min_segment_size=0)",
     );
     assert_eq!(db.number(ALL), 5);
 }
@@ -135,6 +135,31 @@ fn failed_mask_batch_does_not_allocate_descriptors() {
     db.insert(1, ROWS / 2);
     db.insert(ROWS / 2 + 1, ROWS);
     db.sql("DELETE FROM docs WHERE id IN (1,1001)");
+    check_mask_failure(&db, ROWS - 2);
+}
+
+#[test]
+fn mixed_mask_failure_does_not_allocate_pages() {
+    let db = Cluster::new();
+    db.create(0, false, 0);
+    db.sql("ALTER INDEX idx SET(s3_profile='test')");
+    db.insert(1, 1);
+    db.insert(2, 3);
+    db.insert(4, PAYLOAD_ROWS);
+    db.insert(PAYLOAD_ROWS + 1, 2 * PAYLOAD_ROWS);
+    assert_eq!(db.objects().len(), 2);
+    db.sql(&format!(
+        "DELETE FROM docs WHERE id IN (2,4,{})",
+        PAYLOAD_ROWS + 1
+    ));
+    check_mask_failure(&db, 2 * PAYLOAD_ROWS - 3);
+    assert_eq!(
+        db.number("SELECT sum(num_deleted) FROM pdb.index_info('idx') WHERE visible"),
+        3
+    );
+}
+
+fn check_mask_failure(db: &Cluster, remaining: usize) {
     let mut first = None;
     const ATTEMPTS: usize = 5;
     for _ in 0..ATTEMPTS {
@@ -150,7 +175,7 @@ fn failed_mask_batch_does_not_allocate_descriptors() {
     }
     db.bucket().reject_after = None;
     db.sql(VACUUM);
-    assert_eq!(db.count(), ROWS - 2);
+    assert_eq!(db.count(), remaining);
 }
 
 #[test]
@@ -381,7 +406,11 @@ fn vector_wal() {
         INSERT INTO docs SELECT i, ARRAY(SELECT ((i*31+d*17)%1009)::real FROM generate_series(1,64) d)::vector
         FROM generate_series(1,512) i");
     for remote in [false, true] {
-        let profile = if remote { ",s3_profile='test'" } else { "" };
+        let profile = if remote {
+            ",s3_profile='test',s3_min_segment_size=0"
+        } else {
+            ""
+        };
         let build=format!("SET paradedb.vector_clustering_threshold=64; CREATE INDEX idx ON docs USING paradedb(id,v vector_l2_ops)
             WITH (target_segment_count=1,mutable_segment_rows=0,layer_sizes='0',background_layer_sizes='0'{profile})");
         db.sql("CHECKPOINT");
@@ -419,4 +448,45 @@ fn vector_wal() {
         },
         COMPONENTS,
     );
+}
+
+#[test]
+fn placement_wal_and_mask_pages() {
+    let db = Cluster::new();
+    db.sql("CREATE EXTENSION pg_walinspect; CREATE EXTENSION pageinspect");
+    db.create(0, false, 0);
+    db.sql("ALTER INDEX idx SET(s3_profile='test')");
+    db.sql("CHECKPOINT");
+    let start = db.sql(START);
+    db.insert(1, ROWS);
+    db.sql("DELETE FROM docs WHERE id=1");
+    db.sql(VACUUM);
+    attribution(
+        &db,
+        false,
+        &start,
+        &["terms", "postings", "fast_fields", "delete"],
+    );
+    db.insert(ROWS + 1, 2 * ROWS);
+    check_write(&db, || assert_eq!(db.number(MERGE), 2), &["term", "idx"]);
+    assert_eq!(db.count(), 2 * ROWS - 1);
+}
+
+#[test]
+fn below_cutoff_still_respects_scratch_limit() {
+    let db = Cluster::new();
+    db.create(0, false, 0);
+    db.sql("ALTER INDEX idx SET(s3_profile='test',s3_min_segment_size='1GB')");
+    db.restart_with(LOW_SCRATCH);
+    assert!(
+        db.error(&format!(
+            "INSERT INTO docs SELECT i,md5(i::text),'shoe','note'
+          FROM generate_series(1,{PAYLOAD_ROWS}) i"
+        ))
+        .contains("scratch")
+    );
+    assert_eq!(db.count(), 0);
+    assert!(db.objects().is_empty());
+    db.insert(1, 1);
+    assert_eq!(db.count(), 1);
 }

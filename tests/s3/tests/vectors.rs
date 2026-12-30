@@ -42,7 +42,7 @@ fn build(op: &str, quant: &str, extra: &str) -> String {
         WITH({OPTIONS},quantization='{quant}'{extra})")
 }
 
-const REMOTE: &str = ",s3_profile='test'";
+const REMOTE: &str = ",s3_profile='test',s3_min_segment_size=0";
 
 #[test]
 fn vector_create() {
@@ -195,7 +195,13 @@ fn streamed_ivf() {
     let db = Cluster::new();
     setup(&db, ROWS);
     db.sql("UPDATE docs SET v=NULL WHERE id%97=0");
-    for (extra, streamed) in [(REMOTE, true), (",s3_profile='test',sort_by='none'", false)] {
+    for (extra, streamed) in [
+        (REMOTE, true),
+        (
+            ",s3_profile='test',s3_min_segment_size=0,sort_by='none'",
+            false,
+        ),
+    ] {
         db.bucket().clear();
         let notices = db.notices(&build("l2", "[1,4]", extra));
         let line = notices
@@ -788,4 +794,32 @@ fn ivf_metrics_during_migration() {
         }
         db.sql(&format!("DROP INDEX idx; DELETE FROM docs WHERE id>{ROWS}"));
     }
+}
+
+#[test]
+fn vector_placement_includes_vector_files() {
+    let db = Cluster::new();
+    setup(&db, THRESHOLD - 1);
+    db.sql(&build("l2", "0", ",s3_profile='test'"));
+    assert!(db.objects().is_empty());
+    assert_eq!(db.sql(NEAREST).lines().next(), Some("1"));
+    insert(&db, THRESHOLD, ROWS);
+    assert_eq!(db.objects().len(), 1);
+    db.sql("REINDEX INDEX idx");
+    let objects = db.objects();
+    assert_eq!(objects.len(), 2);
+    let (footer, payload) = objects.last().unwrap().footer();
+    assert_eq!(
+        db.number("SELECT byte_size FROM pdb.index_info('idx') WHERE visible"),
+        payload.len()
+    );
+    let vector_bytes: usize = footer["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| matches!(f["name"].as_str(), Some("vec" | "centroids" | "stats")))
+        .map(|f| f["length"].as_u64().unwrap() as usize)
+        .sum();
+    assert!(payload.len() >= DEFAULT_BYTES && payload.len() - vector_bytes < DEFAULT_BYTES);
+    assert_eq!(db.sql(NEAREST).lines().next(), Some("1"));
 }

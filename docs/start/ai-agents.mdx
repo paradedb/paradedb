@@ -6,7 +6,7 @@ canonical: https://www.paradedb.com/docs/start/ai-agents
 
 ## MCP Server
 
-The ParadeDB [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server lets your agent search the docs and website, read pages, and look up SQL examples. It doesn't connect to your database.
+The ParadeDB [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server lets your agent search the docs and website, look up SQL examples, and manage ParadeDB Cloud resources. Public content is available without signing in. The server doesn't run SQL against your database.
 
 <Tabs>
 <Tab title="Claude Code">
@@ -56,7 +56,7 @@ agy mcp add --type http paradedb https://www.paradedb.com/mcp
 Open the Command Palette and run **MCP: Add Server**. Choose **HTTP**, enter `https://www.paradedb.com/mcp` and name the server `paradedb`.
 </Tab>
 <Tab title="Other Clients">
-Add `https://www.paradedb.com/mcp` as a Streamable HTTP server. No credentials are required.
+Add `https://www.paradedb.com/mcp` as a Streamable HTTP server.
 
 If your client supports the [official MCP Registry](https://registry.modelcontextprotocol.io/?q=paradedb), search for `com.paradedb/mcp`.
 
@@ -68,6 +68,14 @@ To test the connection, ask your agent:
 > Use the ParadeDB MCP server to find the guide to creating an index. Show me the SQL and link to the guide.
 
 If you already use Context7, you can also look up the [ParadeDB docs](https://context7.com/paradedb/paradedb) with the library ID `/paradedb/paradedb`.
+
+### Manage ParadeDB Cloud
+
+When you first use a Cloud tool, sign in with OAuth and select your organization. Ask your agent to check the organization before making changes.
+
+> Use `cloud_whoami` to confirm my organization, then `cloud_list_clusters` to list its clusters. Show me the latest backup for each cluster.
+
+Cloud tools can also create clusters, restore backups, and invite organization members. Creating a cluster incurs charges. To delete a cluster, follow the link the agent returns to the ParadeDB Cloud console.
 
 ## Agent Skills
 

@@ -175,7 +175,7 @@ We can now add a model for ParadeDB's built-in test table:
 ```python models.py
 from django.db import models
 
-from django.contrib.postgres.fields import IntegerRangeField
+from django.contrib.postgres.fields import ArrayField, IntegerRangeField
 from paradedb.queryset import ParadeDBManager
 from paradedb.vector import VectorField
 
@@ -191,6 +191,7 @@ class MockItem(models.Model):
     latest_available_time = models.TimeField(null=True, blank=True)
     weight_range = IntegerRangeField(null=True, blank=True)
     embedding = VectorField(dimensions=8, null=True, blank=True)
+    tags = ArrayField(models.TextField(), null=True, blank=True)
 
     objects = ParadeDBManager()
 
@@ -602,6 +603,7 @@ public sealed class AppDbContext : DbContext
             entity.Property(item => item.LatestAvailableTime).HasColumnName("latest_available_time").HasColumnType("time");
             entity.Property(item => item.WeightRange).HasColumnName("weight_range").HasColumnType("int4range");
             entity.Property(item => item.Embedding).HasColumnName("embedding").HasColumnType("vector(8)");
+            entity.Property(item => item.Tags).HasColumnName("tags").HasColumnType("text[]");
         });
     }
 }
@@ -619,6 +621,7 @@ public sealed class MockItem
     public TimeOnly? LatestAvailableTime { get; set; }
     public NpgsqlRange<int>? WeightRange { get; set; }
     public float[]? Embedding { get; set; }
+    public string[]? Tags { get; set; }
 }
 ```
 

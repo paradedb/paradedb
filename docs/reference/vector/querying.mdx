@@ -348,7 +348,8 @@ ParadeDB can use the vector index for single-table searches, joins, and [chunked
 
 Add the distance expression to the `SELECT` list. Keep the bare expression in `ORDER BY`:
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT id, description,
        embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]' AS distance
 FROM mock_items
@@ -356,11 +357,89 @@ ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
 LIMIT 5;
 ```
 
+```ts Prisma
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+
+await db.query(
+  items
+    .select((f) => ({
+      id: f.id,
+      description: f.description,
+      distance: search.cosineDistance(f.embedding, queryEmbedding),
+    }))
+    .orderBy("distance")
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+var distance = search.cosineDistance(mockItems.embedding, queryEmbedding);
+
+await db
+  .select({ id: mockItems.id, description: mockItems.description, distance })
+  .from(mockItems)
+  .orderBy(distance)
+  .limit(5);
+```
+
+```python Django
+from paradedb.vector import CosineDistance
+
+query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
+
+MockItem.objects.annotate(
+    distance=CosineDistance("embedding", query_embedding)
+).values("id", "description", "distance").order_by("distance")[:5]
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from paradedb.sqlalchemy import vector
+
+query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
+distance = vector.cosine_distance(MockItem.embedding, query_embedding).label("distance")
+stmt = (
+    select(MockItem.id, MockItem.description, distance)
+    .order_by(distance)
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+distance = MockItem.cosine_distance(:embedding, [1, 2, 3, 4, 5, 6, 7, 8])
+
+MockItem.select(:id, :description, distance.as("distance"))
+        .order(:distance)
+        .limit(5)
+```
+
+```cs EF Core
+var queryEmbedding = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+
+PrintResults(await dbContext.MockItems
+    .Select(item => new
+    {
+        item.Id,
+        item.Description,
+        Distance = EF.Functions.CosineDistance(item.Embedding, queryEmbedding)
+    })
+    .OrderBy(item => item.Distance)
+    .Take(5)
+    .ToListAsync());
+```
+
+</CodeGroup>
+
 For a cosine index, similarity is `1 - distance`.
 
 A distance condition in `WHERE` is not pushed into the index. To keep only close matches, take the nearest rows first, then filter them in an outer query:
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT id, description, distance
 FROM (
   SELECT id, description,
@@ -369,15 +448,125 @@ FROM (
   ORDER BY embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]'
   LIMIT 20
 ) AS nearest
-WHERE distance < 0.3
+WHERE distance < 1.0
 ORDER BY distance;
 ```
 
+```ts Prisma
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+var nearest = items
+  .select("id")
+  .select("distance", (f) => search.cosineDistance(f.embedding, queryEmbedding))
+  .orderBy("distance")
+  .limit(20)
+  .as("nearest");
+
+await db.query(
+  items
+    // Prisma 8 doesn't yet support subqueries in FROM, so we join instead.
+    .innerJoin(nearest, (f, fn) => fn.eq(f.mock_items.id, f.nearest.id))
+    .select((f) => ({
+      id: f.mock_items.id,
+      description: f.description,
+      distance: f.nearest.distance,
+    }))
+    .where((f, fn) => fn.lt(f.nearest.distance, 1.0))
+    .orderBy("distance")
+    .build(),
+);
+```
+
+```ts Drizzle
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+var distance = search.cosineDistance(mockItems.embedding, queryEmbedding);
+
+var nearest = db
+  .select({
+    id: mockItems.id,
+    description: mockItems.description,
+    distance: distance.as("distance"),
+  })
+  .from(mockItems)
+  .orderBy(distance)
+  .limit(20)
+  .as("nearest");
+
+await db
+  .select()
+  .from(nearest)
+  .where(lt(nearest.distance, 1.0))
+  .orderBy(nearest.distance);
+```
+
+```python Django
+from django_cte import CTE, with_cte
+from paradedb.vector import CosineDistance
+
+query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
+nearest = CTE(
+    MockItem.objects.annotate(
+        distance=CosineDistance("embedding", query_embedding)
+    ).values("id", "description", "distance").order_by("distance")[:20]
+)
+
+with_cte(nearest, select=nearest.queryset()).filter(distance__lt=1.0).order_by("distance")
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from paradedb.sqlalchemy import vector
+
+query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
+distance = vector.cosine_distance(MockItem.embedding, query_embedding).label("distance")
+nearest = (
+    select(MockItem.id, MockItem.description, distance)
+    .order_by(distance)
+    .limit(20)
+    .subquery()
+)
+stmt = select(nearest).where(nearest.c.distance < 1.0).order_by(nearest.c.distance)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+distance = MockItem.cosine_distance(:embedding, [1, 2, 3, 4, 5, 6, 7, 8])
+
+nearest = MockItem.select(:id, :description, distance.as("distance"))
+                  .order(:distance)
+                  .limit(20)
+
+MockItem.from(nearest, :nearest)
+        .select("nearest.*")
+        .where("nearest.distance < ?", 1.0)
+        .order("nearest.distance")
+```
+
+```cs EF Core
+var queryEmbedding = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+
+PrintResults(await dbContext.MockItems
+    .Select(item => new
+    {
+        item.Id,
+        item.Description,
+        Distance = EF.Functions.CosineDistance(item.Embedding, queryEmbedding)
+    })
+    .OrderBy(item => item.Distance)
+    .Take(20)
+    .Where(item => item.Distance < 1.0)
+    .OrderBy(item => item.Distance)
+    .ToListAsync());
+```
+
+</CodeGroup>
+
 ## Joins
 
-A join can be ordered by vector distance when it meets the [requirements for join pushdown](/reference/joins/overview#requirements-for-join-pushdown). The typical shape filters one table by another and returns the nearest rows of the first:
+A join can be ordered by vector distance when it meets the [requirements for join pushdown](/reference/joins/overview#requirements-for-join-pushdown). The following example uses the `orders` table from [Joined Scores](/reference/full-text/score#joined-scores) to find the nearest items ordered by customers whose names match `John`:
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT m.id, o.order_id
 FROM mock_items m
 JOIN orders o ON o.product_id = m.id
@@ -385,6 +574,90 @@ WHERE o.customer_name ||| 'John'
 ORDER BY m.embedding <=> '[1, 2, 3, 4, 5, 6, 7, 8]', m.id
 LIMIT 5;
 ```
+
+```ts Prisma
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+
+await orders.query(
+  orders.sql.public.mock_items
+    .innerJoin(orders.sql.public.orders, (f, fn) => fn.eq(f.product_id, f.id))
+    .select("id", "order_id")
+    .where((f) => search.matchAny(f.customer_name, "John"))
+    .orderBy((f) => search.cosineDistance(f.embedding, queryEmbedding))
+    .orderBy("id")
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+var queryEmbedding = [1, 2, 3, 4, 5, 6, 7, 8];
+
+await db
+  .select({ id: mockItems.id, orderId: orders.orderId })
+  .from(mockItems)
+  .innerJoin(orders, eq(orders.productId, mockItems.id))
+  .where(search.matchAny(orders.customerName, "John"))
+  .orderBy(
+    search.cosineDistance(mockItems.embedding, queryEmbedding),
+    mockItems.id,
+  )
+  .limit(5);
+```
+
+```python Django
+from django.db.models import F
+from paradedb import MatchAny, ParadeDB
+from paradedb.vector import CosineDistance
+
+query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
+
+MockItem.objects.filter(
+    order__customer_name=ParadeDB(MatchAny("John"))
+).order_by(
+    CosineDistance("embedding", query_embedding), "id"
+).values("id", order_id=F("order__order_id"))[:5]
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from paradedb.sqlalchemy import search, vector
+
+query_embedding = [1, 2, 3, 4, 5, 6, 7, 8]
+stmt = (
+    select(MockItem.id, Order.order_id)
+    .join(Order, Order.product_id == MockItem.id)
+    .where(search.match_any(Order.customer_name, "John"))
+    .order_by(vector.cosine_distance(MockItem.embedding, query_embedding), MockItem.id)
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+distance = MockItem.cosine_distance(:embedding, [1, 2, 3, 4, 5, 6, 7, 8])
+
+Order.joins(:mock_item)
+     .search(:customer_name).match_any("John")
+     .select("mock_items.id, orders.order_id")
+     .order(distance, MockItem.arel_table[:id])
+     .limit(5)
+```
+
+```cs EF Core
+var queryEmbedding = new float[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+
+PrintResults(await (
+    from item in dbContext.MockItems
+    join order in dbContext.Orders on item.Id equals order.ProductId
+    where EF.Functions.MatchAny(order.CustomerName, "John")
+    orderby EF.Functions.CosineDistance(item.Embedding, queryEmbedding), item.Id
+    select new { item.Id, order.OrderId }
+).Take(5).ToListAsync());
+```
+
+</CodeGroup>
 
 Tiebreakers must come from the same table as the vector column. When the vector index cannot serve the join's `ORDER BY`, ParadeDB raises the same [warning](/reference/vector/troubleshooting#a-query-does-not-use-the-vector-index) as for a single table, naming every table in the join. A join that cannot be pushed down for another reason raises a warning beginning with `JoinScan not used:` that states the reason.
 

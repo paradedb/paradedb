@@ -38,7 +38,7 @@ use crate::parallel_worker::{ParallelProcess, ParallelState, ParallelStateType, 
 use crate::parallel_worker::{QueryWorkerStyle, WorkerStyle, chunk_range};
 use crate::postgres::customscan::aggregatescan::aggregate_type::AggregateType;
 use crate::postgres::customscan::aggregatescan::build::{
-    AggregateCSClause, AggregationKey, CollectAggregations, DocCountKey,
+    AggregateCSClause, AggregationKey, CollectAggregations, DocCountKey, GroupedKey,
 };
 use crate::postgres::customscan::aggregatescan::explain::AggregateParallelism;
 use crate::postgres::customscan::aggregatescan::filterquery::rewrite_uuid_filters;
@@ -64,7 +64,9 @@ use tantivy::aggregation::Key;
 use tantivy::aggregation::agg_req::Aggregations;
 use tantivy::aggregation::agg_req::{Aggregation, AggregationVariants};
 use tantivy::aggregation::agg_result::AggregationResults;
-use tantivy::aggregation::intermediate_agg_result::IntermediateAggregationResults;
+use tantivy::aggregation::intermediate_agg_result::{
+    IntermediateAggregationResult, IntermediateAggregationResults, IntermediateBucketResult,
+};
 use tantivy::aggregation::{
     AggContextParams, AggregationLimitsGuard, DistributedAggregationCollector,
 };
@@ -705,6 +707,29 @@ pub fn execute_aggregate(
     unsafe {
         // Determine once whether this aggregation request originated from SQL
         let agg_from_sql = matches!(&agg_req, AggregateRequest::Sql(_));
+        let check_group_count =
+            matches!(&agg_req, AggregateRequest::Sql(clause) if clause.check_group_count);
+        let finalize = |merged: IntermediateAggregationResults,
+                        aggregations: Aggregations|
+         -> Result<AggregationResults, Box<dyn Error>> {
+            // After finalization, sum_other_doc_count also includes groups
+            // intentionally omitted by LIMIT.
+            if check_group_count
+                && let Some(IntermediateAggregationResult::Bucket(
+                    IntermediateBucketResult::Terms { buckets },
+                )) = merged.get(GroupedKey::NAME)
+                && (buckets.entries().len() > bucket_limit as usize
+                    || buckets.sum_other_doc_count() != 0)
+            {
+                return Err(format!(
+                    "GROUP BY produced more than paradedb.max_term_agg_buckets ({bucket_limit}) groups. Raise paradedb.max_term_agg_buckets to cover the group cardinality."
+                ).into());
+            }
+            Ok(merged.into_final_result(
+                aggregations,
+                AggregationLimitsGuard::new(Some(memory_limit), Some(bucket_limit)),
+            )?)
+        };
         // Extract fields needing min sentinel before agg_req is moved
         let use_min_sentinel_fields = match &agg_req {
             AggregateRequest::Sql(clause) => clause.use_min_sentinel_fields(),
@@ -907,10 +932,7 @@ pub fn execute_aggregate(
                     tokenizer_manager,
                 ),
             );
-            Ok(collector.merge_fruits(agg_results)?.into_final_result(
-                aggregations,
-                AggregationLimitsGuard::new(Some(memory_limit), Some(bucket_limit)),
-            )?)
+            finalize(collector.merge_fruits(agg_results)?, aggregations)
         } else {
             // couldn't launch any workers, so we just execute the aggregate right here in this backend
             let segment_ids = reader
@@ -963,10 +985,7 @@ pub fn execute_aggregate(
                 )
                 .merge_fruits(Vec::new())?
             };
-            Ok(agg_results.into_final_result(
-                aggregations,
-                AggregationLimitsGuard::new(Some(memory_limit), Some(bucket_limit)),
-            )?)
+            finalize(agg_results, aggregations)
         }
     }
 }

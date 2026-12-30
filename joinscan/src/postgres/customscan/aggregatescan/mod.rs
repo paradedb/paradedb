@@ -844,7 +844,8 @@ impl CustomScan for AggregateScan {
                 let exact_sum = tantivy_candidate
                     && unsafe { builder.args().has_int8_sum_aggregate(has_paradedb_agg) };
                 let pdb_route = if has_paradedb_agg {
-                    match unsafe { pdb_agg_route(builder.args().root, input_rel, shape) } {
+                    match unsafe { pdb_agg_route(builder.args().root, input_rel, shape, exact_sum) }
+                    {
                         Ok(route) => Some(route),
                         Err(error) if exact_sum => {
                             Self::report_inexact_sum(error.text(str::to_owned).message)
@@ -1808,7 +1809,7 @@ impl AggregateScan {
         match AggregateCSClause::build_with_scan_tlist(builder, &source_context) {
             Ok((builder, mut aggregate_clause, raw_scan_tlist)) => {
                 if is_fallback {
-                    aggregate_clause.require_key_ordered_limit();
+                    aggregate_clause.guard_fallback_limit();
                 }
                 Self::mark_contexts_successful(unsafe { rte_alias_or_unknown(heap_rte) });
 
@@ -2299,7 +2300,7 @@ impl AggregateScan {
                 AggregateCSClause::from_pg_with_scan_tlist(builder.args(), source)
             && unsafe { pg_sys::equal(raw.as_ptr().cast(), raw_scan_tlist.as_ptr().cast()) }
         {
-            clause.require_key_ordered_limit();
+            clause.guard_fallback_limit();
             Some(Box::new(clause))
         } else {
             None

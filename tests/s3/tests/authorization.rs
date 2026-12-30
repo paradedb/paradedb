@@ -360,37 +360,29 @@ fn selective_products(db: &Cluster) -> String {
 }
 
 #[test]
-fn coalesced_bigint_sum_is_exact_below_bucket_cap() {
+fn coalesced_bigint_sum_is_exact_at_both_bucket_caps() {
     const HIGH_CAP: usize = CATEGORIES + 1;
     let db = Cluster::new();
-    selective_products(&db);
+    let low = selective_products(&db);
     let query = "SELECT category,sum(coalesce(n,0)) FROM products WHERE body ||| 'laptop' GROUP BY category";
     let exact = db.sql(&format!(
         "SET paradedb.enable_aggregate_custom_scan=off; {query}"
     ));
     assert_eq!(exact, format!("group1|{LARGE_BIGINT}"));
-    let sql = format!("{AGG_SETTINGS}; SET paradedb.max_term_agg_buckets={HIGH_CAP}; {query}");
-    let local = db.sql(&sql);
+    let high = format!("{AGG_SETTINGS}; SET paradedb.max_term_agg_buckets={HIGH_CAP}");
     let warnings = db.notices(&format!("{AGG_SETTINGS}; EXPLAIN SELECT SUM(COALESCE((metadata->>'score')::bigint, -1)) FROM products WHERE id @@@ pdb.all()"));
     assert!(
         warnings.contains("COALESCE default -1 for 'metadata.score' does not fit"),
         "{warnings}"
     );
-    db.sql(REMOTE_PRODUCTS);
-    let remote = db.sql(&sql);
-    assert_eq!([local, remote], [exact.clone(), exact]);
-}
-
-#[test]
-fn s3_fallback_preserves_plain_bigint_sum() {
-    let db = Cluster::new();
-    let settings = selective_products(&db);
-    db.sql(REMOTE_PRODUCTS);
-    let query = "SELECT category,sum(coalesce(n,0)) FROM products WHERE body ||| 'laptop' GROUP BY category";
-    assert_eq!(
-        db.sql(&format!("{settings}; {query}")),
-        format!("group1|{LARGE_BIGINT}")
-    );
+    for ddl in [None, Some(REMOTE_PRODUCTS)] {
+        if let Some(ddl) = ddl {
+            db.sql(ddl);
+        }
+        for settings in [&low, &high] {
+            assert_eq!(db.sql(&format!("{settings}; {query}")), exact, "{settings}");
+        }
+    }
 }
 
 #[test]
@@ -429,6 +421,58 @@ fn s3_fallback_exact_sum_and_array_buckets() {
             assert_eq!(bucket["key"], key);
             assert_eq!(bucket["doc_count"], 1);
         }
+    }
+}
+
+fn array_products(db: &Cluster) {
+    db.sql(&format!("CREATE TABLE products(id int PRIMARY KEY, body text, n bigint, tags text[]);
+        INSERT INTO products VALUES (1,'laptop',{LARGE_BIGINT},ARRAY['7']), (2,'laptop',{LARGE_BIGINT},NULL);
+        CREATE INDEX products_idx ON products USING paradedb(id,body,n,(tags::pdb.literal)) WITH(mutable_segment_rows=0);
+        ANALYZE products"));
+}
+
+#[test]
+fn exact_sum_rejects_numeric_missing_on_text_array() {
+    let db = Cluster::new();
+    array_products(&db);
+    let terms = r#"pdb.agg('{"terms":{"field":"tags","missing":7}}') FROM products WHERE body ||| 'laptop'"#;
+    for ddl in [None, Some(REMOTE_PRODUCTS)] {
+        if let Some(ddl) = ddl {
+            db.sql(ddl);
+        }
+        let result = db.json(&format!("{AGG_SETTINGS}; SELECT {terms}"));
+        let buckets = result["buckets"].as_array().unwrap();
+        assert_eq!(buckets.len(), 2);
+        assert!(buckets.iter().all(|b| b["doc_count"] == 1));
+        assert!(buckets.iter().any(|b| b["key"] == "7"));
+        assert!(buckets.iter().any(|b| b["key"] == 7));
+        let error = db.error(&format!("{AGG_SETTINGS}; SELECT sum(n),{terms}"));
+        assert!(
+            error.contains("tags")
+                && error.contains("missing")
+                && error.contains("Compute SUM(bigint) and pdb.agg separately"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn exact_sum_rejects_nested_array_with_different_missing() {
+    let db = Cluster::new();
+    array_products(&db);
+    let query = r#"SELECT sum(n),pdb.agg('{"terms":{"field":"tags"},"aggs":{"nested":{"terms":{"field":"tags","missing":"none"}}}}')
+        FROM products WHERE body ||| 'laptop'"#;
+    for ddl in [None, Some(REMOTE_PRODUCTS)] {
+        if let Some(ddl) = ddl {
+            db.sql(ddl);
+        }
+        let error = db.error(&format!("{AGG_SETTINGS}; {query}"));
+        assert!(
+            error.contains("tags")
+                && error.contains("repeats")
+                && error.contains("Compute SUM(bigint) and pdb.agg separately"),
+            "{error}"
+        );
     }
 }
 
@@ -485,6 +529,37 @@ fn s3_fallback_checks_truncation_after_json_resolution() {
     db.bucket().offline = false;
     let error = db.error(&format!("{settings}; {query}"));
     assert!(error.contains("max_term_agg_buckets"), "{error}");
+}
+
+#[test]
+fn s3_fallback_keeps_topk_when_all_groups_fit() {
+    const MATCHING_GROUPS: usize = BUCKET_CAP / 2 + 1;
+    let db = Cluster::new();
+    let settings = selective_products(&db);
+    db.sql(&format!(
+        "UPDATE products SET body='laptop' WHERE id <= {MATCHING_GROUPS};
+        INSERT INTO products SELECT -id,body,category,metadata,n,k FROM products
+        WHERE id BETWEEN 2 AND {MATCHING_GROUPS};
+        REINDEX INDEX products_idx; ANALYZE products"
+    ));
+    let query = r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.qty"}}')
+        FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY count(*) ASC LIMIT 1"#;
+    let expected = db.sql(&format!("{settings}; {query}"));
+    let terms = expected
+        .strip_prefix("group1|1|")
+        .unwrap()
+        .parse::<Value>()
+        .unwrap();
+    assert_eq!(terms["buckets"][0]["key"], 1);
+    assert_eq!(terms["buckets"][0]["doc_count"], 1);
+    let wide_limit = u64::from(u32::MAX) + 2;
+    let all = format!(
+        r#"{settings}; SELECT category,count(*),pdb.agg('{{"value_count":{{"field":"metadata.qty"}}}}')
+         FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY count(*) ASC LIMIT {wide_limit}"#
+    );
+    assert_eq!(db.sql(&all).lines().count(), MATCHING_GROUPS);
+    check_profiled_grouping(&db, &settings, query, &expected, true);
+    assert_eq!(db.sql(&all).lines().count(), MATCHING_GROUPS);
 }
 
 #[test]

@@ -167,6 +167,7 @@ impl WindowAggDef {
                 args.get_ptr(0),
                 args.get_ptr(1),
                 sources,
+                false,
             )?
         };
         let known = request.visibility.static_value();

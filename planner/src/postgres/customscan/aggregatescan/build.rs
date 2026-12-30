@@ -99,6 +99,8 @@ pub struct AggregateCSClause {
     index_created_by_version: Option<Version>,
     is_execution_time: bool,
     aggregate_orderby: Option<AggregateOrderBy>,
+    #[serde(default)]
+    pub(crate) check_group_count: bool,
 }
 
 trait CollectNested<Key: AggregationKey> {
@@ -308,10 +310,25 @@ impl AggregateCSClause {
         self.limit_offset.as_ref().and_then(|lo| lo.static_fetch())
     }
 
-    /// A fallback for a potentially over-cap GROUP BY needs every bucket
-    /// unless Tantivy can return an exact prefix in grouping-key order.
-    pub fn require_key_ordered_limit(&mut self) {
-        if !self.orderby.has_pushed_orders() {
+    fn bucket_fetch(&self, grouping_columns: usize) -> Option<usize> {
+        if grouping_columns == 1
+            && (!self.orderby.has_orderby() || self.aggregate_orderby.is_some())
+        {
+            self.static_fetch()
+        } else {
+            None
+        }
+    }
+
+    pub fn guard_fallback_limit(&mut self) {
+        if self.orderby.has_pushed_orders() || self.limit_offset.is_none() {
+            return;
+        }
+        // Only the single, unfiltered GROUP BY has one merged terms result
+        // to check before Tantivy selects the requested prefix.
+        if !self.has_filter() && self.bucket_fetch(self.grouping_columns().len()).is_some() {
+            self.check_group_count = true;
+        } else {
             self.limit_offset = None;
         }
     }
@@ -507,6 +524,7 @@ impl AggregateCSClause {
                 index_created_by_version: index.created_by_version(),
                 is_execution_time: false,
                 aggregate_orderby,
+                check_group_count: false,
             },
             raw_scan_tlist,
         ))
@@ -686,26 +704,9 @@ impl CollectNested<GroupedKey> for AggregateCSClause {
         // non-TopK path: exact counts as long as distinct groups ≤ max_buckets.
         // The only optimization is `size = K` limiting the merged output.
         // Postgres still adds Sort + Limit above us for final ordering.
-        let size = {
-            // We can use LIMIT-based size optimization when:
-            // 1. There's exactly one grouping column (multiple columns need all combinations)
-            // 2. Either no ORDER BY, or ORDER BY targets COUNT (the only safe aggregate
-            //    for TopK — see detect_aggregate_orderby for why non-COUNT is excluded)
-            // 3. The LIMIT is statically known — parameterized LIMIT can't be
-            //    folded into bucket size at planning time.
-            let can_limit_buckets = grouping_columns.len() == 1
-                && (!self.orderby.has_orderby() || self.aggregate_orderby.is_some());
-
-            if can_limit_buckets {
-                if let Some(fetch) = self.limit_offset.as_ref().and_then(|lo| lo.static_fetch()) {
-                    (fetch as u32).min(max_buckets)
-                } else {
-                    max_buckets
-                }
-            } else {
-                max_buckets
-            }
-        };
+        let size = self
+            .bucket_fetch(grouping_columns.len())
+            .map_or(max_buckets, |fetch| fetch.min(max_buckets as usize) as u32);
 
         // Only apply aggregate ordering for single grouping column
         let aggregate_orderby = if grouping_columns.len() == 1 {

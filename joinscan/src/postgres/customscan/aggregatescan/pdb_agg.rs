@@ -272,12 +272,13 @@ impl PdbAggRequest {
     pub fn lower(
         agg_json: serde_json::Value,
         visibility: AggVisibility,
+        exact_sum: bool,
         resolve: &PdbAggFieldResolver,
     ) -> Result<Self, String> {
         let agg: Aggregation = serde_json::from_value(agg_json.clone())
             .map_err(|e| format!("invalid pdb.agg specification: {e}"))?;
         let mut fields = HashMap::default();
-        check_node(&agg, resolve, &mut fields, &mut Vec::new())?;
+        check_node(&agg, resolve, &mut fields, &mut Vec::new(), exact_sum)?;
         Ok(Self {
             agg,
             fields,
@@ -384,6 +385,7 @@ impl PdbAggRequest {
                     &|name| Ok(PdbAggField::Resolved(request.field(name).clone())),
                     &mut HashMap::default(),
                     &mut Vec::new(),
+                    false,
                 )
                 .map_err(|e| JsonFieldError::Invalid(e.into()))?;
             }
@@ -472,6 +474,7 @@ fn check_node<'a>(
     resolve: &PdbAggFieldResolver,
     fields: &mut HashMap<String, PdbAggField>,
     path: &mut Vec<(&'a str, Option<&'a Key>)>,
+    exact_sum: bool,
 ) -> Result<(), String> {
     match &agg.agg {
         AggregationVariants::Terms(terms) => {
@@ -485,6 +488,16 @@ fn check_node<'a>(
             }
             let field = resolve_field(resolve, fields, &terms.field, false)?;
             check_missing(field, terms.missing.as_ref())?;
+            let exact_sum_array = exact_sum && field.is_array;
+            if exact_sum_array
+                && field.column_type() == ColumnType::Str
+                && !matches!(terms.missing, None | Some(Key::Str(_)))
+            {
+                return Err(format!(
+                    "numeric `missing` can merge with text keys in array field '{}'",
+                    terms.field
+                ));
+            }
             // The plan interns a key once, by field and `missing`, and lays a
             // level out as the set of its keys. A key that repeats on one path
             // gives two levels the same set, so the same grouping id, and the
@@ -492,8 +505,15 @@ fn check_node<'a>(
             // repeated key per depth, turn the spec down.
             let candidates = fields[&terms.field].candidates();
             if path.iter().any(|(name, missing)| {
-                *missing == terms.missing.as_ref() && fields[*name].candidates() == candidates
+                (exact_sum_array || *missing == terms.missing.as_ref())
+                    && fields[*name].candidates() == candidates
             }) {
+                if exact_sum_array {
+                    return Err(format!(
+                        "array field '{}' repeats on one terms path and cannot be unnested twice",
+                        terms.field
+                    ));
+                }
                 return Err(format!(
                     "terms field '{}' repeats on one path of the spec, which is not supported \
                      over joins",
@@ -502,7 +522,7 @@ fn check_node<'a>(
             }
             path.push((&terms.field, terms.missing.as_ref()));
             for sub in agg.sub_aggregation.values() {
-                check_node(sub, resolve, fields, path)?;
+                check_node(sub, resolve, fields, path, exact_sum)?;
             }
             path.pop();
             if let Some(CustomOrder {

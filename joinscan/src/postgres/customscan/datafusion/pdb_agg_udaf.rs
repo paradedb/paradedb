@@ -1319,7 +1319,8 @@ mod tests {
     }
 
     fn request(spec: Value) -> PdbAggRequest {
-        PdbAggRequest::lower(spec, AggVisibility::Static(Default::default()), &|name| {
+        let visibility = AggVisibility::Static(Default::default());
+        PdbAggRequest::lower(spec, visibility, false, &|name| {
             let field_type = match name {
                 "category" | "brand" => SearchFieldType::Text(pg_sys::TEXTOID),
                 "price" => SearchFieldType::F64(pg_sys::FLOAT8OID),

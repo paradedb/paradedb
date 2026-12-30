@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -70,6 +71,45 @@ test("all Stack Overflow layouts, native controls and synonym SQL", async () => 
     /bench_synonyms_idx .* WITH \(s3_profile=''bench''\)';/,
   );
   assert.throws(() => indexes("CREATE INDEX i ON t USING gin (body);", "s3"));
+});
+
+test("HN heap identity ignores only pull timestamps", (t) => {
+  const script = workflow("benchmarker").match(
+    /- name: Prepare HN index[\s\S]*?run: \|\n([\s\S]*?)\n +node "\$SEGMENT_SCRIPT" indexes/,
+  )[1];
+  const root = mkdtempSync(join(tmpdir(), "hn-heap-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const dataset = join(root, "benchmarker/datasets/hackernews");
+  mkdirSync(dataset, { recursive: true });
+  const manifest = join(dataset, "dataset.yaml");
+  const data = join(dataset, "items.csv");
+  const checksum = () => {
+    execFileSync("bash", ["-c", script], {
+      cwd: root,
+      env: { PATH: process.env.PATH, SEGMENT_OUTPUT: root },
+      stdio: "pipe",
+    });
+    return JSON.parse(readFileSync(join(root, "heap.json"), "utf8"));
+  };
+  const original =
+    "name: hn\npulled_at: 2026-01-01\nassets_pulled_at: 2026-01-02\n";
+  writeFileSync(manifest, original);
+  writeFileSync(data, "1,rust\n");
+  const expected = checksum();
+  for (const date of ["2026-01-01", "2026-01-02"]) {
+    writeFileSync(manifest, original.replace(date, "2026-02-01"));
+    assert.equal(checksum(), expected);
+  }
+  writeFileSync(manifest, original.replace("hn", "other"));
+  assert.notEqual(checksum(), expected);
+  writeFileSync(manifest, original);
+  writeFileSync(data, "1,postgres\n");
+  assert.notEqual(checksum(), expected);
+  rmSync(manifest);
+  assert.throws(
+    checksum,
+    (err) => err.status > 0 && err.stderr.includes("dataset.yaml"),
+  );
 });
 
 test("HN text plus both vector loaders preserve options", async () => {

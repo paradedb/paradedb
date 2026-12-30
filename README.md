@@ -122,7 +122,7 @@ WITH (s3_profile = 'archive');
 
 We've checked representative text searches, exact filters, BM25 ranking, highlighting, grouped counts, joins, parallel scans, nearest neighbors, filtered vector search and hybrid ranking. We haven't verified every query or plan. Plans can change because the planner skips estimates that would require reading S3.
 
-One limitation applies to both local and S3 indexes. If you need `SUM(bigint)` and a `pdb.agg` terms aggregation on a numeric JSON field, run them separately. ParadeDB rejects that combination because it could round large integer sums.
+For both local and S3 indexes, run `SUM(bigint)` and `pdb.agg` separately when grouping a numeric JSON field, using a numeric `missing` value for a text array, or grouping by the same array twice in nested terms. ParadeDB rejects these combinations to keep sums exact and groups distinct.
 
 ### What changes under the hood?
 

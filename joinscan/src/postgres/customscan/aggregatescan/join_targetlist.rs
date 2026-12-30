@@ -1292,7 +1292,7 @@ unsafe fn extract_raw_window_entry(
                 "`FILTER` on `pdb.agg()` inside `pdb.combine_agg()` is not supported".into(),
             );
         }
-        let mut request = lower_pdb_agg(inner_aggref, context.sources)?;
+        let mut request = lower_pdb_agg(inner_aggref, context.sources, false)?;
         if request.is_count() {
             return Err(
                 "`count` is not supported inside `pdb.combine_agg()`: call `pdb.agg()` with it \
@@ -1423,7 +1423,7 @@ unsafe fn extract_raw_aggregate_entry(
         }
         let mut request = match pdb_request {
             Some(request) => request,
-            None => lower_pdb_agg(aggref, context.sources)?,
+            None => lower_pdb_agg(aggref, context.sources, false)?,
         };
         request.assign_plan_positions(|field| {
             context
@@ -1552,6 +1552,7 @@ pub unsafe fn pdb_agg_route(
     root: *mut pg_sys::PlannerInfo,
     input_rel: &pg_sys::RelOptInfo,
     shape: GroupingShape,
+    exact_sum: bool,
 ) -> Result<PdbAggRoute, CustomScanBuildError> {
     let sources = collect_join_agg_sources(root, input_rel);
     let agg_funcoids = crate::api::agg_funcoids();
@@ -1565,7 +1566,7 @@ pub unsafe fn pdb_agg_route(
             {
                 route
                     .requests
-                    .push((aggref, lower_pdb_agg(aggref, &sources)?));
+                    .push((aggref, lower_pdb_agg(aggref, &sources, exact_sum)?));
             }
         }
     }
@@ -1578,6 +1579,7 @@ pub unsafe fn pdb_agg_route(
 unsafe fn lower_pdb_agg(
     aggref: *mut pg_sys::Aggref,
     sources: &[SourceContext],
+    exact_sum: bool,
 ) -> Result<PdbAggRequest, CustomScanBuildError> {
     let args = PgList::<pg_sys::TargetEntry>::from_pg((*aggref).args);
     let arg_expr = |i: usize| args.get_ptr(i).map(|arg| (*arg).expr as *mut pg_sys::Node);
@@ -1586,6 +1588,7 @@ unsafe fn lower_pdb_agg(
         arg_expr(0),
         arg_expr(1),
         sources,
+        exact_sum,
     )
 }
 
@@ -1600,13 +1603,14 @@ pub unsafe fn lower_pdb_agg_call(
     spec_arg: Option<*mut pg_sys::Node>,
     visibility_arg: Option<*mut pg_sys::Node>,
     sources: &[SourceContext],
+    exact_sum: bool,
 ) -> Result<PdbAggRequest, CustomScanBuildError> {
     let (spec, visibility) = spec_arg
         .and_then(|spec_arg| pdb_agg_spec(funcoid, spec_arg, visibility_arg))
         .ok_or("pdb.agg argument must be a constant for aggregate pushdown")?;
     // The lowering stops at the first field that doesn't resolve.
     let unresolved = Cell::new(None);
-    PdbAggRequest::lower(spec, visibility, &|field| {
+    PdbAggRequest::lower(spec, visibility, exact_sum, &|field| {
         resolve_source_field(sources, field).map_err(|error| {
             unresolved.set(Some(error));
             format!("could not resolve field '{field}'")

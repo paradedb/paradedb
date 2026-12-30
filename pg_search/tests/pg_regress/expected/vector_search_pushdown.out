@@ -1013,10 +1013,10 @@ LIMIT 2;
      Stop: recall=0 budget=0 exhausted=0
      Rows Scored: full_precision=0 flat=6
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@3 as col_1, parent_id@1 as col_2, NULL as col_3, ctid_0@0 as ctid_0], metrics=[output_rows=2, output_bytes=48.0 B, output_batches=1]
-     :   GlobalLimitExec: skip=0, fetch=2, metrics=[output_rows=2, output_bytes=56.0 B, output_batches=1]
-     :     VisibilityFilterExec: tables=[c], metrics=[output_rows=2, output_bytes=56.0 B, output_batches=1, ctids_fetched=2, ctids_lazy=0]
-     :       RankJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(id@0, parent_id@1)], order=[pdb.vector_score(c)@2 DESC NULLS LAST, id@3 ASC NULLS LAST], metrics=[output_rows=2, output_bytes=56.0 B, output_batches=1]
+     : ProjectionExec: expr=[id@3 as col_1, parent_id@1 as col_2, NULL as col_3, ctid_0@0 as ctid_0], metrics=[output_rows=2, output_bytes=72.0 B, output_batches=1]
+     :   GlobalLimitExec: skip=0, fetch=2, metrics=[output_rows=2, output_bytes=84.0 B, output_batches=1]
+     :     VisibilityFilterExec: tables=[c], metrics=[output_rows=3, output_bytes=84.0 B, output_batches=1, ctids_fetched=3, ctids_lazy=0]
+     :       RankJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(id@0, parent_id@1)], order=[pdb.vector_score(c)@2 DESC NULLS LAST, id@3 ASC NULLS LAST], metrics=[output_rows=3, output_bytes=84.0 B, output_batches=1]
      :         CooperativeExec
      :           PgSearchScan: table=p, segments=1, lazy_sort=0, dynamic_filters=[DynamicFilter [ true ]], visibility=eager, query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term_set":{"termset":{"category":["alpha"]}}},{"range":{"field":"metadata.score","lower_bound":{"included":20.0},"upper_bound":null}},{"range":{"field":"metadata.score","lower_bound":null,"upper_bound":{"included":30.0}}}]}}, metrics=[output_rows=2, output_bytes=16.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, ra_queries=1, rows_pruned=0, rows_scanned=2]
      :         CooperativeExec
@@ -1064,10 +1064,10 @@ LIMIT 2;
      Stop: recall=0 budget=0 exhausted=0
      Rows Scored: full_precision=0 flat=6
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@3 as col_1, parent_id@1 as col_2, NULL as col_3, ctid_0@0 as ctid_0], metrics=[output_rows=2, output_bytes=48.0 B, output_batches=1]
-     :   GlobalLimitExec: skip=0, fetch=2, metrics=[output_rows=2, output_bytes=56.0 B, output_batches=1]
-     :     VisibilityFilterExec: tables=[c, p], pruned=[p], metrics=[output_rows=2, output_bytes=56.0 B, output_batches=1, ctids_fetched=2, ctids_lazy=0]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@0, parent_id@1)], order=[pdb.vector_score(c)@2 DESC NULLS LAST, id@3 ASC NULLS LAST], projection=[ctid_0@2, parent_id@3, pdb.vector_score(c)@4, id@5, ctid_1@1], metrics=[output_rows=2, output_bytes=72.0 B, output_batches=1]
+     : ProjectionExec: expr=[id@3 as col_1, parent_id@1 as col_2, NULL as col_3, ctid_0@0 as ctid_0], metrics=[output_rows=2, output_bytes=72.0 B, output_batches=1]
+     :   GlobalLimitExec: skip=0, fetch=2, metrics=[output_rows=2, output_bytes=84.0 B, output_batches=1]
+     :     VisibilityFilterExec: tables=[c, p], pruned=[p], metrics=[output_rows=3, output_bytes=84.0 B, output_batches=1, ctids_fetched=3, ctids_lazy=0]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@0, parent_id@1)], order=[pdb.vector_score(c)@2 DESC NULLS LAST, id@3 ASC NULLS LAST], projection=[ctid_0@2, parent_id@3, pdb.vector_score(c)@4, id@5, ctid_1@1], metrics=[output_rows=3, output_bytes=108.0 B, output_batches=1]
      :         CooperativeExec
      :           PgSearchScan: table=p, segments=1, lazy_sort=0, dynamic_filters=[DynamicFilter [ true ]], query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term_set":{"termset":{"category":["alpha"]}}},{"range":{"field":"metadata.score","lower_bound":{"included":20.0},"upper_bound":null}},{"range":{"field":"metadata.score","lower_bound":null,"upper_bound":{"included":30.0}}}]}}, metrics=[output_rows=2, output_bytes=32.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, ra_queries=1, rows_pruned=0, rows_scanned=2]
      :         CooperativeExec
@@ -1507,10 +1507,10 @@ LIMIT 1;
      Stop: recall=0 budget=0 exhausted=0
      Rows Scored: full_precision=0 flat=6
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@3 as col_1, parent_id@1 as col_2, NULL as col_3, ctid_0@0 as ctid_0], metrics=[output_rows=1, output_bytes=24.0 B, output_batches=1]
-     :   GlobalLimitExec: skip=0, fetch=1, metrics=[output_rows=1, output_bytes=28.0 B, output_batches=1]
-     :     VisibilityFilterExec: tables=[c, p], pruned=[p], metrics=[output_rows=1, output_bytes=28.0 B, output_batches=1, ctids_fetched=1, ctids_lazy=0]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@0, parent_id@1)], order=[pdb.vector_score(c)@2 DESC NULLS LAST, id@3 ASC NULLS LAST], projection=[ctid_0@2, parent_id@3, pdb.vector_score(c)@4, id@5, ctid_1@1], metrics=[output_rows=1, output_bytes=36.0 B, output_batches=1]
+     : ProjectionExec: expr=[id@3 as col_1, parent_id@1 as col_2, NULL as col_3, ctid_0@0 as ctid_0], metrics=[output_rows=1, output_bytes=48.0 B, output_batches=1]
+     :   GlobalLimitExec: skip=0, fetch=1, metrics=[output_rows=1, output_bytes=56.0 B, output_batches=1]
+     :     VisibilityFilterExec: tables=[c, p], pruned=[p], metrics=[output_rows=2, output_bytes=56.0 B, output_batches=1, ctids_fetched=2, ctids_lazy=0]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@0, parent_id@1)], order=[pdb.vector_score(c)@2 DESC NULLS LAST, id@3 ASC NULLS LAST], projection=[ctid_0@2, parent_id@3, pdb.vector_score(c)@4, id@5, ctid_1@1], metrics=[output_rows=2, output_bytes=72.0 B, output_batches=1]
      :         CooperativeExec
      :           PgSearchScan: table=p, segments=1, lazy_sort=0, dynamic_filters=[DynamicFilter [ true ]], query={"boolean":{"must":[{"with_index":{"query":{"all":{"field":"id"}}}},{"term_set":{"termset":{"category":["alpha"]}}},{"range":{"field":"metadata.score","lower_bound":{"included":20.0},"upper_bound":null}},{"range":{"field":"metadata.score","lower_bound":null,"upper_bound":{"included":30.0}}}]}}, metrics=[output_rows=2, output_bytes=32.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, ra_queries=1, rows_pruned=0, rows_scanned=2]
      :         CooperativeExec

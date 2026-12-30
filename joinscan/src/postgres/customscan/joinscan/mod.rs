@@ -202,6 +202,7 @@ use crate::postgres::customscan::mpp::launch::{exec_mpp_budget, mpp_budget};
 use crate::postgres::customscan::mpp::worker::{
     MppMetricsCollection, build_mpp_exec_context, build_mpp_plan_context,
 };
+use crate::postgres::customscan::node::CustomScanNodeExt;
 use crate::postgres::customscan::vector_sort::VectorSortDecline;
 use crate::scan::deferred_encode::DeferredCtid;
 use arrow_array::{Array, ArrayRef, RecordBatch, UInt64Array};
@@ -770,7 +771,8 @@ impl JoinScan {
         let result_rows = limit_offset
             .as_ref()
             .map(|lo| lo.planning_estimate())
-            .unwrap_or(DEFAULT_PARAMETERIZED_LIMIT_ESTIMATE);
+            .unwrap_or(DEFAULT_PARAMETERIZED_LIMIT_ESTIMATE)
+            .max(1.0);
 
         let has_order_by = !join_clause.order_by.is_empty();
         let order_by_len = join_clause.order_by.len();
@@ -2649,6 +2651,18 @@ impl JoinScan {
                 .any(|source| search_operator_relations::applies_to(root, source.heap_rti))
         {
             return Err(JoinPathDecline::Quiet);
+        }
+
+        // TODO(#8266): JoinScan does not yet evaluate snippet projections.
+        // Decline quietly for single-table OR-subplan queries so they fall back
+        // to BaseScan without a JoinScan warning; warn for multi-table joins.
+        if (*parse).targetList.contains_snippet() {
+            if only_or_subplan {
+                return Err(JoinPathDecline::Quiet);
+            }
+            return Err(decline(JoinDeclineReason::new(
+                "JoinScan not used: snippet projections are not supported",
+            )));
         }
 
         let unsupported = plan.unsupported_join_types();

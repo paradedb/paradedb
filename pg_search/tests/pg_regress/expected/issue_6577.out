@@ -59,12 +59,12 @@ ORDER BY s.rating DESC, s.id LIMIT 3;
    Relation Tree: s INNER e
    Join Cond: e.s_id = s.id
    Limit: 3
-   Order By: s.rating desc, e.s_id asc
+   Order By: s.rating desc, s.id asc
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, rating@2 as col_3, ctid_0@0 as ctid_0]
      :   SortExec: TopK(fetch=3), expr=[rating@2 DESC, id@1 ASC NULLS LAST], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[s, e], pruned=[e]
-     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, s_id@0, ctid_1@1]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, ctid_1@1]
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, query={"with_index":{"query":{"term":{"field":"u","value":"u1"}}}}
      :         CooperativeExec
@@ -94,12 +94,12 @@ ORDER BY s.rating DESC, s.id LIMIT 3;
    Relation Tree: s INNER e
    Join Cond: e.s_id = s.id
    Limit: 3
-   Order By: s.rating desc, e.s_id asc
+   Order By: s.rating desc, s.id asc
    DataFusion Physical Plan: 
-     : SortExec: TopK(fetch=3), expr=[col_3@2 DESC, col_1@0 ASC NULLS LAST], preserve_partitioning=[false]
-     :   ProjectionExec: expr=[id@0 as col_1, pdb_eval_expr_coerceviaio_19bc6715(d@1) as col_2, rating@2 as col_3, ctid_0@3 as ctid_0]
+     : ProjectionExec: expr=[id@1 as col_1, pdb_eval_expr_coerceviaio_19bc6715(d@3) as col_2, rating@2 as col_3, ctid_0@0 as ctid_0]
+     :   SortExec: TopK(fetch=3), expr=[rating@2 DESC, id@1 ASC NULLS LAST], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[s, e], pruned=[e]
-     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, d@5, s_id@0, ctid_1@1]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, d@5, ctid_1@1]
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, query={"with_index":{"query":{"term":{"field":"u","value":"u1"}}}}
      :         CooperativeExec
@@ -141,12 +141,12 @@ ORDER BY s.rating DESC, s.id LIMIT 3;
    Relation Tree: s INNER e
    Join Cond: e.s_id = s.id
    Limit: 3
-   Order By: s.rating desc, e.s_id asc
+   Order By: s.rating desc, s.id asc
    DataFusion Physical Plan: 
-     : SortExec: TopK(fetch=3), expr=[col_3@2 DESC, col_1@0 ASC NULLS LAST], preserve_partitioning=[false]
-     :   ProjectionExec: expr=[id@0 as col_1, pdb_eval_expr_funcexpr_7af50452(d@1) as col_2, rating@2 as col_3, ctid_0@3 as ctid_0]
+     : ProjectionExec: expr=[id@1 as col_1, pdb_eval_expr_funcexpr_7af50452(d@3) as col_2, rating@2 as col_3, ctid_0@0 as ctid_0]
+     :   SortExec: TopK(fetch=3), expr=[rating@2 DESC, id@1 ASC NULLS LAST], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[s, e], pruned=[e]
-     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, d@5, s_id@0, ctid_1@1]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, d@5, ctid_1@1]
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, query={"with_index":{"query":{"term":{"field":"u","value":"u1"}}}}
      :         CooperativeExec
@@ -239,12 +239,12 @@ ORDER BY s.rating DESC, s.id LIMIT 3;
    Relation Tree: s INNER e
    Join Cond: e.s_id = s.id
    Limit: 3
-   Order By: s.rating desc, e.s_id asc
+   Order By: s.rating desc, s.id asc
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@1 as col_1, pdb_eval_expr_coerceviaio_45e9cfd6(ts@3) as col_2, pdb_eval_expr_funcexpr_0f1418de(ts@3) as col_3, rating@2 as col_4, ctid_0@0 as ctid_0]
      :   SortExec: TopK(fetch=3), expr=[rating@2 DESC, id@1 ASC NULLS LAST], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[s, e], pruned=[e]
-     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, ts@5, s_id@0, ctid_1@1]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, ts@5, ctid_1@1]
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, query={"with_index":{"query":{"term":{"field":"u","value":"u1"}}}}
      :         CooperativeExec
@@ -289,12 +289,12 @@ ORDER BY s.rating DESC, s.id LIMIT 3;
    Relation Tree: s INNER e
    Join Cond: e.s_id = s.id
    Limit: 3
-   Order By: s.rating desc, e.s_id asc
+   Order By: s.rating desc, s.id asc
    DataFusion Physical Plan: 
      : ProjectionExec: expr=[id@1 as col_1, pdb_eval_expr_coerceviaio_75a1d3a5(tstz@3) as col_2, pdb_eval_expr_funcexpr_76b931e6(tstz@3) as col_3, rating@2 as col_4, ctid_0@0 as ctid_0]
      :   SortExec: TopK(fetch=3), expr=[rating@2 DESC, id@1 ASC NULLS LAST], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[s, e], pruned=[e]
-     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, tstz@5, s_id@0, ctid_1@1]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, tstz@5, ctid_1@1]
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, query={"with_index":{"query":{"term":{"field":"u","value":"u1"}}}}
      :         CooperativeExec
@@ -339,12 +339,12 @@ ORDER BY s.rating DESC, s.id LIMIT 3;
    Relation Tree: s INNER e
    Join Cond: e.s_id = s.id
    Limit: 3
-   Order By: s.rating desc, e.s_id asc
+   Order By: s.rating desc, s.id asc
    DataFusion Physical Plan: 
-     : SortExec: TopK(fetch=3), expr=[col_4@3 DESC, col_1@0 ASC NULLS LAST], preserve_partitioning=[false]
-     :   ProjectionExec: expr=[id@0 as col_1, pdb_eval_expr_coerceviaio_02cfce26(t@1) as col_2, pdb_eval_expr_coerceviaio_5c76ba6e(ttz@2) as col_3, rating@3 as col_4, ctid_0@4 as ctid_0]
+     : ProjectionExec: expr=[id@1 as col_1, pdb_eval_expr_coerceviaio_02cfce26(t@3) as col_2, pdb_eval_expr_coerceviaio_5c76ba6e(ttz@4) as col_3, rating@2 as col_4, ctid_0@0 as ctid_0]
+     :   SortExec: TopK(fetch=3), expr=[rating@2 DESC, id@1 ASC NULLS LAST], preserve_partitioning=[false]
      :     VisibilityFilterExec: tables=[s, e], pruned=[e]
-     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, t@5, ttz@6, s_id@0, ctid_1@1]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(s_id@0, id@1)], projection=[ctid_0@2, id@3, rating@4, t@5, ttz@6, ctid_1@1]
      :         CooperativeExec
      :           PgSearchScan: table=e, segments=1, query={"with_index":{"query":{"term":{"field":"u","value":"u1"}}}}
      :         CooperativeExec

@@ -932,19 +932,42 @@ WHERE p.title @@@ 'fast'
 ORDER BY pdb.score(p.id) DESC, p.id ASC
 LIMIT 5;
 
+-- 3-table LEFT JOIN + INNER JOIN where p.id shares an EquivalenceClass with c.post_id:
+-- extract_orderby must keep the tie-breaker on `p` (matching `pdb.score(p.id)`) so
+-- RankJoinExec pushes `(score DESC, p.id ASC)` to `p` and streams in SA order.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+JOIN rj_comments c ON c.post_id = p.id
+WHERE p.title @@@ 'fast' AND c.body @@@ 'helpful'
+  AND (c.upvotes > 0 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+
+SELECT p.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+JOIN rj_comments c ON c.post_id = p.id
+WHERE p.title @@@ 'fast' AND c.body @@@ 'helpful'
+  AND (c.upvotes > 0 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+
 -- Volatile OR arm must NOT be placed in RankJoinExec short_circuit / drop_unmatched:
 -- a toggling volatile function evaluated twice would disagree and drop inner-matched rows.
-CREATE TEMP SEQUENCE rj_flip_seq;
-CREATE FUNCTION rj_flip(int) RETURNS boolean LANGUAGE plpgsql VOLATILE
-AS $$ BEGIN RETURN nextval('rj_flip_seq') % 2 = 1; END $$;
-
+-- Use built-in random() in EXPLAIN so the UDF hash is deterministic without user-OID normalization.
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT p.id, p.user_id
 FROM rj_posts p
 LEFT JOIN rj_users u ON u.id = p.user_id
-WHERE (rj_flip(p.views) OR u.bio @@@ 'rust') AND p.views >= 0
+WHERE (p.views + random() < 0 OR u.bio @@@ 'rust') AND p.views >= 0
 ORDER BY p.views DESC NULLS LAST, p.id
 LIMIT 100;
+
+CREATE TEMP SEQUENCE rj_flip_seq;
+CREATE FUNCTION rj_flip(int) RETURNS boolean LANGUAGE plpgsql VOLATILE
+AS $$ BEGIN RETURN nextval('rj_flip_seq') % 2 = 1; END $$;
 
 -- Every post with even user_id and views >= 0 matches u.bio @@@ 'rust' (38 rows),
 -- regardless of what rj_flip returns.
@@ -1046,6 +1069,15 @@ WHERE p.title @@@ 'fast'
 ORDER BY pdb.score(p.id) DESC, p.id ASC
 LIMIT 5;
 
+SELECT p.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+JOIN rj_comments c ON c.post_id = p.id
+WHERE p.title @@@ 'fast' AND c.body @@@ 'helpful'
+  AND (c.upvotes > 0 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+
 RESET paradedb.enable_join_custom_scan;
 RESET paradedb.enable_aggregate_custom_scan;
 
@@ -1067,14 +1099,16 @@ INSERT INTO rj_f0c SELECT i, 'wine' FROM generate_series(1, 10) i;
 CREATE INDEX rj_f0_bm25 ON rj_f0 USING paradedb (id, c_id, f);
 CREATE INDEX rj_f0c_bm25 ON rj_f0c USING paradedb (id, body);
 
--- Expected: >= 0 -> 30, > 0 -> 10, <= 0 -> 30, < 0 -> 10, = 0 -> 20, >= -0.0 -> 30
+-- Expected: >= 0 -> 30, > 0 -> 10, <= 0 -> 30, < 0 -> 10, = 0 -> 20, >= -0.0 -> 30, IN (0,1) -> 30
 SELECT
     (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f >= 0 OR c.body @@@ 'nosuchterm')) AS gte_zero,
     (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f > 0 OR c.body @@@ 'nosuchterm')) AS gt_zero,
     (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f <= 0 OR c.body @@@ 'nosuchterm')) AS lte_zero,
     (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f < 0 OR c.body @@@ 'nosuchterm')) AS lt_zero,
     (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f = 0 OR c.body @@@ 'nosuchterm')) AS eq_zero,
-    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f >= '-0'::float8 OR c.body @@@ 'nosuchterm')) AS gte_neg_zero;
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f >= '-0'::float8 OR c.body @@@ 'nosuchterm')) AS gte_neg_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f IN (0, 1) OR c.body @@@ 'nosuchterm')) AS in_zero_one_mark,
+    (SELECT COUNT(*) FROM rj_f0 t WHERE t.id @@@ pdb.all() AND t.f IN (0, 1)) AS in_zero_one_scan;
 
 SET paradedb.enable_join_custom_scan = off;
 SET paradedb.enable_aggregate_custom_scan = off;
@@ -1084,9 +1118,35 @@ SELECT
     (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f <= 0 OR c.body @@@ 'nosuchterm')) AS lte_zero,
     (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f < 0 OR c.body @@@ 'nosuchterm')) AS lt_zero,
     (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f = 0 OR c.body @@@ 'nosuchterm')) AS eq_zero,
-    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f >= '-0'::float8 OR c.body @@@ 'nosuchterm')) AS gte_neg_zero;
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f >= '-0'::float8 OR c.body @@@ 'nosuchterm')) AS gte_neg_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f IN (0, 1) OR c.body @@@ 'nosuchterm')) AS in_zero_one_mark,
+    (SELECT COUNT(*) FROM rj_f0 t WHERE t.id @@@ pdb.all() AND t.f IN (0, 1)) AS in_zero_one_scan;
 RESET paradedb.enable_join_custom_scan;
 RESET paradedb.enable_aggregate_custom_scan;
+
+-- Snippet projections: JoinScan does not evaluate snippets yet (#8266), so
+-- single-table OR EXISTS / OR IN quietly declines to BaseScan and multi-table
+-- JOIN ... LIMIT warns and falls back to BaseScan (#7171).
+SELECT p.id, pdb.snippet(p.title), pdb.snippets(p.title), pdb.snippet_positions(p.title)
+FROM rj_posts p
+WHERE p.title @@@ 'fast'
+  AND (p.views > 100 OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = p.user_id AND u.bio @@@ 'rust'))
+ORDER BY p.id
+LIMIT 3;
+
+SELECT p.id, pdb.snippet(p.title), pdb.snippets(p.title), pdb.snippet_positions(p.title)
+FROM rj_posts p
+WHERE p.title @@@ 'fast'
+  AND (p.views > 100 OR p.user_id IN (SELECT u.id FROM rj_users u WHERE u.bio @@@ 'rust'))
+ORDER BY p.id
+LIMIT 3;
+
+SELECT p.id, pdb.snippet(p.title), pdb.snippets(p.title), pdb.snippet_positions(p.title)
+FROM rj_posts p
+JOIN rj_users u ON u.id = p.user_id
+WHERE p.title @@@ 'fast' AND u.bio @@@ 'rust'
+ORDER BY p.id
+LIMIT 3;
 
 DROP TABLE rj_f0c, rj_f0;
 DROP TABLE rj_comments, rj_posts, rj_users;

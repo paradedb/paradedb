@@ -1224,12 +1224,22 @@ impl CustomScan for AggregateScan {
                     explainer.add_text("Group By", groups.join(", "));
                 }
 
-                // Show multi-table predicates (non-@@@ cross-table filters)
+                // Show multi-table predicates (non-@@@ cross-table filters).
+                // Prefer `df_state.custom_exprs` (whose INDEX_VARs resolve through the
+                // post-rtoffset `custom_scan_tlist`) when they align 1-to-1 with
+                // `mt_predicates`, falling back to `pg_node_string` otherwise.
                 let mt_predicates = df_state.plan.multi_table_predicates();
                 if !mt_predicates.is_empty() {
                     let preds: Vec<String> = mt_predicates
-                        .into_iter()
-                        .map(|p| explainer.deparse_serialized(&p.pg_node_string))
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| {
+                            (df_state.custom_exprs.len() == mt_predicates.len())
+                                .then(|| df_state.custom_exprs.get(i).copied())
+                                .flatten()
+                                .and_then(|expr| explainer.deparse_expr(expr))
+                                .unwrap_or_else(|| explainer.deparse_serialized(&p.pg_node_string))
+                        })
                         .collect();
                     explainer.add_text("Multi-Table Filter", preds.join(" AND "));
                 }

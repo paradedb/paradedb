@@ -4644,80 +4644,102 @@ pub(super) unsafe fn extract_orderby(
 
         let mut pathkey_resolved = false;
 
-        for member in members.iter_ptr() {
-            let expr = (*member).em_expr;
+        // When the primary ORDER BY key belongs to a single relation, prefer an
+        // EquivalenceClass member on that same relation so secondary tie-breakers
+        // stay on the primary side and RankJoinExec can stream in SA order
+        // (`sa_ordered_side`) instead of buffering tied score groups.
+        let primary_vector_rti = match result.first() {
+            Some(OrderByInfo {
+                feature: OrderByFeature::VectorDistance { rti, .. },
+                ..
+            }) => Some(*rti),
+            _ => None,
+        };
+        let preferred_rti = match result.first() {
+            Some(OrderByInfo {
+                feature: OrderByFeature::Score { rti } | OrderByFeature::Var { rti, .. },
+                ..
+            }) => Some(*rti),
+            _ => None,
+        };
+        let primary_rti = primary_vector_rti.or(preferred_rti);
+        let rti_passes: [&[pg_sys::Index]; 2] = match (primary_vector_rti, preferred_rti) {
+            (Some(_), _) => [primary_rti.as_slice(), &[]],
+            (None, Some(_)) => [primary_rti.as_slice(), output_rtis],
+            (None, None) => [output_rtis, &[]],
+        };
 
-            let check_expr = strip_wrappers(expr.cast()).cast::<pg_sys::Expr>();
-
-            // For DISTINCT queries, the sort expression must match what was actually selected
-            // and grouped. Since DataFusion drops non-grouping columns after aggregation,
-            // we cannot sort by EquivalenceClass members that were not in the target list.
-            if let Some(ref target_list) = distinct_target_list {
-                let found_in_tlist = target_list.iter_ptr().any(|te| {
-                    let te_expr = strip_wrappers((*te).expr.cast()).cast::<pg_sys::Expr>();
-                    crate::postgres::customscan::opexpr::expr_equal_ignoring_context(
-                        check_expr as *mut _,
-                        te_expr as *mut _,
-                    )
-                });
-                if !found_in_tlist {
-                    continue;
-                }
+        'passes: for allowed_rtis in rti_passes {
+            if allowed_rtis.is_empty() {
+                continue;
             }
+            for member in members.iter_ptr() {
+                let expr = (*member).em_expr;
 
-            // DISTINCT computes a selected expression into a column of its own, so an ORDER BY
-            // on it sorts on that column. A pathkey that DISTINCT adds needs no sort key.
-            if has_distinct && is_computed_select_expr(check_expr, &sources) {
-                if pathkey_is_in_sort_pathkeys(root, pathkey_ptr) {
-                    let Some(index) = final_target_index(root, check_expr) else {
-                        continue;
-                    };
-                    result.push(OrderByInfo {
-                        feature: OrderByFeature::DistinctExpr { index },
-                        direction,
+                let check_expr = strip_wrappers(expr.cast()).cast::<pg_sys::Expr>();
+
+                // For DISTINCT queries, the sort expression must match what was actually selected
+                // and grouped. Since DataFusion drops non-grouping columns after aggregation,
+                // we cannot sort by EquivalenceClass members that were not in the target list.
+                if let Some(ref target_list) = distinct_target_list {
+                    let found_in_tlist = target_list.iter_ptr().any(|te| {
+                        let te_expr = strip_wrappers((*te).expr.cast()).cast::<pg_sys::Expr>();
+                        crate::postgres::customscan::opexpr::expr_equal_ignoring_context(
+                            check_expr as *mut _,
+                            te_expr as *mut _,
+                        )
                     });
-                }
-                pathkey_resolved = true;
-                break;
-            }
-
-            let allowed_rtis: &[pg_sys::Index] = match result.first() {
-                Some(OrderByInfo {
-                    feature: OrderByFeature::VectorDistance { rti, .. },
-                    ..
-                }) => std::slice::from_ref(rti),
-                _ => output_rtis,
-            };
-
-            match JoinSortExprKind::classify(
-                root,
-                check_expr,
-                direction,
-                &sources,
-                allowed_rtis,
-                true,
-            ) {
-                JoinSortExprKind::Resolved(info) => {
-                    // For DISTINCT queries, NullTest pathkeys that do not come from
-                    // the explicit ORDER BY clause come from the DISTINCT target list — they
-                    // are handled by the GROUP BY, not the sort. Acknowledge the
-                    // pathkey but don't add it to the ORDER BY list.
-                    if has_distinct
-                        && matches!(info.feature, OrderByFeature::NullTest { .. })
-                        && !pathkey_is_in_sort_pathkeys(root, pathkey_ptr)
-                    {
-                        pathkey_resolved = true;
-                    } else {
-                        result.push(info);
-                        pathkey_resolved = true;
+                    if !found_in_tlist {
+                        continue;
                     }
                 }
-                JoinSortExprKind::SkipMember => continue,
-                JoinSortExprKind::NoMatch => {}
-            }
 
-            if pathkey_resolved {
-                break;
+                // DISTINCT computes a selected expression into a column of its own, so an ORDER BY
+                // on it sorts on that column. A pathkey that DISTINCT adds needs no sort key.
+                if has_distinct && is_computed_select_expr(check_expr, &sources) {
+                    if pathkey_is_in_sort_pathkeys(root, pathkey_ptr) {
+                        let Some(index) = final_target_index(root, check_expr) else {
+                            continue;
+                        };
+                        result.push(OrderByInfo {
+                            feature: OrderByFeature::DistinctExpr { index },
+                            direction,
+                        });
+                    }
+                    pathkey_resolved = true;
+                    break 'passes;
+                }
+
+                match JoinSortExprKind::classify(
+                    root,
+                    check_expr,
+                    direction,
+                    &sources,
+                    allowed_rtis,
+                    true,
+                ) {
+                    JoinSortExprKind::Resolved(info) => {
+                        // For DISTINCT queries, NullTest pathkeys that do not come from
+                        // the explicit ORDER BY clause come from the DISTINCT target list — they
+                        // are handled by the GROUP BY, not the sort. Acknowledge the
+                        // pathkey but don't add it to the ORDER BY list.
+                        if has_distinct
+                            && matches!(info.feature, OrderByFeature::NullTest { .. })
+                            && !pathkey_is_in_sort_pathkeys(root, pathkey_ptr)
+                        {
+                            pathkey_resolved = true;
+                        } else {
+                            result.push(info);
+                            pathkey_resolved = true;
+                        }
+                    }
+                    JoinSortExprKind::SkipMember => continue,
+                    JoinSortExprKind::NoMatch => {}
+                }
+
+                if pathkey_resolved {
+                    break 'passes;
+                }
             }
         }
 

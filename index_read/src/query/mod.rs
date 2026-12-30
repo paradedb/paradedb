@@ -2015,16 +2015,14 @@ impl SearchQueryInput {
                             }
                         };
 
-                        if let Some(term) = value_to_term(
+                        terms.extend(value_to_terms(
                             search_field.field(),
                             &value,
                             field_type,
                             path.as_deref(),
                             json_leaf,
                             index_created_by_version,
-                        )? {
-                            terms.push(term);
-                        }
+                        )?);
                     }
                 }
                 let exact_fast_field = if saw_str_field && all_str_fields_exact {

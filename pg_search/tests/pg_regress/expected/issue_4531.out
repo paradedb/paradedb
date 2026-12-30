@@ -81,6 +81,16 @@ ORDER BY p.id DESC LIMIT 10 OFFSET 1;
   1
 (1 row)
 
+-- Verify LIMIT 0 returns 0 rows (not inflated to 1 by PostgreSQL's limit_tuples clamp)
+SELECT p.id
+FROM products_4531 p
+WHERE p.description ||| 'widget'
+  AND (p.supplier_id IS NULL OR p.supplier_id IN (SELECT s.id FROM suppliers_4531 s))
+ORDER BY p.id DESC LIMIT 0;
+ id 
+----
+(0 rows)
+
 -- ============================================================
 -- Test 2: Without OR IS NULL — should use regular JoinScan (Semi)
 -- (This already worked before)

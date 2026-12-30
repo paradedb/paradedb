@@ -975,12 +975,12 @@ LIMIT 10;
    Relation Tree: documents INNER files
    Join Cond: documents.id = files.documentId
    Limit: 10
-   Order By: pdb.score(files) desc, documents.id asc
+   Order By: pdb.score(files) desc, files.documentId asc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, pdb.score(files)@2 as col_3, ctid_0@0 as ctid_0, ctid_1@3 as ctid_1], metrics=[output_rows=5, output_bytes=180.0 B, output_batches=2]
-     :   GlobalLimitExec: skip=0, fetch=10, metrics=[output_rows=5, output_bytes=180.0 B, output_batches=2]
-     :     VisibilityFilterExec: tables=[documents, files], metrics=[output_rows=5, output_bytes=180.0 B, output_batches=2, ctids_fetched=10, ctids_lazy=0]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@1, documentId@2)], order=[pdb.score(files)@2 DESC, id@1 ASC NULLS LAST], projection=[ctid_0@0, id@1, pdb.score(files)@2, ctid_1@3], metrics=[output_rows=5, output_bytes=180.0 B, output_batches=2]
+     : ProjectionExec: expr=[id@1 as col_1, NULL as col_2, pdb.score(files)@2 as col_3, ctid_0@0 as ctid_0, ctid_1@3 as ctid_1], metrics=[output_rows=5, output_bytes=180.0 B, output_batches=1]
+     :   GlobalLimitExec: skip=0, fetch=10, metrics=[output_rows=5, output_bytes=260.0 B, output_batches=1]
+     :     VisibilityFilterExec: tables=[documents, files], metrics=[output_rows=5, output_bytes=260.0 B, output_batches=1, ctids_fetched=10, ctids_lazy=0]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@1, documentId@2)], order=[pdb.score(files)@2 DESC, documentId@4 ASC NULLS LAST], metrics=[output_rows=5, output_bytes=260.0 B, output_batches=1]
      :         CooperativeExec
      :           PgSearchScan: table=documents, segments=1, lazy_sort=0, dynamic_filters=[DynamicFilter [ true ]], query={"with_index":{"query":{"match":{"field":"content","value":"postgres","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}, metrics=[output_rows=3, output_bytes=88.0 B, output_batches=1, dynamic_filter_pushdown_linear=1, queries=1, ra_queries=1, rows_pruned=0, rows_scanned=3]
      :         CooperativeExec

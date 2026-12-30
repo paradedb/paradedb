@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Fixed Join Scan `LIMIT 0` returning one row, and fixed `IS NULL OR IN` queries double-skipping `OFFSET` or failing with `pdb.score()` (#8135).

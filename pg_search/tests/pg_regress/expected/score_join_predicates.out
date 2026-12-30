@@ -317,7 +317,7 @@ FROM books b
 JOIN authors a ON b.author_id = a.id
 WHERE (b.content ||| 'test' OR a.name ||| 'Rowling') AND a.age @@@ pdb.range(int4range(50, NULL, '(]'))
 ORDER BY b.id, a.id;
-WARNING:  JoinScan not used: LIMIT is required for top-level queries (tables: a, b)
+WARNING:  JoinScan not used: snippet projections are not supported (tables: a, b)
  book_id |   author_name   | author_score |   author_snippet    | book_score |                                                                       book_snippet                                                                       
 ---------+-----------------+--------------+---------------------+------------+----------------------------------------------------------------------------------------------------------------------------------------------------------
        1 | J.K. Rowling    |     2.540445 | J.K. <b>Rowling</b> |          0 | 

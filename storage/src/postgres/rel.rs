@@ -18,6 +18,7 @@
 //! Provides a reference-counted wrapper around an open Postgres [`pg_sys::Relation`].
 use crate::api::version::Version;
 use crate::api::{CTID_FIELD_NAME, HashSet};
+use crate::index::directory::remote::upload_profile;
 use crate::index::directory::utils::load_index_settings;
 use crate::index::set_ivf_clusterer;
 use crate::index::setup_tokenizers;
@@ -81,6 +82,7 @@ pub enum Returnable {
 pub struct AmCache {
     pub promotion: PromotionState,
     pub returnable: Returnable,
+    known_local: bool,
 }
 
 impl AmCache {
@@ -610,8 +612,19 @@ impl PgSearchRelation {
     }
 
     pub fn uses_s3(&self) -> bool {
-        self.options().s3_profile().is_some()
-            || (!is_partitioned_index(self.oid()) && MetaPage::open(self).has_s3_objects())
+        if self.options().s3_profile().is_some() || upload_profile(self).is_some() {
+            return true;
+        }
+        if is_partitioned_index(self.oid()) || unsafe { (*AmCache::get(self.as_ptr())).known_local }
+        {
+            return false;
+        }
+        if MetaPage::open(self).has_s3_objects() {
+            return true;
+        }
+        // Enabling uploads requires ALTER INDEX, which invalidates rd_amcache.
+        unsafe { (*AmCache::get(self.as_ptr())).known_local = true };
+        false
     }
 
     pub fn options(&self) -> &BM25IndexOptions {

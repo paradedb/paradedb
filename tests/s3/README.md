@@ -3,7 +3,7 @@
 Use a private PostgreSQL 18 installation with pgvector, pageinspect and pg_walinspect available. Set `PG_CONFIG` to the absolute path of its `pg_config`. Run from the workspace root as an unprivileged user with the project's cargo-pgrx version.
 
 ```sh
-cargo pgrx install -p pg_search --pg-config "$PG_CONFIG" --no-default-features --features pg18,pg_test
+cargo pgrx install -p pg_search --release --pg-config "$PG_CONFIG" --no-default-features --features pg18,pg_test
 cargo test -p s3-tests -- --test-threads=1
 cargo run -p s3-tests --example s3_benchmark
 ```

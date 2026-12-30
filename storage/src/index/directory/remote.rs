@@ -41,6 +41,7 @@ use pgrx::{PgXactCallbackEvent, register_xact_callback};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::collections::hash_map::Entry;
 use std::ffi::{CString, c_char};
 use std::io::{self, Write};
 use std::ops::Range;
@@ -372,7 +373,7 @@ impl Readers {
     ) -> Result<Arc<dyn FileHandle>> {
         let mut map = self.0.lock();
         let block = entry.starting_block;
-        if !map.contains_key(&block) {
+        if let Entry::Vacant(slot) = map.entry(block) {
             let (descriptor, store) = run_on_main_thread(|_| -> Result<_> {
                 let bytes = unsafe { LinkedBytesList::open(index, block).read_all() };
                 let descriptor: Descriptor = serde_json::from_slice(&bytes)?;
@@ -391,18 +392,15 @@ impl Readers {
                 style,
                 MvccSatisfies::Snapshot | MvccSatisfies::ParallelWorker(_)
             );
-            map.insert(
-                block,
-                Arc::new(Reader {
-                    identity: digest(&serde_json::to_vec(&descriptor)?),
-                    descriptor,
-                    store,
-                    footer: OnceLock::new(),
-                    admit,
-                    trace,
-                    window: Default::default(),
-                }),
-            );
+            slot.insert(Arc::new(Reader {
+                identity: digest(&serde_json::to_vec(&descriptor)?),
+                descriptor,
+                store,
+                footer: OnceLock::new(),
+                admit,
+                trace,
+                window: Default::default(),
+            }));
         }
         Ok(Arc::new(Handle {
             reader: map[&block].clone(),

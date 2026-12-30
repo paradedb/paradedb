@@ -7113,6 +7113,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "wait-timeout",
 ]
 
 [[package]]

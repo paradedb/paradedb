@@ -4,7 +4,10 @@
 use s3_tests::*;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::FileExt;
+use std::thread;
 use std::time::Instant;
 
 const THRESHOLD: usize = 64;
@@ -258,7 +261,7 @@ fn nearest_and_filter() {
     let db = Cluster::new();
     setup(&db, THRESHOLD - 1);
     db.sql(
-        "UPDATE docs SET v=embedding(1) WHERE id=31; UPDATE docs SET v=NULL WHERE id=17;
+        "UPDATE docs SET category='coat' WHERE id%5=1; UPDATE docs SET v=embedding(1) WHERE id=31; UPDATE docs SET v=NULL WHERE id=17;
         CREATE TABLE reference AS TABLE docs",
     );
     for (metric, op) in [("l2", "<->"), ("cosine", "<=>"), ("ip", "<#>")] {
@@ -285,7 +288,8 @@ fn nearest_and_filter() {
             } else {
                 "true"
             };
-            let exact=db.sql(&format!("SELECT id FROM reference WHERE {predicate} ORDER BY v {op} embedding(1),id LIMIT {TOP_K}"));
+            let exact=db.sql(&format!("SELECT id,v {op} embedding(1) AS d FROM reference WHERE {predicate} ORDER BY d,id LIMIT {TOP_K}"));
+            assert_eq!(actual, exact);
             assert_eq!(ids(&actual), ids(&exact));
         }
         db.sql("DROP INDEX idx");
@@ -377,6 +381,14 @@ fn recall_and_reranking() {
             assert_eq!(scan(&warm)["S3"]["Range Requests"], 0);
         }
         db.bucket().offline = false;
+        let filtered = search(&db, "<->", "category='shoe'");
+        let truth=ids(&db.sql(&format!("SELECT id FROM reference WHERE category='shoe' ORDER BY v <-> embedding(1),id LIMIT {TOP_K}")));
+        let found = ids(&filtered);
+        assert!(found.iter().all(|i| i % 2 == 0));
+        let correct = found.iter().filter(|id| truth.contains(id)).count();
+        assert_eq!(found.len(), TOP_K);
+        assert!(correct > 0);
+        eprintln!("filtered profile={extra:?} recall={correct}/{TOP_K}");
         db.sql("DROP INDEX idx");
     }
 }
@@ -464,6 +476,14 @@ fn mixed_migration_and_hybrid() {
             .map(|r| (r.key, r.version.unwrap()))
             .collect();
         assert_eq!(keys.len(), if phase == "mixed" { 2 } else { 4 });
+        assert_eq!(
+            keys,
+            db.objects()
+                .into_iter()
+                .skip(1)
+                .map(|o| (o.key, o.version))
+                .collect()
+        );
     }
 }
 
@@ -558,4 +578,152 @@ fn vector_multipart_failure() {
     assert_layout(&objects[0], true);
     assert!(objects[0].data.len() > PART_BYTES);
     assert!(!db.sql(NEAREST).is_empty());
+}
+
+#[test]
+fn checkpoint_precedes_upload() {
+    const READY: i64 = 1;
+    const GATE: i64 = 2;
+    let db = Cluster::new();
+    setup(&db, ROWS);
+    let mut lock = db.client();
+    writeln!(
+        lock.stdin.as_mut().unwrap(),
+        "SELECT pg_advisory_lock({GATE});"
+    )
+    .unwrap();
+    wait_until(TIMEOUT, || {
+        db.number(&format!(
+            "SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND objid={GATE} AND granted"
+        )) == 1
+    });
+    let mut writer = db.client();
+    let ddl = build("l2", "[1,4]", REMOTE);
+    writeln!(
+        writer.stdin.as_mut().unwrap(),
+        "SET pg_search.test_vector_checkpoint_ready='{READY}';
+        SET pg_search.test_vector_checkpoint_gate='{GATE}'; {ddl};"
+    )
+    .unwrap();
+    wait_until(TIMEOUT, || {
+        assert!(
+            db.bucket().uploads() == 0,
+            "upload before checkpoint released"
+        );
+        assert!(writer.try_wait().unwrap().is_none());
+        db.number(&format!("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND objid={GATE} AND NOT granted"))==1
+    });
+    assert!(db.gets().is_empty());
+    db.finish(lock, "");
+    db.finish(writer, "");
+    assert_eq!(db.objects().len(), 1);
+}
+
+#[test]
+fn bad_vector_digest() {
+    let db = Cluster::new();
+    setup(&db, ROWS);
+    db.bucket().bad_digest = true;
+    let ddl = build("l2", "[1,4]", REMOTE);
+    assert!(db.error(&ddl).contains("S3"));
+    assert_eq!(db.sql("SELECT to_regclass('idx')"), "");
+    db.bucket().bad_digest = false;
+    db.sql(&ddl);
+    assert_eq!(db.sql(NEAREST).lines().next(), Some("1"));
+}
+
+#[test]
+fn vector_cache_refetch() {
+    let db = Cluster::with_cache(BUDGET);
+    setup(&db, ROWS * 2);
+    db.sql(&build("l2", "[1,4]", REMOTE));
+    let query = format!("{SETTINGS} {NEAREST}");
+    let expected = db.sql(&query);
+    let objects = db.objects();
+    let (footer, payload) = objects[0].footer();
+    let vec = footer["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == "vec")
+        .unwrap();
+    let start = vec["offset"].as_u64().unwrap() as usize;
+    let end = start + vec["length"].as_u64().unwrap() as usize;
+    let bytes = fs::read(db.cache_file()).unwrap();
+    let (_, block) = bytes
+        .as_chunks::<BLOCK>()
+        .0
+        .iter()
+        .enumerate()
+        .find_map(|(slot, cached)| {
+            payload
+                .as_chunks::<BLOCK>()
+                .0
+                .iter()
+                .enumerate()
+                .find_map(|(n, data)| {
+                    (n * BLOCK >= start && (n + 1) * BLOCK <= end && cached == data)
+                        .then_some((slot, n))
+                })
+        })
+        .expect("cached vector block");
+    let corrupt = || {
+        let bytes = fs::read(db.cache_file()).unwrap();
+        let slot = bytes
+            .as_chunks::<BLOCK>()
+            .0
+            .iter()
+            .position(|data| data == &payload[block * BLOCK..(block + 1) * BLOCK])
+            .expect("current cache slot for vector block");
+        let cache = OpenOptions::new()
+            .write(true)
+            .open(db.cache_file())
+            .unwrap();
+        cache
+            .write_all_at(&[bytes[slot * BLOCK] ^ 1], (slot * BLOCK) as u64)
+            .unwrap();
+        db.bucket().clear();
+    };
+    corrupt();
+    assert_eq!(db.sql(&query), expected);
+    assert!(db.gets().iter().any(|r| {
+        r.range
+            .as_ref()
+            .unwrap()
+            .starts_with(&format!("bytes={}-", block * BLOCK))
+    }));
+    corrupt();
+    db.bucket().corrupt_offset = Some(block * BLOCK);
+    assert!(db.error(&query).contains("checksum"));
+    db.bucket().corrupt_offset = None;
+    assert_eq!(db.sql(&query), expected);
+}
+
+#[test]
+fn delete_during_migration() {
+    let db = Cluster::new();
+    setup(&db, THRESHOLD - 1);
+    db.sql(&build("l2", "0", ""));
+    db.store.verify.pause();
+    db.sql(OPT_IN);
+    db.store.verify.wait();
+    db.sql("DELETE FROM docs WHERE id=1");
+    thread::scope(|s| {
+        let vacuum = s.spawn(|| db.sql(VACUUM));
+        wait_until(TIMEOUT, || {
+            vacuum.is_finished() || db.number("SELECT count(*) FROM pg_stat_activity WHERE query LIKE 'VACUUM%' AND state='active'")==1
+        });
+        db.store.verify.release();
+        vacuum.join().unwrap();
+    });
+    db.sql(VACUUM);
+    wait_until(TIMEOUT, || {
+        db.bucket().clear();
+        assert!(!ids(&db.sql(NEAREST)).contains(&1));
+        !db.gets().is_empty()
+    });
+    assert_eq!(
+        db.number("SELECT sum(num_deleted) FROM pdb.index_info('idx') WHERE visible"),
+        1
+    );
 }

@@ -6,7 +6,7 @@ mod store;
 use serde_json::{Value, json};
 use std::env;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -17,6 +17,7 @@ pub use store::{Bucket, Object, Request, Store};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 use uuid::Uuid;
+use wait_timeout::ChildExt;
 
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 pub const SHORT_WAIT: Duration = Duration::from_secs(8);
@@ -34,6 +35,54 @@ pub const OPT_IN: &str = "ALTER INDEX idx SET(s3_profile='test')";
 pub const RESET: &str = "ALTER INDEX idx RESET(s3_profile)";
 const POLL: Duration = Duration::from_millis(20);
 const STATEMENT_TIMEOUT_MS: usize = 25_000;
+
+fn read_pipe(mut pipe: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn capture(mut child: Child, timeout: Duration) -> io::Result<Output> {
+    drop(child.stdin.take());
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let stdout = thread::spawn(move || read_pipe(stdout));
+    let stderr = thread::spawn(move || read_pipe(stderr));
+    let Some(status) = child.wait_timeout(timeout)? else {
+        let _ = child.kill();
+        child.wait()?;
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("subprocess exceeded {timeout:?}"),
+        ));
+    };
+    Ok(Output {
+        status,
+        stdout: stdout.join().unwrap()?,
+        stderr: stderr.join().unwrap()?,
+    })
+}
+
+fn output(command: &mut Command) -> io::Result<Output> {
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    capture(child, TIMEOUT)
+}
+
+#[test]
+fn subprocess_deadline() {
+    let child = Command::new("sleep")
+        .arg("1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let err = capture(child, Duration::from_millis(50)).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+}
 
 #[track_caller]
 pub fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) {
@@ -82,7 +131,7 @@ impl Cluster {
         fs::set_permissions(&cache, fs::Permissions::from_mode(0o700)).unwrap();
         let pg_config =
             env::var_os("PG_CONFIG").expect("Set PG_CONFIG to a PostgreSQL 18 pg_config");
-        let out = Command::new(pg_config).arg("--bindir").output().unwrap();
+        let out = output(Command::new(pg_config).arg("--bindir")).unwrap();
         assert!(out.status.success());
         let bin = PathBuf::from(String::from_utf8(out.stdout).unwrap().trim());
         let store = Store::default();
@@ -209,7 +258,7 @@ wal_keep_size = '128MB'",
 
     #[track_caller]
     pub fn run(&self, name: &str, args: &[&str]) -> String {
-        self.check(self.command(name).args(args).output().unwrap())
+        self.check(output(self.command(name).args(args)).unwrap())
     }
 
     pub fn ctl(&self, action: &str) {
@@ -237,8 +286,7 @@ wal_keep_size = '128MB'",
 
     pub fn wait_ready(&self) {
         wait_until(TIMEOUT, || {
-            self.command("pg_isready")
-                .output()
+            output(&mut self.command("pg_isready"))
                 .unwrap()
                 .status
                 .success()
@@ -260,21 +308,21 @@ wal_keep_size = '128MB'",
     }
     pub fn finish(&self, mut child: Child, query: &str) -> String {
         writeln!(child.stdin.take().unwrap(), "{query}").unwrap();
-        self.check(child.wait_with_output().unwrap())
+        self.check(capture(child, TIMEOUT).unwrap())
     }
     #[track_caller]
     pub fn sql(&self, query: &str) -> String {
         self.run("psql", &["-XqAt", "-v", "ON_ERROR_STOP=1", "-c", query])
     }
     pub fn notices(&self, query: &str) -> String {
-        let out = self.psql().arg("-c").arg(query).output().unwrap();
+        let out = output(self.psql().arg("-c").arg(query)).unwrap();
         let notices = String::from_utf8_lossy(&out.stderr).into_owned();
         self.check(out);
         notices
     }
     #[track_caller]
     pub fn error(&self, query: &str) -> String {
-        let result = self.psql().arg("-c").arg(query).output().unwrap();
+        let result = output(self.psql().arg("-c").arg(query)).unwrap();
         assert!(!result.status.success(), "unexpected success: {query}");
         let err = String::from_utf8(result.stderr).unwrap();
         assert!(!err.is_empty());
@@ -328,12 +376,12 @@ impl Drop for Cluster {
         self.store.read.release();
         self.store.verify.release();
         if self.data.join("postmaster.pid").exists() {
-            let _ = self
-                .command("pg_ctl")
-                .arg("-D")
-                .arg(&self.data)
-                .args(["-w", "-m", "immediate", "stop"])
-                .output();
+            let _ = output(self.command("pg_ctl").arg("-D").arg(&self.data).args([
+                "-w",
+                "-m",
+                "immediate",
+                "stop",
+            ]));
         }
     }
 }

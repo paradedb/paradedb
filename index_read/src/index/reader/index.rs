@@ -1823,8 +1823,8 @@ impl SearchIndexReader {
         search_query_input: Option<Arc<SearchQueryInput>>,
     ) -> usize {
         if let Some(query) = search_query_input
-            && !index_relation.uses_s3()
             && SegmentPruner::has_prunable_predicate(schema, &query)
+            && !index_relation.uses_s3()
         {
             let index_created_by_version = index_relation.created_by_version();
             let components =

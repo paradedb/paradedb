@@ -19,8 +19,11 @@ use super::remote::Scratch;
 use crate::api::{HashMap, HashSet};
 use crate::index::directory::mvcc::PgTempFile;
 use crate::postgres::buffile::TempFileOwner;
+use crate::postgres::customscan::mpp::run_on_main_thread;
 use crate::postgres::resowner::ResourceOwnerStamp;
 use crate::postgres::storage::block::SegmentFileDetails;
+#[cfg(feature = "pg_test")]
+use crate::postgres::storage::coordination_test;
 use parking_lot::Mutex;
 use pgrx::pg_sys;
 use std::fmt;
@@ -174,7 +177,7 @@ impl Directory for BuildDirectory {
         if files.contains_key(path) {
             return Err(OpenWriteError::FileAlreadyExists(path.to_path_buf()));
         }
-        let file = crate::postgres::customscan::mpp::run_on_main_thread(|_| {
+        let file = run_on_main_thread(|_| {
             assert_eq!(self.owner, ResourceOwnerStamp::current());
             Arc::new(Mutex::new(BuildFile {
                 scratch: self.remote.then(Scratch::default),
@@ -391,6 +394,16 @@ impl TerminatingWrite for BuildFileWriter {
             ));
         }
         file.state = WriteState::Checkpointed(Weak::new());
+        #[cfg(feature = "pg_test")]
+        if file.scratch.is_some() {
+            drop(file);
+            run_on_main_thread(|_| unsafe {
+                coordination_test::pause(
+                    c"pg_search.test_vector_checkpoint_ready",
+                    c"pg_search.test_vector_checkpoint_gate",
+                )
+            });
+        }
         Ok(())
     }
 

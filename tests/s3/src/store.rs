@@ -46,6 +46,8 @@ pub struct Bucket {
     pub reject: bool,
     pub reject_after: Option<usize>,
     pub reject_part: Option<usize>,
+    pub bad_digest: bool,
+    pub corrupt_offset: Option<usize>,
     pub null_version: bool,
     pub corrupt: bool,
     pub transient: bool,
@@ -303,7 +305,14 @@ async fn handle(
     if req.method == Method::HEAD {
         store.verify.arrive().await;
         return response
-            .header("x-amz-checksum-sha256", object.checksum)
+            .header(
+                "x-amz-checksum-sha256",
+                if store.lock().bad_digest {
+                    checksum(b"incorrect")
+                } else {
+                    object.checksum
+                },
+            )
             .header("content-length", len)
             .body(Body::empty())
             .unwrap();
@@ -328,7 +337,12 @@ async fn handle(
     }
     let mut data = object.data.slice(first..=last);
     let mut bucket = store.lock();
-    if bucket.corrupt || bucket.transient {
+    if bucket.corrupt
+        || bucket.transient
+        || bucket
+            .corrupt_offset
+            .is_some_and(|i| (first..=last).contains(&i))
+    {
         bucket.transient = false;
         let mut bytes = data.to_vec();
         bytes[0] ^= 1;

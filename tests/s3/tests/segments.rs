@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0
 
 use s3_tests::*;
+use serde_json::json;
 use std::collections::HashSet;
 use std::fs;
 use std::io::Write;
@@ -10,6 +11,74 @@ use std::thread;
 
 const SIZE: &str = "SELECT sum(byte_size) FROM pdb.index_info('idx')";
 const DELETED: &str = "SELECT sum(num_deleted) FROM pdb.index_info('idx')";
+
+#[test]
+fn operator_guide() {
+    const GUIDE: &str = include_str!("../../../docs/operate/index-maintenance/s3-segments.mdx");
+    let mut examples = GUIDE
+        .split("```sql\n")
+        .skip(1)
+        .map(|block| block.split_once("```").unwrap().0);
+    let db = Cluster::new();
+    let profiles = db.json("SHOW paradedb.s3_profiles");
+    db.restart_with(&format!(
+        "paradedb.s3_profiles='{}'",
+        json!({"archive":profiles["test"]})
+    ));
+    db.sql(
+        "CREATE TABLE products(id bigint PRIMARY KEY, description text);
+            INSERT INTO products VALUES(1, 'wireless')",
+    );
+    db.sql(examples.next().unwrap());
+    assert!(!db.objects().is_empty());
+    db.sql(
+        "DROP INDEX products_search;
+            CREATE INDEX products_search ON products USING paradedb (id, description)",
+    );
+    db.bucket().clear();
+    db.sql(examples.next().unwrap());
+    let query = "SELECT id FROM products WHERE description === 'wireless'";
+    wait_until(TIMEOUT, || {
+        assert_eq!(db.sql(query), "1");
+        !db.gets().is_empty()
+    });
+    assert!(db.sql(examples.next().unwrap()).contains("S3"));
+    db.offline();
+    for statement in examples
+        .next()
+        .unwrap()
+        .split_terminator(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        db.sql(statement);
+    }
+    assert_eq!(db.sql(query), "1");
+    assert!(db.bucket().requests.is_empty());
+    assert!(examples.next().is_none());
+}
+
+#[test]
+fn profile_transitions_in_one_backend() {
+    let db = Cluster::new();
+    db.create(ROWS, false, 0);
+    let mut client = db.client();
+    writeln!(
+        client.stdin.as_mut().unwrap(),
+        "EXPLAIN (VERBOSE) {QUERY}; {OPT_IN};"
+    )
+    .unwrap();
+    wait_until(TIMEOUT, || {
+        assert_eq!(db.sql(QUERY), EXPECTED);
+        !db.gets().is_empty()
+    });
+    db.offline();
+    let output = db.finish(client, &format!(
+        "EXPLAIN (VERBOSE) {QUERY}; {RESET}; EXPLAIN (VERBOSE) {QUERY}; REINDEX INDEX idx; {QUERY};"
+    ));
+    assert!(output.ends_with(EXPECTED));
+    assert!(db.bucket().requests.is_empty());
+}
 
 #[test]
 fn local_control() {

@@ -1162,7 +1162,8 @@ impl SearchIndexReader {
             match_fraction,
         )
         .expect("vector routing parameters should be valid")
-        .with_budget(budget);
+        .with_budget(budget)
+        .without_candidate_limit();
         let candidates = router
             .collect_segments(&segments, |ord| {
                 pgrx::check_for_interrupts();
@@ -5977,7 +5978,7 @@ mod tests {
         assert_eq!(actual.len(), 5);
         assert!(spent.charged() > 0.0);
         // A peer can finish its last cluster after the shared ceiling is reached.
-        plan.work().charge(1.0);
+        plan.work().charge_at(0, 1.0);
         let charged = plan.work().charged();
         actual.extend(search(5, 5, &routing));
         assert_eq!(actual, expected);

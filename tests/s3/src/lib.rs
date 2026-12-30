@@ -221,7 +221,9 @@ wal_keep_size = '128MB'",
 
     fn command(&self, name: &str) -> Command {
         let mut cmd = Command::new(self.bin.join(name));
-        cmd.env("PGHOST", self.root())
+        cmd.env_remove("PGHOSTADDR")
+            .env_remove("PGSERVICE")
+            .env("PGHOST", self.root())
             .env("PGUSER", "postgres")
             .env("PGDATABASE", self.database)
             .env("PGPORT", "5432")

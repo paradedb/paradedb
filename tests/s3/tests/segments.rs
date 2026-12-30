@@ -8,6 +8,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::thread;
+use std::time::Instant;
 
 const SIZE: &str = "SELECT sum(byte_size) FROM pdb.index_info('idx')";
 const DELETED: &str = "SELECT sum(num_deleted) FROM pdb.index_info('idx')";
@@ -78,6 +79,16 @@ fn profile_transitions_in_one_backend() {
     ));
     assert!(output.ends_with(EXPECTED));
     assert!(db.bucket().requests.is_empty());
+}
+
+#[test]
+fn private_socket() {
+    let db = Cluster::new();
+    assert_eq!(
+        fs::canonicalize(db.sql("SHOW data_directory")).unwrap(),
+        db.data.canonicalize().unwrap()
+    );
+    assert_eq!(db.sql("SELECT inet_server_addr() IS NULL"), "t");
 }
 
 #[test]
@@ -268,6 +279,13 @@ fn single_busy_slot_across_databases() {
     db.database = "second";
     assert_eq!(db.count(), ROWS + 1);
     assert!(owner.try_wait().unwrap().is_none());
+    assert_eq!(
+        db.number(&format!(
+            "SELECT count(*) FROM pg_stat_activity
+        WHERE datname = 'postgres' AND state = 'active' AND query = $q${COUNT};$q$"
+        )),
+        1
+    );
     db.store.read.release();
     assert_eq!(db.finish(owner, ""), ROWS.to_string());
     db.database = "postgres";
@@ -346,12 +364,13 @@ fn largest_first_with_mask_and_failed_migration() {
     assert_eq!(before.lines().count(), 2);
     db.bucket().reject_after = Some(2);
     db.sql(OPT_IN);
+    let start = Instant::now();
     wait_until(TIMEOUT, || db.bucket().puts() >= 3);
     assert_eq!(db.objects().len(), 2);
     assert_eq!(db.count(), ROWS + 1);
     assert!(!db.gets().is_empty());
     db.bucket().reject_after = None;
-    wait_until(TIMEOUT, || {
+    wait_until(TIMEOUT.saturating_sub(start.elapsed()), || {
         assert_eq!(db.count(), ROWS + 1);
         db.gets()
             .into_iter()
@@ -360,6 +379,7 @@ fn largest_first_with_mask_and_failed_migration() {
             .len()
             >= 3
     });
+    assert!(start.elapsed() < TIMEOUT);
     let lengths: Vec<_> = db.objects().iter().map(|o| o.data.len()).collect();
     assert_eq!(lengths.len(), 3);
     assert!(lengths[0] > lengths[2] && lengths[1] < lengths[2]);
@@ -371,8 +391,10 @@ fn idle_upload() {
     let db = Cluster::new();
     db.create(0, true, ROWS);
     db.insert(1, 3);
-    wait_until(TIMEOUT, || !db.objects().is_empty());
     wait_until(TIMEOUT, || {
+        if db.objects().is_empty() {
+            return false;
+        }
         assert_eq!(db.count(), 3);
         !db.gets().is_empty()
     });

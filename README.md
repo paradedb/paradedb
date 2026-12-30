@@ -120,7 +120,7 @@ USING paradedb (id, description, (category::pdb.literal), embedding vector_cosin
 WITH (s3_profile = 'archive');
 ```
 
-The test suite covers representative text searches, exact filters, BM25 ranking, highlighting, grouped counts, joins, parallel scans, nearest neighbors, filtered vector search and hybrid ranking. We haven't verified every query or plan. Plans can change because the planner skips estimates that would require reading S3.
+We've checked representative text searches, exact filters, BM25 ranking, highlighting, grouped counts, joins, parallel scans, nearest neighbors, filtered vector search and hybrid ranking. We haven't verified every query or plan. Plans can change because the planner skips estimates that would require reading S3.
 
 ### What changes under the hood?
 

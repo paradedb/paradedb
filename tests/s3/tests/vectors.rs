@@ -727,3 +727,65 @@ fn delete_during_migration() {
         1
     );
 }
+
+#[test]
+fn mutable_vector() {
+    let db = Cluster::new();
+    setup(&db, 0);
+    db.sql(&build("l2", "0", REMOTE).replace(
+        "mutable_segment_rows=0",
+        &format!("mutable_segment_rows={THRESHOLD}"),
+    ));
+    insert(&db, 1, TOP_K);
+    assert_eq!(
+        db.number("SELECT sum(num_docs) FROM pdb.index_info('idx') WHERE mutable"),
+        TOP_K
+    );
+    assert!(db.objects().is_empty());
+    assert_eq!(db.sql(NEAREST).lines().next(), Some("1"));
+    insert(&db, TOP_K + 1, ROWS);
+    assert!(!db.objects().is_empty());
+    assert_eq!(db.sql(NEAREST).lines().next(), Some("1"));
+    assert!(!db.gets().is_empty());
+}
+
+#[test]
+fn ivf_metrics_during_migration() {
+    let db = Cluster::new();
+    setup(&db, ROWS);
+    for (metric, op) in [("l2", "<->"), ("cosine", "<=>"), ("ip", "<#>")] {
+        db.sql("UPDATE docs SET category='coat' WHERE id%5=1");
+        db.sql(&build(metric, "[1,4]", ""));
+        assert_eq!(db.sql(VECTORS), "ivf|t");
+        insert(&db, ROWS + 1, ROWS + TOP_K);
+        let filters = [
+            "id @@@ pdb.all()",
+            "category='shoe'",
+            "category IN ('shoe','hat')",
+        ];
+        let local = filters.map(|filter| search(&db, op, filter));
+        let segments = "SELECT segno FROM pdb.index_info('idx') WHERE visible ORDER BY segno";
+        let original = db.sql(segments);
+        assert_eq!(original.lines().count(), 2);
+        db.bucket().reject_after = Some(db.objects().len() + 1);
+        db.sql(OPT_IN);
+        for remote in [1, 2] {
+            if remote == 2 {
+                db.bucket().reject_after = None;
+            }
+            wait_until(TIMEOUT, || {
+                db.sql(segments)
+                    .lines()
+                    .filter(|id| !original.lines().any(|old| old == *id))
+                    .count()
+                    == remote
+            });
+            db.bucket().clear();
+            for (filter, expected) in filters.iter().zip(&local) {
+                assert_eq!(&search(&db, op, filter), expected);
+            }
+            assert!(!db.gets().is_empty());
+        }
+        db.sql(&format!("DROP INDEX idx; DELETE FROM docs WHERE id>{ROWS}"));
+    }
+}

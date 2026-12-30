@@ -2,4 +2,5 @@
 header: breaking
 ---
 
-- When ParadeDB reads, merges or verifies an index and needs the value of an index expression again, it now runs the functions in it as the table owner, instead of as the user running the query or as a superuser in background workers. Background merges, `pdb.verify_index`, and searches by users other than the owner run these functions with `search_path` set to `pg_catalog, pg_temp`. If an index function calls another function without its schema, add the schema (`public.my_function(...)`) or run `ALTER FUNCTION ... SET search_path = public`. If a function fails during a periodic mutable sweep, the sweep now logs a warning that names the index and continues with the other indexes.
+- Functions in index expressions now run as the table owner in searches, background merges, and `pdb.verify_index`. Unless the owner runs the search, their `search_path` is `pg_catalog, pg_temp`. If your function calls another function without its schema, add the schema or run `ALTER FUNCTION ... SET search_path = public`.
+- The mutable sweeper now logs a warning and continues with the next index when an index fails, instead of exiting.

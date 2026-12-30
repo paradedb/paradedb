@@ -367,13 +367,22 @@ async fn background_workers_run_index_functions_as_the_table_owner(
              WITH (mutable_segment_rows = 10, target_segment_count = 1, layer_sizes = '0');"
     )))
     .await?;
-    // Three full segments launch the merger. A single one is left to the sweeper.
-    for _ in 0..inserts {
-        conn.execute("INSERT INTO owned (name) SELECT 'Name ' || g FROM generate_series(1, 10) g")
+    // Try again when other tests use all worker slots, as nothing else launches the merger.
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut merged = false;
+    while !merged && Instant::now() < deadline {
+        conn.execute(AssertSqlSafe(format!("SET ROLE {role}; TRUNCATE owned")))
             .await?;
+        // Three full segments launch the merger. A single one is left to the sweeper.
+        for _ in 0..inserts {
+            conn.execute(
+                "INSERT INTO owned (name) SELECT 'Name ' || g FROM generate_series(1, 10) g",
+            )
+            .await?;
+        }
+        conn.execute("RESET ROLE; SELECT pg_reload_conf()").await?;
+        merged = wait_until_merged(&mut conn, "owned_idx", Duration::from_secs(10)).await?;
     }
-    conn.execute("RESET ROLE; SELECT pg_reload_conf()").await?;
-    let merged = wait_until_merged(&mut conn, "owned_idx", Duration::from_secs(60)).await?;
     conn.execute(AssertSqlSafe(format!(
         "DROP TABLE owned; DROP FUNCTION public.clean_name;
          REVOKE CREATE ON SCHEMA public FROM {role}; DROP ROLE {role};"

@@ -214,6 +214,26 @@ impl LinderaKoreanTokenizer {
     }
 }
 
+// The dictionary-backed tokenizers are built on first use into process-wide slots, one per
+// option combination. `preload` builds this tokenizer's slot ahead of time.
+impl LinderaChineseTokenizer {
+    pub fn preload(&self) {
+        chinese_tokenizer(self.options);
+    }
+}
+
+impl LinderaJapaneseTokenizer {
+    pub fn preload(&self) {
+        japanese_tokenizer(self.options);
+    }
+}
+
+impl LinderaKoreanTokenizer {
+    pub fn preload(&self) {
+        korean_tokenizer(self.options);
+    }
+}
+
 impl Tokenizer for LinderaChineseTokenizer {
     type TokenStream<'a> = MultiLanguageTokenStream<'a>;
 

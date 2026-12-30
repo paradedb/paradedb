@@ -30,7 +30,7 @@ use crate::{
     unicode_words::UnicodeWordsTokenizer,
 };
 
-use crate::chinese_convert::{ChineseConvertTokenizer, ConvertMode};
+use crate::chinese_convert::{ChineseConvertTokenizer, ConvertMode, preload_jieba, preload_opencc};
 use anyhow::Result;
 use once_cell::sync::Lazy;
 use serde::de::{self, Deserializer};
@@ -842,6 +842,77 @@ impl SearchTokenizer {
 
     pub fn normalizer(&self) -> Option<SearchNormalizer> {
         self.filters().normalizer()
+    }
+
+    /// Loads any process-wide dictionary this tokenizer reads, so that its cost is paid here
+    /// rather than by the first text tokenized. Tokenizers without a dictionary do nothing.
+    ///
+    /// The options must map the same way as in [`Self::to_tantivy_tokenizer`], or this loads a
+    /// dictionary slot the tokenizer never uses.
+    pub fn preload_dictionaries(&self) {
+        match self {
+            SearchTokenizer::ChineseLinderaDeprecated(_)
+            | SearchTokenizer::LinderaDeprecated(LinderaLanguage::Chinese, _) => {
+                LinderaChineseTokenizer::new(true).preload()
+            }
+            SearchTokenizer::ChineseLindera {
+                keep_whitespace, ..
+            } => LinderaChineseTokenizer::new(*keep_whitespace).preload(),
+            SearchTokenizer::Lindera {
+                language: LinderaLanguage::Chinese,
+                keep_whitespace,
+                nfkc,
+                ..
+            } => LinderaChineseTokenizer::with_options(*keep_whitespace, *nfkc).preload(),
+
+            SearchTokenizer::JapaneseLinderaDeprecated(_)
+            | SearchTokenizer::LinderaDeprecated(LinderaLanguage::Japanese, _) => {
+                LinderaJapaneseTokenizer::new(true).preload()
+            }
+            SearchTokenizer::JapaneseLindera {
+                keep_whitespace, ..
+            } => LinderaJapaneseTokenizer::new(*keep_whitespace).preload(),
+            SearchTokenizer::Lindera {
+                language: LinderaLanguage::Japanese,
+                keep_whitespace,
+                nfkc,
+                reading_form,
+                ..
+            } => LinderaJapaneseTokenizer::with_options(*keep_whitespace, *nfkc, *reading_form)
+                .preload(),
+
+            SearchTokenizer::KoreanLinderaDeprecated(_)
+            | SearchTokenizer::LinderaDeprecated(LinderaLanguage::Korean, _) => {
+                LinderaKoreanTokenizer::new(true).preload()
+            }
+            SearchTokenizer::KoreanLindera {
+                keep_whitespace, ..
+            } => LinderaKoreanTokenizer::new(*keep_whitespace).preload(),
+            SearchTokenizer::Lindera {
+                language: LinderaLanguage::Korean,
+                keep_whitespace,
+                nfkc,
+                reading_form,
+                ..
+            } => LinderaKoreanTokenizer::with_options(*keep_whitespace, *nfkc, *reading_form)
+                .preload(),
+
+            SearchTokenizer::Jieba {
+                chinese_convert, ..
+            } => {
+                preload_jieba();
+                if chinese_convert.is_some() {
+                    preload_opencc();
+                }
+            }
+            SearchTokenizer::ChineseCompatible {
+                chinese_convert: Some(_),
+                ..
+            } => preload_opencc(),
+
+            // `Unspecified` is refused when the tokenizer is built; the rest read no dictionary.
+            _ => {}
+        }
     }
 
     /// True when the two tokenizers give the same tokens for every text. `==` compares the

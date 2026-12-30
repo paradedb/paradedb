@@ -6,7 +6,7 @@ canonical: https://www.paradedb.com/docs/start/ai-agents
 
 ## MCP Server
 
-The ParadeDB [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server lets your agent search the docs and website, look up SQL examples, and manage ParadeDB Cloud resources. Public content is available without signing in, while managing Cloud resources requires OAuth.
+The ParadeDB [Model Context Protocol (MCP)](https://modelcontextprotocol.io/) server lets your agent manage ParadeDB Cloud resources, search the docs and website, and look up SQL examples. Public content is available without signing in, while managing Cloud resources requires OAuth.
 
 The MCP server currently has no direct access to your database and can't run SQL against it.
 
@@ -67,17 +67,15 @@ If your client supports the [official MCP Registry](https://registry.modelcontex
 
 To test the connection, ask your agent:
 
-> Use the ParadeDB MCP server to find the guide to creating an index. Show me the SQL and link to the guide.
+> Use the ParadeDB MCP server to show me which organization I'm signed in to, list my clusters, and tell me when each cluster was last backed up.
+
+The first time you use a Cloud tool, you'll be prompted to sign in with OAuth and select your organization. Check that your agent has the right organization before asking it to make changes.
+
+You can also ask your agent to create clusters, restore backups, or invite organization members. Creating a cluster incurs charges. If you ask to delete a cluster, your agent will give you a link to complete the deletion in the ParadeDB Cloud console.
+
+To test the connection without signing in, ask your agent to find the ParadeDB guide to creating an index and show you the SQL.
 
 If you already use Context7, you can also look up the [ParadeDB docs](https://context7.com/paradedb/paradedb) with the library ID `/paradedb/paradedb`.
-
-### Manage ParadeDB Cloud
-
-When you first use a Cloud tool, sign in with OAuth and select your organization. Ask your agent to check the organization before making changes.
-
-> Use `cloud_whoami` to confirm my organization, then `cloud_list_clusters` to list its clusters. Show me the latest backup for each cluster.
-
-Cloud tools can also create clusters, restore backups, and invite organization members. Creating a cluster incurs charges. To delete a cluster, follow the link the agent returns to the ParadeDB Cloud console.
 
 ## Agent Skills
 

@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-const bucket = "paradedb-benchmark";
+const bucket = "paradedb-benchmark-segments";
 const region = "us-east-1";
 const cache = "8GB";
 const scratch = "512GB";

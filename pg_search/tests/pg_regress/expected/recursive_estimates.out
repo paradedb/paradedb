@@ -41,7 +41,7 @@ EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF) SELECT * FROM recursive_te
                                                                                                                QUERY PLAN                                                                                                                
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -55,7 +55,7 @@ EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF) SELECT * FROM recursive_te
                                                                             QUERY PLAN                                                                             
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -73,7 +73,7 @@ EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF) SELECT * FROM recursive_te
                                                                                                                    QUERY PLAN                                                                                                                   
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -87,7 +87,7 @@ EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF) SELECT * FROM recursive_te
                                                                                                                    QUERY PLAN                                                                                                                    
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -101,7 +101,7 @@ EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF) SELECT * FROM recursive_te
                                                                                                                      QUERY PLAN                                                                                                                      
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -115,7 +115,7 @@ EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF) SELECT * FROM recursive_te
                                                                                                                       QUERY PLAN                                                                                                                      
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -135,7 +135,7 @@ WHERE description === 'shoes' AND description === 'running';
                                                                                                                                           QUERY PLAN                                                                                                                                          
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -151,7 +151,7 @@ WHERE description === 'running' OR description === 'walking';
                                                                                                                                             QUERY PLAN                                                                                                                                            
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -170,7 +170,7 @@ WHERE description @@@ paradedb.boolean(
                                                                                                                                                              QUERY PLAN                                                                                                                                                             
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -186,7 +186,7 @@ WHERE description === 'shoes' AND NOT (description === 'athletic');
                                                                                                                                                                           QUERY PLAN                                                                                                                                                                          
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -206,7 +206,7 @@ WHERE (description === 'running' AND description === 'shoes') OR description ===
                                                                                                                                                                                                                         QUERY PLAN                                                                                                                                                                                                                        
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -223,7 +223,7 @@ WHERE ((description === 'running' AND description === 'shoes') OR description ==
                                                                                                                                                                                                                                                                                                        QUERY PLAN                                                                                                                                                                                                                                                                                                        
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -238,10 +238,10 @@ WHERE ((description === 'running' AND description === 'shoes') OR description ==
 -- ============================================================================
 -- Test 5.1: Term equality
 EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF) SELECT * FROM recursive_test.estimate_items WHERE description === 'shoes';
-                                                             QUERY PLAN                                                              
--------------------------------------------------------------------------------------------------------------------------------------
+                                                                QUERY PLAN                                                                 
+-------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -255,7 +255,7 @@ EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF) SELECT * FROM recursive_te
                                                                    QUERY PLAN                                                                   
 ------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -271,7 +271,7 @@ WHERE rating @@@ pdb.range(range => int4range(4, 5));
                                                                                QUERY PLAN                                                                               
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -284,10 +284,10 @@ WHERE rating @@@ pdb.range(range => int4range(4, 5));
 EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF)
 SELECT * FROM recursive_test.estimate_items
 WHERE description @@@ pdb.regex('run.*');
-                                                             QUERY PLAN                                                              
--------------------------------------------------------------------------------------------------------------------------------------
+                                                                QUERY PLAN                                                                 
+-------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -303,7 +303,7 @@ WHERE description === 'sheos'::pdb.fuzzy(1, f, t);
                                                                                             QUERY PLAN                                                                                            
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -316,10 +316,10 @@ WHERE description === 'sheos'::pdb.fuzzy(1, f, t);
 EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF)
 SELECT * FROM recursive_test.estimate_items
 WHERE description @@@ pdb.empty();
-                                                             QUERY PLAN                                                              
--------------------------------------------------------------------------------------------------------------------------------------
+                                                                QUERY PLAN                                                                 
+-------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -335,7 +335,7 @@ WHERE description === 'shoes'::pdb.boost(2);
                                                                                       QUERY PLAN                                                                                      
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -351,7 +351,7 @@ WHERE description === 'shoes'::pdb.const(1.5);
                                                                                         QUERY PLAN                                                                                         
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -367,7 +367,7 @@ WHERE description @@@ pdb.parse('description:shoes AND description:running');
                                                                                           QUERY PLAN                                                                                           
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -383,7 +383,7 @@ WHERE description ### 'running shoes'::pdb.slop(2);
                                                                            QUERY PLAN                                                                           
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -399,7 +399,7 @@ WHERE description @@@ pdb.phrase_prefix(ARRAY['run']);
                                                                             QUERY PLAN                                                                             
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -415,7 +415,7 @@ WHERE description @@@ pdb.regex_phrase(ARRAY['run.*', 'shoe.*']);
                                                                                        QUERY PLAN                                                                                        
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -431,7 +431,7 @@ WHERE id @@@ pdb.more_like_this(1);
                                                                                                                                                               QUERY PLAN                                                                                                                                                               
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -447,7 +447,7 @@ WHERE description ||| 'running shoes';
                                                                                                                    QUERY PLAN                                                                                                                    
 -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -463,7 +463,7 @@ WHERE description &&& 'running shoes';
                                                                                                                    QUERY PLAN                                                                                                                   
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -479,7 +479,7 @@ WHERE description ||| 'running walking';
                                                                                                                     QUERY PLAN                                                                                                                     
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -495,7 +495,7 @@ WHERE description @@@ ('running' ## 2 ## 'shoes');
                                                                                                           QUERY PLAN                                                                                                          
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -511,7 +511,7 @@ WHERE description @@@ ('running' ##> 3 ##> 'shoes');
                                                                                                          QUERY PLAN                                                                                                          
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -527,7 +527,7 @@ WHERE created_at @@@ pdb.range(range => tsrange('2023-01-01', '2023-12-31'));
                                                                                                                          QUERY PLAN                                                                                                                         
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -543,7 +543,7 @@ WHERE description @@@ pdb.term_set(ARRAY['shoes', 'boots', 'sandals']);
                                                                         QUERY PLAN                                                                        
 ----------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -563,7 +563,7 @@ WHERE description &&& 'shoes running'::pdb.boost(2);
                                                                                                                                              QUERY PLAN                                                                                                                                             
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -579,7 +579,7 @@ WHERE description ||| 'running walking'::pdb.const(1);
                                                                                                                                                  QUERY PLAN                                                                                                                                                 
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -595,7 +595,7 @@ WHERE description === 'shoes'::pdb.boost(2) AND description === 'running'::pdb.b
                                                                                                                                                                                               QUERY PLAN                                                                                                                                                                                              
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -613,7 +613,7 @@ WHERE (description === 'running'::pdb.const(1)::pdb.query::pdb.boost(2)
                                                                                                                                                                                                                                                                              QUERY PLAN                                                                                                                                                                                                                                                                             
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -637,7 +637,7 @@ EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF) SELECT * FROM recursive_te
                                                                                                                    QUERY PLAN                                                                                                                   
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -652,7 +652,7 @@ EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF) SELECT * FROM recursive_te
                                                                                                 QUERY PLAN                                                                                                
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -667,7 +667,7 @@ EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF) SELECT * FROM recursive_te
                                                                                                                    QUERY PLAN                                                                                                                   
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -685,7 +685,7 @@ EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF) SELECT * FROM recursive_te
                                                                                                                    QUERY PLAN                                                                                                                   
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -699,7 +699,7 @@ EXPLAIN (ANALYZE, VERBOSE, TIMING OFF, COSTS OFF, BUFFERS ON, SUMMARY OFF) SELEC
                                                                                                                    QUERY PLAN                                                                                                                   
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items (actual rows=1.00 loops=1)
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -745,7 +745,7 @@ EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF) SELECT * FROM recursive_te
                                                                                                                        QUERY PLAN                                                                                                                        
 ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -756,10 +756,10 @@ EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF) SELECT * FROM recursive_te
 
 -- Test 8.2: Match all query (very broad)
 EXPLAIN (FORMAT TEXT, VERBOSE, COSTS OFF, TIMING OFF) SELECT * FROM recursive_test.estimate_items WHERE description @@@ pdb.all();
-                                                             QUERY PLAN                                                              
--------------------------------------------------------------------------------------------------------------------------------------
+                                                                QUERY PLAN                                                                 
+-------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -779,7 +779,7 @@ WHERE description ||| 'running'
                                                                                                                                                                                                                                                                                                                                                                                                                                                                            QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                                                                                                                           
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -798,7 +798,7 @@ WHERE description ||| 'running'
                                                                                                                                                                                                                                                                                                                                                                                                                                                                            QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                                                                                                                            
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -827,7 +827,7 @@ WHERE (((((((((description === 'shoes' OR description === 'running')
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               QUERY PLAN                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -847,7 +847,7 @@ WHERE description &&& 'running shoes';
                                                                                                                    QUERY PLAN                                                                                                                   
 ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Base Scan) on recursive_test.estimate_items
-   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range
+   Output: id, description, rating, category, in_stock, metadata, created_at, last_updated_date, latest_available_time, weight_range, tags
    Table: estimate_items
    Index: idx_recursive_estimates
    Worker Selection: Cost model
@@ -878,7 +878,7 @@ SELECT * FROM recursive_test.estimate_items WHERE description ||| 'shoes';
        "Schema": "recursive_test",                                                                                                                                                                                                                                          +
        "Alias": "estimate_items",                                                                                                                                                                                                                                           +
        "Disabled": false,                                                                                                                                                                                                                                                   +
-       "Output": ["id", "description", "rating", "category", "in_stock", "metadata", "created_at", "last_updated_date", "latest_available_time", "weight_range"],                                                                                                           +
+       "Output": ["id", "description", "rating", "category", "in_stock", "metadata", "created_at", "last_updated_date", "latest_available_time", "weight_range", "tags"],                                                                                                   +
        "Table": "estimate_items",                                                                                                                                                                                                                                           +
        "Index": "idx_recursive_estimates",                                                                                                                                                                                                                                  +
        "Worker Selection": "Cost model",                                                                                                                                                                                                                                    +
@@ -907,7 +907,7 @@ WHERE description &&& 'shoes running';
        "Schema": "recursive_test",                                                                                                                                                                                                                                                 +
        "Alias": "estimate_items",                                                                                                                                                                                                                                                  +
        "Disabled": false,                                                                                                                                                                                                                                                          +
-       "Output": ["id", "description", "rating", "category", "in_stock", "metadata", "created_at", "last_updated_date", "latest_available_time", "weight_range"],                                                                                                                  +
+       "Output": ["id", "description", "rating", "category", "in_stock", "metadata", "created_at", "last_updated_date", "latest_available_time", "weight_range", "tags"],                                                                                                          +
        "Table": "estimate_items",                                                                                                                                                                                                                                                  +
        "Index": "idx_recursive_estimates",                                                                                                                                                                                                                                         +
        "Worker Selection": "Cost model",                                                                                                                                                                                                                                           +
@@ -936,7 +936,7 @@ WHERE description === 'running' AND description === 'shoes' AND description === 
        "Schema": "recursive_test",                                                                                                                                                                                                                                                                                                                                                                                                                                                  +
        "Alias": "estimate_items",                                                                                                                                                                                                                                                                                                                                                                                                                                                   +
        "Disabled": false,                                                                                                                                                                                                                                                                                                                                                                                                                                                           +
-       "Output": ["id", "description", "rating", "category", "in_stock", "metadata", "created_at", "last_updated_date", "latest_available_time", "weight_range"],                                                                                                                                                                                                                                                                                                                   +
+       "Output": ["id", "description", "rating", "category", "in_stock", "metadata", "created_at", "last_updated_date", "latest_available_time", "weight_range", "tags"],                                                                                                                                                                                                                                                                                                           +
        "Table": "estimate_items",                                                                                                                                                                                                                                                                                                                                                                                                                                                   +
        "Index": "idx_recursive_estimates",                                                                                                                                                                                                                                                                                                                                                                                                                                          +
        "Worker Selection": "Cost model",                                                                                                                                                                                                                                                                                                                                                                                                                                            +
@@ -965,7 +965,7 @@ WHERE rating @@@ pdb.range(range => int4range(4, 5));
        "Schema": "recursive_test",                                                                                                                                                                   +
        "Alias": "estimate_items",                                                                                                                                                                    +
        "Disabled": false,                                                                                                                                                                            +
-       "Output": ["id", "description", "rating", "category", "in_stock", "metadata", "created_at", "last_updated_date", "latest_available_time", "weight_range"],                                    +
+       "Output": ["id", "description", "rating", "category", "in_stock", "metadata", "created_at", "last_updated_date", "latest_available_time", "weight_range", "tags"],                            +
        "Table": "estimate_items",                                                                                                                                                                    +
        "Index": "idx_recursive_estimates",                                                                                                                                                           +
        "Worker Selection": "Cost model",                                                                                                                                                             +
@@ -994,7 +994,7 @@ WHERE description === 'sheos'::pdb.fuzzy(1, f, t);
        "Schema": "recursive_test",                                                                                                                                                                                               +
        "Alias": "estimate_items",                                                                                                                                                                                                +
        "Disabled": false,                                                                                                                                                                                                        +
-       "Output": ["id", "description", "rating", "category", "in_stock", "metadata", "created_at", "last_updated_date", "latest_available_time", "weight_range"],                                                                +
+       "Output": ["id", "description", "rating", "category", "in_stock", "metadata", "created_at", "last_updated_date", "latest_available_time", "weight_range", "tags"],                                                        +
        "Table": "estimate_items",                                                                                                                                                                                                +
        "Index": "idx_recursive_estimates",                                                                                                                                                                                       +
        "Worker Selection": "Cost model",                                                                                                                                                                                         +
@@ -1023,7 +1023,7 @@ SELECT * FROM recursive_test.estimate_items WHERE description ||| 'shoes';
        "Schema": "recursive_test",                                                                                                                                                                                                +
        "Alias": "estimate_items",                                                                                                                                                                                                 +
        "Disabled": false,                                                                                                                                                                                                         +
-       "Output": ["id", "description", "rating", "category", "in_stock", "metadata", "created_at", "last_updated_date", "latest_available_time", "weight_range"],                                                                 +
+       "Output": ["id", "description", "rating", "category", "in_stock", "metadata", "created_at", "last_updated_date", "latest_available_time", "weight_range", "tags"],                                                         +
        "Table": "estimate_items",                                                                                                                                                                                                 +
        "Index": "idx_recursive_estimates",                                                                                                                                                                                        +
        "Worker Selection": "Cost model",                                                                                                                                                                                          +
@@ -1052,7 +1052,7 @@ SELECT * FROM recursive_test.estimate_items WHERE description ||| 'shoes';
        "Schema": "recursive_test",                                                                                                                                                                                                                                          +
        "Alias": "estimate_items",                                                                                                                                                                                                                                           +
        "Disabled": false,                                                                                                                                                                                                                                                   +
-       "Output": ["id", "description", "rating", "category", "in_stock", "metadata", "created_at", "last_updated_date", "latest_available_time", "weight_range"],                                                                                                           +
+       "Output": ["id", "description", "rating", "category", "in_stock", "metadata", "created_at", "last_updated_date", "latest_available_time", "weight_range", "tags"],                                                                                                   +
        "Table": "estimate_items",                                                                                                                                                                                                                                           +
        "Index": "idx_recursive_estimates",                                                                                                                                                                                                                                  +
        "Worker Selection": "Cost model",                                                                                                                                                                                                                                    +
@@ -1089,6 +1089,7 @@ SELECT * FROM recursive_test.estimate_items WHERE description ||| 'shoes';
        - "last_updated_date"                                                                                                                                                                                                                                            +
        - "latest_available_time"                                                                                                                                                                                                                                        +
        - "weight_range"                                                                                                                                                                                                                                                 +
+       - "tags"                                                                                                                                                                                                                                                         +
      Table: "estimate_items"                                                                                                                                                                                                                                            +
      Index: "idx_recursive_estimates"                                                                                                                                                                                                                                   +
      Worker Selection: "Cost model"                                                                                                                                                                                                                                     +
@@ -1124,6 +1125,7 @@ SELECT * FROM recursive_test.estimate_items WHERE description ||| 'shoes';
          <Item>last_updated_date</Item>                                                                                                                                                                                                                     +
          <Item>latest_available_time</Item>                                                                                                                                                                                                                 +
          <Item>weight_range</Item>                                                                                                                                                                                                                          +
+         <Item>tags</Item>                                                                                                                                                                                                                                  +
        </Output>                                                                                                                                                                                                                                            +
        <Table>estimate_items</Table>                                                                                                                                                                                                                        +
        <Index>idx_recursive_estimates</Index>                                                                                                                                                                                                               +

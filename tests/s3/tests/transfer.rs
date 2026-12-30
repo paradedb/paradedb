@@ -1,7 +1,7 @@
 // Copyright (c) 2026 ParadeDB, Inc.
 // SPDX-License-Identifier: AGPL-3.0
 
-use s3_tests::{COUNT, Cluster, GetFault, RESET, ROWS};
+use s3_tests::{BUDGET, COUNT, Cluster, GetFault, QUERY, RESET, ROWS, nodes};
 
 const VERIFY_ATTEMPTS: usize = 2;
 const FAULTS: [GetFault; 3] = [GetFault::Version, GetFault::Length, GetFault::Range];
@@ -54,6 +54,27 @@ fn transient_truncated_get_body() {
     assert_eq!(db.count(), ROWS);
     let gets = db.gets();
     assert_eq!(gets[0], gets[1]);
+}
+
+#[test]
+fn truncated_get_counts_partial_body_and_retry() {
+    let db = Cluster::with_cache(BUDGET);
+    db.create(ROWS, true, 0);
+    db.bucket().clear();
+    db.bucket().malformed.push_back(GetFault::TruncatedBody);
+    let plan = db.json(&format!("EXPLAIN (ANALYZE,FORMAT JSON) {QUERY}"));
+    let stats = nodes(&plan)
+        .into_iter()
+        .find_map(|node| node.get("S3"))
+        .unwrap();
+    let gets = db.gets();
+    assert_eq!(gets[0], gets[1]);
+    assert_eq!(
+        gets.iter().filter(|&r| r == &gets[0]).count(),
+        VERIFY_ATTEMPTS
+    );
+    assert_eq!(stats["Range Requests"], gets.len());
+    assert_eq!(stats["Bytes Downloaded"], db.bucket().downloaded);
 }
 
 #[test]

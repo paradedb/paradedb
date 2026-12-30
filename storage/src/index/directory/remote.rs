@@ -466,13 +466,18 @@ impl<K: Eq, V> Window<K, V> {
         Some(&self.entries[0].1)
     }
 
+    fn remove(&mut self, key: &K) -> Option<V> {
+        let slot = self.entries.iter().position(|(k, _, _)| k == key)?;
+        let (_, value, bytes) = self.entries.remove(slot)?;
+        self.bytes -= bytes;
+        Some(value)
+    }
+
     fn insert(&mut self, key: K, value: V, bytes: usize) {
         if bytes > WINDOW_BYTES {
             return;
         }
-        if let Some(slot) = self.entries.iter().position(|(k, _, _)| *k == key) {
-            self.bytes -= self.entries.remove(slot).unwrap().2;
-        }
+        self.remove(&key);
         while self.entries.len() >= WINDOW_ENTRIES || self.bytes + bytes > WINDOW_BYTES {
             self.bytes -= self.entries.pop_back().unwrap().2;
         }
@@ -541,10 +546,24 @@ pub(super) struct Readers {
 
 impl Readers {
     pub fn prepare_merge(&self, inputs: impl Iterator<Item = pg_sys::BlockNumber>) {
-        let active: HashMap<_, _> = inputs.map(|block| (block, VecDeque::new())).collect();
+        let mut active: HashMap<_, _> = inputs.map(|block| (block, VecDeque::new())).collect();
         if active.len() > WINDOW_BYTES / BLOCK_BYTES / STREAMS_PER_INPUT {
             // A shared LRU would evict every stream before the next common term.
+            let readers = self.readers.lock();
             let mut window = self.window.lock();
+            let share = (WINDOW_BYTES / active.len()).min(BLOCK_BYTES);
+            for (block, buffers) in &mut active {
+                if window.recent.entries.is_empty() {
+                    break;
+                }
+                // Vector validation may already have read this entire input.
+                if let Some(reader) = readers.get(block)
+                    && reader.descriptor.footer_start <= share
+                    && let Some(bytes) = window.recent.remove(&(reader.identity, 0))
+                {
+                    buffers.push_back((0, bytes));
+                }
+            }
             window.recent = Window::new();
             window.merging = active;
         }
@@ -625,9 +644,16 @@ impl Reader {
             ensure!(!interrupted(), "S3 request cancelled");
             let start = Instant::now();
             let result = self.store.read(&self.descriptor.object, range.clone());
+            let received = match &result {
+                Ok(bytes) => bytes.len(),
+                Err(error) => match error.downcast_ref::<MalformedGet>() {
+                    Some(MalformedGet::Body { received }) => *received,
+                    _ => 0,
+                },
+            };
             self.record(S3Stats {
                 requests: 1,
-                bytes: result.as_ref().map_or(0, |b| b.len() as u64),
+                bytes: received as u64,
                 download_us: start.elapsed().as_micros() as u64,
                 ..Default::default()
             });

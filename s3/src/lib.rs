@@ -72,14 +72,14 @@ impl Profile {
 #[derive(Debug)]
 pub enum MalformedGet {
     Headers,
-    Body,
+    Body { received: usize },
 }
 
 impl Display for MalformedGet {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::Headers => f.write_str("S3 response has wrong version, length or range"),
-            Self::Body => f.write_str("incomplete S3 response body"),
+            Self::Body { received } => write!(f, "invalid S3 response body after {received} bytes"),
         }
     }
 }
@@ -311,14 +311,20 @@ impl Store {
                     && response.content_length() == Some(range.len() as i64),
                 MalformedGet::Headers
             );
-            let data = response
-                .body
-                .collect()
+            let mut body = response.body;
+            let mut data = Vec::with_capacity(range.len());
+            let mut received = 0;
+            while let Some(chunk) = body
+                .try_next()
                 .await
-                .context(MalformedGet::Body)?
-                .into_bytes();
-            ensure!(data.len() == range.len(), MalformedGet::Body);
-            Ok(data.to_vec())
+                .context(MalformedGet::Body { received })?
+            {
+                received += chunk.len();
+                ensure!(received <= range.len(), MalformedGet::Body { received });
+                data.extend_from_slice(&chunk);
+            }
+            ensure!(received == range.len(), MalformedGet::Body { received });
+            Ok(data)
         })
     }
 

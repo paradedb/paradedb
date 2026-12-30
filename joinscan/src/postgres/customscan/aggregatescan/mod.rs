@@ -804,17 +804,8 @@ impl CustomScan for AggregateScan {
                     .as_ref()
                     .is_some_and(PdbAggRoute::references_uuid_bytes)
                     || unsafe { reads_uuid_bytes(builder.args(), input_rel) };
-                // Tantivy can aggregate dynamic JSON types without assuming a text column.
-                let pdb_route = pdb_route.filter(|route| {
-                    uuid_bytes
-                        || (!route.references_array()
-                            && (!route.has_deferred_json()
-                                || route.references_numeric()
-                                || unsafe {
-                                    builder.args().has_numeric_aggregate()
-                                        || builder.args().has_int8_sum_aggregate()
-                                }))
-                });
+                // Tantivy can aggregate arrays unless the query also needs UUID bytes.
+                let pdb_route = pdb_route.filter(|route| uuid_bytes || !route.references_array());
                 // Tantivy aggregations cannot read UUID bytes. Only take queries the Tantivy
                 // backend would have taken.
                 let tantivy_candidate = has_paradedb_agg
@@ -844,9 +835,10 @@ impl CustomScan for AggregateScan {
                                 .limit_plus_offset()
                                 .is_some_and(|fetch| fetch as f64 <= max_buckets);
                         (exceeds_cap && !bounded_on_tantivy)
-                            // ORDER BY aggregate + LIMIT: route to DataFusion which has
-                            // no bucket cap and provides native TopK via SortExec(fetch=K).
-                            || build::has_aggregate_orderby_with_limit(builder.args())
+                            // Prefer native TopK unless the JSON types are unknown. Tantivy
+                            // can aggregate non-text paths when no other gate requires DataFusion.
+                            || (build::has_aggregate_orderby_with_limit(builder.args())
+                                && !pdb_route.as_ref().is_some_and(PdbAggRoute::has_deferred_json))
                             // NUMERIC aggregates, NUMERIC group keys, and NUMERIC fields
                             // inside a `pdb.agg()` spec only work on the DataFusion
                             // backend: Tantivy aggregations compute in f64 and cannot

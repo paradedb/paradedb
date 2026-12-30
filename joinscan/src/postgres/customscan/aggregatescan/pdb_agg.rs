@@ -318,37 +318,50 @@ impl PdbAggRequest {
     ) -> Result<bool, String> {
         let mut types = HashMap::default();
         let mut changed = false;
-        for (name, binding) in requests.flat_map(|request| &mut request.fields) {
-            let PdbAggField::DeferredJson(candidates) = binding else {
-                continue;
-            };
-            let mut selected = None;
-            let mut rejected = None;
-            for (index, field) in candidates.iter().enumerate() {
-                let key = (field.plan_position, field.field_name.clone());
-                let ty = match types.get(&key) {
-                    Some(ty) => *ty,
-                    None => {
-                        let ty =
-                            manifests[field.plan_position].non_text_json_type(&field.field_name)?;
-                        types.insert(key, ty);
-                        ty
-                    }
+        for request in requests {
+            let mut provisional = false;
+            for (name, binding) in &mut request.fields {
+                let PdbAggField::DeferredJson(candidates) = binding else {
+                    continue;
                 };
-                if let Some(ty) = ty {
-                    rejected.get_or_insert(ty);
-                } else if selected.replace(index).is_some() {
-                    return Err(PdbAggField::ambiguous(name));
+                provisional |= candidates.len() > 1;
+                let mut selected = None;
+                let mut rejected = None;
+                for (index, field) in candidates.iter().enumerate() {
+                    let key = (field.plan_position, field.field_name.clone());
+                    let ty = match types.get(&key) {
+                        Some(ty) => *ty,
+                        None => {
+                            let ty = manifests[field.plan_position]
+                                .non_text_json_type(&field.field_name)?;
+                            types.insert(key, ty);
+                            ty
+                        }
+                    };
+                    if let Some(ty) = ty {
+                        rejected.get_or_insert(ty);
+                    } else if selected.replace(index).is_some() {
+                        return Err(PdbAggField::ambiguous(name));
+                    }
                 }
+                let index = selected.ok_or_else(|| {
+                    PdbAggField::non_text(
+                        &candidates[0].field_name,
+                        rejected.expect("no text candidate"),
+                    )
+                })?;
+                changed |= index != 0;
+                candidates.swap(0, index);
             }
-            let index = selected.ok_or_else(|| {
-                PdbAggField::non_text(
-                    &candidates[0].field_name,
-                    rejected.expect("no text candidate"),
-                )
-            })?;
-            changed |= index != 0;
-            candidates.swap(0, index);
+            if provisional {
+                // Two names can refer to the same grouping key only after source selection.
+                check_node(
+                    &request.agg,
+                    &|name| Ok(PdbAggField::Resolved(request.field(name).clone())),
+                    &mut HashMap::default(),
+                    &mut Vec::new(),
+                )?;
+            }
         }
         Ok(changed)
     }
@@ -413,27 +426,27 @@ fn check_missing(field: &PdbAggFieldRef, missing: Option<&Key>) -> Result<(), St
     }
 }
 
-fn resolve_field(
+fn resolve_field<'a>(
     resolve: &PdbAggFieldResolver,
-    fields: &mut HashMap<String, PdbAggField>,
+    fields: &'a mut HashMap<String, PdbAggField>,
     name: &str,
     numeric_metric: bool,
-) -> Result<PdbAggFieldRef, String> {
+) -> Result<&'a PdbAggFieldRef, String> {
     if !fields.contains_key(name) {
         fields.insert(name.to_string(), resolve(name)?);
     }
     let field = &fields[name].candidates()[0];
     check_field_type(name, &field.field_type, numeric_metric)?;
-    Ok(field.clone())
+    Ok(field)
 }
 
 /// Resolve every field of the spec and turn down what this backend cannot run.
 /// `path` holds the keys of the enclosing `terms` nodes, outermost first.
-fn check_node(
-    agg: &Aggregation,
+fn check_node<'a>(
+    agg: &'a Aggregation,
     resolve: &PdbAggFieldResolver,
     fields: &mut HashMap<String, PdbAggField>,
-    path: &mut Vec<PdbKeySpec>,
+    path: &mut Vec<(&'a str, Option<&'a Key>)>,
 ) -> Result<(), String> {
     match &agg.agg {
         AggregationVariants::Terms(terms) => {
@@ -446,24 +459,23 @@ fn check_node(
                 return Err("terms `min_doc_count: 0` is not supported over joins".into());
             }
             let field = resolve_field(resolve, fields, &terms.field, false)?;
-            check_missing(&field, terms.missing.as_ref())?;
+            check_missing(field, terms.missing.as_ref())?;
             // The plan interns a key once, by field and `missing`, and lays a
             // level out as the set of its keys. A key that repeats on one path
             // gives two levels the same set, so the same grouping id, and the
             // assembler reads both from one of them. Until the plan interns a
             // repeated key per depth, turn the spec down.
-            let key = PdbKeySpec {
-                field,
-                missing: terms.missing.clone(),
-            };
-            if path.contains(&key) {
+            let candidates = fields[&terms.field].candidates();
+            if path.iter().any(|(name, missing)| {
+                *missing == terms.missing.as_ref() && fields[*name].candidates() == candidates
+            }) {
                 return Err(format!(
                     "terms field '{}' repeats on one path of the spec, which is not supported \
                      over joins",
                     terms.field
                 ));
             }
-            path.push(key);
+            path.push((&terms.field, terms.missing.as_ref()));
             for sub in agg.sub_aggregation.values() {
                 check_node(sub, resolve, fields, path)?;
             }
@@ -514,7 +526,7 @@ fn check_node(
                     variant_name(other)
                 ));
             }
-            check_missing(&field, missing.as_ref())
+            check_missing(field, missing.as_ref())
         }
     }
 }

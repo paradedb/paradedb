@@ -64,6 +64,7 @@ pub struct Bucket {
     pub transient: bool,
     pub malformed: VecDeque<GetFault>,
     pub pause_key: Option<String>,
+    pub pause_read_at: Option<usize>,
 }
 
 impl Bucket {
@@ -289,7 +290,7 @@ async fn handle(
         version: params.get("versionId").cloned(),
         range: headers.get("range").map(|v| v.to_str().unwrap().to_owned()),
     };
-    let (object, pause) = {
+    let (object, pause, pause_read_at) = {
         let mut bucket = store.lock();
         bucket.requests.push(req.clone());
         if bucket.offline
@@ -315,6 +316,7 @@ async fn handle(
         (
             o.clone(),
             bucket.pause_key.as_ref().is_none_or(|key| key == &o.key),
+            bucket.pause_read_at,
         )
     };
     let len = object.data.len();
@@ -349,7 +351,7 @@ async fn handle(
     if first > last || last >= len {
         return empty(416);
     }
-    if pause {
+    if pause && pause_read_at.is_none_or(|offset| offset == first) {
         store.read.arrive().await
     }
     let mut data = object.data.slice(first..=last);
@@ -357,21 +359,25 @@ async fn handle(
     let mut version = object.version;
     let mut range = format!("bytes {first}-{last}/{len}");
     let fault = bucket.malformed.pop_front();
+    let corrupt_at = match bucket.corrupt_offset {
+        Some(offset) if (first..=last).contains(&offset) => Some(offset),
+        None if bucket.transient => Some(first),
+        _ if bucket.corrupt => Some(first),
+        _ => None,
+    };
     if let Some(fault) = fault {
         match fault {
             GetFault::Version => version.push_str("-wrong"),
             GetFault::Range => range = format!("bytes {first}-{last}/{}", len + 1),
             GetFault::Length | GetFault::TruncatedBody => data.truncate(data.len() - 1),
         }
-    } else if bucket.corrupt
-        || bucket.transient
-        || bucket
-            .corrupt_offset
-            .is_some_and(|i| (first..=last).contains(&i))
-    {
-        bucket.transient = false;
+    } else if let Some(offset) = corrupt_at {
+        if bucket.transient {
+            bucket.transient = false;
+            bucket.corrupt_offset = None;
+        }
         let mut bytes = data.to_vec();
-        bytes[0] ^= 1;
+        bytes[offset - first] ^= 1;
         data = bytes.into();
     }
     bucket.downloaded += data.len();
@@ -391,4 +397,44 @@ async fn handle(
         .header("content-range", range)
         .body(body)
         .unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::to_bytes;
+
+    #[test]
+    fn corruption_targets_the_selected_object_byte_once() {
+        const DATA: &[u8] = b"0123456789";
+        let store = Store::default();
+        store.lock().objects.push(Object {
+            key: "/key".into(),
+            version: "v1".into(),
+            data: Bytes::from_static(DATA),
+            checksum: checksum(DATA),
+        });
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let read = |range| {
+            let mut headers = HeaderMap::new();
+            headers.insert("authorization", "AWS4-HMAC-SHA256 fixture".parse().unwrap());
+            headers.insert("range", range);
+            runtime.block_on(async {
+                let response = handle(
+                    State(store.clone()),
+                    Method::GET,
+                    "/key?versionId=v1".parse().unwrap(),
+                    headers,
+                    Bytes::new(),
+                )
+                .await;
+                to_bytes(response.into_body(), DATA.len()).await.unwrap()
+            })
+        };
+        store.lock().corrupt_offset = Some(6);
+        store.lock().transient = true;
+        assert_eq!(read("bytes=0-1".parse().unwrap()), "01");
+        assert_eq!(read("bytes=2-8".parse().unwrap()), "2345778");
+        assert_eq!(read("bytes=2-8".parse().unwrap()), "2345678");
+    }
 }

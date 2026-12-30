@@ -183,6 +183,9 @@ fn offline_aggregate_join_defers_json_subfield_checks() {
 const AGG_SETTINGS: &str =
     "SET paradedb.enable_aggregate_custom_scan=on; SET paradedb.enable_join_custom_scan=on";
 const JOIN: &str = "FROM products p JOIN tags t ON p.id=t.product_id";
+const TAGS_FIRST: &str =
+    "FROM tags t JOIN products p ON p.id=t.product_id WHERE p.body ||| 'laptop'";
+const NESTED_TERMS: &str = r#"pdb.agg('{"terms":{"field":"metadata.key"},"aggs":{"nested":{"terms":{"field":"p.metadata.key"}}}}')"#;
 
 fn aggregate_tables(db: &Cluster, remote_products: bool) {
     let profile = if remote_products {
@@ -264,6 +267,108 @@ fn profiled_json_grouping_preserves_tantivy_numeric_terms() {
     assert!(!db.gets().is_empty());
 }
 
+fn check_required_datafusion(settings: &str, query: &str) {
+    let db = Cluster::new();
+    aggregate_tables(&db, false);
+    let settings = format!("{AGG_SETTINGS}; {settings}");
+    let sql = format!("{settings}; {query}");
+    let expected = db.sql(&sql);
+    assert!(
+        expected.contains("black") && expected.contains("silver"),
+        "{expected}"
+    );
+    db.sql("ALTER INDEX products_idx SET(s3_profile='test',s3_min_segment_size='10MB')");
+    assert_eq!(db.sql(&sql), expected);
+    assert!(db.objects().is_empty());
+    db.sql("ALTER INDEX products_idx SET(s3_min_segment_size=0); REINDEX INDEX products_idx");
+    db.offline();
+    let plan = db.sql(&format!("{settings}; EXPLAIN (VERBOSE) {query}"));
+    assert!(
+        plan.contains("DataFusion") && !plan.contains("rebuild failed"),
+        "{plan}"
+    );
+    assert!(db.bucket().requests.is_empty(), "{plan}");
+    db.bucket().offline = false;
+    assert_eq!(db.sql(&sql), expected);
+    assert!(!db.gets().is_empty());
+}
+
+#[test]
+fn profiled_json_text_grouping_above_bucket_cap() {
+    check_required_datafusion(
+        "SET paradedb.max_term_agg_buckets=1",
+        r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.key","order":{"_key":"asc"}}}')
+        FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY category"#,
+    );
+}
+
+#[test]
+fn profiled_json_text_grouping_with_functional_dependency() {
+    check_required_datafusion(
+        "",
+        r#"SELECT id,category,pdb.agg('{"terms":{"field":"metadata.key"}}')
+        FROM products WHERE id @@@ pdb.all() GROUP BY id ORDER BY id"#,
+    );
+}
+
+fn add_tag_metadata(db: &Cluster, value: &str) {
+    db.sql(&format!("DROP INDEX tags_idx; ALTER TABLE tags ADD COLUMN metadata jsonb;
+        UPDATE tags SET metadata=jsonb_build_object('key',{value});
+        CREATE INDEX tags_idx ON tags USING paradedb(id,product_id,(metadata::pdb.simple('columnar=true')))"));
+}
+
+fn check_nested_terms(query: &str, tag_value: &str, scan: &str, reason: &str) {
+    let db = Cluster::new();
+    aggregate_tables(&db, false);
+    add_tag_metadata(&db, tag_value);
+    let sql = format!("{AGG_SETTINGS}; {query}");
+    let local = db.error(&sql);
+    assert!(local.contains(reason), "{local}");
+    db.sql(
+        "ALTER INDEX tags_idx SET(s3_profile='test',s3_min_segment_size=0); REINDEX INDEX tags_idx",
+    );
+    db.offline();
+    let plan = db.sql(&format!("{AGG_SETTINGS}; EXPLAIN (VERBOSE) {query}"));
+    assert!(
+        plan.contains(scan) && !plan.contains("rebuild failed"),
+        "{plan}"
+    );
+    assert!(db.bucket().requests.is_empty(), "{plan}");
+    db.bucket().offline = false;
+    let error = db.error(&sql);
+    assert!(error.contains(reason), "{error}");
+}
+
+#[test]
+fn grouped_rebound_json_path_rejects_repeated_key() {
+    check_nested_terms(
+        &format!("SELECT {NESTED_TERMS} {TAGS_FIRST}"),
+        "id",
+        "ParadeDB Aggregate Scan",
+        "repeats on one path",
+    );
+}
+
+#[test]
+fn window_rebound_json_path_rejects_repeated_key() {
+    check_nested_terms(
+        &format!("SELECT {NESTED_TERMS} OVER () {TAGS_FIRST} ORDER BY p.id LIMIT 2"),
+        "id",
+        "ParadeDB Join Scan",
+        "repeats on one path",
+    );
+}
+
+#[test]
+fn provisional_json_binding_does_not_hide_ambiguity() {
+    check_nested_terms(
+        &format!("SELECT {NESTED_TERMS} {JOIN} WHERE p.body ||| 'laptop'"),
+        "'blue'::text",
+        "ParadeDB Aggregate Scan",
+        "exists in more than one table",
+    );
+}
+
 #[test]
 fn join_window_rejects_mixed_json_types() {
     let db = Cluster::new();
@@ -297,22 +402,19 @@ fn join_window_rejects_mixed_json_types() {
 fn json_join_resolves_only_the_text_source() {
     let db = Cluster::new();
     aggregate_tables(&db, false);
-    db.sql("DROP INDEX tags_idx; ALTER TABLE tags ADD COLUMN metadata jsonb;
-        UPDATE tags SET metadata=jsonb_build_object('key',id);
-        CREATE INDEX tags_idx ON tags USING paradedb(id,product_id,(metadata::pdb.simple('columnar=true')))");
+    add_tag_metadata(&db, "id");
     let query = format!(
         r#"SELECT pdb.agg('{{"terms":{{"field":"metadata.key"}}}}') {JOIN} WHERE p.body ||| 'laptop'"#
     );
     let expected = db.json(&format!("{AGG_SETTINGS}; {query}"));
     assert_eq!(expected["buckets"][0]["key"], "black");
-    let reversed = "FROM tags t JOIN products p ON p.id=t.product_id WHERE p.body ||| 'laptop'";
     let window = format!(
         r#"SELECT p.id, pdb.agg('{{"terms":{{"field":"metadata.key"}}}}') OVER ()
-           {reversed} ORDER BY p.id LIMIT 2"#
+           {TAGS_FIRST} ORDER BY p.id LIMIT 2"#
     );
     let repeated = format!(
         r#"SELECT pdb.agg('{{"terms":{{"field":"metadata.key"}}}}'),
-           pdb.agg('{{"value_count":{{"field":"metadata.key"}}}}') {reversed}"#
+           pdb.agg('{{"value_count":{{"field":"metadata.key"}}}}') {TAGS_FIRST}"#
     );
     let window_expected = db.sql(&format!("{AGG_SETTINGS}; {window}"));
     let repeated_expected = db.sql(&format!("{AGG_SETTINGS}; {repeated}"));

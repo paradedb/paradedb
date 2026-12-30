@@ -124,7 +124,7 @@ We've checked representative text searches, exact filters, BM25 ranking, highlig
 
 For single-table queries on local or S3 indexes, run `SUM(bigint)` and `pdb.agg` separately if your terms aggregation uses a numeric JSON field, a numeric `missing` value for a text array, or the same array twice in nested terms. ParadeDB rejects these combinations to keep sums exact and groups distinct.
 
-In joins, `pdb.agg` converts `missing` to the column's type. For a text array, `7` and `"7"` land in the same bucket. Choose a placeholder that doesn't appear in your data if you need a separate bucket for missing values.
+When a join groups a text array, `pdb.agg` puts a numeric `missing` value of `7` in the same bucket as the text `"7"`. Choose a placeholder that doesn't appear in your data if you need a separate bucket for missing values.
 
 ### What changes under the hood?
 

@@ -511,8 +511,10 @@ fn s3_fallback_checks_truncation_after_planner_decline() {
     let query = format!("{settings}; {target} {LONGEST_CATEGORY}");
     let error = db.error(&query);
     assert!(error.contains("max_term_agg_buckets"), "{error}");
-    let ordered = db.sql(&query.replace("length(category)", "category"));
+    let key_order = query.replace("length(category)", "category");
+    let ordered = db.sql(&key_order);
     assert!(ordered.starts_with("the_longest_category|"), "{ordered}");
+    assert_eq!(db.sql(&format!("{key_order} OFFSET NULL")), ordered);
 }
 
 #[test]
@@ -546,6 +548,10 @@ fn grouped_limits_wait_for_offset_and_project_set() {
     let run = |query: &str| db.sql(&format!("{settings}; {query}"));
     let offset = format!("{LOWEST_COUNT} OFFSET (SELECT 1)");
     let series = LOWEST_COUNT.replace("pdb.agg", "generate_series(2,count(*)),pdb.agg");
+    let grouping =
+        "FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY count(*) ASC LIMIT 1";
+    let plain_offset = format!("SELECT category,count(*) {grouping} OFFSET (SELECT 1)");
+    let plain_series = format!("SELECT category,count(*),generate_series(2,count(*)) {grouping}");
     let second = run(&format!("{LOWEST_COUNT} OFFSET 1"));
     let expanded = run(series.strip_suffix(" LIMIT 1").unwrap());
     assert!(second.starts_with("group2|2|"), "{second}");
@@ -556,12 +562,14 @@ fn grouped_limits_wait_for_offset_and_project_set() {
             run(LOWEST_COUNT)
         );
         assert_eq!(run(&format!("{LOWEST_COUNT} OFFSET 1")), second);
+        assert_eq!(run(&plain_offset), "group2|2");
+        assert_eq!(run(&plain_series), "group2|2|2");
         [run(&offset), run(&series)]
     };
     let local = results();
     db.sql(REMOTE_PRODUCTS);
     db.offline();
-    for query in [&offset, &series] {
+    for query in [&offset, &series, &plain_offset, &plain_series] {
         let plan = run(&format!("EXPLAIN (VERBOSE) {query}"));
         assert!(plan.contains("DataFusion"), "{plan}");
     }

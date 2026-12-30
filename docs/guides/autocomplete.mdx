@@ -4,7 +4,9 @@ description: Suggest up to five available products as users type the start of a 
 canonical: https://www.paradedb.com/docs/guides/autocomplete
 ---
 
-This guide shows how to connect a search box to a ParadeDB query that matches the start of any word in a title. Typing `sh` suggests both “Running shoes” and “Running shorts” because the second word in each title starts with `sh`. Users can select a title or submit their own search.
+A shopper types `sh`. We want the dropdown to suggest “Running shoes” and “Running shorts”, even though neither title starts with `sh`.
+
+We’ll search the start of each word in the title, expose that search through a suggestions endpoint, and connect it to a search box. Shoppers can pick a suggestion or submit their own search.
 
 ## Before You Start
 
@@ -20,9 +22,11 @@ To test the dropdown, you also need a page where you can add a search form and a
 
 ## 1. Get Suggestions from ParadeDB
 
-Pass one lowercase prefix to an [exact term lookup](/reference/full-text/term) on `title_prefix`. Return the original `title` for up to five products in stock. Sort by descending `rating`, then by ascending `id` to break ties.
+We want suggestions to appear while the shopper is still typing. The index already stores the first 2 to 10 characters of each word under `title_prefix`. For “shoes”, it stores `sh`, `sho`, `shoe`, and `shoes`.
 
-ParadeDB stores prefixes of 2 to 10 characters for each word. For “shoes”, it stores `sh`, `sho`, `shoe`, and `shoes`. The lookup checks the entire input against those terms, so `sh` matches and `running sh` does not.
+That lets us use an [exact term lookup](/reference/full-text/term) for `sh` and return the full product title. Pass one lowercase prefix at a time. A phrase like `running sh` won’t match a single indexed prefix.
+
+We’ll keep the dropdown short by returning up to five in-stock products, highest rated first. If ratings are equal, the product with the lower ID comes first.
 
 <CodeGroup>
 ```sql SQL

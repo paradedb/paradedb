@@ -16,7 +16,11 @@ Create `guide_products` in one migration and add search in a later migration. Wh
 
 ## Migrate the Table and Index
 
-Index `title` twice. Keep the whole words under `title` and give the [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams) the alias `title_prefix`. The alias exists only in the index. Enable [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on `title` and `description` to speed up BM25 scoring at the cost of extra index space. The [literal tokenizer](/reference/tokenizers/available-tokenizers/literal) keeps a category like “Running Shoes” in one bucket.
+We want one index to support all three features. Your application still writes a single title for each product.
+
+- **Ranked search** needs whole words from the title and description. We enable [`pnorms`](/reference/indexing/field-types/text#faster-bm25-queries) on both fields to speed up BM25 scoring at the cost of extra index space.
+- **Autocomplete** needs word prefixes. We index the title a second time with [edge n-grams](/reference/tokenizers/available-tokenizers/edge-ngrams) under the alias `title_prefix`. This alias exists only in the index.
+- **Faceted navigation** needs one count per category. The [literal tokenizer](/reference/tokenizers/available-tokenizers/literal) keeps a name like “Running Shoes” together as one category.
 
 Review each generated migration before applying it. Commit the model changes and migrations together so the same schema can be deployed to other environments.
 
@@ -40,7 +44,11 @@ model Product {
 }
 ```
 
-Run `npx prisma contract emit`, `npx prisma migration plan --name create-products` and `npx prisma db migrate`.
+```bash
+npx prisma contract emit
+npx prisma migration plan --name create-products
+npx prisma db migrate
+```
 
 **2. Add the search index**
 
@@ -71,7 +79,19 @@ model Product {
 }
 ```
 
-Run `npx prisma contract emit` and then `npx prisma migration plan --name add-product-search`. Review the plan with `npx prisma db migrate --dry-run`. Apply it with `npx prisma db migrate`.
+Generate the updated contract and preview the migration.
+
+```bash
+npx prisma contract emit
+npx prisma migration plan --name add-product-search
+npx prisma db migrate --dry-run
+```
+
+Check that the plan adds the index to the existing table, then apply it.
+
+```bash
+npx prisma db migrate
+```
 
 The feature guides call your configured Prisma client `catalog`. Set `const products = catalog.sql.public.guide_products` in your query module.
 
@@ -120,11 +140,22 @@ export const products = pgTable("guide_products", {
 });
 ```
 
-Run `npx drizzle-kit generate --name=create_products` and `npx drizzle-kit migrate`. Import `products` from your schema alongside the [query helpers](/start/configure-your-environment#drizzle).
+```bash
+npx drizzle-kit generate --name=create_products
+npx drizzle-kit migrate
+```
+
+Import `products` from your schema alongside the [query helpers](/start/configure-your-environment#drizzle).
 
 **2. Add the search index**
 
-If `pg_search` is missing, run `npx drizzle-kit generate --custom --name=enable_search` and put `CREATE EXTENSION IF NOT EXISTS pg_search;` in the generated migration. This gives Drizzle Kit a separate extension migration to apply before the index migration.
+If `pg_search` isn’t enabled, generate a custom migration first.
+
+```bash
+npx drizzle-kit generate --custom --name=enable_search
+```
+
+Put `CREATE EXTENSION IF NOT EXISTS pg_search;` in the generated migration so Drizzle Kit enables the extension before creating the index.
 
 Add the index as the third argument to `pgTable`. If you already have a callback, append the index to the array it returns.
 
@@ -167,7 +198,15 @@ export const products = pgTable(
 );
 ```
 
-Run `npx drizzle-kit generate --name=add_product_search`. Check that the generated migration adds the index to your existing table. If it tries to recreate the table, check your schema path and migration snapshots before continuing. Run `npx drizzle-kit migrate`.
+```bash
+npx drizzle-kit generate --name=add_product_search
+```
+
+Check that the generated migration adds the index to the existing table. If it tries to recreate the table, check your schema path and migration snapshots before continuing.
+
+```bash
+npx drizzle-kit migrate
+```
 
 </Tab>
 
@@ -195,7 +234,12 @@ class Product(models.Model):
         db_table = "guide_products"
 ```
 
-Run `python manage.py makemigrations myapp` and `python manage.py migrate`. Import `Product` from `myapp.models` in your search code.
+```bash
+python manage.py makemigrations myapp
+python manage.py migrate
+```
+
+Import `Product` from `myapp.models` in your search code.
 
 **2. Add the search index**
 
@@ -223,7 +267,11 @@ product_search = ParadeDBIndex(
 )
 ```
 
-Set `indexes = [product_search]` in `Product.Meta` or append `product_search` to the existing list. Run `python manage.py makemigrations`.
+Set `indexes = [product_search]` in `Product.Meta` or append `product_search` to the existing list.
+
+```bash
+python manage.py makemigrations
+```
 
 If this is your first ParadeDB migration, add the following operation before `migrations.AddIndex` in the generated `operations` list. The reverse operation leaves the extension available to other tables.
 
@@ -234,7 +282,11 @@ migrations.RunSQL(
 ),
 ```
 
-Run `python manage.py migrate`.
+Apply the migration.
+
+```bash
+python manage.py migrate
+```
 
 </Tab>
 
@@ -258,11 +310,27 @@ class Product(Base):
     rating: Mapped[int]
 ```
 
-Run `alembic revision --autogenerate -m "create products"`. Check that the revision creates `guide_products` and run `alembic upgrade head`. Use the same `Product` model and application session for the queries.
+```bash
+alembic revision --autogenerate -m "create products"
+```
+
+Check that the revision creates `guide_products`, then apply it.
+
+```bash
+alembic upgrade head
+```
+
+Use the same `Product` model and application session for the queries.
 
 **2. Add the search index**
 
-Import `paradedb.sqlalchemy.alembic` in Alembic's `env.py` to register the ParadeDB operations. Run `alembic revision -m "add product search"`. Keep the generated revision identifiers. Replace the upgrade and downgrade functions and keep a single import of `op`.
+Import `paradedb.sqlalchemy.alembic` in Alembic's `env.py` to register the ParadeDB operations.
+
+```bash
+alembic revision -m "add product search"
+```
+
+Keep the generated revision identifiers. Replace the upgrade and downgrade functions and keep a single import of `op`.
 
 ```python
 from alembic import op
@@ -289,7 +357,11 @@ def downgrade():
     op.drop_paradedb_index("guide_products_idx")
 ```
 
-Run `alembic upgrade head`. A downgrade removes the index and leaves `pg_search` enabled.
+Apply the revision. A downgrade removes the index and leaves `pg_search` enabled.
+
+```bash
+alembic upgrade head
+```
 
 </Tab>
 
@@ -297,7 +369,11 @@ Run `alembic upgrade head`. A downgrade removes the index and leaves `pg_search`
 
 **1. Create the product table**
 
-Run `bin/rails generate migration CreateGuideProducts`. Use this `change` method in the generated migration.
+```bash
+bin/rails generate migration CreateGuideProducts
+```
+
+Use this `change` method in the generated migration.
 
 ```ruby
 def change
@@ -312,7 +388,13 @@ def change
 end
 ```
 
-Run `bin/rails db:migrate`. Map the table in `app/models/product.rb`.
+Apply the migration.
+
+```bash
+bin/rails db:migrate
+```
+
+Map the table in `app/models/product.rb`.
 
 ```ruby app/models/product.rb
 class Product < ApplicationRecord
@@ -323,7 +405,11 @@ end
 
 **2. Add the search index**
 
-Run `bin/rails generate migration AddProductSearch`. In the generated file, keep the migration class and replace `change` with these two methods.
+```bash
+bin/rails generate migration AddProductSearch
+```
+
+In the generated file, keep the migration class and replace `change` with these two methods.
 
 ```ruby
 def up
@@ -352,7 +438,11 @@ def down
 end
 ```
 
-Run `bin/rails db:migrate`. If you use the Ruby schema format, check that `db/schema.rb` includes `add_paradedb_index` for `guide_products`. Commit the updated schema with the migration.
+```bash
+bin/rails db:migrate
+```
+
+If you use the Ruby schema format, check that `db/schema.rb` includes `add_paradedb_index` for `guide_products`. Commit the updated schema with the migration.
 
 </Tab>
 
@@ -389,7 +479,12 @@ public sealed class Product
 }
 ```
 
-Configure `UseParadeDb()` on the Npgsql options for your application and design-time context. Run `dotnet ef migrations add CreateProducts` and `dotnet ef database update`.
+Configure `UseParadeDb()` on the Npgsql options for your application and design-time context.
+
+```bash
+dotnet ef migrations add CreateProducts
+dotnet ef database update
+```
 
 **2. Add the search index**
 
@@ -406,7 +501,17 @@ modelBuilder.Entity<Product>()
     .HasField(p => p.Rating);
 ```
 
-Run `dotnet ef migrations add AddProductSearch`. Inspect the generated migration for `guide_products_idx`. If it’s missing, check that the design-time context uses `UseParadeDb()`. Run `dotnet ef database update`. In the tutorial project, replace the query block in `Program.cs` with each feature query and run `dotnet run`.
+```bash
+dotnet ef migrations add AddProductSearch
+```
+
+Inspect the generated migration for `guide_products_idx`. If it’s missing, check that the design-time context uses `UseParadeDb()`.
+
+```bash
+dotnet ef database update
+```
+
+In the tutorial project, replace the query block in `Program.cs` with each feature query and run `dotnet run`.
 
 </Tab>
 </Tabs>

@@ -4,7 +4,9 @@ description: Rank results by relevance and find matches for misspelled search te
 canonical: https://www.paradedb.com/docs/guides/full-text-search
 ---
 
-This guide shows how to give title matches more weight while still finding products that mention the search terms only in their descriptions. For example, a search for `running shoes` should put “Running shoes” first and still find “Trail trainers”. A separate fuzzy search can find “Running shoes” even when a user types `shose`.
+When a shopper searches for `running shoes`, we want “Running shoes” at the top of the results. We also want them to find “Trail trainers”, which mentions running shoes only in its description.
+
+We’ll give title matches more weight in the ranking. Then we’ll try a separate fuzzy search so a shopper who types `shose` can still find “Running shoes”.
 
 ## Before You Start
 
@@ -18,9 +20,11 @@ Check that your index includes these fields.
 
 ## 1. Set the Matching Rules
 
-For **ranked search**, match at least one query word in `title` or all query words in `description`. Give title matches twice the weight. Keep only products in stock with a rating of at least 3. Sort by descending BM25 score, then by ascending `id` to break ties.
+**Rank the most relevant products first.** A single word in a short product title can be a useful match. In a longer description, a word like “running” could appear in an unrelated product. We’ll match any search word in the title, require all the words for a description match, and double the weight of title matches.
 
-For **fuzzy search**, look for a single word in `title` and allow one edit. Swapping the last two letters of `shose` to get `shoes` counts as one edit. Include products in stock regardless of rating and return up to ten matches in ascending `id` order.
+For this results page, we’ll show only in-stock products rated at least 3. We sort by BM25 score and use the product ID to break ties.
+
+**Allow a typo in the title.** A shopper who types `shose` has swapped the last two letters of `shoes`. We’ll allow one edit, counting that swap as a single edit. This example searches in-stock products of any rating and returns up to ten matches.
 
 ## 2. Run the Queries
 

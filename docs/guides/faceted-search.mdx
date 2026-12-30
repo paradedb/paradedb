@@ -4,28 +4,27 @@ description: Return a page of results and category counts for all matching produ
 canonical: https://www.paradedb.com/docs/guides/faceted-search
 ---
 
-This guide shows how to build a category filter that includes matches on later pages. For example, the first page of results for `running` contains only footwear. The filter should still offer **Clothing (1)** because “Running shorts” appears on page 2.
+We’ll build a category filter that shows shoppers how many products match their search in each category. With **faceting**, a single query returns the products on the current page and the category counts across all pages. This saves a second database round trip for the counts.
+
+For example, a shopper searching for `running` sees two pairs of shoes on the first page. The category filter also shows **Clothing (1)**, so they can select Clothing to see “Running shorts” without paging through the results.
 
 ## Before You Start
 
 [Migrate the product table and search index](/guides/orm-migrations) before running these queries. To reproduce the results, load the [sample products](/guides/overview#sample-products).
 
-Check that your index includes these fields.
+The index uses [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode) to search the title and description. It uses [`literal`](/reference/tokenizers/available-tokenizers/literal) for `category` so a name like “Running Shoes” appears as one filter option.
 
-- `category` indexed with [`literal`](/reference/tokenizers/available-tokenizers/literal) to count and filter by whole category labels
-- `title` and `description` indexed with [`unicode_words`](/reference/tokenizers/available-tokenizers/unicode)
-- `in_stock` for filtering
-- `rating` and `id` for sorting
+## 1. Count Categories Across All Pages
 
-## 1. Fetch a Page and Its Category Counts
+We’ll display two products per page. Counting just those two would leave Clothing out of the filter. To include it, we’ll have ParadeDB count categories before it paginates the results.
 
-Search for `running` in either `title` or `description`. Start on page 1 with no category selected. Include only products in stock and sort by descending `rating`, then by ascending `id` to keep the order consistent across pages.
+1. **Find the products.** Search the title and description of in-stock products for `running`. Three products match, including “Trail trainers” because its description says “Running shoes for trails”.
+2. **Count the matches in each category.** Use [`pdb.agg(...) OVER ()`](/reference/aggregates/facets) with a `terms` aggregation on `category`. The `OVER ()` clause attaches the same counts to each matching row. We get **Footwear (2)** and **Clothing (1)**.
+3. **Return the first page.** Sort by rating, highest first, and take the first two rows. Each row still carries the counts for all three matches.
 
-Use [`pdb.agg(...) OVER ()`](/reference/aggregates/facets) to count matches by category after applying the filters and before limiting the page to two products. The `size` setting in `terms` limits the number of categories to ten.
+Use `LIMIT 2` to show two products per page and `size: 10` in the `terms` aggregation to show up to ten categories in the filter.
 
-The examples run five queries in sequence so you can compare page 1, page 2, two category selections, and the unfiltered page. In your application, run one query per page request.
-
-Use `rating` for sorting only. The minimum rating of 3 from [ranked search](/guides/full-text-search) would exclude “Running shorts” (rated 2) and hide Clothing from the filter.
+Call `browse` once per page request. Each call runs **one search query** that returns both titles and counts. The example makes five calls to simulate the five actions in [Check the Results](#check-the-results).
 
 <CodeGroup>
 ```sql SQL
@@ -269,28 +268,30 @@ foreach (var result in new[] { second, clothing, footwear, cleared })
 
 </CodeGroup>
 
-## 2. Build the Category Filter
+## 2. Show the Filter Beside the Results
 
-Display the titles in the order returned. Use the category names and counts from the first response to label the filter options. With the sample products, the filter should show both options below.
+Show the titles in the order the query returns them. On page 1, you should see “Running shoes” and “Trail trainers”. The query uses the product ID to break ties when two ratings are equal.
 
-| Category option | Products counted              |
-| --------------- | ----------------------------- |
-| Footwear (2)    | Running shoes, Trail trainers |
-| Clothing (1)    | Running shorts                |
+To build the filter, read `categories.buckets` from the first row. Every row on the page carries the same counts. Use each bucket’s `key` as the label and `doc_count` as the number beside it. The Django, SQLAlchemy, Rails, and EF Core examples already turn those pairs into a dictionary.
 
-Each row carries the same category counts. Read `categories.buckets` from the first row and pair each category name (`key`) with its count (`doc_count`). The Django, SQLAlchemy, Rails, and EF Core examples already unpack those pairs into a dictionary.
+| Filter option | Products counted              |
+| ------------- | ----------------------------- |
+| Footwear (2)  | Running shoes, Trail trainers |
+| Clothing (1)  | Running shorts                |
 
-Keep both options visible when the user selects a category. The next query returns counts only for the selected category, so replacing the options would prevent the user from switching categories.
+Save these options for the current search. We’ll need them when the shopper switches categories.
 
-## 3. Apply, Switch, and Clear a Category
+## 3. Let the Shopper Switch Categories
 
-Keep the search term and reset the page to 1 whenever the user selects, switches, or clears a category. If the search term or stock filter changes, clear the selection and rebuild the options from page 1 of the new search.
+Select **Clothing** on page 2. Keep `running` as the search term, pass `Clothing` as the category, and reset the page to 1. Only one product matches, so staying on page 2 would show an empty list.
 
-The last four calls in step 1 open page 2, select Clothing, switch to Footwear, and clear the selection. Each call fetches one page and its counts in a single query.
+The query now returns “Running shorts” and a single category count, **Clothing (1)**. Update the product list and mark Clothing as selected. Keep the original filter options visible so the shopper can switch directly to **Footwear**.
+
+When the shopper clears the category, request page 1 with no category selected. When they change the search term or stock filter, fetch fresh counts and replace the saved options.
 
 ## Check the Results
 
-Compare each response with the table. The last column shows the counts returned by that query. The filter should continue to display **Footwear (2)** and **Clothing (1)** throughout.
+Try these actions in order. Keep **Footwear (2)** and **Clothing (1)** visible in the filter throughout. The last column shows the counts each query returns.
 
 | Action              | Products on the page          | Counts returned by the query |
 | ------------------- | ----------------------------- | ---------------------------- |

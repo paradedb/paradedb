@@ -135,6 +135,30 @@ WHERE (description || ' ' || category) &&& 'running shoes';
   expression that was indexed.
 </Note>
 
+## Using Your Own Functions
+
+An index expression can call a function that you wrote. PostgreSQL runs it when a row is written, as the user who writes
+the row. ParadeDB may run it again later, for example while merging the index in the background or searching new rows.
+It then runs as the owner of the table. A call with only constant arguments, such as `clean_name('x')`, can also run while
+PostgreSQL plans a query, as the user running the query.
+
+Because these later runs use a restricted `search_path`, include the schema when your function calls other functions or
+reads your own types and operators:
+
+```sql
+CREATE FUNCTION public.clean_name(name text) RETURNS text
+LANGUAGE plpgsql IMMUTABLE AS $$
+BEGIN
+  RETURN public.fold_name(name); -- not fold_name(name)
+END $$;
+```
+
+For an existing function, you can set its `search_path` instead:
+
+```sql
+ALTER FUNCTION public.clean_name(text) SET search_path = public;
+```
+
 ## Indexing Non-Text Expressions
 
 To index a non-text expression, cast the expression to `pdb.alias`. For example, the following statement indexes the expression `rating + 1`, which returns an integer:

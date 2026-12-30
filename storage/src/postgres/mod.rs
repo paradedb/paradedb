@@ -34,6 +34,7 @@ pub mod cost;
 pub mod deparse;
 pub mod heap;
 pub mod index;
+pub mod index_owner;
 pub mod options;
 pub mod pgstat;
 pub mod rel;

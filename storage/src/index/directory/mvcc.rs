@@ -27,6 +27,7 @@ use crate::postgres::customscan::mpp::run_on_main_thread;
 use crate::postgres::heap::{
     ExpressionState, HeapDocFetcher, HeapFetchState, RecentlyDeadExternalToast,
 };
+use crate::postgres::index_owner::IndexOwnerGuard;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::MAX_BUFFERS_TO_EXTEND_BY;
 use crate::postgres::storage::block::{
@@ -1530,12 +1531,14 @@ fn index_memory_segment(
     let heap_fetch_state = mvcc
         .heap_fetch_state
         .get_or_init(|| HeapFetchState::new(&heaprel));
+    let owner = unsafe { IndexOwnerGuard::enter_if_needed(indexrel) };
     let expression_state = mvcc
         .expression_state
-        .get_or_init(|| ExpressionState::new(indexrel));
+        .get_or_init(|| ExpressionState::new(indexrel, &owner));
     let mut fetcher = HeapDocFetcher::new(
         heap_fetch_state,
         expression_state,
+        &owner,
         &heaprel,
         &heaptupdesc,
         categorized_fields.as_slice(),

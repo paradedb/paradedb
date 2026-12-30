@@ -17,7 +17,7 @@
 
 use anyhow::Result;
 use rstest::*;
-use sqlx::{AssertSqlSafe, Executor};
+use sqlx::{AssertSqlSafe, Executor, PgConnection};
 use std::time::{Duration, Instant};
 use tests::fixtures::*;
 
@@ -211,5 +211,152 @@ async fn periodic_sweep_skips_a_ddl_locked_index(database: Db) -> Result<()> {
     assert_eq!(count, 1);
     let passed: Option<bool> = sqlx::query_scalar("SELECT bool_and(passed) FROM pdb.verify_index('sweep_available_idx', heapallindexed=>true)").fetch_one(&mut conn).await?;
     assert_eq!(passed, Some(true));
+    Ok(())
+}
+
+async fn wait_until_merged(
+    conn: &mut PgConnection,
+    index: &str,
+    timeout: Duration,
+) -> Result<bool> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let merged = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pdb.index_info($1::regclass) WHERE visible AND NOT mutable)",
+        )
+        .bind(index)
+        .fetch_one(&mut *conn)
+        .await?;
+        if merged || Instant::now() >= deadline {
+            return Ok(merged);
+        }
+        async_std::task::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Background merges evaluate index functions again under a restricted `search_path`. A function
+/// that calls another one must name its schema or set its own `search_path`.
+#[rstest]
+#[case::qualified("public.fold_name", "", true)]
+#[case::own_search_path("fold_name", "SET search_path = public", true)]
+#[case::unqualified("fold_name", "", false)]
+#[async_std::test]
+async fn background_merge_restricts_search_path(
+    database: Db,
+    #[case] helper: &str,
+    #[case] setting: &str,
+    #[case] merges: bool,
+) -> Result<()> {
+    let mut conn = database.connection().await;
+    conn.execute(AssertSqlSafe(format!(
+        "CREATE EXTENSION IF NOT EXISTS pg_search;
+         CREATE FUNCTION public.fold_name(t text) RETURNS text LANGUAGE sql IMMUTABLE
+             AS 'SELECT lower(t)';
+         CREATE FUNCTION public.clean_name(t text) RETURNS text LANGUAGE plpgsql IMMUTABLE {setting}
+             AS $$ BEGIN RETURN {helper}(t); END $$;
+         CREATE TABLE nested (id serial PRIMARY KEY, name text);
+         CREATE INDEX nested_idx ON nested
+             USING paradedb (id, (public.clean_name(name)::pdb.simple('alias=clean_name')))
+             WITH (mutable_segment_rows = 10, target_segment_count = 1, layer_sizes = '0');"
+    )))
+    .await?;
+    // The first two statements fill one mutable segment. The third starts another, which
+    // launches the merger. Two segments are too few for the insert to merge them itself.
+    for _ in 0..3 {
+        conn.execute("INSERT INTO nested (name) SELECT 'Name ' || g FROM generate_series(1, 10) g")
+            .await?;
+    }
+    let timeout = Duration::from_secs(if merges { 20 } else { 2 });
+    assert_eq!(
+        wait_until_merged(&mut conn, "nested_idx", timeout).await?,
+        merges
+    );
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM nested WHERE id @@@ pdb.all()")
+        .fetch_one(&mut conn)
+        .await?;
+    assert_eq!(count, 30);
+    Ok(())
+}
+
+/// An index function that raises an error must not keep the sweep from the other indexes.
+/// With a constant argument, the function already runs before the sweeper picks segments to merge.
+#[rstest]
+#[case::merging("public.clean_name(name)")]
+#[case::constant_argument("(public.clean_name('X') || name)")]
+#[async_std::test]
+async fn periodic_sweep_continues_after_a_failing_index(
+    database: Db,
+    #[case] expression: &str,
+) -> Result<()> {
+    let mut conn = database.connection().await;
+    // `fold_name` isn't on the restricted `search_path`, so sweeping the first index fails.
+    // PostgreSQL 17 and later can reject such an index, so the function breaks afterwards.
+    conn.execute(AssertSqlSafe(format!(
+        "CREATE EXTENSION IF NOT EXISTS pg_search;
+         CREATE FUNCTION public.fold_name(t text) RETURNS text LANGUAGE sql IMMUTABLE
+             AS 'SELECT lower(t)';
+         CREATE FUNCTION public.clean_name(t text) RETURNS text LANGUAGE plpgsql IMMUTABLE
+             AS $$ BEGIN RETURN public.fold_name(t); END $$;
+         CREATE TABLE failing (id int PRIMARY KEY, name text);
+         CREATE INDEX failing_idx ON failing
+             USING paradedb (id, ({expression}::pdb.simple('alias=clean_name')));
+         CREATE OR REPLACE FUNCTION public.clean_name(t text) RETURNS text LANGUAGE plpgsql
+             IMMUTABLE AS $$ BEGIN RETURN fold_name(t); END $$;
+         CREATE TABLE healthy (id int PRIMARY KEY, name text);
+         CREATE INDEX healthy_idx ON healthy USING paradedb (id, name);
+         INSERT INTO failing VALUES (1, 'Name');
+         INSERT INTO healthy VALUES (1, 'Name');
+         SELECT pg_reload_conf();"
+    )))
+    .await?;
+    // The launcher starts a worker within 30 seconds. A restarted one would need another 30
+    // each time.
+    assert!(wait_until_merged(&mut conn, "healthy_idx", Duration::from_secs(60)).await?);
+    assert!(!wait_until_merged(&mut conn, "failing_idx", Duration::ZERO).await?);
+    Ok(())
+}
+
+/// Both background workers connect as a superuser but must run index functions as the table owner.
+#[rstest]
+#[case::merger(3)]
+#[case::sweeper(1)]
+#[async_std::test]
+async fn background_workers_run_index_functions_as_the_table_owner(
+    database: Db,
+    #[case] inserts: usize,
+) -> Result<()> {
+    let mut conn = database.connection().await;
+    let role = format!("background_owner_{}", rand::random::<u32>());
+    conn.execute(AssertSqlSafe(format!(
+        "CREATE EXTENSION IF NOT EXISTS pg_search;
+         CREATE ROLE {role};
+         GRANT CREATE ON SCHEMA public TO {role};
+         SET ROLE {role};
+         CREATE FUNCTION public.clean_name(t text) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
+         BEGIN
+             IF current_user <> '{role}' THEN
+                 RAISE EXCEPTION 'index function ran as %', current_user;
+             END IF;
+             RETURN lower(t);
+         END $$;
+         CREATE TABLE owned (id serial PRIMARY KEY, name text);
+         CREATE INDEX owned_idx ON owned
+             USING paradedb (id, ((public.clean_name('X') || public.clean_name(name))::pdb.simple('alias=clean_name')))
+             WITH (mutable_segment_rows = 10, target_segment_count = 1, layer_sizes = '0');"
+    )))
+    .await?;
+    // Three full segments launch the merger. A single one is left to the sweeper.
+    for _ in 0..inserts {
+        conn.execute("INSERT INTO owned (name) SELECT 'Name ' || g FROM generate_series(1, 10) g")
+            .await?;
+    }
+    conn.execute("RESET ROLE; SELECT pg_reload_conf()").await?;
+    let merged = wait_until_merged(&mut conn, "owned_idx", Duration::from_secs(60)).await?;
+    conn.execute(AssertSqlSafe(format!(
+        "DROP TABLE owned; DROP FUNCTION public.clean_name;
+         REVOKE CREATE ON SCHEMA public FROM {role}; DROP ROLE {role};"
+    )))
+    .await?;
+    assert!(merged, "the index function did not run as the table owner");
     Ok(())
 }

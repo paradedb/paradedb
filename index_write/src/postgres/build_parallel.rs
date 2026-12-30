@@ -35,6 +35,7 @@ use crate::postgres::build_partitioning::{
 use crate::postgres::build_status::{BuildStatus, IndexBuild, ParticipantReport, Partition};
 use crate::postgres::composite::CompositeSlotValues;
 use crate::postgres::heap::{ExpressionState, HeapDocFetcher, HeapFetchState, PrefetchWindow};
+use crate::postgres::index_owner::IndexOwnerGuard;
 use crate::postgres::locks::Spinlock;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::buffer::BufferManager;
@@ -1172,12 +1173,15 @@ impl<'a> WorkerBuildState<'a> {
         let heaprel = self.heaprel.clone();
         let indexrel = self.indexrel.clone();
         let heap_fetch_state = HeapFetchState::new(&heaprel);
-        let expression_state = ExpressionState::new(&indexrel);
+        // PostgreSQL already builds an index as its owner, also in the parallel workers.
+        let owner = unsafe { IndexOwnerGuard::enter_if_needed(&indexrel) };
+        let expression_state = ExpressionState::new(&indexrel, &owner);
         let heaptupdesc = unsafe { PgTupleDesc::from_pg_unchecked(heaprel.rd_att) };
         let categorized_fields = self.categorized_fields.clone();
         let mut fetcher = HeapDocFetcher::new(
             &heap_fetch_state,
             &expression_state,
+            &owner,
             &heaprel,
             &heaptupdesc,
             &categorized_fields,

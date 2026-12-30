@@ -304,7 +304,7 @@ where
     F: FnOnce() -> Result<R, E>,
 {
     if is_parallel_worker() {
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        match catch_unwind_as_caller(f) {
             Ok(res) => res,
             Err(payload) => {
                 HeldInterrupts::reassert();
@@ -650,7 +650,12 @@ impl MainThreadExecutor {
 
         let mut task = || {
             let func = f_opt.take().expect("main-thread job closure called once");
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(func)) {
+            let outcome = if is_worker {
+                catch_unwind_as_caller(func)
+            } else {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(func))
+            };
+            match outcome {
                 Ok(val) => {
                     result = Some(Ok(val));
                 }
@@ -848,6 +853,36 @@ impl HeldInterrupts {
             }
         }
     }
+}
+
+/// `catch_unwind` for work on a worker's main thread, which goes on with other work after an error.
+///
+/// PostgreSQL leaves restoring the user and settings after an ERROR to the transaction abort, for
+/// example when a `SECURITY DEFINER` function fails. A worker that turns the ERROR into a
+/// `DataFusionError` runs other jobs before that abort, and those must not run as the owner of the
+/// failed function.
+fn catch_unwind_as_caller<R>(work: impl FnOnce() -> R) -> std::thread::Result<R> {
+    let catch = || std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+    #[cfg(not(test))]
+    if is_main_thread() {
+        let mut user = pgrx::pg_sys::InvalidOid;
+        let mut security = 0;
+        // SAFETY: on the Postgres main thread, reading and nesting backend-local state.
+        let guc_nest_level = unsafe {
+            pgrx::pg_sys::GetUserIdAndSecContext(&mut user, &mut security);
+            pgrx::pg_sys::NewGUCNestLevel()
+        };
+        let result = catch();
+        // SAFETY: on the Postgres main thread, after any unwinding has been caught.
+        unsafe {
+            pgrx::pg_sys::AtEOXact_GUC(result.is_ok(), guc_nest_level);
+            if result.is_err() {
+                pgrx::pg_sys::SetUserIdAndSecContext(user, security);
+            }
+        }
+        return result;
+    }
+    catch()
 }
 
 // NOTE: We intentionally do NOT use `impl_safe_drop!` here because the body is a single decrement

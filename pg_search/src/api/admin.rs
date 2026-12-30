@@ -24,6 +24,7 @@ use crate::index::reader::index::SearchIndexReader;
 use crate::index::reader::open_vector_field;
 use crate::postgres::access::{IndexAccess, IndexOid};
 use crate::postgres::index::{IndexKind, is_partitioned_index, leaf_partition_index_accesses};
+use crate::postgres::index_owner::IndexOwnerGuard;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{
     LinkedList, MVCCEntry, SegmentMetaEntry, SegmentMetaEntryContent,
@@ -1575,6 +1576,8 @@ pub mod pdb {
         let mut results = Vec::new();
         for partition in partitions {
             let partition_name = partition.name().to_owned();
+            // As amcheck does: the heap check evaluates the index expressions.
+            let _owner = unsafe { IndexOwnerGuard::enter(&partition) };
 
             if report_progress {
                 pgrx::notice!("verify_index: Starting verification of {}", partition_name);

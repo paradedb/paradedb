@@ -52,6 +52,7 @@ use crate::index::stats;
 use crate::index::stats::VectorPartition;
 use crate::postgres::composite::CompositeSlotValues;
 use crate::postgres::heap::{ExpressionState, HeapBufferPin};
+use crate::postgres::index_owner::IndexOwnerGuard;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::buffer::BorrowedBuffer;
@@ -706,7 +707,9 @@ unsafe fn sample_partition_fields<P: PartitionProjection + ?Sized>(
     let needs_expressions = projection
         .fields()
         .any(|field| !matches!(field.categorized.source, FieldSource::Heap { .. }));
-    let expression_state = needs_expressions.then(|| ExpressionState::new(indexrel));
+    // PostgreSQL already builds an index as its owner.
+    let owner = unsafe { IndexOwnerGuard::enter_if_needed(indexrel) };
+    let expression_state = needs_expressions.then(|| ExpressionState::new(indexrel, &owner));
 
     let mut sampler = unsafe {
         let mut sampler: pg_sys::BlockSamplerData = std::mem::zeroed();
@@ -804,7 +807,7 @@ unsafe fn sample_partition_fields<P: PartitionProjection + ?Sized>(
                     let isnull = std::slice::from_raw_parts((*slot).tts_isnull, natts);
                     let expr_results = expression_state
                         .as_ref()
-                        .map(|state| state.evaluate(slot))
+                        .map(|state| state.evaluate(slot, &owner))
                         .unwrap_or_default();
 
                     // The sample uses the tuple's own physical ctid, whereas `build_callback`

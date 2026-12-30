@@ -653,6 +653,25 @@ pub unsafe fn collect_composites_for_unpacking<'a>(
     })
 }
 
+/// Like [`collect_composites_for_unpacking`], for evaluated index expressions instead of a formed
+/// index tuple.
+pub fn collect_composites_from_expressions<'a>(
+    categorized_fields: impl Iterator<Item = &'a CategorizedFieldData>,
+    expr_results: &[(pg_sys::Datum, bool)],
+) -> impl Iterator<Item = (usize, pg_sys::Datum, bool, pg_sys::Oid)> {
+    categorized_fields.filter_map(|categorized| match categorized.source {
+        FieldSource::CompositeField {
+            expression_idx,
+            composite_type_oid,
+            ..
+        } => {
+            let (datum, is_null) = expr_results[expression_idx];
+            Some((expression_idx, datum, is_null, composite_type_oid))
+        }
+        FieldSource::Heap { .. } | FieldSource::Expression { .. } => None,
+    })
+}
+
 /// Helper to extract field value from values[] array, handling composite fields.
 ///
 /// **Works for**: aminsert (INSERT) and build_callback (CREATE INDEX) paths.

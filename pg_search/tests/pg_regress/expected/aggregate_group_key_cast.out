@@ -199,20 +199,17 @@ id|en
 1|sad
 2|ok
 (2 rows)
-
 SELECT DISTINCT en FROM dom WHERE id @@@ pdb.all() ORDER BY en;
 en
 sad
 ok
 (2 rows)
-
 SELECT en, COUNT(*) FROM dom WHERE id @@@ pdb.all() GROUP BY en ORDER BY en;
 WARNING:  Aggregate Scan not used: grouping column en has unsupported type. To disable this warning: SET paradedb.planner_warnings = 'off' (table: dom)
 en|count
 sad|1
 ok|1
 (2 rows)
-
 \pset format aligned
 SELECT p, d::text, COUNT(*) FROM dom WHERE id @@@ pdb.all() GROUP BY p, d ORDER BY 1, 2;
 WARNING:  Aggregate Scan not used: grouping column p has unsupported type. To disable this warning: SET paradedb.planner_warnings = 'off' (table: dom)

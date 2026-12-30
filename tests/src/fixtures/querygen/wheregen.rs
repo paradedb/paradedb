@@ -250,9 +250,7 @@ impl Expr {
         }
     }
 
-    /// True when `self.to_sql(" = ")` lowers to a `0.0`-score pushdown restriction accepted by
-    /// `SearchQueryInput::is_pushdown_filter` (`=`, `IS NOT NULL`, or an `AND` of those on
-    /// indexed literal/fast-field columns).
+    /// An indexed scalar restriction for a conjunctive rank join.
     pub fn is_pushdown_filter_shape(&self) -> bool {
         match self {
             Expr::Atom { is_indexed, .. } => *is_indexed,

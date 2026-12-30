@@ -427,10 +427,8 @@ LIMIT 5;
 
 -- 6g: Disjunctive (cross-table OR) two-sided score join with a per-table pushdown filter.
 --
--- When a cross-table OR (`u.bio @@@ 'rust' OR p.title @@@ 'bm25'`) is combined with a
--- single-table pushdown filter on one input (e.g. `p.user_id = ANY(...)` or `p.views >= 0`),
--- `with_elided_disjunctive_tags` preserves `base_query` on `ScanMode::Disjunctive` so
--- `RankJoinExec` still plans and intersects the disjunct union with `base_query`.
+-- Both the term set and the range contribute to the base score. Keep the
+-- hash join so those scores are included when ranking the results.
 SET paradedb.rank_join_min_rows = 0;
 
 -- Baseline without a per-table filter (`base_query = All`) -> plans RankJoinExec
@@ -442,7 +440,7 @@ WHERE u.bio @@@ 'rust' OR p.title @@@ 'bm25'
 ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
 LIMIT 5;
 
--- With a per-table TermSet filter (`p.user_id = ANY(...)`) pushed into `p`'s `base_query` -> plans RankJoinExec
+-- With a per-table TermSet filter (`p.user_id = ANY(...)`)
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u
@@ -460,7 +458,7 @@ WHERE (u.bio @@@ 'rust' OR p.title @@@ 'bm25')
 ORDER BY pdb.score(u.id) + pdb.score(p.id) DESC, u.id ASC, p.id ASC
 LIMIT 5;
 
--- With a per-table Range filter (`p.views >= 0`) pushed into `p`'s `base_query` -> plans RankJoinExec
+-- With a per-table Range filter (`p.views >= 0`)
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT u.id AS u_id, p.id AS p_id
 FROM rj_users u

@@ -297,30 +297,6 @@ impl SearchIndexSchema {
             .is_some_and(|f| !f.field_type().is_numeric() && !f.is_uuid_bytes())
     }
 
-    /// Whether a `pdb::Query::Term` on `name` has a constant BM25 score across all matching
-    /// documents, allowing `RankJoinExec` to treat it as a `0.0`-score filter while preserving
-    /// the same row ranking as `HashJoinExec`.
-    pub fn is_term_filter_field(&self, name: impl AsRef<str>) -> bool {
-        let Some(f) = self.search_field(name) else {
-            return false;
-        };
-        if f.is_tokenized_text() || f.is_json() {
-            return false;
-        }
-        let varies_by_length_or_freq = f.field_entry().has_fieldnorms()
-            || f.field_entry()
-                .field_type()
-                .get_index_record_option()
-                .is_some_and(|opt| opt != tantivy::schema::IndexRecordOption::Basic);
-        if !varies_by_length_or_freq {
-            return true;
-        }
-        !self
-            .categorized_fields()
-            .iter()
-            .any(|(cf, data)| cf.field() == f.field() && data.is_array)
-    }
-
     pub fn fields(&self) -> impl Iterator<Item = (Field, &FieldEntry)> {
         self.schema.fields()
     }

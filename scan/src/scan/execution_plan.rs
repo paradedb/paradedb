@@ -862,10 +862,8 @@ impl PgSearchScanPlan {
     /// positional `old_col_idx -> Option<new_col_idx>` mapping.
     ///
     /// The base query becomes a `0.0`-score filter (`prepare_sa_and_ra`), because `RankJoinExec`
-    /// bounds a partner found only by `RA` at `0.0`. Only a constant-score restriction
-    /// (`SearchQueryInput::is_pushdown_filter`) qualifies; a scored base, or one with heap
-    /// filters that `SA` cannot apply before pulling a window, keeps `HashJoinExec` with its
-    /// score intact.
+    /// bounds a partner found only by `RA` at `0.0`. Only a missing or zero-scoring
+    /// base predicate can be discarded without changing the returned scores.
     pub fn with_elided_disjunctive_tags(
         &self,
         elided_tags: &std::collections::BTreeSet<String>,
@@ -890,31 +888,14 @@ impl PgSearchScanPlan {
                 table: self.table_alias.clone(),
             });
         }
-        {
-            let state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let is_pushdown = match &*state {
-                ExecutionState::Shared { scan_state, .. }
-                | ExecutionState::RangePartitioned { scan_state, .. } => {
-                    crate::postgres::customscan::mpp::run_on_main_thread(|token| {
-                        let schema = scan_state.get(token).reader.schema();
-                        base_query
-                            .is_pushdown_filter(&|field| schema.is_term_filter_field(field.root()))
-                    })
-                }
-                ExecutionState::Uninitialized | ExecutionState::Consumed => {
-                    base_query.is_pushdown_filter(&|_| false)
-                }
-            };
-            if !is_pushdown {
-                return Err(
-                    RankJoinDeclineReason::DisjunctiveLeafBaseNotPushdownFilter {
-                        table: self.table_alias.clone(),
-                    },
-                );
-            }
+        // A bare All denotes the absence of a base predicate. An explicit
+        // id @@@ pdb.all() is wrapped in WithIndex and contributes to the score.
+        if !matches!(base_query.as_ref(), SearchQueryInput::All) && !base_query.is_zero_constant() {
+            return Err(
+                RankJoinDeclineReason::DisjunctiveLeafBaseNotPushdownFilter {
+                    table: self.table_alias.clone(),
+                },
+            );
         }
         matched_tags.extend(local_queries.iter().map(|tq| tq.tag_name.clone()));
         let disjunct_queries = local_queries.iter().map(|tq| tq.query.clone()).collect();

@@ -269,7 +269,11 @@
   },
   {
     "source": "/documentation/query-builder/overview",
-    "destination": "/reference/full-text/query-builder"
+    "destination": "/reference/sql-functions#query-builders"
+  },
+  {
+    "source": "/reference/full-text/query-builder",
+    "destination": "/reference/sql-functions#query-builders"
   },
   {
     "source": "/documentation/query-builder/compound/all",

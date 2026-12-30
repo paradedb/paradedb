@@ -3,4 +3,3 @@ header: breaking
 ---
 
 - Functions in index expressions now run as the table owner in searches, background merges, and `pdb.verify_index`. Unless the owner runs the search, their `search_path` is `pg_catalog, pg_temp`. If your function calls another function without its schema, add the schema or run `ALTER FUNCTION ... SET search_path = public`.
-- The mutable sweeper now logs a warning and continues with the next index when an index fails, instead of exiting.

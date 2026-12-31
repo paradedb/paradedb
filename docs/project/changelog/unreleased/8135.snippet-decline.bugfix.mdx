@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Join Scan now declines queries selecting `pdb.snippet()`, `pdb.snippets()`, or `pdb.snippet_positions()` instead of failing with `must be evaluated by a ParadeDB scan`, falling back to Base Scan (#7171).

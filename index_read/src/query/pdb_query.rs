@@ -41,7 +41,8 @@ use crate::query::proximity::ProximityClause;
 use crate::query::proximity::query::ProximityQuery;
 use crate::query::range::{Comparison, RangeField};
 use crate::query::{
-    QueryError, SearchQueryInput, check_range_bounds, coerce_bound_to_field_type, value_to_term,
+    QueryError, SearchQueryInput, canonicalize_f64_zero_bounds, check_range_bounds,
+    coerce_bound_to_field_type, value_to_term, value_to_terms,
 };
 use crate::schema::{
     IndexRecordOption, JsonDynamicLeaf, SearchField, SearchFieldQueryExt, SearchFieldType,
@@ -1118,16 +1119,15 @@ fn term_set(
                 None => continue,
             }
         };
-        if let Some(term) = value_to_term(
+        let terms = value_to_terms(
             tantivy_field,
             &value,
             field_type,
             path.as_deref(),
             json_leaf,
             index_created_by_version,
-        )? {
-            converted_terms.push(term);
-        }
+        )?;
+        converted_terms.extend(terms);
     }
 
     Ok(TermSetQuery::new(converted_terms)
@@ -1140,7 +1140,7 @@ fn term(
     index_created_by_version: Option<Version>,
     value: &PdbOwnedValue,
 ) -> anyhow::Result<Box<dyn TantivyQuery>> {
-    let record_option = IndexRecordOption::WithFreqs;
+    let record_option: tantivy::schema::IndexRecordOption = IndexRecordOption::WithFreqs.into();
     let search_field = schema
         .search_field(field.root())
         .ok_or(QueryError::NonIndexedField(field.clone()))?;
@@ -1161,19 +1161,28 @@ fn term(
         }
     };
 
-    let Some(term) = value_to_term(
+    let terms = value_to_terms(
         search_field.field(),
         &value,
         field_type,
         field.path().as_deref(),
         search_field.json_path_leaf(field.path().as_deref()),
         index_created_by_version,
-    )?
-    else {
-        return Ok(Box::new(EmptyQuery));
-    };
+    )?;
 
-    Ok(Box::new(TermQuery::new(term, record_option.into())))
+    match terms.len() {
+        0 => Ok(Box::new(EmptyQuery)),
+        1 => Ok(Box::new(TermQuery::new(
+            terms.into_iter().next().unwrap(),
+            record_option,
+        ))),
+        _ => Ok(Box::new(BooleanQuery::union(
+            terms
+                .into_iter()
+                .map(|t| Box::new(TermQuery::new(t, record_option)) as Box<dyn TantivyQuery>)
+                .collect(),
+        ))),
+    }
 }
 
 fn regex_phrase(
@@ -1864,7 +1873,7 @@ pub fn canonicalize_range_bounds_for_field(
             // rather than being canonicalized to the next integer.
             let lower = map_bound(lower_bound, string_to_json_numeric);
             let upper = map_bound(upper_bound, string_to_json_numeric);
-            (lower, upper)
+            canonicalize_f64_zero_bounds(lower, upper)
         }
         // Dates and times are stored in I64 fields, but they are not numbers
         SearchFieldType::I64(oid) if is_datetime_type(oid) => {
@@ -2006,6 +2015,7 @@ fn range(
         Some(JsonDynamicLeaf::U64) => {
             clamp_int_bounds(&SearchFieldType::U64(typeoid), lower_bound, upper_bound)?
         }
+        Some(JsonDynamicLeaf::F64) => canonicalize_f64_zero_bounds(lower_bound, upper_bound),
         Some(_) => (lower_bound, upper_bound),
         None => canonicalize_range_bounds_for_field(
             &search_field,

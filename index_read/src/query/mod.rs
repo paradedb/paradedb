@@ -1531,7 +1531,31 @@ fn check_range_bounds(
         }
         _ => upper_bound,
     };
-    Ok((lower_bound, upper_bound))
+    Ok(canonicalize_f64_zero_bounds(lower_bound, upper_bound))
+}
+
+/// Canonicalizes `PdbOwnedValue::F64` zero endpoints so Tantivy's IEEE-754 bit
+/// order (`-0.0 < +0.0`) matches SQL equality (`-0.0 = +0.0`):
+/// - Inclusive lower zero widens to `-0.0` (covering both `-0.0` and `+0.0`).
+/// - Exclusive lower zero tightens to `+0.0` (excluding both `-0.0` and `+0.0`).
+/// - Inclusive upper zero widens to `+0.0` (covering both `-0.0` and `+0.0`).
+/// - Exclusive upper zero tightens to `-0.0` (excluding both `-0.0` and `+0.0`).
+pub fn canonicalize_f64_zero_bounds(
+    lower_bound: Bound<PdbOwnedValue>,
+    upper_bound: Bound<PdbOwnedValue>,
+) -> (Bound<PdbOwnedValue>, Bound<PdbOwnedValue>) {
+    // Float literal patterns match by IEEE-754 `==`, so `0.0` matches both `-0.0` and `+0.0`.
+    let lower_bound = match lower_bound {
+        Bound::Included(PdbOwnedValue::F64(0.0)) => Bound::Included(PdbOwnedValue::F64(-0.0)),
+        Bound::Excluded(PdbOwnedValue::F64(0.0)) => Bound::Excluded(PdbOwnedValue::F64(0.0)),
+        other => other,
+    };
+    let upper_bound = match upper_bound {
+        Bound::Included(PdbOwnedValue::F64(0.0)) => Bound::Included(PdbOwnedValue::F64(0.0)),
+        Bound::Excluded(PdbOwnedValue::F64(0.0)) => Bound::Excluded(PdbOwnedValue::F64(-0.0)),
+        other => other,
+    };
+    (lower_bound, upper_bound)
 }
 
 /// Canonicalizes an excluded lower or an included upper `date` bound into the opposite kind of
@@ -1991,16 +2015,14 @@ impl SearchQueryInput {
                             }
                         };
 
-                        if let Some(term) = value_to_term(
+                        terms.extend(value_to_terms(
                             search_field.field(),
                             &value,
                             field_type,
                             path.as_deref(),
                             json_leaf,
                             index_created_by_version,
-                        )? {
-                            terms.push(term);
-                        }
+                        )?);
                     }
                 }
                 let exact_fast_field = if saw_str_field && all_str_fields_exact {
@@ -2310,6 +2332,49 @@ pub fn value_to_term(
         PdbOwnedValue::IpAddr(ip) => Term::from_field_ip_addr(field, *ip),
         _ => panic!("Tantivy PdbOwnedValue type not supported"),
     }))
+}
+
+/// Converts a `PdbOwnedValue` into all Tantivy terms that match it under SQL
+/// equality. For non-zero values this returns at most one term; for `F64` zero
+/// on an `F64` (or JSON float) field it returns both `-0.0` and `+0.0` because
+/// Tantivy indexes their bit patterns separately while SQL treats `-0.0 = +0.0`.
+pub fn value_to_terms(
+    field: Field,
+    value: &PdbOwnedValue,
+    field_type: &FieldType,
+    path: Option<&str>,
+    json_leaf: Option<&JsonDynamicLeaf>,
+    index_created_by_version: Option<Version>,
+) -> Result<Vec<Term>> {
+    let is_f64_term_target = matches!(field_type, FieldType::F64(_))
+        || (matches!(field_type, FieldType::JsonObject(_))
+            && matches!(json_leaf, None | Some(JsonDynamicLeaf::F64)));
+    if is_f64_term_target && matches!(value, PdbOwnedValue::F64(v) if *v == 0.0) {
+        let mut terms = Vec::with_capacity(2);
+        for zero in [-0.0f64, 0.0f64] {
+            if let Some(term) = value_to_term(
+                field,
+                &PdbOwnedValue::F64(zero),
+                field_type,
+                path,
+                json_leaf,
+                index_created_by_version,
+            )? {
+                terms.push(term);
+            }
+        }
+        return Ok(terms);
+    }
+    Ok(value_to_term(
+        field,
+        value,
+        field_type,
+        path,
+        json_leaf,
+        index_created_by_version,
+    )?
+    .into_iter()
+    .collect())
 }
 
 #[allow(dead_code)]

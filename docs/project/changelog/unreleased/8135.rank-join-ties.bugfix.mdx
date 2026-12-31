@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Fixed single-sided Top K joins exhausting `work_mem` on large tied-score groups when the tie-breaker column comes from (or is equi-joined to) the scored table (#8135).

@@ -299,6 +299,51 @@ ORDER BY brand_text;
 SET paradedb.enable_aggregate_custom_scan TO on;
 
 -- =====================================================================
+-- Test 7: Correlated LATERAL search with cross-table predicate (#7935)
+-- Exercises rtoffset translation for AggregateScan custom_exprs.
+-- =====================================================================
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT v.search_term, q.category, q.total_rating
+FROM (VALUES ('laptop'::text), ('shoes'::text)) v(search_term)
+CROSS JOIN LATERAL (
+    SELECT p.category, SUM(r.rating) AS total_rating
+    FROM ec_products p
+    JOIN ec_reviews r ON p.category = r.category
+    WHERE p.description @@@ v.search_term
+      AND (r.id = 1 OR p.id = 1)
+    GROUP BY p.category
+) q
+ORDER BY v.search_term, q.category;
+
+SELECT v.search_term, q.category, q.total_rating
+FROM (VALUES ('laptop'::text), ('shoes'::text)) v(search_term)
+CROSS JOIN LATERAL (
+    SELECT p.category, SUM(r.rating) AS total_rating
+    FROM ec_products p
+    JOIN ec_reviews r ON p.category = r.category
+    WHERE p.description @@@ v.search_term
+      AND (r.id = 1 OR p.id = 1)
+    GROUP BY p.category
+) q
+ORDER BY v.search_term, q.category;
+
+-- Parity
+SET paradedb.enable_aggregate_custom_scan TO off;
+SELECT v.search_term, q.category, q.total_rating
+FROM (VALUES ('laptop'::text), ('shoes'::text)) v(search_term)
+CROSS JOIN LATERAL (
+    SELECT p.category, SUM(r.rating) AS total_rating
+    FROM ec_products p
+    JOIN ec_reviews r ON p.category = r.category
+    WHERE p.description @@@ v.search_term
+      AND (r.id = 1 OR p.id = 1)
+    GROUP BY p.category
+) q
+ORDER BY v.search_term, q.category;
+SET paradedb.enable_aggregate_custom_scan TO on;
+
+-- =====================================================================
 -- Clean up
 -- =====================================================================
 DROP TABLE ec_suppliers;

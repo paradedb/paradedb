@@ -41,15 +41,19 @@
 //!   to `u_sa = f(s_l_bottom, s_r_bottom)` without scanning the
 //!   tail of either input or scanning `0.0`-score rows during `SA`.
 //!
-//! - **Single-Sided Ordered Joins (`NRJN` Special Case & Semi-Joins)**:
+//! - **Single-Sided Ordered Joins (`NRJN` Special Case, Semi-Joins, & Mark-Joins)**:
 //!   When only one child contributes to the sort expression (`combiner.uses_left() !=
 //!   combiner.uses_right()`), the unscored child disables `SA` (`initial_window = 0.0`,
 //!   `sa_exhausted = true`, `s_top = s_bottom = 0.0`) and executes purely
 //!   via batched `RA` point lookups driven by each `SA` window of the ordered child (which may
 //!   be ordered by BM25 `pdb.score()`, vector distance `pdb.vector_score()`, or a sortable fast
-//!   field). This includes `JoinType::LeftSemi` (when `Left` is the `SA` side) and
-//!   `JoinType::RightSemi` (when `Right` is the `SA` side), which deduplicate emitted preserved
-//!   rows via `emitted_semi_rows`.
+//!   field). This includes:
+//!   - `JoinType::LeftSemi` (when `Left` is the `SA` side) and `JoinType::RightSemi` (when `Right`
+//!     is the `SA` side), which deduplicate emitted preserved rows via `emitted_semi_rows`;
+//!   - `JoinType::LeftMark` (when `Left` is the `SA` side) and `JoinType::RightMark` (when `Right`
+//!     is the `SA` side), which track unresolved preserved rows in `pending_mark_rows`, skip `RA`
+//!     probes for `NULL` join keys and rows matching [`MarkEvalMode::Mark`]'s optional
+//!     `short_circuit` predicate, and drop unmatched rows directly when `drop_unmatched` is set.
 //!
 //! - **Composable `N >= 3` Multi-Way Joins (`parent_lookup_filters`)**:
 //!   Because `RankJoinExec`'s output is itself a lazily-sorted stream that accepts incoming
@@ -308,7 +312,31 @@ pub struct RankJoinSortExprs {
     pub output: LexOrdering,
 }
 
-/// Symmetric hash rank join physical execution plan node (`Inner`, `LeftSemi`, `RightSemi`).
+/// Evaluation mode for single-sided (`NRJN`) `LeftMark` / `RightMark` joins in
+/// [`RankJoinExec`].
+#[derive(Debug, Clone, Default)]
+pub enum MarkEvalMode {
+    /// Non-mark join (`Inner`, `LeftSemi`, `RightSemi`).
+    #[default]
+    None,
+    /// Single-sided `LeftMark` (`LeftScore`) or `RightMark` (`RightScore`).
+    Mark {
+        /// Optional boolean predicate evaluated on each preserved-side `SA` batch
+        /// (in the preserved child's schema). Rows where `short_circuit` evaluates
+        /// to `true` skip `RA` probing on the opposite side and emit immediately
+        /// with `mark = false` (safe only when the enclosing disjunction is already
+        /// satisfied by `short_circuit` and the mark column is unobserved above it).
+        short_circuit: Option<Arc<dyn PhysicalExpr>>,
+        /// When `true` (outermost mark join beneath a pure-`OR` `FilterExec`),
+        /// preserved rows that neither satisfy `short_circuit` nor match on the
+        /// opposite side are dropped directly instead of being emitted with
+        /// `mark = false`.
+        drop_unmatched: bool,
+    },
+}
+
+/// Symmetric hash rank join physical execution plan node (`Inner`, `LeftSemi`, `RightSemi`,
+/// `LeftMark`, `RightMark`).
 #[derive(Debug, Clone)]
 pub struct RankJoinExec {
     pub inputs: RankJoinInputs,
@@ -319,6 +347,7 @@ pub struct RankJoinExec {
     pub mode: PartitionMode,
     pub sort_exprs: RankJoinSortExprs,
     pub combiner: ScoreCombiner,
+    pub mark_eval: MarkEvalMode,
     left_lookup_filter: Arc<dyn PhysicalExpr>,
     right_lookup_filter: Arc<dyn PhysicalExpr>,
     parent_lookup_filters: Vec<(JoinSide, Arc<dyn PhysicalExpr>)>,
@@ -328,7 +357,8 @@ pub struct RankJoinExec {
 }
 
 impl RankJoinExec {
-    /// Creates a new [`RankJoinExec`] with the given `join_type` (`Inner`, `LeftSemi`, or `RightSemi`).
+    /// Creates a new [`RankJoinExec`] with the given `join_type` (`Inner`, `LeftSemi`, `RightSemi`,
+    /// `LeftMark`, or `RightMark`).
     #[allow(clippy::too_many_arguments)]
     pub fn try_new(
         inputs: RankJoinInputs,
@@ -339,6 +369,31 @@ impl RankJoinExec {
         mode: PartitionMode,
         sort_exprs: RankJoinSortExprs,
         combiner: ScoreCombiner,
+    ) -> Result<Self> {
+        let mark_eval = match join_type {
+            JoinType::LeftMark | JoinType::RightMark => MarkEvalMode::Mark {
+                short_circuit: None,
+                drop_unmatched: false,
+            },
+            _ => MarkEvalMode::None,
+        };
+        Self::try_new_with_mark_eval(
+            inputs, on, filter, join_type, projection, mode, sort_exprs, combiner, mark_eval,
+        )
+    }
+
+    /// Creates a new [`RankJoinExec`] with explicit [`MarkEvalMode`] configuration.
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_new_with_mark_eval(
+        inputs: RankJoinInputs,
+        on: JoinOn,
+        filter: Option<JoinFilter>,
+        join_type: JoinType,
+        projection: Option<Vec<usize>>,
+        mode: PartitionMode,
+        sort_exprs: RankJoinSortExprs,
+        combiner: ScoreCombiner,
+        mark_eval: MarkEvalMode,
     ) -> Result<Self> {
         let left_keys: Vec<Arc<dyn PhysicalExpr>> = on.iter().map(|(l, _)| Arc::clone(l)).collect();
         let right_keys: Vec<Arc<dyn PhysicalExpr>> =
@@ -356,6 +411,7 @@ impl RankJoinExec {
             mode,
             sort_exprs,
             combiner,
+            mark_eval,
             left_lookup_filter,
             right_lookup_filter,
             Vec::new(),
@@ -372,6 +428,7 @@ impl RankJoinExec {
         mode: PartitionMode,
         sort_exprs: RankJoinSortExprs,
         combiner: ScoreCombiner,
+        mark_eval: MarkEvalMode,
         left_lookup_filter: Arc<dyn PhysicalExpr>,
         right_lookup_filter: Arc<dyn PhysicalExpr>,
         parent_lookup_filters: Vec<(JoinSide, Arc<dyn PhysicalExpr>)>,
@@ -379,6 +436,13 @@ impl RankJoinExec {
         let left_schema = inputs.left.schema();
         let right_schema = inputs.right.schema();
         check_join_is_valid(&left_schema, &right_schema, &on)?;
+        if matches!(join_type, JoinType::LeftMark | JoinType::RightMark)
+            && !parent_lookup_filters.is_empty()
+        {
+            return internal_err!(
+                "RankJoinExec: mark joins ({join_type}) do not support cascading parent RA lookups"
+            );
+        }
 
         let join_schema = Arc::new(build_join_schema(&left_schema, &right_schema, &join_type).0);
         let cache = Arc::new(Self::compute_properties(
@@ -400,6 +464,7 @@ impl RankJoinExec {
             mode,
             sort_exprs,
             combiner,
+            mark_eval,
             left_lookup_filter,
             right_lookup_filter,
             parent_lookup_filters,
@@ -501,6 +566,7 @@ impl RankJoinExec {
                 output: new_output_ordering,
             },
             self.combiner.clone(),
+            self.mark_eval.clone(),
             Arc::clone(&self.left_lookup_filter),
             Arc::clone(&self.right_lookup_filter),
             self.parent_lookup_filters.clone(),
@@ -509,7 +575,7 @@ impl RankJoinExec {
 
     /// Attempts to remap a filter expression from `self.schema()` coordinates into the schema
     /// of `side` (`JoinSide::Left` or `JoinSide::Right`). Returns `None` if the expression
-    /// references columns outside `side`.
+    /// references columns outside `side` (including the trailing `mark` column of a mark join).
     fn remap_filter_to_child_side(
         &self,
         expr: &Arc<dyn PhysicalExpr>,
@@ -517,12 +583,16 @@ impl RankJoinExec {
     ) -> Result<Option<Arc<dyn PhysicalExpr>>> {
         let left_schema = self.inputs.left.schema();
         let right_schema = self.inputs.right.schema();
-        let left_len = if self.join_type == JoinType::RightSemi {
-            0
-        } else {
-            left_schema.fields().len()
+        let (left_len, right_end) = match self.join_type {
+            JoinType::LeftSemi | JoinType::LeftMark => {
+                (left_schema.fields().len(), left_schema.fields().len())
+            }
+            JoinType::RightSemi | JoinType::RightMark => (0, right_schema.fields().len()),
+            _ => (
+                left_schema.fields().len(),
+                left_schema.fields().len() + right_schema.fields().len(),
+            ),
         };
-        let total_len = self.join_schema.fields().len();
 
         let mut all_on_side = true;
         let mut saw_col = false;
@@ -540,7 +610,7 @@ impl RankJoinExec {
                             let field = left_schema.field(idx);
                             Some(Arc::new(Column::new(field.name(), idx)))
                         }
-                        (JoinSide::Right, Some(idx)) if idx >= left_len && idx < total_len => {
+                        (JoinSide::Right, Some(idx)) if idx >= left_len && idx < right_end => {
                             let child_idx = idx - left_len;
                             let field = right_schema.field(child_idx);
                             Some(Arc::new(Column::new(field.name(), child_idx)))
@@ -557,6 +627,46 @@ impl RankJoinExec {
             })?
             .data;
         Ok((all_on_side && saw_col).then_some(remapped))
+    }
+
+    /// Returns `Some(side)` when this is a single-sided join with no cascading parent
+    /// `RA` lookups (`parent_lookup_filters.is_empty()`), no regrouped
+    /// `exact_primary_score`, and `side`'s input plan already guarantees the full
+    /// `self.sort_exprs.output` ordering (including all tie-breakers and exact 64-bit
+    /// ordering).
+    ///
+    /// In this mode every `SA` batch from `side` arrives in final output order, so
+    /// each `SA` row's monotonic stream index (`sa_row_seq`) breaks primary-score ties
+    /// and candidates only wait strictly on `u_ra` (in-flight `RA` probes) rather than
+    /// buffering entire tied-score groups against `u_sa`.
+    fn sa_ordered_side(&self, has_exact_primary_score: bool) -> Option<AdvanceSide> {
+        if has_exact_primary_score || !self.parent_lookup_filters.is_empty() {
+            return None;
+        }
+        let (side, child_plan, join_side) =
+            match (self.combiner.uses_left(), self.combiner.uses_right()) {
+                (true, false) => (AdvanceSide::Left, &self.inputs.left, JoinSide::Left),
+                (false, true) => (AdvanceSide::Right, &self.inputs.right, JoinSide::Right),
+                _ => return None,
+            };
+        let mut mapped = Vec::with_capacity(self.sort_exprs.output.len());
+        for sort_expr in self.sort_exprs.output.iter() {
+            let expr = self
+                .remap_filter_to_child_side(&sort_expr.expr, join_side)
+                .ok()??;
+            mapped.push(PhysicalSortExpr {
+                expr,
+                options: sort_expr.options,
+            });
+        }
+        let child_ordering = LexOrdering::new(mapped)?;
+        child_plan
+            .properties()
+            .eq_properties
+            .ordering_satisfy(child_ordering)
+            .ok()
+            .filter(|&satisfied| satisfied)
+            .map(|_| side)
     }
 
     fn compute_properties(
@@ -580,8 +690,12 @@ impl RankJoinExec {
 
         let mut output_partitioning = match mode {
             PartitionMode::Partitioned => match join_type {
-                JoinType::LeftSemi => inputs.left.output_partitioning().clone(),
-                JoinType::RightSemi => inputs.right.output_partitioning().clone(),
+                JoinType::LeftSemi | JoinType::LeftMark => {
+                    inputs.left.output_partitioning().clone()
+                }
+                JoinType::RightSemi | JoinType::RightMark => {
+                    inputs.right.output_partitioning().clone()
+                }
                 _ => adjust_right_output_partitioning(
                     inputs.right.output_partitioning(),
                     inputs.left.schema().fields().len(),
@@ -697,7 +811,25 @@ impl RankJoinExec {
         let join_type_tag: u8 = match self.join_type {
             JoinType::LeftSemi => 1,
             JoinType::RightSemi => 2,
+            JoinType::LeftMark => 3,
+            JoinType::RightMark => 4,
             _ => 0,
+        };
+
+        let mark_eval_bytes: Option<(Option<Vec<u8>>, bool)> = match &self.mark_eval {
+            MarkEvalMode::None => None,
+            MarkEvalMode::Mark {
+                short_circuit,
+                drop_unmatched,
+            } => {
+                let sc_bytes = if let Some(sc) = short_circuit {
+                    let node = proto_converter.physical_expr_to_proto(sc, codec)?;
+                    Some(prost::Message::encode_to_vec(&node))
+                } else {
+                    None
+                };
+                Some((sc_bytes, *drop_unmatched))
+            }
         };
 
         let payload = (
@@ -713,6 +845,7 @@ impl RankJoinExec {
             left_lookup_bytes,
             right_lookup_bytes,
             parent_lookup_bytes,
+            mark_eval_bytes,
         );
         serde_json::to_vec(&payload).map_err(|e| {
             DataFusionError::Internal(format!("RankJoinExec dispatch: serialize: {e}"))
@@ -738,6 +871,7 @@ impl RankJoinExec {
         };
 
         type FilterPayload = (Vec<u8>, Vec<(bool, usize)>, Vec<u8>);
+        type MarkEvalPayload = Option<(Option<Vec<u8>>, bool)>;
         type DispatchPayload = (
             Vec<(Vec<u8>, Vec<u8>)>,
             Option<FilterPayload>,
@@ -751,6 +885,7 @@ impl RankJoinExec {
             Vec<u8>,
             Vec<u8>,
             Vec<(bool, Vec<u8>)>,
+            MarkEvalPayload,
         );
 
         let (
@@ -766,6 +901,7 @@ impl RankJoinExec {
             left_lookup_bytes,
             right_lookup_bytes,
             parent_lookup_bytes,
+            mark_eval_bytes,
         ): DispatchPayload = serde_json::from_slice(buf).map_err(|e| {
             DataFusionError::Internal(format!("RankJoinExec dispatch: deserialize: {e}"))
         })?;
@@ -893,7 +1029,41 @@ impl RankJoinExec {
         let join_type = match join_type_tag {
             1 => JoinType::LeftSemi,
             2 => JoinType::RightSemi,
+            3 => JoinType::LeftMark,
+            4 => JoinType::RightMark,
             _ => JoinType::Inner,
+        };
+
+        let mark_eval = match mark_eval_bytes {
+            None => MarkEvalMode::None,
+            Some((sc_bytes, drop_unmatched)) => {
+                let preserved_schema = match join_type {
+                    JoinType::RightMark => right_schema.as_ref(),
+                    _ => left_schema.as_ref(),
+                };
+                let short_circuit = if let Some(buf) = sc_bytes {
+                    let node =
+                        <datafusion_proto::protobuf::PhysicalExprNode as prost::Message>::decode(
+                            buf.as_slice(),
+                        )
+                        .map_err(|e| {
+                            DataFusionError::Internal(format!(
+                                "RankJoinExec dispatch: short_circuit decode: {e}"
+                            ))
+                        })?;
+                    Some(proto_converter.proto_to_physical_expr(
+                        &node,
+                        preserved_schema,
+                        &decode_ctx,
+                    )?)
+                } else {
+                    None
+                };
+                MarkEvalMode::Mark {
+                    short_circuit,
+                    drop_unmatched,
+                }
+            }
         };
 
         let join_schema = Arc::new(build_join_schema(&left_schema, &right_schema, &join_type).0);
@@ -969,6 +1139,7 @@ impl RankJoinExec {
                 output: output_ordering,
             },
             combiner,
+            mark_eval,
             left_lookup_filter,
             right_lookup_filter,
             parent_lookup_filters,
@@ -1015,14 +1186,31 @@ impl DisplayAs for RankJoinExec {
                     .map(|(c1, c2)| format!("({c1}, {c2})"))
                     .collect::<Vec<String>>()
                     .join(", ");
+                let display_mark_eval = match &self.mark_eval {
+                    MarkEvalMode::Mark {
+                        short_circuit,
+                        drop_unmatched,
+                    } => {
+                        let mut s = String::new();
+                        if let Some(sc) = short_circuit {
+                            s.push_str(&format!(", short_circuit={sc}"));
+                        }
+                        if *drop_unmatched {
+                            s.push_str(", drop_unmatched=true");
+                        }
+                        s
+                    }
+                    MarkEvalMode::None => String::new(),
+                };
                 write!(
                     f,
-                    "RankJoinExec: mode={:?}{}, on=[{}], order=[{}]{}{}",
+                    "RankJoinExec: mode={:?}{}, on=[{}], order=[{}]{}{}{}",
                     self.mode,
                     display_join_type,
                     on_str,
                     self.sort_exprs.output,
                     display_filter,
+                    display_mark_eval,
                     display_projections
                 )
             }
@@ -1112,6 +1300,14 @@ impl ExecutionPlan for RankJoinExec {
         {
             return Ok(TreeNodeRecursion::Stop);
         }
+        if let MarkEvalMode::Mark {
+            short_circuit: Some(sc),
+            ..
+        } = &self.mark_eval
+            && f(sc)? == TreeNodeRecursion::Stop
+        {
+            return Ok(TreeNodeRecursion::Stop);
+        }
         if f(&self.sort_exprs.left.expr)? == TreeNodeRecursion::Stop {
             return Ok(TreeNodeRecursion::Stop);
         }
@@ -1155,6 +1351,7 @@ impl ExecutionPlan for RankJoinExec {
             self.mode,
             self.sort_exprs.clone(),
             self.combiner.clone(),
+            self.mark_eval.clone(),
             Arc::clone(&self.left_lookup_filter),
             Arc::clone(&self.right_lookup_filter),
             self.parent_lookup_filters.clone(),
@@ -1197,8 +1394,15 @@ impl ExecutionPlan for RankJoinExec {
             Arc::new(Column::new("__rank_join_unsupported__", usize::MAX));
         let mut left_parent_filters = Vec::with_capacity(parent_filters.len());
         let mut right_parent_filters = Vec::with_capacity(parent_filters.len());
+        let is_mark_join = matches!(self.join_type, JoinType::LeftMark | JoinType::RightMark);
 
         for pf in &parent_filters {
+            // Mark joins are `SA`-only and do not implement cascading parent `RA` lookups.
+            if is_mark_join && pf.is::<DynamicFilterPhysicalExpr>() {
+                left_parent_filters.push(Arc::clone(&unsupported_sentinel));
+                right_parent_filters.push(Arc::clone(&unsupported_sentinel));
+                continue;
+            }
             if let Some(remapped) = self.remap_filter_to_child_side(pf, JoinSide::Left)? {
                 left_parent_filters.push(remapped);
             } else {
@@ -1211,14 +1415,23 @@ impl ExecutionPlan for RankJoinExec {
             }
         }
 
+        // Only attach lookup filters to the non-driven side when a parent
+        // `DynamicFilterPhysicalExpr` (such as an enclosing `RankJoinExec`'s RA
+        // lookup filter) is being pushed down: `FilterExec` also forwards
+        // rewrite-only conjuncts in `Post` phase, which do not drive RA lookups.
+        let has_parent_dynamic_filter = !is_mark_join
+            && parent_filters
+                .iter()
+                .any(|f| f.is::<DynamicFilterPhysicalExpr>());
+
         let mut left_desc =
             ChildFilterDescription::from_child(&left_parent_filters, &self.inputs.left)?;
-        if self.combiner.uses_right() || !parent_filters.is_empty() {
+        if self.combiner.uses_right() || has_parent_dynamic_filter {
             left_desc = left_desc.with_self_filter(Arc::clone(&self.left_lookup_filter));
         }
         let mut right_desc =
             ChildFilterDescription::from_child(&right_parent_filters, &self.inputs.right)?;
-        if self.combiner.uses_left() || !parent_filters.is_empty() {
+        if self.combiner.uses_left() || has_parent_dynamic_filter {
             right_desc = right_desc.with_self_filter(Arc::clone(&self.right_lookup_filter));
         }
 
@@ -1290,6 +1503,7 @@ impl ExecutionPlan for RankJoinExec {
                 self.mode,
                 self.sort_exprs.clone(),
                 self.combiner.clone(),
+                self.mark_eval.clone(),
                 Arc::clone(&self.left_lookup_filter),
                 Arc::clone(&self.right_lookup_filter),
                 parent_lookup_filters,
@@ -1398,6 +1612,7 @@ impl ExecutionPlan for RankJoinExec {
         } else {
             None
         };
+        let sa_ordered_side = self.sa_ordered_side(exact_primary_score.is_some());
         let parent_target_probed =
             vec![ParentTargetProbedKeys::default(); self.parent_lookup_filters.len()];
         let mut state = RankJoinStream {
@@ -1406,17 +1621,20 @@ impl ExecutionPlan for RankJoinExec {
             right_num_cols: self.inputs.right.schema().fields().len(),
             filter: self.filter.clone(),
             join_type: self.join_type,
+            mark_eval: self.mark_eval.clone(),
             projection: self.projection.clone(),
             output_ordering: self.sort_exprs.output.clone(),
             primary_score_is_f32,
             primary_sort_needs_exact_tie_break,
             exact_primary_score,
+            sa_ordered_side,
             combiner: self.combiner.clone(),
             parent_lookup_filters: self.parent_lookup_filters.clone(),
             parent_target_probed,
             left_cursor,
             right_cursor,
             candidate_heap: BinaryHeap::new(),
+            pending_mark_rows: HashMap::default(),
             emitted_pairs: HashSet::default(),
             emitted_semi_rows: HashSet::default(),
             next_sequence: 0,
@@ -1459,7 +1677,7 @@ impl ExecutionPlan for RankJoinExec {
                 {
                     let _timer = baseline_metrics.elapsed_compute().timer();
                     while let Some(side) = state.next_buffered_sa_side() {
-                        state.advance_one_row(side);
+                        state.advance_one_row(side)?;
                     }
                 }
 
@@ -1490,7 +1708,7 @@ impl ExecutionPlan for RankJoinExec {
                     NextIoStep::SaPull(pull_side) => {
                         if state.ensure_side_buffered(pull_side).await? {
                             let _timer = baseline_metrics.elapsed_compute().timer();
-                            state.advance_one_row(pull_side);
+                            state.advance_one_row(pull_side)?;
                         }
                     }
                     NextIoStep::Exhausted => break 'sa_loop,
@@ -1588,7 +1806,22 @@ struct HashTableEntry {
     from_sa: bool,
 }
 
-/// A joined candidate pair waiting in the max-heap until its score clears threshold `T`.
+/// Row reference payload of a [`CandidateMatch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum CandidateRows {
+    /// Matched pair for `Inner`, `LeftSemi`, and `RightSemi` joins.
+    Pair {
+        left_row: BufferedRowRef,
+        right_row: BufferedRowRef,
+    },
+    /// Preserved-side row plus boolean match flag for `LeftMark` / `RightMark` joins.
+    Mark {
+        preserved_row: BufferedRowRef,
+        matched: bool,
+    },
+}
+
+/// A joined candidate waiting in the max-heap until its score clears threshold `T`.
 #[derive(Debug, Clone)]
 struct CandidateMatch {
     /// Normalized rank value (`score` for `DESC`, `-score` for `ASC`) so the max-heap
@@ -1596,8 +1829,7 @@ struct CandidateMatch {
     rank_value: f64,
     /// Monotonically increasing insertion counter for deterministic FIFO tie-breaking.
     sequence: u64,
-    left_row: BufferedRowRef,
-    right_row: BufferedRowRef,
+    rows: CandidateRows,
 }
 
 impl CandidateMatch {
@@ -1615,15 +1847,33 @@ impl CandidateMatch {
         Self {
             rank_value,
             sequence,
-            left_row,
-            right_row,
+            rows: CandidateRows::Pair {
+                left_row,
+                right_row,
+            },
+        }
+    }
+
+    fn for_mark(
+        preserved_row: BufferedRowRef,
+        matched: bool,
+        rank_value: f64,
+        sequence: u64,
+    ) -> Self {
+        Self {
+            rank_value,
+            sequence,
+            rows: CandidateRows::Mark {
+                preserved_row,
+                matched,
+            },
         }
     }
 
     fn preserved_semi_row(&self, join_type: JoinType) -> Option<BufferedRowRef> {
-        match join_type {
-            JoinType::LeftSemi => Some(self.left_row),
-            JoinType::RightSemi => Some(self.right_row),
+        match (join_type, self.rows) {
+            (JoinType::LeftSemi, CandidateRows::Pair { left_row, .. }) => Some(left_row),
+            (JoinType::RightSemi, CandidateRows::Pair { right_row, .. }) => Some(right_row),
             _ => None,
         }
     }
@@ -1685,6 +1935,15 @@ impl CursorMode {
     }
 }
 
+/// Distinct join key queued from `SA` in rank order for `RA` probing on the opposite side.
+struct QueuedSaKey {
+    key: OwnedRow,
+    score: f64,
+    /// Earliest `sa_row_seq` among `SA` rows that queued this key (`u64::MAX` for keys
+    /// queued from `RA` rows rather than `SA`).
+    first_sa_seq: u64,
+}
+
 /// Wraps one child stream of [`RankJoinExec`], retaining pulled batches so matched rows
 /// can be assembled by `(BatchIndex, RowIndex)` when their candidate clears threshold `T`,
 /// and coordinating both Sorted Access (`SA`) window pulls and Random Access (`RA`) point lookups.
@@ -1699,21 +1958,25 @@ struct RankedInputCursor {
     batches: Vec<RecordBatch>,
     /// Per-row `f64` scores parallel to `batches`, indexed by `[batch_idx][row_idx]`.
     batch_scores: Vec<Vec<f64>>,
+    /// Starting `SA` row ordinal for each batch in `batches` (`0` for `RA` batches).
+    batch_base_seq: Vec<u64>,
+    sa_rows_ingested: u64,
     /// Hash table indexing all previously buffered rows of this input by join key.
     hash_table: HashMap<OwnedRow, Vec<HashTableEntry>>,
     sa_batch_idx: Option<usize>,
     current_batch_scores: Vec<f64>,
     current_batch_keys: Vec<Option<OwnedRow>>,
+    current_batch_short_circuit: Vec<bool>,
     current_row_idx: usize,
     top_score: Option<f64>,
     bottom_score: Option<f64>,
     sa_exhausted: bool,
     /// Total number of `SA` rows advanced from this cursor so far.
     sa_rows_advanced: usize,
-    /// Distinct keys from `SA` batches in rank order `(key, best_sa_score)` for tracking the
+    /// Distinct keys from `SA` batches in rank order for tracking the
     /// highest-ranking unresolved key (`s_unres`) for Tier-1 (`score > 0.0`) and
     /// Tier-2 (`score >= 0.0`) `RA` probes on the opposite side.
-    sa_keys_in_order: Vec<(OwnedRow, f64)>,
+    sa_keys_in_order: Vec<QueuedSaKey>,
     /// Maps each queued key in `sa_keys_in_order` to its best recorded score so duplicate keys
     /// with worse or equal scores can be skipped in `O(1)` time without scanning `sa_keys_in_order`.
     sa_queued_keys: HashMap<OwnedRow, f64>,
@@ -1756,10 +2019,13 @@ impl RankedInputCursor {
             mode,
             batches: Vec::new(),
             batch_scores: Vec::new(),
+            batch_base_seq: Vec::new(),
+            sa_rows_ingested: 0,
             hash_table: HashMap::default(),
             sa_batch_idx: None,
             current_batch_scores: Vec::new(),
             current_batch_keys: Vec::new(),
+            current_batch_short_circuit: Vec::new(),
             current_row_idx: 0,
             top_score: start_sa_exhausted.then_some(0.0),
             bottom_score: start_sa_exhausted.then_some(0.0),
@@ -1779,6 +2045,10 @@ impl RankedInputCursor {
 
     fn row_score(&self, row_ref: BufferedRowRef) -> f64 {
         self.batch_scores[row_ref.batch.0][row_ref.row.0]
+    }
+
+    fn sa_row_seq(&self, row_ref: BufferedRowRef) -> u64 {
+        self.batch_base_seq[row_ref.batch.0] + row_ref.row.0 as u64
     }
 
     fn has_buffered_rows(&self) -> bool {
@@ -1804,7 +2074,7 @@ impl RankedInputCursor {
         opposite_probed: &HashSet<OwnedRow>,
     ) {
         while self.next_unresolved_idx < self.sa_keys_in_order.len() {
-            let (key, _) = &self.sa_keys_in_order[self.next_unresolved_idx];
+            let key = &self.sa_keys_in_order[self.next_unresolved_idx].key;
             if opposite_positive_probed.contains(key) || opposite_probed.contains(key) {
                 self.next_unresolved_idx += 1;
             } else {
@@ -1812,7 +2082,7 @@ impl RankedInputCursor {
             }
         }
         while self.next_zero_unresolved_idx < self.sa_keys_in_order.len() {
-            let (key, _) = &self.sa_keys_in_order[self.next_zero_unresolved_idx];
+            let key = &self.sa_keys_in_order[self.next_zero_unresolved_idx].key;
             if opposite_probed.contains(key) {
                 self.next_zero_unresolved_idx += 1;
             } else {
@@ -1830,8 +2100,11 @@ impl RankedInputCursor {
     ) -> Option<f64> {
         self.sa_keys_in_order[self.next_unresolved_idx..]
             .iter()
-            .find(|(k, _)| !opposite_positive_probed.contains(k) && !opposite_probed.contains(k))
-            .map(|(_, s)| *s)
+            .find(|entry| {
+                !opposite_positive_probed.contains(&entry.key)
+                    && !opposite_probed.contains(&entry.key)
+            })
+            .map(|entry| entry.score)
     }
 
     /// Returns the score of the highest-ranked `SA` row whose join key has not yet been
@@ -1839,8 +2112,18 @@ impl RankedInputCursor {
     fn top_zero_unresolved_score(&self, opposite_probed: &HashSet<OwnedRow>) -> Option<f64> {
         self.sa_keys_in_order[self.next_zero_unresolved_idx..]
             .iter()
-            .find(|(k, _)| !opposite_probed.contains(k))
-            .map(|(_, s)| *s)
+            .find(|entry| !opposite_probed.contains(&entry.key))
+            .map(|entry| entry.score)
+    }
+
+    /// Returns the `first_sa_seq` of the earliest unresolved key on an `SA`-ordered single-sided
+    /// input (where `sa_keys_in_order` is strictly increasing in `first_sa_seq`), or `u64::MAX`
+    /// when all queued keys have been fully probed.
+    fn first_unresolved_sa_seq(&self, opposite_probed: &HashSet<OwnedRow>) -> u64 {
+        self.sa_keys_in_order[self.next_zero_unresolved_idx..]
+            .iter()
+            .find(|entry| !opposite_probed.contains(&entry.key))
+            .map_or(u64::MAX, |entry| entry.first_sa_seq)
     }
 
     fn scale_ra_batch_size(&mut self) {
@@ -1863,7 +2146,7 @@ impl RankedInputCursor {
         let max_keys = self.ra_batch_size;
         let mut out = Vec::new();
         while self.next_unresolved_idx < self.sa_keys_in_order.len() && out.len() < max_keys {
-            let (key, _) = &self.sa_keys_in_order[self.next_unresolved_idx];
+            let key = &self.sa_keys_in_order[self.next_unresolved_idx].key;
             self.next_unresolved_idx += 1;
             if !opposite_probed.contains(key) && opposite_positive_probed.insert(key.clone()) {
                 out.push(key.clone());
@@ -1888,14 +2171,15 @@ impl RankedInputCursor {
         let max_keys = self.ra_batch_size;
         let mut out = Vec::new();
         while self.next_zero_unresolved_idx < self.sa_keys_in_order.len() && out.len() < max_keys {
-            let (key, score) = &self.sa_keys_in_order[self.next_zero_unresolved_idx];
-            if !out.is_empty() && !include_score(*score) {
+            let entry = &self.sa_keys_in_order[self.next_zero_unresolved_idx];
+            if !out.is_empty() && !include_score(entry.score) {
                 break;
             }
+            let key = entry.key.clone();
             self.next_zero_unresolved_idx += 1;
             opposite_positive_probed.insert(key.clone());
             if opposite_probed.insert(key.clone()) {
-                out.push(key.clone());
+                out.push(key);
             }
         }
         if self.next_unresolved_idx < self.next_zero_unresolved_idx {
@@ -2015,18 +2299,22 @@ impl RankedInputCursor {
         }
 
         let batch_idx = self.batches.len();
+        let base_seq = self.sa_rows_ingested;
+        self.sa_rows_ingested += batch.num_rows() as u64;
         self.batches.push(batch);
         self.batch_scores.push(scores.clone());
+        self.batch_base_seq.push(base_seq);
         self.sa_batch_idx = Some(batch_idx);
         self.current_batch_scores = scores;
         self.current_batch_keys = keys;
+        self.current_batch_short_circuit.clear();
         self.current_row_idx = 0;
         Ok(())
     }
 
     /// Records a key in `sa_keys_in_order` while maintaining this cursor's rank order
     /// (`descending` or `ascending`).
-    fn record_positive_key(&mut self, key: OwnedRow, score: f64) {
+    fn record_positive_key(&mut self, key: OwnedRow, score: f64, first_sa_seq: u64) {
         let descending = self.sort_expr.options.descending;
         let is_better_or_eq = |a: f64, b: f64| if descending { a >= b } else { a <= b };
         let is_strictly_better = |a: f64, b: f64| if descending { a > b } else { a < b };
@@ -2036,29 +2324,45 @@ impl RankedInputCursor {
                 let pos = if self
                     .sa_keys_in_order
                     .last()
-                    .is_none_or(|(_, last_s)| is_better_or_eq(*last_s, score))
+                    .is_none_or(|last| is_better_or_eq(last.score, score))
                 {
                     self.sa_keys_in_order.len()
                 } else {
                     self.sa_keys_in_order
-                        .partition_point(|(_, s)| is_better_or_eq(*s, score))
+                        .partition_point(|e| is_better_or_eq(e.score, score))
                 };
-                self.sa_keys_in_order.insert(pos, (key, score));
+                self.sa_keys_in_order.insert(
+                    pos,
+                    QueuedSaKey {
+                        key,
+                        score,
+                        first_sa_seq,
+                    },
+                );
                 self.next_unresolved_idx = self.next_unresolved_idx.min(pos);
                 self.next_zero_unresolved_idx = self.next_zero_unresolved_idx.min(pos);
             }
             std::collections::hash_map::Entry::Occupied(mut entry) => {
                 if is_strictly_better(score, *entry.get()) {
                     entry.insert(score);
+                    let mut min_seq = first_sa_seq;
                     if let Some(existing_idx) =
-                        self.sa_keys_in_order.iter().position(|(k, _)| *k == key)
+                        self.sa_keys_in_order.iter().position(|e| e.key == key)
                     {
+                        min_seq = min_seq.min(self.sa_keys_in_order[existing_idx].first_sa_seq);
                         self.sa_keys_in_order.remove(existing_idx);
                     }
                     let pos = self
                         .sa_keys_in_order
-                        .partition_point(|(_, s)| is_better_or_eq(*s, score));
-                    self.sa_keys_in_order.insert(pos, (key, score));
+                        .partition_point(|e| is_better_or_eq(e.score, score));
+                    self.sa_keys_in_order.insert(
+                        pos,
+                        QueuedSaKey {
+                            key,
+                            score,
+                            first_sa_seq: min_seq,
+                        },
+                    );
                     self.next_unresolved_idx = self.next_unresolved_idx.min(pos);
                     self.next_zero_unresolved_idx = self.next_zero_unresolved_idx.min(pos);
                 }
@@ -2069,9 +2373,16 @@ impl RankedInputCursor {
     /// Advances the buffered `SA` cursor by one row, updating `bottom_score` and recording
     /// its key in `sa_keys_in_order` if the opposite side is `ra_capable`.
     fn advance_buffered_row(&mut self, record_for_ra: bool, opposite_probed: &HashSet<OwnedRow>) {
+        let batch_idx = self
+            .sa_batch_idx
+            .expect("advance_buffered_row called without buffered SA batch");
         let row_idx = self.current_row_idx;
         let score = self.current_batch_scores[row_idx];
         let key = self.current_batch_keys[row_idx].take();
+        let sa_seq = self.sa_row_seq(BufferedRowRef {
+            batch: BatchIndex(batch_idx),
+            row: RowIndex(row_idx),
+        });
         self.current_row_idx += 1;
         self.sa_rows_advanced += 1;
         self.bottom_score = Some(score);
@@ -2079,7 +2390,7 @@ impl RankedInputCursor {
             && let Some(k) = key
             && !opposite_probed.contains(&k)
         {
-            self.record_positive_key(k, score);
+            self.record_positive_key(k, score, sa_seq);
         }
     }
 }
@@ -2283,25 +2594,53 @@ impl ExactPrimaryScoreEval {
     }
 }
 
+/// Upper bounds separated into in-flight `RA` probes vs unseen `SA` frontier so
+/// `SA`-ordered single-sided joins can stream ready rows without buffering entire
+/// tied-score groups.
+#[derive(Debug, Clone, Copy)]
+struct ReadinessThresholds {
+    u_ra: f64,
+    u_sa: f64,
+    /// Earliest `sa_row_seq` among keys on `sa_ordered_side` still awaiting `RA` resolution
+    /// (`0` if the opposite side is still streaming without `RA`; `u64::MAX` when all queued
+    /// keys are resolved or `sa_ordered_side` is `None`).
+    first_unresolved_sa_seq: u64,
+}
+
 /// Streaming state machine for [`RankJoinExec`].
+///
+/// TODO: Split `RankJoinStream` into separate stream implementations (for example,
+/// separating `LeftMark`/`RightMark` and/or `LeftSemi`/`RightSemi` streams from
+/// inner pair joins), following upstream DataFusion's split between
+/// `RegularHashJoinStream` (inner/left/right/full) and `HashJoinStream`
+/// (semi/anti/mark) in apache/datafusion#27399. Today `RankJoinStream` weaves
+/// mark-join branches through the shared pair-join state machine and represents
+/// `CandidateRows::Pair` vs `CandidateRows::Mark` as a runtime enum, which makes
+/// `SA`-only vs cascading parent-`RA` contracts easy to violate.
 struct RankJoinStream {
     schema: SchemaRef,
     left_num_cols: usize,
     right_num_cols: usize,
     filter: Option<JoinFilter>,
     join_type: JoinType,
+    mark_eval: MarkEvalMode,
     projection: Option<Vec<usize>>,
     output_ordering: LexOrdering,
     primary_score_is_f32: bool,
     primary_sort_needs_exact_tie_break: bool,
     exact_primary_score: Option<ExactPrimaryScoreEval>,
+    /// Single `SA` side whose stream already guarantees `output_ordering` in full.
+    sa_ordered_side: Option<AdvanceSide>,
     combiner: ScoreCombiner,
     parent_lookup_filters: Vec<(JoinSide, Arc<dyn PhysicalExpr>)>,
     parent_target_probed: Vec<ParentTargetProbedKeys>,
     left_cursor: RankedInputCursor,
     right_cursor: RankedInputCursor,
     candidate_heap: BinaryHeap<CandidateMatch>,
-    emitted_pairs: HashSet<(BufferedRowRef, BufferedRowRef)>,
+    /// Preserved-side rows in a `LeftMark` / `RightMark` join waiting for their join key
+    /// to be resolved by an `RA` lookup on the opposite side.
+    pending_mark_rows: HashMap<OwnedRow, Vec<(BufferedRowRef, f64)>>,
+    emitted_pairs: HashSet<CandidateRows>,
     emitted_semi_rows: HashSet<BufferedRowRef>,
     next_sequence: u64,
     initialized: bool,
@@ -2310,6 +2649,24 @@ struct RankJoinStream {
 }
 
 impl RankJoinStream {
+    fn mark_preserved_side(&self) -> Option<AdvanceSide> {
+        match self.join_type {
+            JoinType::LeftMark => Some(AdvanceSide::Left),
+            JoinType::RightMark => Some(AdvanceSide::Right),
+            _ => None,
+        }
+    }
+
+    fn mark_drop_unmatched(&self) -> bool {
+        matches!(
+            self.mark_eval,
+            MarkEvalMode::Mark {
+                drop_unmatched: true,
+                ..
+            }
+        )
+    }
+
     fn is_semi_row_emitted(&self, cand: &CandidateMatch) -> bool {
         cand.preserved_semi_row(self.join_type)
             .is_some_and(|r| self.emitted_semi_rows.contains(&r))
@@ -2319,7 +2676,10 @@ impl RankJoinStream {
         &mut self,
         mut candidates: Vec<CandidateMatch>,
     ) -> Result<Vec<CandidateMatch>> {
+        // For `LeftMark` / `RightMark`, `self.filter` is already applied during mark
+        // resolution so `CandidateRows::Mark` rows never re-run `apply_join_filter`.
         if let Some(filter) = &self.filter
+            && self.mark_preserved_side().is_none()
             && !candidates.is_empty()
         {
             candidates = self.apply_join_filter(filter, candidates)?;
@@ -2435,8 +2795,22 @@ impl RankJoinStream {
         let (u_ra_l_pos, u_ra_l_zero) = self.compute_side_ra_bounds(AdvanceSide::Left, right_bound);
         let (u_ra_r_pos, u_ra_r_zero) = self.compute_side_ra_bounds(AdvanceSide::Right, left_bound);
 
-        let u_sa = if self.left_cursor.sa_fully_consumed() && self.right_cursor.sa_fully_consumed()
-        {
+        let u_sa = if let Some(preserved_side) = self.mark_preserved_side() {
+            // In a single-sided mark join, the preserved side continues producing rows even
+            // when the opposite side is empty / exhausted (`opp_bound == None`).
+            let preserved_cursor = self.cursor(preserved_side);
+            if preserved_cursor.sa_fully_consumed() {
+                f64::NEG_INFINITY
+            } else if let Some(s) = preserved_cursor.bottom_score {
+                self.to_rank_value(self.combiner.eval(InputScorePair::for_side(
+                    preserved_side,
+                    s,
+                    0.0,
+                )))
+            } else {
+                f64::NEG_INFINITY
+            }
+        } else if self.left_cursor.sa_fully_consumed() && self.right_cursor.sa_fully_consumed() {
             f64::NEG_INFINITY
         } else {
             match (left_bound, right_bound) {
@@ -2470,16 +2844,48 @@ impl RankJoinStream {
         )
     }
 
-    /// Global stopping threshold `T = max(u_ra_l, u_ra_r, u_sa)`, widened by
-    /// `EXACT_SCORE_REL_SLACK` when candidates are ranked by exact `output_ordering[0]`
-    /// while bounds are computed via a regrouped `ScoreCombiner`.
-    fn stopping_threshold(&self) -> f64 {
+    /// Readiness thresholds `(u_ra, u_sa)` widened by `EXACT_SCORE_REL_SLACK` when
+    /// candidates are ranked by exact `output_ordering[0]` while bounds are computed via
+    /// a regrouped `ScoreCombiner`.
+    fn readiness_thresholds(&self) -> ReadinessThresholds {
         let (u_ra_l, u_ra_r, u_sa) = self.compute_bounds();
-        let raw = u_ra_l.max(u_ra_r).max(u_sa);
+        let (u_ra, u_sa, first_unresolved_sa_seq) = match self.sa_ordered_side {
+            Some(AdvanceSide::Left) => {
+                // `u_ra_r` bounds unseen `Left` SA rows paired with already-seen `Right` rows;
+                // because `Left` determines the full output ordering, it is an `SA`-frontier
+                // bound (`u_sa`), not an in-flight `RA` probe bound.
+                let first_seq = if self.right_cursor.ra_capable {
+                    self.left_cursor
+                        .first_unresolved_sa_seq(&self.right_cursor.ra_probed_keys)
+                } else {
+                    0
+                };
+                (u_ra_l, u_sa.max(u_ra_r), first_seq)
+            }
+            Some(AdvanceSide::Right) => {
+                // Symmetric: `u_ra_l` bounds unseen `Right` SA rows paired with seen `Left` rows.
+                let first_seq = if self.left_cursor.ra_capable {
+                    self.right_cursor
+                        .first_unresolved_sa_seq(&self.left_cursor.ra_probed_keys)
+                } else {
+                    0
+                };
+                (u_ra_r, u_sa.max(u_ra_l), first_seq)
+            }
+            None => (u_ra_l.max(u_ra_r), u_sa, u64::MAX),
+        };
         if self.exact_primary_score.is_some() {
-            ExactPrimaryScoreEval::threshold_upper_bound(raw)
+            ReadinessThresholds {
+                u_ra: ExactPrimaryScoreEval::threshold_upper_bound(u_ra),
+                u_sa: ExactPrimaryScoreEval::threshold_upper_bound(u_sa),
+                first_unresolved_sa_seq,
+            }
         } else {
-            raw
+            ReadinessThresholds {
+                u_ra,
+                u_sa,
+                first_unresolved_sa_seq,
+            }
         }
     }
 
@@ -2487,13 +2893,30 @@ impl RankJoinStream {
         self.output_ordering.len() > 1 || self.primary_sort_needs_exact_tie_break
     }
 
-    fn candidate_is_ready(&self, rank_value: f64, threshold: f64) -> bool {
-        if threshold == f64::NEG_INFINITY {
-            true
-        } else if self.has_tie_breakers() {
-            rank_value > threshold
+    fn candidate_is_ready(&self, cand: &CandidateMatch, thresholds: ReadinessThresholds) -> bool {
+        if let Some(sa_side) = self.sa_ordered_side {
+            let ra_clear = thresholds.u_ra == f64::NEG_INFINITY
+                || cand.rank_value > thresholds.u_ra
+                || (cand.rank_value >= thresholds.u_ra
+                    && (!self.has_tie_breakers()
+                        || cand.sequence < thresholds.first_unresolved_sa_seq));
+            if !ra_clear {
+                return false;
+            }
+            let sa_advanced = self.cursor(sa_side).sa_rows_advanced as u64;
+            thresholds.u_sa == f64::NEG_INFINITY
+                || cand.rank_value > thresholds.u_sa
+                || (cand.rank_value >= thresholds.u_sa
+                    && (!self.has_tie_breakers() || cand.sequence < sa_advanced))
         } else {
-            rank_value >= threshold
+            let threshold = thresholds.u_ra.max(thresholds.u_sa);
+            if threshold == f64::NEG_INFINITY {
+                true
+            } else if self.has_tie_breakers() {
+                cand.rank_value > threshold
+            } else {
+                cand.rank_value >= threshold
+            }
         }
     }
 
@@ -2520,13 +2943,206 @@ impl RankJoinStream {
     }
 
     /// Advances the specified side's `SA` cursor by one buffered row, lowering `bottom_score`
-    /// and recording its join key for `RA` probing on the opposite side.
-    fn advance_one_row(&mut self, side: AdvanceSide) {
+    /// and recording its join key for `RA` probing on the opposite side (or resolving mark-join
+    /// rows immediately when short-circuited, NULL-keyed, or already probed).
+    fn advance_one_row(&mut self, side: AdvanceSide) -> Result<()> {
+        if self.mark_preserved_side() == Some(side) {
+            return self.advance_mark_row(side);
+        }
         let (cursor, opp_cursor) = match side {
             AdvanceSide::Left => (&mut self.left_cursor, &self.right_cursor),
             AdvanceSide::Right => (&mut self.right_cursor, &self.left_cursor),
         };
         cursor.advance_buffered_row(opp_cursor.ra_capable, &opp_cursor.ra_probed_keys);
+        Ok(())
+    }
+
+    fn advance_mark_row(&mut self, side: AdvanceSide) -> Result<()> {
+        let drop_unmatched = self.mark_drop_unmatched();
+        let (row_ref, score, key_opt, short_circuited, opp_already_resolved) = {
+            let (cursor, opp_cursor) = match side {
+                AdvanceSide::Left => (&mut self.left_cursor, &self.right_cursor),
+                AdvanceSide::Right => (&mut self.right_cursor, &self.left_cursor),
+            };
+            let batch_idx = cursor
+                .sa_batch_idx
+                .expect("advance_mark_row called without buffered SA batch");
+            let row_idx = cursor.current_row_idx;
+            let score = cursor.current_batch_scores[row_idx];
+            let key_opt = cursor.current_batch_keys[row_idx].take();
+            let short_circuited = cursor
+                .current_batch_short_circuit
+                .get(row_idx)
+                .copied()
+                .unwrap_or(false);
+            cursor.current_row_idx += 1;
+            cursor.sa_rows_advanced += 1;
+            cursor.bottom_score = Some(score);
+            let row_ref = BufferedRowRef {
+                batch: BatchIndex(batch_idx),
+                row: RowIndex(row_idx),
+            };
+            let opp_already_resolved = key_opt
+                .as_ref()
+                .is_some_and(|k| !opp_cursor.ra_capable || opp_cursor.ra_probed_keys.contains(k));
+            if !short_circuited
+                && !opp_already_resolved
+                && let Some(ref k) = key_opt
+            {
+                let sa_seq = cursor.sa_row_seq(row_ref);
+                cursor.record_positive_key(k.clone(), score, sa_seq);
+            }
+            (
+                row_ref,
+                score,
+                key_opt,
+                short_circuited,
+                opp_already_resolved,
+            )
+        };
+
+        if short_circuited {
+            self.push_mark_candidate(side, row_ref, score, false);
+            return Ok(());
+        }
+
+        let Some(key) = key_opt else {
+            // NULL join key can never match under `NullEqualsNothing`: skip RA.
+            if !drop_unmatched {
+                self.push_mark_candidate(side, row_ref, score, false);
+            }
+            return Ok(());
+        };
+
+        if opp_already_resolved {
+            self.resolve_mark_rows_for_key(side, &key, vec![(row_ref, score)])?;
+        } else {
+            self.pending_mark_rows
+                .entry(key)
+                .or_default()
+                .push((row_ref, score));
+        }
+        Ok(())
+    }
+
+    fn push_mark_candidate(
+        &mut self,
+        preserved_side: AdvanceSide,
+        preserved_row: BufferedRowRef,
+        score: f64,
+        matched: bool,
+    ) {
+        let rank_value = self.to_rank_value(self.combiner.eval(InputScorePair::for_side(
+            preserved_side,
+            score,
+            0.0,
+        )));
+        let seq = if self.sa_ordered_side == Some(preserved_side) {
+            self.cursor(preserved_side).sa_row_seq(preserved_row)
+        } else {
+            let seq = self.next_sequence;
+            self.next_sequence += 1;
+            seq
+        };
+        self.candidate_heap.push(CandidateMatch::for_mark(
+            preserved_row,
+            matched,
+            rank_value,
+            seq,
+        ));
+    }
+
+    fn resolve_mark_rows_for_key(
+        &mut self,
+        preserved_side: AdvanceSide,
+        key: &OwnedRow,
+        rows: Vec<(BufferedRowRef, f64)>,
+    ) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let drop_unmatched = self.mark_drop_unmatched();
+        let opp_entries: Vec<BufferedRowRef> = self
+            .cursor(preserved_side.opposite())
+            .hash_table
+            .get(key)
+            .map(|entries| entries.iter().map(|e| e.row_ref).collect())
+            .unwrap_or_default();
+
+        if opp_entries.is_empty() {
+            if !drop_unmatched {
+                for (row_ref, score) in rows {
+                    self.push_mark_candidate(preserved_side, row_ref, score, false);
+                }
+            }
+            return Ok(());
+        }
+
+        let matched_set: Option<HashSet<BufferedRowRef>> = if let Some(filter) = &self.filter {
+            let mut pairs = Vec::with_capacity(rows.len() * opp_entries.len());
+            for &(row_ref, _) in &rows {
+                for &opp_ref in &opp_entries {
+                    pairs.push(CandidateMatch::for_side(
+                        preserved_side,
+                        row_ref,
+                        opp_ref,
+                        0.0,
+                        0,
+                    ));
+                }
+            }
+            let surviving = self.apply_join_filter(filter, pairs)?;
+            let mut set = HashSet::default();
+            for cand in surviving {
+                if let CandidateRows::Pair {
+                    left_row,
+                    right_row,
+                } = cand.rows
+                {
+                    let preserved = match preserved_side {
+                        AdvanceSide::Left => left_row,
+                        AdvanceSide::Right => right_row,
+                    };
+                    set.insert(preserved);
+                }
+            }
+            Some(set)
+        } else {
+            None
+        };
+
+        for (row_ref, score) in rows {
+            let matched = match &matched_set {
+                Some(set) => set.contains(&row_ref),
+                None => true,
+            };
+            if matched || !drop_unmatched {
+                self.push_mark_candidate(preserved_side, row_ref, score, matched);
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve_pending_mark_keys(&mut self, keys: &[OwnedRow]) -> Result<()> {
+        let Some(preserved_side) = self.mark_preserved_side() else {
+            return Ok(());
+        };
+        for key in keys {
+            if let Some(rows) = self.pending_mark_rows.remove(key) {
+                self.resolve_mark_rows_for_key(preserved_side, key, rows)?;
+            }
+        }
+        // If the opposite side just exhausted (`!ra_capable`), resolve every remaining
+        // pending key immediately against whatever is already in its hash table.
+        if !self.cursor(preserved_side.opposite()).ra_capable && !self.pending_mark_rows.is_empty()
+        {
+            let remaining: Vec<(OwnedRow, Vec<(BufferedRowRef, f64)>)> =
+                self.pending_mark_rows.drain().collect();
+            for (key, rows) in remaining {
+                self.resolve_mark_rows_for_key(preserved_side, &key, rows)?;
+            }
+        }
+        Ok(())
     }
 
     /// Evaluates `self.output_ordering[0].expr` on `candidates` (interleaving only the columns
@@ -2565,9 +3181,42 @@ impl RankJoinStream {
 
     /// Inserts all rows of the newly pulled `SA` batch on `side` into `side`'s hash table
     /// (`from_sa: true`) and pairs them with existing entries in the opposite hash table.
+    ///
+    /// For `LeftMark` / `RightMark` joins on the preserved side, evaluates any `short_circuit`
+    /// predicate vectorized once for the batch and defers per-row resolution to `advance_mark_row`.
     fn insert_current_sa_batch_into_hash_table(&mut self, side: AdvanceSide) -> Result<()> {
         let elapsed_compute = self.elapsed_compute.clone();
         let _timer = elapsed_compute.timer();
+        if self.mark_preserved_side() == Some(side) {
+            let short_circuit_expr = match &self.mark_eval {
+                MarkEvalMode::Mark { short_circuit, .. } => short_circuit.clone(),
+                MarkEvalMode::None => None,
+            };
+            let cursor = self.cursor_mut(side);
+            let Some(batch_idx) = cursor.sa_batch_idx else {
+                return Ok(());
+            };
+            let batch = &cursor.batches[batch_idx];
+            let num_rows = batch.num_rows();
+            if let Some(sc_expr) = short_circuit_expr {
+                let arr = sc_expr.evaluate(batch)?.into_array(num_rows)?;
+                let bools = arr
+                    .as_any()
+                    .downcast_ref::<BooleanArray>()
+                    .ok_or_else(|| {
+                        DataFusionError::Internal(
+                            "RankJoinStream: mark short_circuit expression did not evaluate to BooleanArray"
+                                .into(),
+                        )
+                    })?;
+                cursor.current_batch_short_circuit = (0..num_rows)
+                    .map(|i| !bools.is_null(i) && bools.value(i))
+                    .collect();
+            } else {
+                cursor.current_batch_short_circuit.clear();
+            }
+            return Ok(());
+        }
         let primary_score_is_f32 = self.primary_score_is_f32;
         let descending = self.output_ordering[0].options.descending;
         let use_exact_rank = self.exact_primary_score.is_some();
@@ -2592,8 +3241,15 @@ impl RankJoinStream {
                 };
                 if let Some(matches) = opp_cursor.hash_table.get(&key) {
                     for opp_entry in matches {
-                        let seq = self.next_sequence;
-                        self.next_sequence += 1;
+                        let seq = match self.sa_ordered_side {
+                            Some(s) if s == side => cursor.sa_row_seq(row_ref),
+                            Some(_) => opp_cursor.sa_row_seq(opp_entry.row_ref),
+                            None => {
+                                let seq = self.next_sequence;
+                                self.next_sequence += 1;
+                                seq
+                            }
+                        };
                         let rank_value = if use_exact_rank {
                             0.0
                         } else {
@@ -2656,6 +3312,7 @@ impl RankJoinStream {
         let primary_score_is_f32 = self.primary_score_is_f32;
         let descending = self.output_ordering[0].options.descending;
         let use_exact_rank = self.exact_primary_score.is_some();
+        let is_mark_join = self.mark_preserved_side().is_some();
         let mut pending_exact = Vec::new();
         {
             let (cursor, opp_cursor) = match side {
@@ -2669,9 +3326,15 @@ impl RankJoinStream {
                 &scores,
                 &keys,
             )?;
+            debug_assert_ne!(
+                self.sa_ordered_side,
+                Some(side),
+                "SA-ordered single-sided input must not receive RA batches"
+            );
             let batch_idx = cursor.batches.len();
             cursor.batches.push(batch);
             cursor.batch_scores.push(scores.clone());
+            cursor.batch_base_seq.push(0);
             for (row_idx, (score, key_opt)) in scores.into_iter().zip(keys).enumerate() {
                 let Some(key) = key_opt else {
                     continue;
@@ -2685,10 +3348,17 @@ impl RankJoinStream {
                     CursorMode::ScoredConjunctive => true,
                     CursorMode::ScoredDisjunctive => score > 0.0,
                 };
-                if let Some(matches) = opp_cursor.hash_table.get(&key) {
+                if !is_mark_join && let Some(matches) = opp_cursor.hash_table.get(&key) {
                     for opp_entry in matches.iter().filter(|e| from_sa || e.from_sa) {
-                        let seq = self.next_sequence;
-                        self.next_sequence += 1;
+                        let seq = match self.sa_ordered_side {
+                            Some(s) if s == side => cursor.sa_row_seq(row_ref),
+                            Some(_) => opp_cursor.sa_row_seq(opp_entry.row_ref),
+                            None => {
+                                let seq = self.next_sequence;
+                                self.next_sequence += 1;
+                                seq
+                            }
+                        };
                         let rank_value = if use_exact_rank {
                             0.0
                         } else {
@@ -2717,7 +3387,7 @@ impl RankJoinStream {
                     }
                 }
                 if from_sa && opp_cursor.ra_capable && !opp_cursor.ra_probed_keys.contains(&key) {
-                    cursor.record_positive_key(key.clone(), score);
+                    cursor.record_positive_key(key.clone(), score, u64::MAX);
                 }
                 cursor
                     .hash_table
@@ -2847,20 +3517,20 @@ impl RankJoinStream {
         let _ = update_lookup_filter(&lookup_filter, lit(true));
 
         match next_res {
-            Some(Err(e)) => Err(e),
+            Some(Err(e)) => return Err(e),
             None => {
                 let target_cursor = self.cursor_mut(side);
                 target_cursor.sa_exhausted = true;
                 target_cursor.ra_capable = false;
-                Ok(())
             }
             Some(Ok(batch)) => {
                 if batch.num_rows() > 0 {
                     self.ingest_ra_batch(side, batch)?;
                 }
-                Ok(())
             }
         }
+        self.resolve_pending_mark_keys(keys)?;
+        Ok(())
     }
 
     /// Executes a cascading `RA` lookup requested by a parent [`RankJoinExec`].
@@ -3041,7 +3711,7 @@ impl RankJoinStream {
                 }
                 let cand =
                     CandidateMatch::for_side(target_side, *target_row_ref, opp_row_ref, 0.0, 0);
-                if self.emitted_pairs.insert((cand.left_row, cand.right_row))
+                if self.emitted_pairs.insert(cand.rows)
                     && !cand
                         .preserved_semi_row(self.join_type)
                         .is_some_and(|r| self.emitted_semi_rows.contains(&r))
@@ -3073,31 +3743,28 @@ impl RankJoinStream {
     fn drain_ready_batch(&mut self) -> Result<Option<RecordBatch>> {
         let elapsed_compute = self.elapsed_compute.clone();
         let _timer = elapsed_compute.timer();
-        let threshold = self.stopping_threshold();
+        let thresholds = self.readiness_thresholds();
+        let preserve_tie_groups = self.has_tie_breakers() && self.sa_ordered_side.is_none();
         let mut ready = Vec::new();
         while let Some(top) = self.candidate_heap.peek() {
-            if !self.candidate_is_ready(top.rank_value, threshold) {
+            if !self.candidate_is_ready(top, thresholds) {
                 break;
             }
             let popped = self.candidate_heap.pop().unwrap();
-            if !self
-                .emitted_pairs
-                .insert((popped.left_row, popped.right_row))
-                || self.is_semi_row_emitted(&popped)
-            {
+            if !self.emitted_pairs.insert(popped.rows) || self.is_semi_row_emitted(&popped) {
                 continue;
             }
             let last_rank_value = popped.rank_value;
             ready.push(popped);
 
             if ready.len() >= self.batch_size {
-                if self.has_tie_breakers() {
+                if preserve_tie_groups {
                     // Drain any remaining ties with the exact same `rank_value` so that
                     // tie-breaking across secondary sort columns never splits a tie group.
                     while let Some(next) = self.candidate_heap.peek() {
                         if next.rank_value.to_bits() == last_rank_value.to_bits() {
                             let tie = self.candidate_heap.pop().unwrap();
-                            if self.emitted_pairs.insert((tie.left_row, tie.right_row))
+                            if self.emitted_pairs.insert(tie.rows)
                                 && !self.is_semi_row_emitted(&tie)
                             {
                                 ready.push(tie);
@@ -3117,7 +3784,7 @@ impl RankJoinStream {
         }
 
         let batch = self.materialize_batch(&ready)?;
-        if self.has_tie_breakers() && batch.num_rows() > 1 {
+        if preserve_tie_groups && batch.num_rows() > 1 {
             let sorted = sort_batch(&batch, &self.output_ordering, None)?;
             return Ok(Some(sorted));
         }
@@ -3129,14 +3796,21 @@ impl RankJoinStream {
         filter: &JoinFilter,
         candidates: Vec<CandidateMatch>,
     ) -> Result<Vec<CandidateMatch>> {
-        let left_indices: Vec<(usize, usize)> = candidates
-            .iter()
-            .map(|c| (c.left_row.batch.0, c.left_row.row.0))
-            .collect();
-        let right_indices: Vec<(usize, usize)> = candidates
-            .iter()
-            .map(|c| (c.right_row.batch.0, c.right_row.row.0))
-            .collect();
+        let mut left_indices = Vec::with_capacity(candidates.len());
+        let mut right_indices = Vec::with_capacity(candidates.len());
+        for c in &candidates {
+            let CandidateRows::Pair {
+                left_row,
+                right_row,
+            } = c.rows
+            else {
+                return internal_err!(
+                    "RankJoinStream: apply_join_filter expected CandidateRows::Pair"
+                );
+            };
+            left_indices.push((left_row.batch.0, left_row.row.0));
+            right_indices.push((right_row.batch.0, right_row.row.0));
+        }
 
         let mut filter_columns = Vec::with_capacity(filter.column_indices().len());
         for col_idx in filter.column_indices() {
@@ -3196,14 +3870,66 @@ impl RankJoinStream {
         schema: &SchemaRef,
         referenced_cols: Option<&HashSet<usize>>,
     ) -> Result<RecordBatch> {
-        let left_indices: Vec<(usize, usize)> = candidates
-            .iter()
-            .map(|c| (c.left_row.batch.0, c.left_row.row.0))
-            .collect();
-        let right_indices: Vec<(usize, usize)> = candidates
-            .iter()
-            .map(|c| (c.right_row.batch.0, c.right_row.row.0))
-            .collect();
+        if let Some(preserved_side) = self.mark_preserved_side() {
+            let preserved_num_cols = match preserved_side {
+                AdvanceSide::Left => self.left_num_cols,
+                AdvanceSide::Right => self.right_num_cols,
+            };
+            let total_unprojected = preserved_num_cols + 1;
+            let output_col_indices: Vec<usize> = match &self.projection {
+                Some(proj) => proj.clone(),
+                None => (0..total_unprojected).collect(),
+            };
+            let mut preserved_indices = Vec::with_capacity(candidates.len());
+            let mut mark_values = Vec::with_capacity(candidates.len());
+            for c in candidates {
+                let CandidateRows::Mark {
+                    preserved_row,
+                    matched,
+                } = c.rows
+                else {
+                    return internal_err!("RankJoinStream: mark join expected CandidateRows::Mark");
+                };
+                preserved_indices.push((preserved_row.batch.0, preserved_row.row.0));
+                mark_values.push(matched);
+            }
+            let preserved_batches = &self.cursor(preserved_side).batches;
+            let mut columns = Vec::with_capacity(output_col_indices.len());
+            for (out_pos, join_col_idx) in output_col_indices.into_iter().enumerate() {
+                if referenced_cols.is_some_and(|cols| !cols.contains(&out_pos)) {
+                    columns.push(new_null_array(
+                        schema.field(out_pos).data_type(),
+                        candidates.len(),
+                    ));
+                    continue;
+                }
+                let array = if join_col_idx < preserved_num_cols {
+                    Self::interleave_column(preserved_batches, join_col_idx, &preserved_indices)?
+                } else {
+                    Arc::new(BooleanArray::from(mark_values.clone())) as ArrayRef
+                };
+                columns.push(array);
+            }
+            return Ok(RecordBatch::try_new_with_options(
+                Arc::clone(schema),
+                columns,
+                &RecordBatchOptions::new().with_row_count(Some(candidates.len())),
+            )?);
+        }
+
+        let mut left_indices = Vec::with_capacity(candidates.len());
+        let mut right_indices = Vec::with_capacity(candidates.len());
+        for c in candidates {
+            let CandidateRows::Pair {
+                left_row,
+                right_row,
+            } = c.rows
+            else {
+                return internal_err!("RankJoinStream: non-mark join expected CandidateRows::Pair");
+            };
+            left_indices.push((left_row.batch.0, left_row.row.0));
+            right_indices.push((right_row.batch.0, right_row.row.0));
+        }
 
         let (join_left_cols, total_unprojected) = match self.join_type {
             JoinType::LeftSemi => (self.left_num_cols, self.left_num_cols),
@@ -3261,10 +3987,10 @@ impl RankJoinStream {
         }
         self.initialized = true;
         if self.left_cursor.has_buffered_rows() {
-            self.advance_one_row(AdvanceSide::Left);
+            self.advance_one_row(AdvanceSide::Left)?;
         }
         if self.right_cursor.has_buffered_rows() {
-            self.advance_one_row(AdvanceSide::Right);
+            self.advance_one_row(AdvanceSide::Right)?;
         }
         Ok(())
     }
@@ -3280,16 +4006,27 @@ impl RankJoinStream {
         Ok(has_buffered)
     }
 
-    /// Returns `true` if the top candidate in `candidate_heap` beats `stopping_threshold()`.
+    /// Returns `true` if the top candidate in `candidate_heap` clears `readiness_thresholds()`.
     fn has_ready_candidates(&self) -> bool {
-        let threshold = self.stopping_threshold();
+        let thresholds = self.readiness_thresholds();
         self.candidate_heap
             .peek()
-            .is_some_and(|top| self.candidate_is_ready(top.rank_value, threshold))
+            .is_some_and(|top| self.candidate_is_ready(top, thresholds))
     }
 
-    /// Returns `true` if either input is completely empty and cannot produce rows via `SA` or `RA`.
+    /// Returns `true` if no further output rows can ever be produced because a required input is
+    /// completely empty and exhausted. For `LeftMark` / `RightMark`, only the preserved side being
+    /// empty terminates early — an empty opposite side still allows short-circuited or unmatched
+    /// preserved rows to stream out.
     fn has_empty_exhausted_input(&self) -> bool {
+        if let Some(preserved_side) = self.mark_preserved_side() {
+            let preserved = self.cursor(preserved_side);
+            return preserved.sa_fully_consumed()
+                && !preserved.ra_capable
+                && preserved.batches.is_empty()
+                && self.candidate_heap.is_empty()
+                && self.pending_mark_rows.is_empty();
+        }
         [&self.left_cursor, &self.right_cursor]
             .into_iter()
             .any(|c| c.sa_fully_consumed() && !c.ra_capable && c.hash_table.is_empty())

@@ -44,7 +44,9 @@ use crate::postgres::customscan::datafusion::translator::{
     PredicateTranslator, node_tag_debug, type_name,
 };
 use crate::postgres::customscan::expr_eval::InputVarInfo;
-use crate::postgres::customscan::pg_expr_udf::{InputDecode, PG_EXPR_UDF_PREFIX, PgExprUdf};
+use crate::postgres::customscan::pg_expr_udf::{
+    InputDecode, PG_EXPR_UDF_PREFIX, PgExprUdf, PgExprVolatility,
+};
 use crate::postgres::node::NodeExt;
 use crate::postgres::types_arrow::udf_pg_type_to_arrow;
 
@@ -562,9 +564,10 @@ impl<'a> PredicateTranslator<'a> {
         if node.contains_param()
             || node.contains_type(pg_sys::NodeTag::T_SubPlan)
             || node.contains_functions(&crate::postgres::customscan::score_funcoids())
+            || crate::api::operator::expr_contains_search_predicate(node)
         {
             pgrx::debug1!(
-                "PredicateTranslator: declining UDF wrap for expression containing Param, SubPlan, or score function [{}] | {}",
+                "PredicateTranslator: declining UDF wrap for expression containing Param, SubPlan, score function, or search predicate [{}] | {}",
                 node_tag_debug(node),
                 self.deparse_for_debug(node)
             );
@@ -597,14 +600,22 @@ impl<'a> PredicateTranslator<'a> {
             let varno = (*var_ptr).varno as pg_sys::Index;
             let varattno = (*var_ptr).varattno;
 
-            // varattno <= 0 (whole-row / system columns) are never UDF
-            // inputs. varno == 0 with a positive attno is the joinscan
-            // window-aggregate input sentinel (window_func::
+            // varattno <= 0 (whole-row / system columns such as ctid, xmin,
+            // tableoid) cannot be bound into PgExprUdf's virtual tuple slot;
+            // leaving them unrewritten would dereference NULL `ecxt_scantuple`
+            // at execution time. varno == 0 with a positive attno is the
+            // joinscan window-aggregate input sentinel (window_func::
             // rewrite_window_funcs_to_sentinels) — kept, and resolved by the
-            // mapper below like any other column; other varno == 0 Vars do
-            // not occur in planner expression trees.
+            // mapper below like any other column.
             if varattno <= 0 {
-                continue;
+                pgrx::debug1!(
+                    "PredicateTranslator: declining UDF wrap for system/whole-row Var [{}] varno={}, varattno={} | {}",
+                    node_tag_debug(node),
+                    varno,
+                    varattno,
+                    self.deparse_for_debug(node)
+                );
+                return None;
             }
             // Skip internal join sentinels (INNER_VAR, OUTER_VAR) but allow
             // INDEX_VAR — it references the custom scan's own output tlist
@@ -661,6 +672,13 @@ impl<'a> PredicateTranslator<'a> {
         let pg_expr_string = CStr::from_ptr(node_str).to_string_lossy().into_owned();
         pg_sys::pfree(node_str.cast());
 
+        let volatility = if pg_sys::contain_volatile_functions(node) {
+            PgExprVolatility::Volatile
+        } else if pg_sys::contain_mutable_functions(node) {
+            PgExprVolatility::Stable
+        } else {
+            PgExprVolatility::Immutable
+        };
         let udf_name = PgExprUdf::stable_name(node_tag_label((*node).type_), node);
         let udf = PgExprUdf::new(
             udf_name,
@@ -668,6 +686,7 @@ impl<'a> PredicateTranslator<'a> {
             input_vars,
             input_decodes,
             result_type_oid,
+            volatility,
         )?;
 
         Some(Expr::ScalarFunction(ScalarFunction::new_udf(

@@ -77,6 +77,26 @@ pub enum InputDecode {
     JsonDocument,
 }
 
+/// Volatility classification of a wrapped PostgreSQL expression, mapped 1-to-1
+/// onto DataFusion's [`Volatility`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum PgExprVolatility {
+    #[default]
+    Immutable,
+    Stable,
+    Volatile,
+}
+
+impl From<PgExprVolatility> for Volatility {
+    fn from(volatility: PgExprVolatility) -> Self {
+        match volatility {
+            PgExprVolatility::Immutable => Volatility::Immutable,
+            PgExprVolatility::Stable => Volatility::Stable,
+            PgExprVolatility::Volatile => Volatility::Volatile,
+        }
+    }
+}
+
 /// A DataFusion ScalarUDF that wraps PostgreSQL's ExecEvalExpr.
 #[derive(Serialize, Deserialize)]
 pub struct PgExprUdf {
@@ -89,6 +109,10 @@ pub struct PgExprUdf {
     input_decodes: Vec<InputDecode>,
     /// PostgreSQL result type OID
     result_type_oid: pg_sys::Oid,
+    /// PostgreSQL volatility classification (derived via `contain_volatile_functions`
+    /// / `contain_mutable_functions`), used to build DataFusion's [`Signature`].
+    #[serde(default)]
+    volatility: PgExprVolatility,
     /// Arrow return type for UDF OUTPUT (preserves PG expression result type)
     #[serde(skip, default = "PgExprUdf::default_return_type")]
     return_type: DataType,
@@ -106,6 +130,7 @@ impl std::fmt::Debug for PgExprUdf {
             .field("name", &self.name)
             .field("pg_expr_string", &self.pg_expr_string)
             .field("result_type_oid", &self.result_type_oid)
+            .field("volatility", &self.volatility)
             .finish()
     }
 }
@@ -115,6 +140,7 @@ impl PartialEq for PgExprUdf {
         self.name == other.name
             && self.pg_expr_string == other.pg_expr_string
             && self.result_type_oid == other.result_type_oid
+            && self.volatility == other.volatility
     }
 }
 
@@ -125,6 +151,7 @@ impl std::hash::Hash for PgExprUdf {
         self.name.hash(state);
         self.pg_expr_string.hash(state);
         self.result_type_oid.hash(state);
+        self.volatility.hash(state);
     }
 }
 
@@ -175,11 +202,15 @@ impl PgExprUdf {
     /// Inputs are decoded per-column in `populate_slot`, so accept any arg
     /// types. `Nullary` covers UDFs over only constants (no input Vars),
     /// which `VariadicAny` alone rejects.
-    fn default_signature() -> Signature {
+    fn signature_for(volatility: PgExprVolatility) -> Signature {
         Signature::one_of(
             vec![TypeSignature::VariadicAny, TypeSignature::Nullary],
-            Volatility::Immutable,
+            volatility.into(),
         )
+    }
+
+    fn default_signature() -> Signature {
+        Self::signature_for(PgExprVolatility::default())
     }
 
     /// Returns the Arrow `DataType` for a PG result type OID if `PgExprUdf`
@@ -190,7 +221,7 @@ impl PgExprUdf {
     }
 
     /// Hash the expression structure and constant values separately so UDF names
-    /// do not depend on how PostgreSQL prints Datum bytes on this platform.
+    /// are deterministic across platforms (pointer-valued Datums vary per run).
     ///
     /// # Safety
     /// `expr` must be a valid, non-null PostgreSQL expression tree.
@@ -223,6 +254,7 @@ impl PgExprUdf {
     pub fn fixup_after_deserialize(&mut self) {
         self.return_type = types_arrow::udf_pg_type_to_arrow(self.result_type_oid)
             .expect("should always be a valid type");
+        self.signature = Self::signature_for(self.volatility);
     }
 
     pub fn new(
@@ -231,10 +263,11 @@ impl PgExprUdf {
         input_vars: Vec<InputVarInfo>,
         input_decodes: Vec<InputDecode>,
         result_type_oid: pg_sys::Oid,
+        volatility: PgExprVolatility,
     ) -> Option<Self> {
         debug_assert_eq!(input_vars.len(), input_decodes.len());
         let return_type = types_arrow::udf_pg_type_to_arrow(result_type_oid)?;
-        let signature = Self::default_signature();
+        let signature = Self::signature_for(volatility);
 
         Some(Self {
             name,
@@ -242,6 +275,7 @@ impl PgExprUdf {
             input_vars,
             input_decodes,
             result_type_oid,
+            volatility,
             return_type,
             signature,
             initialized_state: OnceLock::new(),

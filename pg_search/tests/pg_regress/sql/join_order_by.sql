@@ -75,8 +75,9 @@ ORDER BY t1.id ASC NULLS FIRST
 OFFSET 5 LIMIT 10;
 
 -- =============================================================================
--- TEST 2.1: Parameterized OFFSET with static LIMIT in prepared statements
--- Verify generic prepared plan does not double-limit when OFFSET is parameterized.
+-- TEST 2.1: Parameterized LIMIT and OFFSET in prepared statements
+-- Verify generic prepared plan does not double-limit when OFFSET is parameterized,
+-- and handles LIMIT 0 without hitting TopKHeap's k > 0 assertion.
 -- =============================================================================
 
 SET plan_cache_mode = force_generic_plan;
@@ -96,6 +97,23 @@ EXECUTE prep_join_offset(0);
 EXECUTE prep_join_offset(10);
 
 DEALLOCATE prep_join_offset;
+
+PREPARE prep_join_limit_offset(int, int) AS
+SELECT t1.val, t2.val
+FROM sorted_t1 t1
+JOIN sorted_t2 t2 ON t1.id = t2.t1_id
+WHERE t1.val ||| 'val'
+ORDER BY t1.id ASC NULLS FIRST
+LIMIT $1 OFFSET $2;
+
+-- LIMIT 0 with OFFSET 0 and non-zero OFFSET: both should return 0 rows cleanly
+EXPLAIN (COSTS OFF) EXECUTE prep_join_limit_offset(0, 0);
+EXECUTE prep_join_limit_offset(0, 0);
+EXECUTE prep_join_limit_offset(0, 5);
+-- Non-zero LIMIT and OFFSET on the same generic plan
+EXECUTE prep_join_limit_offset(3, 5);
+
+DEALLOCATE prep_join_limit_offset;
 RESET plan_cache_mode;
 
 -- =============================================================================

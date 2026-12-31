@@ -408,7 +408,7 @@ pub unsafe fn uuid_bytes_window_field(
         let (spec, _) = pdb_agg_spec(funcoid, args.get_ptr(0)?, args.get_ptr(1))?;
         uuid_bytes_field(heaprelid, &spec)
     })?;
-    // TODO(#7171): The Join Scan does not compute snippets.
+    // TODO(#8266): The Join Scan does not compute snippets.
     (!(*parse).targetList.contains_snippet()).then_some(field)
 }
 

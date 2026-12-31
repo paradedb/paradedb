@@ -75,7 +75,8 @@ SET max_parallel_workers_per_gather TO 0;
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT p.id
 FROM issue_4719_people p
-WHERE p.id NOT IN (
+WHERE p.body @@@ 'hit'
+  AND p.id NOT IN (
     SELECT x.person_id
     FROM issue_4719_experiences x
     WHERE x.company_id IN (10, 20, 50)
@@ -87,7 +88,8 @@ LIMIT 26;
 
 SELECT p.id
 FROM issue_4719_people p
-WHERE p.id NOT IN (
+WHERE p.body @@@ 'hit'
+  AND p.id NOT IN (
     SELECT x.person_id
     FROM issue_4719_experiences x
     WHERE x.company_id IN (10, 20, 50)
@@ -103,7 +105,8 @@ SET paradedb.enable_join_custom_scan TO off;
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT p.id
 FROM issue_4719_people p
-WHERE p.id NOT IN (
+WHERE p.body @@@ 'hit'
+  AND p.id NOT IN (
     SELECT x.person_id
     FROM issue_4719_experiences x
     WHERE x.company_id IN (10, 20, 50)
@@ -115,7 +118,8 @@ LIMIT 26;
 
 SELECT p.id
 FROM issue_4719_people p
-WHERE p.id NOT IN (
+WHERE p.body @@@ 'hit'
+  AND p.id NOT IN (
     SELECT x.person_id
     FROM issue_4719_experiences x
     WHERE x.company_id IN (10, 20, 50)

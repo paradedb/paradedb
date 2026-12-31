@@ -127,19 +127,19 @@ JOIN rj_comments c ON p.id = c.post_id
 WHERE u.bio @@@ 'rust' AND p.title @@@ 'bm25' AND c.body @@@ 'helpful'
 ORDER BY p.views ASC NULLS LAST, u.id ASC, p.id ASC, c.id ASC
 LIMIT 5;
-                                                                                                               QUERY PLAN                                                                                                                
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                       QUERY PLAN                                                                                                                        
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (u INNER p) INNER c
    Join Cond: p.id = c.post_id, u.id = p.user_id
    Limit: 5
-   Order By: p.views asc, u.id asc, p.id asc, c.id asc
+   Order By: p.views asc, p.user_id asc, p.id asc, c.id asc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, id@3 as col_2, id@6 as col_3, views@4 as col_4, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1, ctid_2@5 as ctid_2]
+     : ProjectionExec: expr=[id@1 as col_1, id@3 as col_2, id@7 as col_3, views@5 as col_4, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1, ctid_2@6 as ctid_2]
      :   GlobalLimitExec: skip=0, fetch=5
      :     VisibilityFilterExec: tables=[u, p, c]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@3, post_id@1)], order=[views@4 ASC NULLS LAST, id@1 ASC NULLS LAST, id@3 ASC NULLS LAST, id@6 ASC NULLS LAST], projection=[ctid_0@0, id@1, ctid_1@2, id@3, views@4, ctid_2@5, id@7]
-     :         RankJoinExec: mode=CollectLeft, on=[(id@1, user_id@2)], order=[views@4 ASC NULLS LAST], projection=[ctid_0@0, id@1, ctid_1@2, id@3, views@5]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@3, post_id@1)], order=[views@5 ASC NULLS LAST, user_id@4 ASC NULLS LAST, id@3 ASC NULLS LAST, id@7 ASC NULLS LAST], projection=[ctid_0@0, id@1, ctid_1@2, id@3, user_id@4, views@5, ctid_2@6, id@8]
+     :         RankJoinExec: mode=CollectLeft, on=[(id@1, user_id@2)], order=[views@5 ASC NULLS LAST]
      :           CooperativeExec
      :             PgSearchScan: table=u, segments=2, lazy_sort=0, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
      :           CooperativeExec
@@ -176,18 +176,18 @@ JOIN rj_comments c ON p.id = c.post_id
 WHERE u.bio @@@ 'rust' AND p.title @@@ 'bm25' AND c.body @@@ 'helpful'
 ORDER BY c.upvotes DESC NULLS FIRST, u.id ASC, p.id ASC, c.id ASC
 LIMIT 5;
-                                                                                                            QUERY PLAN                                                                                                             
------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                       QUERY PLAN                                                                                                        
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Custom Scan (ParadeDB Join Scan)
    Relation Tree: (u INNER p) INNER c
    Join Cond: p.id = c.post_id, u.id = p.user_id
    Limit: 5
-   Order By: c.upvotes desc, u.id asc, p.id asc, c.id asc
+   Order By: c.upvotes desc, u.id asc, c.post_id asc, c.id asc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, id@3 as col_2, id@6 as col_3, upvotes@5 as col_4, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1, ctid_2@4 as ctid_2]
+     : ProjectionExec: expr=[id@1 as col_1, id@3 as col_2, id@7 as col_3, upvotes@6 as col_4, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1, ctid_2@4 as ctid_2]
      :   GlobalLimitExec: skip=0, fetch=5
      :     VisibilityFilterExec: tables=[u, p, c]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@3, post_id@1)], order=[upvotes@5 DESC, id@1 ASC NULLS LAST, id@3 ASC NULLS LAST, id@6 ASC NULLS LAST], projection=[ctid_0@0, id@1, ctid_1@2, id@3, ctid_2@4, upvotes@6, id@7]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@3, post_id@1)], order=[upvotes@6 DESC, id@1 ASC NULLS LAST, post_id@5 ASC NULLS LAST, id@7 ASC NULLS LAST]
      :         RankJoinExec: mode=CollectLeft, on=[(id@1, user_id@2)], order=[0 DESC NULLS LAST], projection=[ctid_0@0, id@1, ctid_1@2, id@3]
      :           CooperativeExec
      :             PgSearchScan: table=u, segments=2, lazy_sort=0, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
@@ -408,12 +408,12 @@ LIMIT 5;
    Join Cond: p.id = c.post_id, u.id = p.user_id
    Join Predicate: (u:{"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}} OR p:{"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}} OR c:{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"helpful","lenient":null,"conjunction_mode":null}}}})
    Limit: 5
-   Order By: c.upvotes desc nulls last, u.id asc, p.id asc, c.id asc
+   Order By: c.upvotes desc nulls last, u.id asc, c.post_id asc, c.id asc
    DataFusion Physical Plan: 
-     : ProjectionExec: expr=[id@1 as col_1, id@3 as col_2, id@6 as col_3, upvotes@5 as col_4, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1, ctid_2@4 as ctid_2]
+     : ProjectionExec: expr=[id@1 as col_1, id@3 as col_2, id@7 as col_3, upvotes@6 as col_4, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1, ctid_2@4 as ctid_2]
      :   GlobalLimitExec: skip=0, fetch=5
      :     VisibilityFilterExec: tables=[u, p, c]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@4, post_id@1)], order=[upvotes@5 DESC NULLS LAST, id@1 ASC NULLS LAST, id@3 ASC NULLS LAST, id@6 ASC NULLS LAST], filter=__u_0_tag_0@0 OR __p_1_tag_0@1 OR __c_2_tag_0@2, projection=[ctid_0@0, id@1, ctid_1@3, id@4, ctid_2@6, upvotes@8, id@9]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@4, post_id@1)], order=[upvotes@6 DESC NULLS LAST, id@1 ASC NULLS LAST, post_id@5 ASC NULLS LAST, id@7 ASC NULLS LAST], filter=__u_0_tag_0@0 OR __p_1_tag_0@1 OR __c_2_tag_0@2, projection=[ctid_0@0, id@1, ctid_1@3, id@4, ctid_2@6, post_id@7, upvotes@8, id@9]
      :         RankJoinExec: mode=CollectLeft, on=[(id@1, user_id@2)], order=[0 DESC NULLS LAST], projection=[ctid_0@0, id@1, __u_0_tag_0@2, ctid_1@3, id@4, __p_1_tag_0@6]
      :           CooperativeExec
      :             PgSearchScan: table=u, segments=2, lazy_sort=0, dynamic_filters=1, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
@@ -1051,17 +1051,17 @@ LIMIT 5;
    Relation Tree: u INNER p
    Join Cond: u.id = p.user_id
    Limit: 5
-   Order By: p.views desc nulls last, u.id asc, p.id asc
+   Order By: p.views desc nulls last, p.user_id asc, p.id asc
    DataFusion Physical Plan: 
      : ┌───── DistributedExec
-     : │ ProjectionExec: expr=[id@1 as col_1, id@4 as col_2, views@3 as col_3, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1]
-     : │   SortPreservingMergeExec: [views@3 DESC NULLS LAST, id@1 ASC NULLS LAST, id@4 ASC NULLS LAST], fetch=5
+     : │ ProjectionExec: expr=[id@1 as col_1, id@5 as col_2, views@4 as col_3, ctid_0@0 as ctid_0, ctid_1@2 as ctid_1]
+     : │   SortPreservingMergeExec: [views@4 DESC NULLS LAST, user_id@3 ASC NULLS LAST, id@5 ASC NULLS LAST], fetch=5
      : │     [Stage 1] => NetworkCoalesceExec: output_partitions=2, input_tasks=2
      : └──────────────────────────────────────────────────
      :   ┌───── Stage 1 ── tasks=2, partitions=2
      :   │ LocalLimitExec: fetch=5
      :   │   VisibilityFilterExec: tables=[u, p]
-     :   │     RankJoinExec: mode=Partitioned, on=[(id@1, user_id@1)], order=[views@3 DESC NULLS LAST, id@1 ASC NULLS LAST, id@4 ASC NULLS LAST], projection=[ctid_0@0, id@1, ctid_1@2, views@4, id@5]
+     :   │     RankJoinExec: mode=Partitioned, on=[(id@1, user_id@1)], order=[views@4 DESC NULLS LAST, user_id@3 ASC NULLS LAST, id@5 ASC NULLS LAST]
      :   │       DistributedLeafExec:
      :   │         t0: PgSearchScan: table=u, segments={partial=1, included=1, pruned=1}, partition=id[-∞..25), lazy_sort=0, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
      :   │         t1: PgSearchScan: table=u, segments={partial=1, included=1, pruned=1}, partition=id[25..∞), lazy_sort=0, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
@@ -1286,4 +1286,1091 @@ LIMIT 5;
    32 |   83 |   62 |         64
 (5 rows)
 
+-- ============================================================
+-- Test 8: Mark joins (LeftMark / RightMark) for LEFT JOIN + cross-table OR
+-- and OR EXISTS, covering RankJoinExec (high P_any), RightMark HashJoinExec +
+-- lazy_sort + disjunctive dynamic filter pushdown (low P_any), N-table chains,
+-- empty build sides, NULL foreign keys, COUNT(*), and negative non-lowering cases.
+-- ============================================================
+SET max_parallel_workers_per_gather = 0;
+SET paradedb.enable_aggregate_custom_scan = on;
+SET paradedb.enable_join_custom_scan = on;
+-- Make rj_comments.user_id NULL for a few rows so NULL foreign keys are covered.
+UPDATE rj_comments SET user_id = NULL WHERE id % 20 = 0;
+ANALYZE rj_comments;
+-- 8a: Unprojected unique-key LEFT JOIN + OR with high P_any -> RankJoinExec (LeftMark)
+SET paradedb.enable_rank_join = on;
+SET paradedb.rank_join_min_rows = 0;
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id, p.views
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE (p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND p.views >= 0
+ORDER BY p.views DESC NULLS LAST, p.id ASC
+LIMIT 5;
+                                                                                                                                        QUERY PLAN                                                                                                                                        
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: p LEFTMARK u
+   Join Cond: u.id = p.user_id
+   Join Predicate: (p:{"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}} OR __mark_0)
+   Limit: 5
+   Order By: p.views desc nulls last, p.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@2 as col_1, views@1 as col_2, ctid_0@0 as ctid_0]
+     :   GlobalLimitExec: skip=0, fetch=5
+     :     VisibilityFilterExec: tables=[p]
+     :       FilterExec: __p_0_tag_0@3 OR mark@4, projection=[ctid_0@0, views@1, id@2]
+     :         RankJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, user_id@1)], order=[views@1 DESC NULLS LAST, id@2 ASC NULLS LAST], short_circuit=__p_0_tag_0@4, drop_unmatched=true, projection=[ctid_0@0, views@2, id@3, __p_0_tag_0@4, mark@5]
+     :           CooperativeExec
+     :             PgSearchScan: table=u, segments=3, lazy_sort=0, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=3, lazy_sort=15, query={"range":{"field":"views","lower_bound":{"included":0},"upper_bound":null}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}}
+(16 rows)
+
+SELECT p.id, p.views
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE (p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND p.views >= 0
+ORDER BY p.views DESC NULLS LAST, p.id ASC
+LIMIT 5;
+ id | views 
+----+-------
+ 83 |   149
+ 49 |   147
+ 15 |   145
+ 30 |   140
+ 79 |   137
+(5 rows)
+
+-- 8b: Same query with low-P_any threshold -> RightMark HashJoinExec + lazy_sort + disjunctive dynamic filter
+SET paradedb.rank_join_min_rows = 1;
+SET paradedb.rank_join_unscored_selectivity_threshold = 1.0;
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id, p.views
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE (p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND p.views >= 0
+ORDER BY p.views DESC NULLS LAST, p.id ASC
+LIMIT 5;
+                                                                                                                                                QUERY PLAN                                                                                                                                                 
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: p LEFTMARK u
+   Join Cond: u.id = p.user_id
+   Join Predicate: (p:{"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}} OR __mark_0)
+   Limit: 5
+   Order By: p.views desc nulls last, p.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@2 as col_1, views@1 as col_2, ctid_0@0 as ctid_0]
+     :   FilterExec: __p_0_tag_0@3 OR mark@4, projection=[ctid_0@0, views@1, id@2], fetch=5
+     :     HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, user_id@1)], projection=[ctid_0@0, views@2, id@3, __p_0_tag_0@4, mark@5]
+     :       CooperativeExec
+     :         PgSearchScan: table=u, segments=3, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :       VisibilityFilterExec: tables=[p]
+     :         CooperativeExec
+     :           PgSearchScan: table=p, segments=3, lazy_sort=10, dynamic_filters=1, query={"range":{"field":"views","lower_bound":{"included":0},"upper_bound":null}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}}
+(15 rows)
+
+SELECT p.id, p.views
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE (p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND p.views >= 0
+ORDER BY p.views DESC NULLS LAST, p.id ASC
+LIMIT 5;
+ id | views 
+----+-------
+ 83 |   149
+ 49 |   147
+ 15 |   145
+ 30 |   140
+ 79 |   137
+(5 rows)
+
+-- 8c: 3-table chained LEFT JOIN + OR (with NULL user_id rows) -> chained Mark joins
+-- First with RankJoinExec, then with RightMark HashJoinExec + lazy_sort, then COUNT(*).
+SET paradedb.rank_join_min_rows = 0;
+RESET paradedb.rank_join_unscored_selectivity_threshold;
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT c.id, c.upvotes
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+                                                                                                                                           QUERY PLAN                                                                                                                                           
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: (c LEFTMARK p) LEFTMARK u
+   Join Cond: u.id = c.user_id, p.id = c.post_id
+   Join Predicate: (c:{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"great","lenient":null,"conjunction_mode":null}}}} OR __mark_1 OR __mark_0)
+   Limit: 5
+   Order By: c.upvotes desc nulls last, c.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@2 as col_1, upvotes@1 as col_2, ctid_0@0 as ctid_0]
+     :   GlobalLimitExec: skip=0, fetch=5
+     :     VisibilityFilterExec: tables=[c]
+     :       FilterExec: __c_0_tag_0@3 OR __mark_1@4 OR mark@5, projection=[ctid_0@0, upvotes@1, id@2]
+     :         RankJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, user_id@1)], order=[upvotes@1 DESC NULLS LAST, id@2 ASC NULLS LAST], short_circuit=__c_0_tag_0@4 OR __mark_1@5, drop_unmatched=true, projection=[ctid_0@0, upvotes@2, id@3, __c_0_tag_0@4, __mark_1@5, mark@6]
+     :           CooperativeExec
+     :             PgSearchScan: table=u, segments=3, lazy_sort=0, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :           ProjectionExec: expr=[ctid_0@0 as ctid_0, user_id@1 as user_id, upvotes@2 as upvotes, id@3 as id, __c_0_tag_0@4 as __c_0_tag_0, mark@5 as __mark_1]
+     :             RankJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, post_id@2)], order=[upvotes@2 DESC NULLS LAST, id@3 ASC NULLS LAST], short_circuit=__c_0_tag_0@5, projection=[ctid_0@0, user_id@1, upvotes@3, id@4, __c_0_tag_0@5, mark@6]
+     :               CooperativeExec
+     :                 PgSearchScan: table=p, segments=3, lazy_sort=0, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}}
+     :               CooperativeExec
+     :                 PgSearchScan: table=c, segments=3, lazy_sort=13, query={"range":{"field":"upvotes","lower_bound":{"included":0},"upper_bound":null}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"great","lenient":null,"conjunction_mode":null}}}}
+(20 rows)
+
+SELECT c.id, c.upvotes
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+ id  | upvotes 
+-----+---------
+  38 |     198
+  76 |     196
+ 114 |     194
+   4 |     184
+  42 |     182
+(5 rows)
+
+SET paradedb.rank_join_min_rows = 1;
+SET paradedb.rank_join_unscored_selectivity_threshold = 1.0;
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT c.id, c.upvotes
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+                                                                                                                                                   QUERY PLAN                                                                                                                                                    
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: (c LEFTMARK p) LEFTMARK u
+   Join Cond: u.id = c.user_id, p.id = c.post_id
+   Join Predicate: (c:{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"great","lenient":null,"conjunction_mode":null}}}} OR __mark_1 OR __mark_0)
+   Limit: 5
+   Order By: c.upvotes desc nulls last, c.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@2 as col_1, upvotes@1 as col_2, ctid_0@0 as ctid_0]
+     :   FilterExec: __c_0_tag_0@3 OR __mark_1@4 OR mark@5, projection=[ctid_0@0, upvotes@1, id@2], fetch=5
+     :     HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, user_id@1)], projection=[ctid_0@0, upvotes@2, id@3, __c_0_tag_0@4, __mark_1@5, mark@6]
+     :       CooperativeExec
+     :         PgSearchScan: table=u, segments=3, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :       ProjectionExec: expr=[ctid_0@0 as ctid_0, user_id@1 as user_id, upvotes@2 as upvotes, id@3 as id, __c_0_tag_0@4 as __c_0_tag_0, mark@5 as __mark_1]
+     :         HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, post_id@2)], projection=[ctid_0@0, user_id@1, upvotes@3, id@4, __c_0_tag_0@5, mark@6]
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=3, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}}
+     :           VisibilityFilterExec: tables=[c]
+     :             CooperativeExec
+     :               PgSearchScan: table=c, segments=3, lazy_sort=10, dynamic_filters=1, query={"range":{"field":"upvotes","lower_bound":{"included":0},"upper_bound":null}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"great","lenient":null,"conjunction_mode":null}}}}
+(19 rows)
+
+SELECT c.id, c.upvotes
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+ id  | upvotes 
+-----+---------
+  38 |     198
+  76 |     196
+ 114 |     194
+   4 |     184
+  42 |     182
+(5 rows)
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT COUNT(*)
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0;
+                                                                                                                                                    QUERY PLAN                                                                                                                                                     
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: rj_comments_bm25 (c), rj_posts_bm25 (p), rj_users_bm25 (u)
+   Aggregates: COUNT(*)
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[], aggr=[count(1) as agg_0]
+     :   FilterExec: __c_0_tag_0@0 OR __mark_1@1 OR mark@2, projection=[]
+     :     HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, user_id@0)], projection=[__c_0_tag_0@1, __mark_1@2, mark@3]
+     :       CooperativeExec
+     :         PgSearchScan: table=u, segments=3, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :       ProjectionExec: expr=[user_id@0 as user_id, __c_0_tag_0@1 as __c_0_tag_0, mark@2 as __mark_1]
+     :         HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, post_id@1)], projection=[user_id@0, __c_0_tag_0@2, mark@3]
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=3, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}}
+     :           CooperativeExec
+     :             PgSearchScan: table=c, segments=3, dynamic_filters=1, visibility=eager, query={"range":{"field":"upvotes","lower_bound":{"included":0},"upper_bound":null}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"great","lenient":null,"conjunction_mode":null}}}}
+(16 rows)
+
+SELECT COUNT(*)
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0;
+ count 
+-------
+    58
+(1 row)
+
+-- 8d: OR EXISTS (RankJoinExec, RightMark lazy_sort, empty inner table, and COUNT(*))
+SET paradedb.rank_join_min_rows = 0;
+RESET paradedb.rank_join_unscored_selectivity_threshold;
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT c.id, c.upvotes
+FROM rj_comments c
+WHERE (
+    c.body @@@ 'great'
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'fast')
+    OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = c.user_id AND u.bio @@@ 'rust')
+)
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+WARNING:  Query on table "rj_posts" has predicate not covered by the index: (id = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "rj_users" has predicate not covered by the index: (id = $3). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                           QUERY PLAN                                                                                                                                           
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: (c LEFTMARK p) LEFTMARK u
+   Join Cond: c.user_id = u.id, c.post_id = p.id
+   Join Predicate: (c:{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"great","lenient":null,"conjunction_mode":null}}}} OR __mark_0 OR __mark_1)
+   Limit: 5
+   Order By: c.upvotes desc nulls last, c.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@2 as col_1, upvotes@1 as col_2, ctid_0@0 as ctid_0]
+     :   GlobalLimitExec: skip=0, fetch=5
+     :     VisibilityFilterExec: tables=[c]
+     :       FilterExec: __c_0_tag_0@3 OR __mark_0@4 OR mark@5, projection=[ctid_0@0, upvotes@1, id@2]
+     :         RankJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, user_id@1)], order=[upvotes@1 DESC NULLS LAST, id@2 ASC NULLS LAST], short_circuit=__c_0_tag_0@4 OR __mark_0@5, drop_unmatched=true, projection=[ctid_0@0, upvotes@2, id@3, __c_0_tag_0@4, __mark_0@5, mark@6]
+     :           CooperativeExec
+     :             PgSearchScan: table=u, segments=3, lazy_sort=0, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :           ProjectionExec: expr=[ctid_0@0 as ctid_0, user_id@1 as user_id, upvotes@2 as upvotes, id@3 as id, __c_0_tag_0@4 as __c_0_tag_0, mark@5 as __mark_0]
+     :             RankJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, post_id@2)], order=[upvotes@2 DESC NULLS LAST, id@3 ASC NULLS LAST], short_circuit=__c_0_tag_0@5, projection=[ctid_0@0, user_id@1, upvotes@3, id@4, __c_0_tag_0@5, mark@6]
+     :               CooperativeExec
+     :                 PgSearchScan: table=p, segments=3, lazy_sort=0, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}}
+     :               CooperativeExec
+     :                 PgSearchScan: table=c, segments=3, lazy_sort=13, query={"range":{"field":"upvotes","lower_bound":{"included":0},"upper_bound":null}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"great","lenient":null,"conjunction_mode":null}}}}
+(20 rows)
+
+SELECT c.id, c.upvotes
+FROM rj_comments c
+WHERE (
+    c.body @@@ 'great'
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'fast')
+    OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = c.user_id AND u.bio @@@ 'rust')
+)
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+WARNING:  Query on table "rj_posts" has predicate not covered by the index: (id = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "rj_users" has predicate not covered by the index: (id = $3). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ id  | upvotes 
+-----+---------
+  38 |     198
+  76 |     196
+ 114 |     194
+   4 |     184
+  42 |     182
+(5 rows)
+
+SET paradedb.rank_join_min_rows = 1;
+SET paradedb.rank_join_unscored_selectivity_threshold = 1.0;
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT c.id, c.upvotes
+FROM rj_comments c
+WHERE (
+    c.body @@@ 'great'
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'nonexistent_term_xyz')
+)
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+WARNING:  Query on table "rj_posts" has predicate not covered by the index: (id = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                 QUERY PLAN                                                                                                                                                  
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: c LEFTMARK p
+   Join Cond: c.post_id = p.id
+   Join Predicate: (c:{"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"great","lenient":null,"conjunction_mode":null}}}} OR __mark_0)
+   Limit: 5
+   Order By: c.upvotes desc nulls last, c.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@2 as col_1, upvotes@1 as col_2, ctid_0@0 as ctid_0]
+     :   FilterExec: __c_0_tag_0@3 OR mark@4, projection=[ctid_0@0, upvotes@1, id@2], fetch=5
+     :     HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, post_id@1)], projection=[ctid_0@0, upvotes@2, id@3, __c_0_tag_0@4, mark@5]
+     :       CooperativeExec
+     :         PgSearchScan: table=p, segments=3, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"nonexistent_term_xyz","lenient":null,"conjunction_mode":null}}}}
+     :       VisibilityFilterExec: tables=[c]
+     :         CooperativeExec
+     :           PgSearchScan: table=c, segments=3, lazy_sort=10, dynamic_filters=1, query={"range":{"field":"upvotes","lower_bound":{"included":0},"upper_bound":null}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"great","lenient":null,"conjunction_mode":null}}}}
+(15 rows)
+
+SELECT c.id, c.upvotes
+FROM rj_comments c
+WHERE (
+    c.body @@@ 'great'
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'nonexistent_term_xyz')
+)
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+WARNING:  Query on table "rj_posts" has predicate not covered by the index: (id = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ id | upvotes 
+----+---------
+ 76 |     196
+  4 |     184
+ 80 |     180
+  8 |     168
+ 84 |     164
+(5 rows)
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT COUNT(*)
+FROM rj_comments c
+WHERE (
+    c.body @@@ 'great'
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'fast')
+    OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = c.user_id AND u.bio @@@ 'rust')
+)
+  AND c.upvotes >= 0;
+WARNING:  Query on table "rj_posts" has predicate not covered by the index: (id = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "rj_users" has predicate not covered by the index: (id = $3). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                    QUERY PLAN                                                                                                                                                     
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: rj_comments_bm25 (c), rj_posts_bm25 (p), rj_users_bm25 (u)
+   Aggregates: COUNT(*)
+   DataFusion Physical Plan: 
+     : AggregateExec: mode=Single, gby=[], aggr=[count(1) as agg_0]
+     :   FilterExec: __c_0_tag_0@0 OR __mark_0@1 OR mark@2, projection=[]
+     :     HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, user_id@0)], projection=[__c_0_tag_0@1, __mark_0@2, mark@3]
+     :       CooperativeExec
+     :         PgSearchScan: table=u, segments=3, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :       ProjectionExec: expr=[user_id@0 as user_id, __c_0_tag_0@1 as __c_0_tag_0, mark@2 as __mark_0]
+     :         HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, post_id@1)], projection=[user_id@0, __c_0_tag_0@2, mark@3]
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=3, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}}
+     :           CooperativeExec
+     :             PgSearchScan: table=c, segments=3, dynamic_filters=1, visibility=eager, query={"range":{"field":"upvotes","lower_bound":{"included":0},"upper_bound":null}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"great","lenient":null,"conjunction_mode":null}}}}
+(16 rows)
+
+SELECT COUNT(*)
+FROM rj_comments c
+WHERE (
+    c.body @@@ 'great'
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'fast')
+    OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = c.user_id AND u.bio @@@ 'rust')
+)
+  AND c.upvotes >= 0;
+WARNING:  Query on table "rj_posts" has predicate not covered by the index: (id = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  Query on table "rj_users" has predicate not covered by the index: (id = $3). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ count 
+-------
+    58
+(1 row)
+
+-- OR EXISTS with pdb.score() in SELECT and ORDER BY (planned at UPPERREL_FINAL)
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT c.id, (pdb.score(c.id) > 0) AS has_score
+FROM rj_comments c
+WHERE c.body @@@ 'helpful'
+  AND (
+    c.upvotes > 50
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'fast')
+  )
+ORDER BY pdb.score(c.id) DESC, c.id ASC
+LIMIT 5;
+WARNING:  Query on table "rj_posts" has predicate not covered by the index: (id = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                        QUERY PLAN                                                                                                        
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: c LEFTMARK p
+   Join Cond: c.post_id = p.id
+   Join Predicate: ((c.upvotes > 50) OR __mark_0)
+   Limit: 5
+   Order By: pdb.score(c) desc, c.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@2 as col_1, CAST(pdb.score(c)@0 AS Float64) > 0 as col_2, pdb.score(c)@0 as col_3, ctid_0@1 as ctid_0]
+     :   FilterExec: upvotes@2 > 50 OR mark@4, projection=[pdb.score(c)@0, ctid_0@1, id@3], fetch=5
+     :     HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, post_id@3)], projection=[pdb.score(c)@0, ctid_0@1, upvotes@2, id@4, mark@5]
+     :       CooperativeExec
+     :         PgSearchScan: table=p, segments=3, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}}
+     :       VisibilityFilterExec: tables=[c]
+     :         CooperativeExec
+     :           PgSearchScan: table=c, segments=3, lazy_sort=10, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"helpful","lenient":null,"conjunction_mode":null}}}}
+(15 rows)
+
+SELECT c.id, (pdb.score(c.id) > 0) AS has_score
+FROM rj_comments c
+WHERE c.body @@@ 'helpful'
+  AND (
+    c.upvotes > 50
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'fast')
+  )
+ORDER BY pdb.score(c.id) DESC, c.id ASC
+LIMIT 5;
+WARNING:  Query on table "rj_posts" has predicate not covered by the index: (id = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ id | has_score 
+----+-----------
+  1 | t
+  3 | t
+  7 | t
+ 11 | t
+ 15 | t
+(5 rows)
+
+-- 8e: Negative cases — projected inner column and non-unique right key must NOT lower to Mark
+SET paradedb.rank_join_min_rows = 0;
+RESET paradedb.rank_join_unscored_selectivity_threshold;
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id, u.bio
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE (p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND p.views >= 0
+ORDER BY p.views DESC NULLS LAST, p.id ASC
+LIMIT 5;
+                                                                                                                                          QUERY PLAN                                                                                                                                           
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: p LEFT u
+   Join Cond: u.id = p.user_id
+   Join Predicate: (p:{"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}} OR u:{"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}})
+   Limit: 5
+   Order By: p.views desc nulls last, p.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@2 as col_1, NULL as col_2, views@1 as col_3, ctid_0@0 as ctid_0, ctid_1@3 as ctid_1]
+     :   SortExec: TopK(fetch=5), expr=[views@1 DESC NULLS LAST, id@2 ASC NULLS LAST], preserve_partitioning=[false]
+     :     VisibilityFilterExec: tables=[p]
+     :       FilterExec: __p_0_tag_0@3 OR __u_1_tag_0@5, projection=[ctid_0@0, views@1, id@2, ctid_1@4]
+     :         HashJoinExec: mode=CollectLeft, join_type=Right, on=[(id@1, user_id@1)], projection=[ctid_0@3, views@5, id@6, __p_0_tag_0@7, ctid_1@0, __u_1_tag_0@2]
+     :           CooperativeExec
+     :             PgSearchScan: table=u, segments=3, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=3, dynamic_filters=1, query={"range":{"field":"views","lower_bound":{"included":0},"upper_bound":null}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}}
+(16 rows)
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT u.id, u.reputation
+FROM rj_users u
+LEFT JOIN rj_posts p ON p.user_id = u.id
+WHERE (u.bio @@@ 'rust' OR p.title @@@ 'fast')
+  AND u.reputation >= 0
+ORDER BY u.reputation DESC NULLS LAST, u.id ASC
+LIMIT 10;
+                                                                                                                                            QUERY PLAN                                                                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: u LEFT p
+   Join Cond: p.user_id = u.id
+   Join Predicate: (u:{"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}} OR p:{"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}})
+   Limit: 10
+   Order By: u.reputation desc nulls last, u.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@1 as col_1, reputation@2 as col_2, ctid_0@0 as ctid_0]
+     :   SortExec: TopK(fetch=10), expr=[reputation@2 DESC NULLS LAST, id@1 ASC NULLS LAST], preserve_partitioning=[false]
+     :     VisibilityFilterExec: tables=[u]
+     :       FilterExec: __u_0_tag_0@3 OR __p_1_tag_0@4, projection=[ctid_0@0, id@1, reputation@2]
+     :         HashJoinExec: mode=CollectLeft, join_type=Left, on=[(id@1, user_id@0)], projection=[ctid_0@0, id@1, reputation@2, __u_0_tag_0@3, __p_1_tag_0@5]
+     :           CooperativeExec
+     :             PgSearchScan: table=u, segments=3, dynamic_filters=1, query={"range":{"field":"reputation","lower_bound":{"included":0},"upper_bound":null}}, tag_0={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=3, dynamic_filters=1, visibility=eager, tag_0={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}}
+(16 rows)
+
+SELECT u.id, u.reputation
+FROM rj_users u
+LEFT JOIN rj_posts p ON p.user_id = u.id
+WHERE (u.bio @@@ 'rust' OR p.title @@@ 'fast')
+  AND u.reputation >= 0
+ORDER BY u.reputation DESC NULLS LAST, u.id ASC
+LIMIT 10;
+ id | reputation 
+----+------------
+ 27 |         79
+  8 |         76
+  8 |         76
+ 35 |         75
+ 16 |         72
+ 16 |         72
+ 43 |         71
+ 24 |         68
+ 24 |         68
+  5 |         65
+(10 rows)
+
+-- Mark join nested under a two-sided scored join must decline RankJoinExec
+-- (cascading parent RA lookups are not supported for mark joins).
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id, c.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+JOIN rj_comments c ON c.post_id = p.id
+WHERE p.title @@@ 'bm25' AND c.body @@@ 'helpful'
+  AND (c.upvotes > 0 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) + pdb.score(c.id) DESC, p.id, c.id
+LIMIT 5;
+WARNING:  RankJoinExec not used: RightMark join is not supported by RankJoinExec. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                   QUERY PLAN                                                                                                    
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: (p LEFTMARK u) INNER c
+   Join Cond: c.post_id = p.id, u.id = p.user_id
+   Join Predicate: (heap:(c.upvotes > 0) OR __mark_0)
+   Limit: 5
+   Order By: pdb.score(p) + pdb.score(c) desc, c.post_id asc, c.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@2 as col_1, id@6 as col_2, pdb.score(p)@0 + pdb.score(c)@3 as col_3, ctid_0@1 as ctid_0, ctid_2@4 as ctid_2]
+     :   SortExec: TopK(fetch=5), expr=[pdb.score(p)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST, id@6 ASC NULLS LAST], preserve_partitioning=[false]
+     :     VisibilityFilterExec: tables=[p, c]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@2, post_id@2)], filter=upvotes@1 > 0 OR __mark_0@0, projection=[pdb.score(p)@0, ctid_0@1, id@2, pdb.score(c)@4, ctid_2@5, post_id@6, id@8]
+     :         ProjectionExec: expr=[pdb.score(p)@0 as pdb.score(p), ctid_0@1 as ctid_0, id@2 as id, mark@3 as __mark_0]
+     :           HashJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, user_id@3)], projection=[pdb.score(p)@0, ctid_0@1, id@2, mark@4]
+     :             CooperativeExec
+     :               PgSearchScan: table=u, segments=3, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :             CooperativeExec
+     :               PgSearchScan: table=p, segments=3, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"bm25","lenient":null,"conjunction_mode":null}}}}
+     :         CooperativeExec
+     :           PgSearchScan: table=c, segments=3, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"helpful","lenient":null,"conjunction_mode":null}}}}
+(19 rows)
+
+SELECT p.id, c.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+JOIN rj_comments c ON c.post_id = p.id
+WHERE p.title @@@ 'bm25' AND c.body @@@ 'helpful'
+  AND (c.upvotes > 0 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) + pdb.score(c.id) DESC, p.id, c.id
+LIMIT 5;
+ id | id  
+----+-----
+  2 |  91
+  7 |  46
+  7 | 146
+  8 |  37
+  8 | 137
+(5 rows)
+
+-- Mark join nested under an inner join: child FilterExec batch size must be capped
+-- to LIMIT K (and unobserved mark column propagated for short_circuit / drop_unmatched).
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id
+FROM rj_posts p
+JOIN rj_comments c ON c.post_id = p.id
+WHERE (
+    p.title @@@ 'fast'
+    OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = p.user_id AND u.bio @@@ 'rust')
+)
+  AND c.body @@@ 'helpful'
+ORDER BY p.views DESC NULLS LAST, p.id ASC, c.id ASC
+LIMIT 5;
+WARNING:  Query on table "rj_users" has predicate not covered by the index: (id = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                 QUERY PLAN                                                                                                                  
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: (p LEFTMARK u) INNER c
+   Join Cond: c.post_id = p.id, p.user_id = u.id
+   Limit: 5
+   Order By: p.views desc nulls last, p.id asc, c.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@1 as col_1, views@2 as col_2, id@4 as col_3, ctid_0@0 as ctid_0, ctid_2@3 as ctid_2]
+     :   GlobalLimitExec: skip=0, fetch=5
+     :     VisibilityFilterExec: tables=[p, c]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@1, post_id@1)], order=[views@2 DESC NULLS LAST, id@1 ASC NULLS LAST, id@4 ASC NULLS LAST], projection=[ctid_0@0, id@1, views@2, ctid_2@3, id@5]
+     :         FilterExec: __p_0_tag_0@3 OR mark@4, projection=[ctid_0@0, id@1, views@2]
+     :           RankJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, user_id@2)], order=[views@2 DESC NULLS LAST], short_circuit=__p_0_tag_0@4, drop_unmatched=true, projection=[ctid_0@0, id@1, views@3, __p_0_tag_0@4, mark@5]
+     :             CooperativeExec
+     :               PgSearchScan: table=u, segments=3, lazy_sort=0, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :             CooperativeExec
+     :               PgSearchScan: table=p, segments=3, lazy_sort=21, tag_0={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}}
+     :         CooperativeExec
+     :           PgSearchScan: table=c, segments=3, lazy_sort=0, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"helpful","lenient":null,"conjunction_mode":null}}}}
+(18 rows)
+
+SELECT p.id
+FROM rj_posts p
+JOIN rj_comments c ON c.post_id = p.id
+WHERE (
+    p.title @@@ 'fast'
+    OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = p.user_id AND u.bio @@@ 'rust')
+)
+  AND c.body @@@ 'helpful'
+ORDER BY p.views DESC NULLS LAST, p.id ASC, c.id ASC
+LIMIT 5;
+WARNING:  Query on table "rj_users" has predicate not covered by the index: (id = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ id 
+----
+ 83
+ 15
+ 30
+ 30
+ 79
+(5 rows)
+
+-- Mark join with tied BM25 scores and a secondary tie-breaker on the SA side:
+-- RankJoinStream must stream out in SA order without buffering the entire tie group.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE p.title @@@ 'fast'
+  AND (p.views > 100 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+                                                                                                                         QUERY PLAN                                                                                                                          
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: p LEFTMARK u
+   Join Cond: u.id = p.user_id
+   Join Predicate: (heap:(p.views > 100) OR __mark_0)
+   Limit: 5
+   Order By: pdb.score(p) desc, p.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@2 as col_1, pdb.score(p)@0 as col_2, ctid_0@1 as ctid_0]
+     :   GlobalLimitExec: skip=0, fetch=5
+     :     VisibilityFilterExec: tables=[p]
+     :       FilterExec: views@2 > 100 OR mark@4, projection=[pdb.score(p)@0, ctid_0@1, id@3]
+     :         RankJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, user_id@2)], order=[pdb.score(p)@0 DESC, id@3 ASC NULLS LAST], short_circuit=views@3 > 100, drop_unmatched=true, projection=[pdb.score(p)@0, ctid_0@1, views@3, id@4, mark@5]
+     :           CooperativeExec
+     :             PgSearchScan: table=u, segments=3, lazy_sort=0, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=3, lazy_sort=20, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}}
+(16 rows)
+
+SELECT p.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE p.title @@@ 'fast'
+  AND (p.views > 100 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+ id 
+----
+  3
+  9
+ 15
+ 18
+ 21
+(5 rows)
+
+-- 3-table LEFT JOIN + INNER JOIN where p.id shares an EquivalenceClass with c.post_id:
+-- extract_orderby must keep the tie-breaker on `p` (matching `pdb.score(p.id)`) so
+-- RankJoinExec pushes `(score DESC, p.id ASC)` to `p` and streams in SA order.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+JOIN rj_comments c ON c.post_id = p.id
+WHERE p.title @@@ 'fast' AND c.body @@@ 'helpful'
+  AND (c.upvotes > 0 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+                                                                                                                QUERY PLAN                                                                                                                 
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: (p LEFTMARK u) INNER c
+   Join Cond: c.post_id = p.id, u.id = p.user_id
+   Join Predicate: (heap:(c.upvotes > 0) OR __mark_0)
+   Limit: 5
+   Order By: pdb.score(p) desc, p.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@2 as col_1, pdb.score(p)@0 as col_2, ctid_0@1 as ctid_0, ctid_2@3 as ctid_2]
+     :   GlobalLimitExec: skip=0, fetch=5
+     :     VisibilityFilterExec: tables=[p, c]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, post_id@1)], order=[pdb.score(p)@0 DESC, id@2 ASC NULLS LAST], filter=upvotes@1 > 0 OR __mark_0@0, projection=[pdb.score(p)@0, ctid_0@1, id@2, ctid_2@4]
+     :         ProjectionExec: expr=[pdb.score(p)@0 as pdb.score(p), ctid_0@1 as ctid_0, id@2 as id, mark@3 as __mark_0]
+     :           RankJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, user_id@3)], order=[pdb.score(p)@0 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(p)@0, ctid_0@1, id@2, mark@4]
+     :             CooperativeExec
+     :               PgSearchScan: table=u, segments=3, lazy_sort=0, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :             CooperativeExec
+     :               PgSearchScan: table=p, segments=3, lazy_sort=28, query={"with_index":{"query":{"parse_with_field":{"field":"title","query_string":"fast","lenient":null,"conjunction_mode":null}}}}
+     :         CooperativeExec
+     :           PgSearchScan: table=c, segments=3, lazy_sort=0, dynamic_filters=1, query={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"helpful","lenient":null,"conjunction_mode":null}}}}
+(19 rows)
+
+SELECT p.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+JOIN rj_comments c ON c.post_id = p.id
+WHERE p.title @@@ 'fast' AND c.body @@@ 'helpful'
+  AND (c.upvotes > 0 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+ id 
+----
+  3
+ 12
+ 15
+ 18
+ 27
+(5 rows)
+
+-- Volatile OR arm must NOT be placed in RankJoinExec short_circuit / drop_unmatched:
+-- a toggling volatile function evaluated twice would disagree and drop inner-matched rows.
+-- Use built-in random() in EXPLAIN so the UDF hash is deterministic without user-OID normalization.
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id, p.user_id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE (p.views + random() < 0 OR u.bio @@@ 'rust') AND p.views >= 0
+ORDER BY p.views DESC NULLS LAST, p.id
+LIMIT 100;
+                                                                                                               QUERY PLAN                                                                                                                
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: p LEFTMARK u
+   Join Cond: u.id = p.user_id
+   Join Predicate: (heap:(((p.views)::double precision + random()) < '0'::double precision) OR __mark_0)
+   Limit: 100
+   Order By: p.views desc nulls last, p.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@3 as col_1, user_id@1 as col_2, views@2 as col_3, ctid_0@0 as ctid_0]
+     :   GlobalLimitExec: skip=0, fetch=100
+     :     VisibilityFilterExec: tables=[p]
+     :       FilterExec: CAST(views@2 AS Float64) + pdb_eval_expr_funcexpr_0fcea6a7() < 0 OR mark@4, projection=[ctid_0@0, user_id@1, views@2, id@3]
+     :         RankJoinExec: mode=CollectLeft, join_type=RightMark, on=[(id@0, user_id@1)], order=[views@2 DESC NULLS LAST, id@3 ASC NULLS LAST]
+     :           CooperativeExec
+     :             PgSearchScan: table=u, segments=3, lazy_sort=0, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"parse_with_field":{"field":"bio","query_string":"rust","lenient":null,"conjunction_mode":null}}}}
+     :           CooperativeExec
+     :             PgSearchScan: table=p, segments=3, lazy_sort=416, query={"range":{"field":"views","lower_bound":{"included":0},"upper_bound":null}}
+(16 rows)
+
+CREATE TEMP SEQUENCE rj_flip_seq;
+CREATE FUNCTION rj_flip(int) RETURNS boolean LANGUAGE plpgsql VOLATILE
+AS $$ BEGIN RETURN nextval('rj_flip_seq') % 2 = 1; END $$;
+-- Every post with even user_id and views >= 0 matches u.bio @@@ 'rust' (38 rows),
+-- regardless of what rj_flip returns.
+SELECT COUNT(*)
+FROM (
+    SELECT p.id, p.user_id
+    FROM rj_posts p
+    LEFT JOIN rj_users u ON u.id = p.user_id
+    WHERE (rj_flip(p.views) OR u.bio @@@ 'rust') AND p.views >= 0
+    ORDER BY p.views DESC NULLS LAST, p.id
+    LIMIT 100
+) t
+WHERE t.user_id % 2 = 0;
+ count 
+-------
+    38
+(1 row)
+
+DROP FUNCTION rj_flip(int);
+DROP SEQUENCE rj_flip_seq;
+-- Verify exact results against vanilla PostgreSQL (custom scans OFF)
+SET paradedb.enable_join_custom_scan = off;
+SET paradedb.enable_aggregate_custom_scan = off;
+SELECT p.id, p.views
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE (p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND p.views >= 0
+ORDER BY p.views DESC NULLS LAST, p.id ASC
+LIMIT 5;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+ id | views 
+----+-------
+ 83 |   149
+ 49 |   147
+ 15 |   145
+ 30 |   140
+ 79 |   137
+(5 rows)
+
+SELECT c.id, c.upvotes
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+ id  | upvotes 
+-----+---------
+  38 |     198
+  76 |     196
+ 114 |     194
+   4 |     184
+  42 |     182
+(5 rows)
+
+SELECT COUNT(*)
+FROM rj_comments c
+LEFT JOIN rj_posts p ON p.id = c.post_id
+LEFT JOIN rj_users u ON u.id = c.user_id
+WHERE (c.body @@@ 'great' OR p.title @@@ 'fast' OR u.bio @@@ 'rust')
+  AND c.upvotes >= 0;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+ count 
+-------
+    58
+(1 row)
+
+SELECT c.id, c.upvotes
+FROM rj_comments c
+WHERE (
+    c.body @@@ 'great'
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'nonexistent_term_xyz')
+)
+  AND c.upvotes >= 0
+ORDER BY c.upvotes DESC NULLS LAST, c.id ASC
+LIMIT 5;
+WARNING:  Query on table "rj_posts" has predicate not covered by the index: (id = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+ id | upvotes 
+----+---------
+ 76 |     196
+  4 |     184
+ 80 |     180
+  8 |     168
+ 84 |     164
+(5 rows)
+
+SELECT c.id, (pdb.score(c.id) > 0) AS has_score
+FROM rj_comments c
+WHERE c.body @@@ 'helpful'
+  AND (
+    c.upvotes > 50
+    OR EXISTS (SELECT 1 FROM rj_posts p WHERE p.id = c.post_id AND p.title @@@ 'fast')
+  )
+ORDER BY pdb.score(c.id) DESC, c.id ASC
+LIMIT 5;
+WARNING:  Query on table "rj_posts" has predicate not covered by the index: (id = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ id | has_score 
+----+-----------
+  1 | t
+  3 | t
+  7 | t
+ 11 | t
+ 15 | t
+(5 rows)
+
+SELECT u.id, u.reputation
+FROM rj_users u
+LEFT JOIN rj_posts p ON p.user_id = u.id
+WHERE (u.bio @@@ 'rust' OR p.title @@@ 'fast')
+  AND u.reputation >= 0
+ORDER BY u.reputation DESC NULLS LAST, u.id ASC
+LIMIT 10;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+ id | reputation 
+----+------------
+ 27 |         79
+  8 |         76
+  8 |         76
+ 35 |         75
+ 16 |         72
+ 16 |         72
+ 43 |         71
+ 24 |         68
+ 24 |         68
+  5 |         65
+(10 rows)
+
+SELECT p.id, c.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+JOIN rj_comments c ON c.post_id = p.id
+WHERE p.title @@@ 'bm25' AND c.body @@@ 'helpful'
+  AND (c.upvotes > 0 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) + pdb.score(c.id) DESC, p.id, c.id
+LIMIT 5;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+ id | id  
+----+-----
+  2 |  91
+  7 |  46
+  7 | 146
+  8 |  37
+  8 | 137
+(5 rows)
+
+SELECT p.id
+FROM rj_posts p
+JOIN rj_comments c ON c.post_id = p.id
+WHERE (
+    p.title @@@ 'fast'
+    OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = p.user_id AND u.bio @@@ 'rust')
+)
+  AND c.body @@@ 'helpful'
+ORDER BY p.views DESC NULLS LAST, p.id ASC, c.id ASC
+LIMIT 5;
+WARNING:  Query on table "rj_users" has predicate not covered by the index: (id = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+ id 
+----
+ 83
+ 15
+ 30
+ 30
+ 79
+(5 rows)
+
+SELECT p.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+WHERE p.title @@@ 'fast'
+  AND (p.views > 100 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+ id 
+----
+  3
+  9
+ 15
+ 18
+ 21
+(5 rows)
+
+SELECT p.id
+FROM rj_posts p
+LEFT JOIN rj_users u ON u.id = p.user_id
+JOIN rj_comments c ON c.post_id = p.id
+WHERE p.title @@@ 'fast' AND c.body @@@ 'helpful'
+  AND (c.upvotes > 0 OR u.bio @@@ 'rust')
+ORDER BY pdb.score(p.id) DESC, p.id ASC
+LIMIT 5;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+ id 
+----
+  3
+ 12
+ 15
+ 18
+ 27
+(5 rows)
+
+RESET paradedb.enable_join_custom_scan;
+RESET paradedb.enable_aggregate_custom_scan;
+-- Signed-zero float8 pushdown in mark-join OR arms: -0.0 and +0.0 compare equal in SQL.
+DROP TABLE IF EXISTS rj_f0c CASCADE;
+DROP TABLE IF EXISTS rj_f0 CASCADE;
+CREATE TABLE rj_f0 (id INT PRIMARY KEY, c_id INT, f FLOAT8) WITH (autovacuum_enabled = false);
+CREATE TABLE rj_f0c (id INT PRIMARY KEY, body TEXT) WITH (autovacuum_enabled = false);
+INSERT INTO rj_f0
+SELECT i, i,
+       CASE i % 4
+           WHEN 0 THEN '-0'::float8
+           WHEN 1 THEN '0'::float8
+           WHEN 2 THEN 1.0
+           ELSE -1.0
+       END
+FROM generate_series(1, 40) i;
+INSERT INTO rj_f0c SELECT i, 'wine' FROM generate_series(1, 10) i;
+CREATE INDEX rj_f0_bm25 ON rj_f0 USING paradedb (id, c_id, f);
+CREATE INDEX rj_f0c_bm25 ON rj_f0c USING paradedb (id, body);
+-- Expected: >= 0 -> 30, > 0 -> 10, <= 0 -> 30, < 0 -> 10, = 0 -> 20, >= -0.0 -> 30, IN (0,1) -> 30
+SELECT
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f >= 0 OR c.body @@@ 'nosuchterm')) AS gte_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f > 0 OR c.body @@@ 'nosuchterm')) AS gt_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f <= 0 OR c.body @@@ 'nosuchterm')) AS lte_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f < 0 OR c.body @@@ 'nosuchterm')) AS lt_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f = 0 OR c.body @@@ 'nosuchterm')) AS eq_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f >= '-0'::float8 OR c.body @@@ 'nosuchterm')) AS gte_neg_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f IN (0, 1) OR c.body @@@ 'nosuchterm')) AS in_zero_one_mark,
+    (SELECT COUNT(*) FROM rj_f0 t WHERE t.id @@@ pdb.all() AND t.f IN (0, 1)) AS in_zero_one_scan;
+ gte_zero | gt_zero | lte_zero | lt_zero | eq_zero | gte_neg_zero | in_zero_one_mark | in_zero_one_scan 
+----------+---------+----------+---------+---------+--------------+------------------+------------------
+       30 |      10 |       30 |      10 |      20 |           30 |               30 |               30
+(1 row)
+
+SET paradedb.enable_join_custom_scan = off;
+SET paradedb.enable_aggregate_custom_scan = off;
+SELECT
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f >= 0 OR c.body @@@ 'nosuchterm')) AS gte_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f > 0 OR c.body @@@ 'nosuchterm')) AS gt_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f <= 0 OR c.body @@@ 'nosuchterm')) AS lte_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f < 0 OR c.body @@@ 'nosuchterm')) AS lt_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f = 0 OR c.body @@@ 'nosuchterm')) AS eq_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f >= '-0'::float8 OR c.body @@@ 'nosuchterm')) AS gte_neg_zero,
+    (SELECT COUNT(*) FROM rj_f0 t LEFT JOIN rj_f0c c ON c.id = t.c_id WHERE (t.f IN (0, 1) OR c.body @@@ 'nosuchterm')) AS in_zero_one_mark,
+    (SELECT COUNT(*) FROM rj_f0 t WHERE t.id @@@ pdb.all() AND t.f IN (0, 1)) AS in_zero_one_scan;
+WARNING:  the table is being sequentially scanned for this query, so performance may be slow
+if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+ gte_zero | gt_zero | lte_zero | lt_zero | eq_zero | gte_neg_zero | in_zero_one_mark | in_zero_one_scan 
+----------+---------+----------+---------+---------+--------------+------------------+------------------
+       30 |      10 |       30 |      10 |      20 |           30 |               30 |               30
+(1 row)
+
+RESET paradedb.enable_join_custom_scan;
+RESET paradedb.enable_aggregate_custom_scan;
+-- Snippet projections: JoinScan does not evaluate snippets yet (#8266), so
+-- single-table OR EXISTS / OR IN quietly declines to BaseScan and multi-table
+-- JOIN ... LIMIT warns and falls back to BaseScan (#7171).
+SELECT p.id, pdb.snippet(p.title), pdb.snippets(p.title), pdb.snippet_positions(p.title)
+FROM rj_posts p
+WHERE p.title @@@ 'fast'
+  AND (p.views > 100 OR EXISTS (SELECT 1 FROM rj_users u WHERE u.id = p.user_id AND u.bio @@@ 'rust'))
+ORDER BY p.id
+LIMIT 3;
+WARNING:  Query on table "rj_users" has predicate not covered by the index: (id = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+ id |          snippet           |            snippets            | snippet_positions 
+----+----------------------------+--------------------------------+-------------------
+  3 | <b>fast</b> columnar query | {"<b>fast</b> columnar query"} | {{0,4}}
+  9 | <b>fast</b> columnar query | {"<b>fast</b> columnar query"} | {{0,4}}
+ 15 | <b>fast</b> columnar query | {"<b>fast</b> columnar query"} | {{0,4}}
+(3 rows)
+
+SELECT p.id, pdb.snippet(p.title), pdb.snippets(p.title), pdb.snippet_positions(p.title)
+FROM rj_posts p
+WHERE p.title @@@ 'fast'
+  AND (p.views > 100 OR p.user_id IN (SELECT u.id FROM rj_users u WHERE u.bio @@@ 'rust'))
+ORDER BY p.id
+LIMIT 3;
+ id |          snippet           |            snippets            | snippet_positions 
+----+----------------------------+--------------------------------+-------------------
+  3 | <b>fast</b> columnar query | {"<b>fast</b> columnar query"} | {{0,4}}
+  9 | <b>fast</b> columnar query | {"<b>fast</b> columnar query"} | {{0,4}}
+ 15 | <b>fast</b> columnar query | {"<b>fast</b> columnar query"} | {{0,4}}
+(3 rows)
+
+SELECT p.id, pdb.snippet(p.title), pdb.snippets(p.title), pdb.snippet_positions(p.title)
+FROM rj_posts p
+JOIN rj_users u ON u.id = p.user_id
+WHERE p.title @@@ 'fast' AND u.bio @@@ 'rust'
+ORDER BY p.id
+LIMIT 3;
+WARNING:  JoinScan not used: snippet projections are not supported (tables: p, u)
+ id |          snippet           |            snippets            | snippet_positions 
+----+----------------------------+--------------------------------+-------------------
+  3 | <b>fast</b> columnar query | {"<b>fast</b> columnar query"} | {{0,4}}
+  9 | <b>fast</b> columnar query | {"<b>fast</b> columnar query"} | {{0,4}}
+ 15 | <b>fast</b> columnar query | {"<b>fast</b> columnar query"} | {{0,4}}
+(3 rows)
+
+DROP TABLE rj_f0c, rj_f0;
 DROP TABLE rj_comments, rj_posts, rj_users;

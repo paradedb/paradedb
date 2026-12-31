@@ -156,9 +156,8 @@ pub mod window_func;
 
 use self::build::{FunctionRti, JoinCSClause, PlannerRootId, RelNode, RelationAlias};
 use self::planning::{
-    collect_join_sources_base_rel, collect_required_fields, ensure_score_bubbling, extract_orderby,
-    get_score_func_rti, pathkey_uses_scores_from_source, rewrite_and_validate_join_keys,
-    validate_order_by,
+    collect_required_fields, ensure_score_bubbling, extract_orderby, get_score_func_rti,
+    pathkey_uses_scores_from_source, rewrite_and_validate_join_keys, validate_order_by,
 };
 use self::privdat::{LogicalPlanMode, PrivateData};
 use self::window_func::{
@@ -203,6 +202,7 @@ use crate::postgres::customscan::mpp::launch::{exec_mpp_budget, mpp_budget};
 use crate::postgres::customscan::mpp::worker::{
     MppMetricsCollection, build_mpp_exec_context, build_mpp_plan_context,
 };
+use crate::postgres::customscan::node::CustomScanNodeExt;
 use crate::postgres::customscan::vector_sort::VectorSortDecline;
 use crate::scan::deferred_encode::DeferredCtid;
 use arrow_array::{Array, ArrayRef, RecordBatch, UInt64Array};
@@ -401,9 +401,7 @@ fn collect_absorbed_subplan_ids(plan: &RelNode) -> HashSet<i32> {
 fn walk_relnode_for_subplan_ids(node: &RelNode, ids: &mut HashSet<i32>) {
     match node {
         RelNode::Join(j) => {
-            if let Some(plan_id) = j.subplan_id {
-                ids.insert(plan_id);
-            }
+            ids.extend(j.subplan_ids.iter().copied());
             walk_relnode_for_subplan_ids(&j.left, ids);
             walk_relnode_for_subplan_ids(&j.right, ids);
         }
@@ -454,7 +452,9 @@ unsafe fn is_limit_pushdown_safe(
         ));
     }
 
-    let absorbed_rtis: Vec<pg_sys::Index> = join_clause.plan.absorbed_rtis();
+    let absorbed_rtis = join_clause
+        .plan
+        .absorbed_rtis_for_root(PlannerRootId::from(root));
 
     // 2. Did JoinScan absorb ALL base relations? `all_baserels`, not
     // `all_query_rels`: the latter also carries outer-join relids (PG16+),
@@ -499,118 +499,6 @@ unsafe fn is_limit_pushdown_safe(
 
     Ok(())
 }
-/// Try to create JoinScan `CustomPath`s for a single base relation that contains
-/// SubPlan-based join opportunities (e.g. `col IN (SELECT ...) OR col IS NULL`).
-///
-/// Called from `set_rel_pathlist_hook` after BaseScan has been considered.
-/// When PostgreSQL keeps a subquery as a SubPlan instead of flattening it into
-/// a join, standard join planning does not see it as a multi-relation join.
-/// This function gives JoinScan a chance to handle those patterns.
-pub unsafe fn try_create_subplan_join_paths(
-    root: *mut pg_sys::PlannerInfo,
-    rel: *mut pg_sys::RelOptInfo,
-    rti: pg_sys::Index,
-) -> Vec<pg_sys::CustomPath> {
-    use crate::postgres::customscan::range_table::bms_iter;
-
-    // Do not generate subplan join paths for relations proven empty (dummy rels).
-    if pg_sys::is_dummy_rel(rel) {
-        return Vec::new();
-    }
-
-    if !crate::gucs::enable_join_custom_scan() {
-        return Vec::new();
-    }
-
-    // Only consider base relations (single RTI).
-    let relids = (*rel).relids;
-    if relids.is_null() || pg_sys::bms_num_members(relids) != 1 {
-        return Vec::new();
-    }
-    let base_rti = match bms_iter(relids).next() {
-        Some(r) => r,
-        None => return Vec::new(),
-    };
-    if base_rti != rti {
-        return Vec::new();
-    }
-
-    // Quick pre-check: only proceed if baserestrictinfo contains an OR expression
-    // with a SubPlan inside. This avoids interfering with normal queries where
-    // joins are planned at UPPERREL_FINAL.
-    {
-        use crate::postgres::customscan::qual_inspect::is_subplan;
-        let bri = PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo);
-        let has_or_subplan = bri.iter_ptr().any(|ri| {
-            let clause = (*ri).clause as *mut pg_sys::Node;
-            if clause.is_null() {
-                return false;
-            }
-            // Check if the clause itself is an OR BoolExpr containing a SubPlan.
-            // Flattened subqueries are handled at UPPERREL_FINAL.
-            if (*clause).type_ == pg_sys::NodeTag::T_BoolExpr {
-                let bexpr = clause as *mut pg_sys::BoolExpr;
-                (*bexpr).boolop == pg_sys::BoolExprType::OR_EXPR && is_subplan(clause, root)
-            } else {
-                false
-            }
-        });
-        if !has_or_subplan {
-            return Vec::new();
-        }
-    }
-
-    // Try to extract SubPlan-based joins from baserestrictinfo.
-    let collected = match collect_join_sources_base_rel(root, rel, rti) {
-        Some(res) => res,
-        None => return Vec::new(),
-    };
-    let plan = collected.plan;
-
-    // Only proceed if the plan actually contains a join (from SubPlan extraction).
-    if !plan.has_semi_or_anti() {
-        return Vec::new();
-    }
-
-    let decline = |reason: JoinDeclineReason| {
-        let aliases: Vec<String> = plan
-            .sources()
-            .iter()
-            .map(|s| {
-                RelationAlias::new(s.scan_info.alias.as_deref())
-                    .warning_context(s.scan_info.heaprelid)
-            })
-            .collect();
-        reason.emit(&aliases);
-        Vec::new()
-    };
-
-    // Postgres keeps its own WindowAgg above a base-relation path, so the scan cannot own
-    // the window aggregates here: a pushed LIMIT would starve that node, and the columns it
-    // reads would come out NULL.
-    if (*(*root).parse).hasWindowFuncs {
-        return decline(JoinDeclineReason::new(
-            "JoinScan not used: window functions are not supported with an OR-nested subquery",
-        ));
-    }
-
-    // Phase 1: validate + build JoinCSClause.
-    let has_distinct = !(*(*root).parse).distinctClause.is_null();
-    let (join_clause, limit_offset) =
-        match JoinScan::validate_and_build_clause(root, plan.clone(), has_distinct) {
-            Ok(res) => res,
-            Err(reason) => return decline(reason),
-        };
-
-    // No join-level predicate extraction needed for SubPlan-based paths.
-
-    // Phase 2: finalize into CustomPath.
-    match JoinScan::finalize_clause_into_path(root, rel, join_clause, &limit_offset) {
-        Some(path) => vec![path],
-        None => Vec::new(),
-    }
-}
-
 impl JoinScan {
     /// Phase 1: Validate a `RelNode` plan against JoinScan activation requirements
     /// and build a `JoinCSClause` with score bubbling and partitioning applied.
@@ -883,7 +771,8 @@ impl JoinScan {
         let result_rows = limit_offset
             .as_ref()
             .map(|lo| lo.planning_estimate())
-            .unwrap_or(DEFAULT_PARAMETERIZED_LIMIT_ESTIMATE);
+            .unwrap_or(DEFAULT_PARAMETERIZED_LIMIT_ESTIMATE)
+            .max(1.0);
 
         let has_order_by = !join_clause.order_by.is_empty();
         let order_by_len = join_clause.order_by.len();
@@ -918,15 +807,7 @@ impl JoinScan {
                 pathtype: pg_sys::NodeTag::T_CustomScan,
                 parent: rel,
                 pathtarget,
-                param_info: if (*rel).reloptkind == pg_sys::RelOptKind::RELOPT_BASEREL {
-                    pg_sys::get_baserel_parampathinfo(
-                        root,
-                        rel,
-                        pg_sys::bms_copy((*rel).lateral_relids),
-                    )
-                } else {
-                    std::ptr::null_mut()
-                },
+                param_info: std::ptr::null_mut(),
                 rows: result_rows,
                 startup_cost,
                 total_cost,
@@ -1902,13 +1783,13 @@ impl CustomScan for JoinScan {
                             let lo = lo
                                 .resolve_mut(estate)
                                 .expect("LIMIT must be resolvable from EState");
-                            let fetch = lo
+                            let limit = lo
                                 .static_limit()
                                 .expect("static_limit must succeed after resolve_mut");
-                            let skip = lo
+                            let offset = lo
                                 .static_offset()
                                 .expect("static_offset must succeed after resolve_mut");
-                            (skip, fetch)
+                            (offset, limit)
                         })
                 };
 
@@ -2648,7 +2529,8 @@ impl JoinScan {
             return Err(JoinPathDecline::Quiet);
         }
 
-        // Silent gates: check for lateral unnest or at least 2 sources.
+        // Silent gates: check for lateral unnest, single-table OR-nested SubPlan,
+        // or at least 2 sources.
         let has_lateral_unnest = sources.len() == 1
             && (1..(*root).simple_rel_array_size).any(|rti| {
                 crate::postgres::customscan::joinscan::build::try_extract_lateral_unnest(
@@ -2664,7 +2546,16 @@ impl JoinScan {
             .then(|| uuid_bytes_window_field(parse, sources[0].heaprel.oid()))
             .flatten();
 
-        if sources.len() < 2 && !has_lateral_unnest && uuid_window_field.is_none() {
+        let has_or_subplan = sources.len() == 1
+            && lower_rel.reloptkind == pg_sys::RelOptKind::RELOPT_BASEREL
+            && !pg_sys::is_dummy_rel(lower_rel as *const _ as *mut _)
+            && planning::has_or_subplan_in_baserestrictinfo(root, lower_rel);
+
+        if sources.len() < 2
+            && !has_lateral_unnest
+            && uuid_window_field.is_none()
+            && !has_or_subplan
+        {
             return Err(JoinPathDecline::Quiet);
         }
 
@@ -2678,7 +2569,7 @@ impl JoinScan {
             .map(|s| RelationAlias::new(s.alias.as_deref()).warning_context(s.heaprel.oid()))
             .collect();
 
-        let decline = |reason| {
+        let decline_with = |aliases: &[String], reason| {
             // No other scan computes the window, and PostgreSQL cannot.
             if let Some(field) = &uuid_window_field
                 && let Some(schema) = sources[0].schema()
@@ -2688,9 +2579,10 @@ impl JoinScan {
             }
             JoinPathDecline::Warn {
                 reason,
-                aliases: aliases.clone(),
+                aliases: aliases.to_vec(),
             }
         };
+        let decline = |reason| decline_with(&aliases, reason);
 
         // All tables in the join must have ParadeDB indexes.
         if !datafusion_build::all_have_paradedb_index(&sources) {
@@ -2715,9 +2607,38 @@ impl JoinScan {
         };
 
         // Extract join tree from parse
-        let (plan, multi_table_clauses) =
-            datafusion_build::extract_join_tree_from_parse(root, &sources, path_info)
-                .map_err(|e| decline(e.into()))?;
+        let only_or_subplan = has_or_subplan && !has_lateral_unnest && uuid_window_field.is_none();
+        let (mut plan, multi_table_clauses) =
+            match datafusion_build::extract_join_tree_from_parse(root, &sources, path_info) {
+                Ok(res) => res,
+                Err(_) if only_or_subplan => return Err(JoinPathDecline::Quiet),
+                Err(e) => return Err(decline(e.into())),
+            };
+
+        if only_or_subplan && !plan.has_semi_or_anti() {
+            return Err(JoinPathDecline::Quiet);
+        }
+
+        // For single-table OR-nested SubPlan queries, include the lifted inner
+        // subquery relation aliases in subsequent warnings and success tracking.
+        let aliases = if has_or_subplan {
+            plan.sources()
+                .iter()
+                .map(|s| {
+                    RelationAlias::new(s.scan_info.alias.as_deref())
+                        .warning_context(s.scan_info.heaprelid)
+                })
+                .collect()
+        } else {
+            aliases
+        };
+        let decline = |reason| decline_with(&aliases, reason);
+
+        // Lower unprojected unique-key LEFT/RIGHT joins with cross-table OR search arms
+        // into LeftMark joins before activation/tagging checks.
+        let external_rtis =
+            planning::collect_external_referenced_rtis(root, &multi_table_clauses, &plan);
+        planning::lower_left_joins_to_mark(&mut plan, &external_rtis);
 
         // Need at least one search predicate in the plan (unless enable_custom_scan_without_operator is set).
         // Quietly decline before validating clauses or join shapes to avoid false-alarm planner warnings.
@@ -2730,6 +2651,18 @@ impl JoinScan {
                 .any(|source| search_operator_relations::applies_to(root, source.heap_rti))
         {
             return Err(JoinPathDecline::Quiet);
+        }
+
+        // TODO(#8266): JoinScan does not yet evaluate snippet projections.
+        // Decline quietly for single-table OR-subplan queries so they fall back
+        // to BaseScan without a JoinScan warning; warn for multi-table joins.
+        if (*parse).targetList.contains_snippet() {
+            if only_or_subplan {
+                return Err(JoinPathDecline::Quiet);
+            }
+            return Err(decline(JoinDeclineReason::new(
+                "JoinScan not used: snippet projections are not supported",
+            )));
         }
 
         let unsupported = plan.unsupported_join_types();
@@ -3214,6 +3147,16 @@ fn bind_runtime_limit_offset(
     runtime_limit_offset: Option<(usize, usize)>,
 ) -> LogicalPlan {
     match runtime_limit_offset {
+        Some((_, 0)) => {
+            // `build_physical_plan` skips logical optimization (`EliminateLimit`),
+            // so `fetch == 0` must collapse to `EmptyRelation` here rather than
+            // setting `Sort.fetch = Some(0)` (which trips `TopKHeap::new`'s `k > 0`
+            // assertion) or sorting `skip` rows only to drop them.
+            LogicalPlan::EmptyRelation(datafusion::logical_expr::EmptyRelation {
+                produce_one_row: false,
+                schema: Arc::clone(logical_plan.schema()),
+            })
+        }
         Some((skip, fetch)) => {
             use datafusion::logical_expr::LogicalPlanBuilder;
             let k = skip.saturating_add(fetch);

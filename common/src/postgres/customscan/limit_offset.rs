@@ -135,7 +135,9 @@ impl LimitOffset {
         let root = unsafe { &*root };
         let mut lo = Self::from_parse(root.parse)?;
 
-        if root.limit_tuples > -1.0 && lo.limit.static_value().is_some() {
+        if root.limit_tuples > -1.0
+            && let Some(&parsed) = lo.limit.static_value()
+        {
             let combined = root.limit_tuples as i64;
             let offset_val = lo
                 .offset
@@ -143,7 +145,9 @@ impl LimitOffset {
                 .and_then(|o| o.static_value())
                 .copied()
                 .unwrap_or(0);
-            lo.limit = ParameterizedValue::Static((combined - offset_val).max(0));
+            // `preprocess_limit` makes the estimate of a constant `LIMIT` at least 1,
+            // so `root->limit_tuples` is too large for `LIMIT 0`.
+            lo.limit = ParameterizedValue::Static(parsed.min(combined - offset_val).max(0));
         }
 
         Some(lo)

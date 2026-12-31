@@ -433,8 +433,8 @@ WHERE id IN     (SELECT id FROM asa_excl_include)
   AND label ||| 'Senior'
 GROUP BY label
 ORDER BY doc_count DESC, label;
-                                                                                                                               QUERY PLAN                                                                                                                                
--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+                                                                                                                                        QUERY PLAN                                                                                                                                        
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Sort
    Sort Key: (count(*)) DESC, asa_excl_outer.label
    ->  Custom Scan (ParadeDB Aggregate Scan)
@@ -444,15 +444,16 @@ ORDER BY doc_count DESC, label;
          Aggregates: COUNT(*)
          DataFusion Physical Plan: 
            : AggregateExec: mode=Single, gby=[label@0 as label], aggr=[count(1) as agg_0]
-           :   HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(id@1, id@0)], projection=[label@0]
-           :     HashJoinExec: mode=CollectLeft, join_type=RightAnti, on=[(eid@0, id@1)], null_aware
+           :   TantivyDecodeExec: decode=[label]
+           :     HashJoinExec: mode=CollectLeft, join_type=LeftSemi, on=[(id@1, id@0)], projection=[label@0]
+           :       HashJoinExec: mode=CollectLeft, join_type=RightAnti, on=[(eid@0, id@1)], null_aware
+           :         CooperativeExec
+           :           PgSearchScan: table=asa_excl_inner, segments=1, visibility=eager, query="all"
+           :         CooperativeExec
+           :           PgSearchScan: table=asa_excl_outer, segments=1, fetch=[label], visibility=eager, query={"with_index":{"query":{"match":{"field":"label","value":"Senior","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
            :       CooperativeExec
-           :         PgSearchScan: table=asa_excl_inner, segments=1, visibility=eager, query="all"
-           :       CooperativeExec
-           :         PgSearchScan: table=asa_excl_outer, segments=1, visibility=eager, query={"with_index":{"query":{"match":{"field":"label","value":"Senior","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
-           :     CooperativeExec
-           :       PgSearchScan: table=asa_excl_include, segments=1, dynamic_filters=1, visibility=eager, query="all"
-(17 rows)
+           :         PgSearchScan: table=asa_excl_include, segments=1, dynamic_filters=1, visibility=eager, query="all"
+(18 rows)
 
 SELECT label, COUNT(*) AS doc_count
 FROM asa_excl_outer

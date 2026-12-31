@@ -508,6 +508,78 @@ ORDER BY brand_text;
 
 SET paradedb.enable_aggregate_custom_scan TO on;
 -- =====================================================================
+-- Test 7: Correlated LATERAL search with cross-table predicate (#7935)
+-- Exercises rtoffset translation for AggregateScan custom_exprs.
+-- =====================================================================
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT v.search_term, q.category, q.total_rating
+FROM (VALUES ('laptop'::text), ('shoes'::text)) v(search_term)
+CROSS JOIN LATERAL (
+    SELECT p.category, SUM(r.rating) AS total_rating
+    FROM ec_products p
+    JOIN ec_reviews r ON p.category = r.category
+    WHERE p.description @@@ v.search_term
+      AND (r.id = 1 OR p.id = 1)
+    GROUP BY p.category
+) q
+ORDER BY v.search_term, q.category;
+                                                                                                                                      QUERY PLAN                                                                                                                                      
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: "*VALUES*".column1, category
+   ->  Nested Loop
+         ->  Values Scan on "*VALUES*"
+         ->  Custom Scan (ParadeDB Aggregate Scan)
+               Backend: DataFusion
+               Indexes: ec_products_idx (p), ec_reviews_idx (r)
+               Group By: category
+               Multi-Table Filter: ((id = 1) OR (id = 1))
+               Aggregates: SUM(rating)
+               DataFusion Physical Plan: 
+                 : AggregateExec: mode=Single, gby=[category@0 as category], aggr=[sum(r_1.rating) as agg_0]
+                 :   HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(category@0, category@1)], filter=id@1 = 1 OR id@0 = 1, projection=[category@0, rating@2]
+                 :     CooperativeExec
+                 :       PgSearchScan: table=p, segments=2, visibility=eager, query={"postgres_expression":{"expr":{"expr_desc":"paradedb.with_index('ec_products_idx'::regclass, paradedb.parse_with_field('description'::paradedb.fieldname, $1, NULL::boolean, NULL::boolean))"}}}
+                 :     CooperativeExec
+                 :       PgSearchScan: table=r, segments=1, dynamic_filters=1, visibility=eager, query="all"
+(17 rows)
+
+SELECT v.search_term, q.category, q.total_rating
+FROM (VALUES ('laptop'::text), ('shoes'::text)) v(search_term)
+CROSS JOIN LATERAL (
+    SELECT p.category, SUM(r.rating) AS total_rating
+    FROM ec_products p
+    JOIN ec_reviews r ON p.category = r.category
+    WHERE p.description @@@ v.search_term
+      AND (r.id = 1 OR p.id = 1)
+    GROUP BY p.category
+) q
+ORDER BY v.search_term, q.category;
+ search_term |  category   | total_rating 
+-------------+-------------+--------------
+ laptop      | Electronics |           12
+(1 row)
+
+-- Parity
+SET paradedb.enable_aggregate_custom_scan TO off;
+SELECT v.search_term, q.category, q.total_rating
+FROM (VALUES ('laptop'::text), ('shoes'::text)) v(search_term)
+CROSS JOIN LATERAL (
+    SELECT p.category, SUM(r.rating) AS total_rating
+    FROM ec_products p
+    JOIN ec_reviews r ON p.category = r.category
+    WHERE p.description @@@ v.search_term
+      AND (r.id = 1 OR p.id = 1)
+    GROUP BY p.category
+) q
+ORDER BY v.search_term, q.category;
+ search_term |  category   | total_rating 
+-------------+-------------+--------------
+ laptop      | Electronics |           12
+(1 row)
+
+SET paradedb.enable_aggregate_custom_scan TO on;
+-- =====================================================================
 -- Clean up
 -- =====================================================================
 DROP TABLE ec_suppliers;

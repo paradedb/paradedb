@@ -359,6 +359,13 @@ pub enum PrivateData {
         /// `PlannerGlobal.parallelModeOK`, non-`TEMP` sources, and parallel-safe worker
         /// expressions).
         parallel_mode_ok: bool,
+        /// Pre-setrefs `(rti, attno)` for each entry in `custom_scan_tlist` that is
+        /// a plain `Var`. Captured in `plan_custom_path` before PostgreSQL's
+        /// `set_customscan_references` adds `rtoffset` to `Var.varno` (which happens
+        /// whenever this scan sits inside a subquery / InitPlan), so execution-time
+        /// `INDEX_VAR` resolution matches `plan`'s pre-offset `heap_rti`s.
+        #[serde(default)]
+        custom_scan_tlist_vars: Vec<Option<(pg_sys::Index, pg_sys::AttrNumber)>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vector_parallel_inputs: Option<Box<VectorParallelInputs>>,
         /// Pre-elision scan query saved when an InitPlan vector distinct pushdown elided

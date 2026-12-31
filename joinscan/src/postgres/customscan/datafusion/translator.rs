@@ -133,6 +133,8 @@ impl<'a> PredicateTranslator<'a> {
         custom_exprs: &[Expr],
         custom_expr_idx: &mut usize,
         sources: &[&JoinSource],
+        output_columns: &[OutputColumnInfo],
+        lateral_unnests: &[LateralUnnestInfo],
     ) -> Option<Expr> {
         match expr {
             JoinLevelExpr::SingleTablePredicate {
@@ -165,6 +167,8 @@ impl<'a> PredicateTranslator<'a> {
                     custom_exprs,
                     custom_expr_idx,
                     sources,
+                    output_columns,
+                    lateral_unnests,
                 )?;
                 for child in &children[1..] {
                     let right = Self::translate_join_level_expr(
@@ -172,6 +176,8 @@ impl<'a> PredicateTranslator<'a> {
                         custom_exprs,
                         custom_expr_idx,
                         sources,
+                        output_columns,
+                        lateral_unnests,
                     )?;
                     result = Expr::BinaryExpr(BinaryExpr::new(
                         Box::new(result),
@@ -190,6 +196,8 @@ impl<'a> PredicateTranslator<'a> {
                     custom_exprs,
                     custom_expr_idx,
                     sources,
+                    output_columns,
+                    lateral_unnests,
                 )?;
                 for child in &children[1..] {
                     let right = Self::translate_join_level_expr(
@@ -197,6 +205,8 @@ impl<'a> PredicateTranslator<'a> {
                         custom_exprs,
                         custom_expr_idx,
                         sources,
+                        output_columns,
+                        lateral_unnests,
                     )?;
                     result = Expr::BinaryExpr(BinaryExpr::new(
                         Box::new(result),
@@ -207,8 +217,14 @@ impl<'a> PredicateTranslator<'a> {
                 Some(result)
             }
             JoinLevelExpr::Not(child) => {
-                let inner =
-                    Self::translate_join_level_expr(child, custom_exprs, custom_expr_idx, sources)?;
+                let inner = Self::translate_join_level_expr(
+                    child,
+                    custom_exprs,
+                    custom_expr_idx,
+                    sources,
+                    output_columns,
+                    lateral_unnests,
+                )?;
                 Some(Expr::Not(Box::new(inner)))
             }
             JoinLevelExpr::MarkOrNull {
@@ -230,12 +246,14 @@ impl<'a> PredicateTranslator<'a> {
                 let null_check = Expr::IsNull(Box::new(col(col_name)));
                 Some(mark_check.or(null_check))
             }
-            // `PgExpression` is only produced as a top-level `JoinNode.filter`
-            // for Semi/Anti joins, translated in [`build_join_df_with_filter`]
-            // via `stringToNode` + [`PredicateTranslator::translate`] with a
-            // `CombinedMapper` against the join's sources. It should never
-            // appear inside a `RelNode::Filter` predicate tree.
-            JoinLevelExpr::PgExpression { .. } => None,
+            JoinLevelExpr::MarkColumn { name } => Some(Expr::Column(Column::from_name(name))),
+            JoinLevelExpr::PgExpression { pg_node_string, .. } => translate_pg_expression_filter(
+                pg_node_string,
+                sources,
+                output_columns,
+                lateral_unnests,
+            )
+            .ok(),
         }
     }
 
@@ -435,17 +453,16 @@ impl<'a> PredicateTranslator<'a> {
 /// arm in JoinScan's and AggregateScan's `build_relnode_df` recursions —
 /// both modules previously inlined the same translate-and-filter sequence.
 ///
-/// `handle_mark` controls JoinScan-specific cleanup: when `true`, a
-/// `MarkOrNull` predicate triggers a post-filter projection that drops the
-/// synthetic `mark` column from the schema. AggregateScan never produces
-/// `MarkOrNull` predicates and passes `false`.
+/// Drops any synthetic mark columns referenced by `predicate` post-filter so
+/// they do not leak into downstream projections.
 pub fn apply_join_level_filter(
     mut df: DataFrame,
     predicate: &JoinLevelExpr,
     translated_exprs: &[Expr],
     custom_expr_idx: &mut usize,
     sources: &[&JoinSource],
-    handle_mark: bool,
+    output_columns: &[OutputColumnInfo],
+    lateral_unnests: &[LateralUnnestInfo],
 ) -> Result<DataFrame> {
     let filter_expr = unsafe {
         PredicateTranslator::translate_join_level_expr(
@@ -453,6 +470,8 @@ pub fn apply_join_level_filter(
             translated_exprs,
             custom_expr_idx,
             sources,
+            output_columns,
+            lateral_unnests,
         )
     }
     .ok_or_else(|| {
@@ -464,15 +483,21 @@ pub fn apply_join_level_filter(
 
     df = df.filter(filter_expr)?;
 
-    // For MarkOrNull filters in JoinScan, drop the synthetic "mark" column
-    // post-filter so it doesn't leak into the projection.
-    if handle_mark && matches!(predicate, JoinLevelExpr::MarkOrNull { .. }) {
+    // Drop synthetic mark columns post-filter so they don't leak into downstream projections.
+    let mut mark_cols = Vec::new();
+    predicate.collect_mark_columns(&mut mark_cols);
+    if !mark_cols.is_empty() {
         let schema = df.schema().clone();
+        let drop_legacy_mark = mark_cols.contains(&"mark");
         let proj_cols: Vec<Expr> = schema
             .columns()
             .into_iter()
-            .filter(|c| c.name != "mark")
-            .map(col)
+            .filter(|c| {
+                let is_renamed_mark = c.relation.is_none() && mark_cols.contains(&c.name.as_str());
+                let is_legacy_mark = drop_legacy_mark && c.name == "mark";
+                !(is_renamed_mark || is_legacy_mark)
+            })
+            .map(Expr::Column)
             .collect();
         if !proj_cols.is_empty() {
             df = df.select(proj_cols)?;
@@ -613,39 +638,66 @@ pub fn build_join_df_with_filter(
 ) -> Result<DataFrame> {
     let df_join_type = map_join_type(join.join_type)?;
 
-    let filter_expr = match &join.filter {
-        Some(JoinLevelExpr::PgExpression { pg_node_string, .. }) => unsafe {
-            translate_pg_expression_filter(
-                pg_node_string,
-                sources,
-                output_columns,
-                lateral_unnests,
-            )?
-        },
+    let df = match &join.filter {
+        Some(JoinLevelExpr::PgExpression { pg_node_string, .. }) => {
+            let filter_expr = unsafe {
+                translate_pg_expression_filter(
+                    pg_node_string,
+                    sources,
+                    output_columns,
+                    lateral_unnests,
+                )?
+            };
+            if matches!(join.join_type, PgJoinType::Anti { null_aware: true }) {
+                return Err(DataFusionError::NotImplemented(
+                    "null_aware NOT IN anti join does not support non-equi join filters".into(),
+                ));
+            }
+            if join.equi_keys.is_empty() {
+                left.join(right, df_join_type, &[], &[], Some(filter_expr))?
+            } else {
+                let mut on = build_equi_join_exprs(join)?;
+                on.push(filter_expr);
+                left.join_on(right, df_join_type, on)?
+            }
+        }
         Some(other) => {
             return Err(DataFusionError::NotImplemented(format!(
                 "JoinNode.filter variant {:?} not yet supported in build_join_df_with_filter",
                 other
             )));
         }
-        None => {
-            return build_join_df(left, right, join);
-        }
+        None => build_join_df(left, right, join)?,
     };
 
-    if matches!(join.join_type, PgJoinType::Anti { null_aware: true }) {
-        return Err(DataFusionError::NotImplemented(
-            "null_aware NOT IN anti join does not support non-equi join filters".into(),
-        ));
+    if let Some(mark_col) = join.mark_column.as_deref()
+        && matches!(join.join_type, PgJoinType::LeftMark | PgJoinType::RightMark)
+        && mark_col != "mark"
+    {
+        return rename_trailing_mark_column(df, mark_col);
     }
 
-    if join.equi_keys.is_empty() {
-        return left.join(right, df_join_type, &[], &[], Some(filter_expr));
-    }
+    Ok(df)
+}
 
-    let mut on = build_equi_join_exprs(join)?;
-    on.push(filter_expr);
-    left.join_on(right, df_join_type, on)
+fn rename_trailing_mark_column(df: DataFrame, mark_col: &str) -> Result<DataFrame> {
+    let schema = df.schema();
+    let fields_len = schema.fields().len();
+    let exprs: Vec<Expr> = schema
+        .iter()
+        .enumerate()
+        .map(|(i, (qualifier, field))| {
+            let col_expr = Expr::Column(Column::new(qualifier.cloned(), field.name()));
+            // DataFusion qualifies a logical mark join's appended `mark` column
+            // with the non-preserved input's table reference (e.g. `u_1.mark`).
+            if i + 1 == fields_len && field.name() == "mark" {
+                col_expr.alias(mark_col)
+            } else {
+                col_expr
+            }
+        })
+        .collect();
+    df.select(exprs)
 }
 
 /// Apply a lateral unnest operation onto an existing DataFusion DataFrame.
@@ -1155,7 +1207,8 @@ mod tests {
                 equi_keys: Vec::new(),
                 filter: None,
                 absorbed_search_clauses: Vec::new(),
-                subplan_id: None,
+                subplan_ids: Vec::new(),
+                mark_column: None,
             };
 
             let result = super::build_join_df(left, right, &join).expect("build_join_df");

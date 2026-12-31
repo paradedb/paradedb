@@ -192,7 +192,7 @@ use crate::postgres::customscan::expr_eval::PreparedPgExpr;
 use crate::postgres::customscan::joinscan::planning::{
     distinct_collations_are_deterministic, distinct_columns_are_fast_fields,
 };
-use crate::postgres::customscan::limit_offset::LimitOffset;
+use crate::postgres::customscan::limit_offset::{LimitClauseKind, LimitOffset};
 use crate::postgres::customscan::mpp::glue::{
     MppBudget, MppLifecycle, MppTeardown, debug_parallel_query_is_regress,
     mpp_plan_has_data_parallelism, shutdown_mpp_scan, sources_and_exprs_allow_parallel,
@@ -215,7 +215,7 @@ use crate::postgres::customscan::parameterized_value::ParameterizedValue;
 use crate::postgres::customscan::{CreateUpperPathsHookArgs, CustomScan};
 use crate::postgres::heap::VisibilityChecker;
 use crate::postgres::pgstat::count_index_scan;
-use crate::postgres::planner_warnings::{WarningText, feature_request};
+use crate::postgres::planner_warnings::{WarningText, feature_request, record_window_decline};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::search_operator_relations;
 use crate::postgres::serializable::predicate_lock_read;
@@ -319,40 +319,23 @@ impl JoinDeclineReason {
         }
     }
 
-    fn emit(&self, aliases: &[String]) {
+    unsafe fn emit(&self, parse: &pg_sys::Query, aliases: &[String]) {
         if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Off {
             return;
         }
-        match self {
-            Self::ContainsAggregate => {
-                if crate::gucs::enable_aggregate_custom_scan() {
-                    // We currently suppress this warning if the aggregate scan is enabled, assuming
-                    // it will handle the query. If the aggregate scan later declines it, the user
-                    // won't see a JoinScan warning.
-                    // TODO: https://github.com/paradedb/paradedb/issues/5285 will fix this by allowing
-                    // the joinscan to propose itself even when aggregates are present.
-                    return;
-                }
-                JoinScan::add_planner_warning(
-                    "JoinScan not used: aggregates are not supported. Enable paradedb.enable_aggregate_custom_scan to optimize this query.",
-                    aliases,
-                );
-            }
-            Self::Message { message, details } => {
-                if let Some(details) = details {
-                    JoinScan::add_detailed_planner_warning(
-                        message.clone(),
-                        aliases,
-                        details.clone(),
-                    );
-                } else {
-                    JoinScan::add_planner_warning(message.clone(), aliases);
-                }
-            }
-            Self::VectorSort(decline) => {
-                JoinScan::add_planner_warning(decline.warning(), aliases);
-            }
+        let (message, details) = match self {
+            Self::ContainsAggregate if crate::gucs::enable_aggregate_custom_scan() => return,
+            Self::ContainsAggregate => (
+                "JoinScan not used: aggregates are not supported. Enable paradedb.enable_aggregate_custom_scan to optimize this query.".into(),
+                Vec::new(),
+            ),
+            Self::Message { message, details } => (message.clone(), details.clone().unwrap_or_default()),
+            Self::VectorSort(decline) => (decline.warning(), Vec::new()),
+        };
+        if parse.hasWindowFuncs {
+            record_window_decline(pdb_agg_window_locations(parse), &message, aliases, &details);
         }
+        JoinScan::add_detailed_planner_warning(message, aliases, details);
     }
 
     /// The reason as the `DETAIL` and `HINT` of an error. A planner warning does not reach the
@@ -364,6 +347,18 @@ impl JoinDeclineReason {
             Self::VectorSort(decline) => decline.warning(),
         }
     }
+}
+
+unsafe fn pdb_agg_window_locations(parse: &pg_sys::Query) -> impl Iterator<Item = i32> {
+    let oids = crate::api::agg_funcoids();
+    parse
+        .targetList
+        .collect_nodes::<pg_sys::WindowFunc>()
+        .into_iter()
+        .filter_map(move |wf| {
+            oids.contains(&(*wf).winfnoid.to_u32())
+                .then_some((*wf).location)
+        })
 }
 
 impl From<CustomScanBuildError> for JoinDeclineReason {
@@ -581,7 +576,7 @@ pub unsafe fn try_create_subplan_join_paths(
                     .warning_context(s.scan_info.heaprelid)
             })
             .collect();
-        reason.emit(&aliases);
+        reason.emit(&*(*root).parse, &aliases);
         Vec::new()
     };
 
@@ -674,17 +669,31 @@ impl JoinScan {
         // This is not a memory limit. A LIMIT bounds the rows read from the
         // join, not the hash join's build side, which is loaded in full first,
         // so a bounded Join Scan can still exceed `work_mem`.
+        let parse = &*(*root).parse;
         let limit_offset = LimitOffset::from_root(root);
+        let window_limit_reason = || {
+            let missing = matches!(
+                LimitOffset::parse_bound(parse.limitCount, LimitClauseKind::Limit),
+                Ok(None)
+            );
+            JoinDeclineReason::fixable(if missing {
+                "JoinScan not used: pdb.agg(...) window functions require a LIMIT in the same \
+                 SELECT, not in an outer query"
+            } else {
+                "JoinScan not used: pdb.agg(...) window functions require a LIMIT that is a \
+                 constant or a parameter"
+            })
+        };
         let is_subquery = !(*root).parent_root.is_null();
-        if limit_offset.is_none() && !is_subquery {
-            return Err(JoinDeclineReason::fixable(
-                "JoinScan not used: LIMIT is required for top-level queries",
-            ));
-        }
-        if limit_offset.is_none() && (*root).tuple_fraction < 1.0 {
-            return Err(JoinDeclineReason::fixable(
-                "JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT",
-            ));
+        if limit_offset.is_none() && (!is_subquery || (*root).tuple_fraction < 1.0) {
+            if parse.hasWindowFuncs && pdb_agg_window_locations(parse).next().is_some() {
+                return Err(window_limit_reason());
+            }
+            return Err(JoinDeclineReason::fixable(if is_subquery {
+                "JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT"
+            } else {
+                "JoinScan not used: LIMIT is required for top-level queries"
+            }));
         }
 
         if has_distinct && (*(*root).parse).hasDistinctOn {
@@ -715,7 +724,6 @@ impl JoinScan {
 
         // Verify that every target list entry can be evaluated and projected by JoinScan.
         // At UPPERREL_FINAL, no upper projection node exists to compute unhandled expressions.
-        let parse = &*(*root).parse;
         let target_list = PgList::<pg_sys::TargetEntry>::from_pg(parse.targetList);
         let mut window_aggs = Vec::new();
         let mut pg_projected_resnos = Vec::new();
@@ -781,15 +789,13 @@ impl JoinScan {
             }
         }
 
-        // pdb.agg() window functions computed inside the Top-K aggregate node, which
-        // needs a LIMIT
-        let has_pdb_agg = window_aggs
-            .iter()
-            .any(|agg| agg.agg_def.pdb_agg().is_some());
-        if has_pdb_agg && limit_offset.is_none() {
-            return Err(JoinDeclineReason::fixable(
-                "JoinScan not used: pdb.agg(...) window functions require a LIMIT",
-            ));
+        // An outer `LIMIT` can bound the join but cannot bound its window aggregate.
+        if limit_offset.is_none()
+            && window_aggs
+                .iter()
+                .any(|agg| agg.agg_def.pdb_agg().is_some())
+        {
+            return Err(window_limit_reason());
         }
 
         // The fields of a `pdb.agg()` have to come from a source the join still
@@ -1263,7 +1269,7 @@ impl CustomScan for JoinScan {
                 }
                 Err(JoinPathDecline::Quiet) => Vec::new(),
                 Err(JoinPathDecline::Warn { reason, aliases }) => {
-                    reason.emit(&aliases);
+                    reason.emit(&*builder.args().root().parse, &aliases);
                     Vec::new()
                 }
                 Err(JoinPathDecline::Error { message, reason }) => {

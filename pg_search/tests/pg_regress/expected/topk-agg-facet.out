@@ -2147,7 +2147,7 @@ SELECT * FROM (
     WHERE p.description ||| 'laptop'
 ) s
 LIMIT 5;
-WARNING:  JoinScan not used: pdb.agg(...) window functions require a LIMIT (tables: p, r)
+WARNING:  JoinScan not used: pdb.agg(...) window functions require a LIMIT in the same SELECT, not in an outer query (tables: p, r)
                                                                                                          QUERY PLAN                                                                                                         
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -2175,8 +2175,8 @@ SELECT * FROM (
     WHERE p.description ||| 'laptop'
 ) s
 LIMIT 5;
-WARNING:  JoinScan not used: pdb.agg(...) window functions require a LIMIT (tables: p, r)
-ERROR:  pdb.agg() must be handled by ParadeDB's custom scan. This error usually means the query syntax is not supported. Try adding '@@@ pdb.all()' to your WHERE clause to force custom scan usage, or file an issue at https://github.com/paradedb/paradedb/issues if this should be supported.
+WARNING:  JoinScan not used: pdb.agg(...) window functions require a LIMIT in the same SELECT, not in an outer query (tables: p, r)
+ERROR:  pdb.agg() was not handled by a ParadeDB scan. JoinScan not used: pdb.agg(...) window functions require a LIMIT in the same SELECT, not in an outer query (tables: p, r)
 -- Test 27g: DISTINCT with SQL window aggregates over a JOIN. The DISTINCT
 -- folds into the Top-K aggregate (distinct_topk_as_agg), and the window
 -- aggregates sit beside it in the same node. The window frame is the join

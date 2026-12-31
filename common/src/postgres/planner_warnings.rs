@@ -20,8 +20,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::thread::LocalKey;
 
-use pgrx::pg_sys;
 use pgrx::spi::quote_identifier;
+use pgrx::{PgList, pg_sys};
 
 use crate::api::HashMap;
 
@@ -78,10 +78,58 @@ pub struct WarningData {
     pub has_contexts: bool,
 }
 
+// PostgreSQL copies cached plans, so their addresses can change.
+struct StatementKey {
+    text: Vec<u8>,
+    location: i32,
+    len: i32,
+    custom_at: Option<StatementId>,
+}
+
+unsafe fn statement_text(
+    source: *const core::ffi::c_char,
+    stmt: &pg_sys::PlannedStmt,
+) -> Option<&[u8]> {
+    if source.is_null() {
+        return None;
+    }
+    let source = std::ffi::CStr::from_ptr(source).to_bytes();
+    let start = usize::try_from(stmt.stmt_location).unwrap_or(0);
+    let text = source.get(start..)?;
+    if stmt.stmt_len > 0 {
+        text.get(..stmt.stmt_len as usize)
+    } else {
+        Some(text)
+    }
+}
+
+impl StatementKey {
+    unsafe fn matches(&self, estate: &pg_sys::EState) -> bool {
+        let Some(stmt) = estate.es_plannedstmt.as_ref() else {
+            return false;
+        };
+        // A generic plan can run the same SQL with different parameter values.
+        if let Some(at) = self.custom_at
+            && at != current_statement_id()
+        {
+            // `Bind` and `Execute` have different timestamps. The portal records the time of `Bind`.
+            let portal = pg_sys::ActivePortal;
+            if portal.is_null() || (*portal).creation_time != at {
+                return false;
+            }
+        }
+        self.location == stmt.stmt_location
+            && self.len == stmt.stmt_len
+            && statement_text(estate.es_sourceText, stmt) == Some(self.text.as_slice())
+    }
+}
+
 #[derive(Default)]
 struct PlannerWarningState {
     /// Maps Category -> Generic warning text -> WarningData
     warnings: HashMap<String, HashMap<WarningText, WarningData>>,
+    window_declines: HashMap<i32, Option<WarningText>>,
+    statement: Option<StatementKey>,
     /// Contexts (e.g., table aliases) that have successfully been planned in the current query planning phase.
     /// If a context is in this set, we suppress any future warnings for it across all categories.
     successful_contexts: BTreeSet<WarningContext>,
@@ -92,6 +140,7 @@ struct PlannerWarningState {
 thread_local! {
     /// Global state for planner warnings and successes to deduplicate them across the query planning phase.
     static PLANNER_STATE: RefCell<PlannerWarningState> = RefCell::new(PlannerWarningState::default());
+    static PLANNER_HOOK_ACTIVE: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Trait to convert various types into a list of warning contexts.
@@ -258,12 +307,22 @@ pub fn mark_contexts_successful<C: ToWarningContexts>(contexts: C) {
 /// Runs `nested`, a query that the planner executes while it plans another query. The planner
 /// hook of the nested query clears the warnings, so the ones of the outer query are kept aside.
 pub fn with_nested_planning<T>(nested: impl FnOnce() -> T) -> T {
-    let warnings = PLANNER_STATE.with(|state| std::mem::take(&mut *state.borrow_mut()));
-    let cycle = PLANNING_CYCLE_ID.with(|id| id.get());
-    let result = nested();
-    PLANNING_CYCLE_ID.with(|id| id.set(cycle));
-    PLANNER_STATE.with(|state| *state.borrow_mut() = warnings);
-    result
+    let cycle = PLANNING_CYCLE_ID.get();
+    // We do not use `impl_safe_drop!` because nested planning must restore the outer warnings on error.
+    let _outer = std::mem::DropGuard::new(PLANNER_STATE.take(), |warnings| {
+        PLANNING_CYCLE_ID.set(cycle);
+        PLANNER_STATE.set(warnings);
+    });
+    nested()
+}
+
+pub fn in_planner_hook<T>(plan: impl FnOnce() -> T) -> T {
+    if PLANNER_HOOK_ACTIVE.replace(true) {
+        return with_nested_planning(plan);
+    }
+    // We do not use `impl_safe_drop!` because a planner error must also clear the flag.
+    let _active = std::mem::DropGuard::new((), |_| PLANNER_HOOK_ACTIVE.set(false));
+    plan()
 }
 
 pub fn clear_planner_warnings() {
@@ -276,9 +335,90 @@ pub fn clear_planner_warnings() {
     PLANNER_STATE.with(|state| {
         let mut state = state.borrow_mut();
         state.warnings.clear();
+        state.window_declines.clear();
+        state.statement = None;
         state.successful_contexts.clear();
         state.texts.clear();
     });
+}
+
+// Different query levels can use the same table aliases.
+pub fn record_window_decline(
+    locations: impl Iterator<Item = i32>,
+    message: &WarningText,
+    aliases: &[String],
+    details: &[String],
+) {
+    let mut locations = locations.filter(|location| *location >= 0).peekable();
+    if locations.peek().is_none() {
+        return;
+    }
+    let data = WarningData {
+        contexts: aliases.to_warning_contexts().into_iter().collect(),
+        details: details.iter().cloned().collect(),
+        ..Default::default()
+    };
+    let reason = format_warning(message, &data);
+    PLANNER_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        for location in locations {
+            let entry = state
+                .window_declines
+                .entry(location)
+                .or_insert_with(|| Some(reason.clone()));
+            if entry.as_ref() != Some(&reason) {
+                *entry = None;
+            }
+        }
+    });
+}
+
+pub unsafe fn record_planned_statement(
+    source: *const core::ffi::c_char,
+    stmt: &pg_sys::PlannedStmt,
+    bound_params: pg_sys::ParamListInfo,
+) {
+    PLANNER_STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        // A custom plan for plain `EXPLAIN` cannot run on a later `EXECUTE`.
+        if state.window_declines.is_empty()
+            || (!bound_params.is_null() && explain_mode() == ExplainMode::PlanOnly)
+        {
+            return;
+        }
+        state.statement = statement_text(source, stmt).map(|text| StatementKey {
+            text: text.to_vec(),
+            location: stmt.stmt_location,
+            len: stmt.stmt_len,
+            custom_at: (!bound_params.is_null()).then(current_statement_id),
+        });
+    });
+}
+
+pub unsafe fn window_decline(window: &pg_sys::WindowAggState) -> Option<WarningText> {
+    let estate = window.ss.ps.state.as_ref()?;
+    let funcs = PgList::<pg_sys::WindowFuncExprState>::from_pg(window.funcs);
+    let oids = crate::api::agg_funcoids();
+    PLANNER_STATE.with(|state| {
+        let state = state.borrow();
+        if !state.statement.as_ref()?.matches(estate) {
+            return None;
+        }
+        // Multiple window functions can share one `WindowAggState`.
+        let mut reason = None;
+        for func in funcs.iter_ptr() {
+            let wf = &*(*func).wfunc;
+            if !oids.contains(&wf.winfnoid.to_u32()) {
+                continue;
+            }
+            let decline = state.window_declines.get(&wf.location)?.as_ref()?;
+            if reason.is_some_and(|other| other != decline) {
+                return None;
+            }
+            reason = Some(decline);
+        }
+        reason.cloned()
+    })
 }
 
 /// Tracks whether the current thread is executing inside an `EXPLAIN` command, and whether
@@ -462,38 +602,7 @@ pub fn emit_planner_warnings() {
         // Flatten the map to iterate over all messages regardless of category
         for category_warnings in state.warnings.values() {
             for (text, warning_data) in category_warnings.iter() {
-                let mut output = text.message.clone();
-
-                if !warning_data.details.is_empty() {
-                    let details_label = if warning_data.details.len() > 1 {
-                        "types"
-                    } else {
-                        "type"
-                    };
-                    let details_str = warning_data
-                        .details
-                        .iter()
-                        .cloned()
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    output = format!("{output} ({details_label}: {details_str})");
-                }
-
-                let tables: BTreeSet<&String> = warning_data.contexts.iter().flatten().collect();
-                if !tables.is_empty() {
-                    let label = if tables.len() > 1 { "tables" } else { "table" };
-                    let tables = tables
-                        .into_iter()
-                        .map(quote_identifier)
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    output = format!("{output} ({label}: {tables})");
-                }
-
-                messages.push(WarningText {
-                    message: output,
-                    hint: text.hint.clone(),
-                });
+                messages.push(format_warning(text, warning_data));
             }
         }
 
@@ -549,6 +658,40 @@ pub fn report_warning_text(text: &WarningText, level: pgrx::PgLogLevel) {
         report = report.set_hint(hint.clone());
     }
     report.report(level);
+}
+
+fn format_warning(text: &WarningText, warning_data: &WarningData) -> WarningText {
+    let mut output = text.message.clone();
+
+    if !warning_data.details.is_empty() {
+        let details_label = if warning_data.details.len() > 1 {
+            "types"
+        } else {
+            "type"
+        };
+        let details_str = warning_data
+            .details
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        output = format!("{output} ({details_label}: {details_str})");
+    }
+
+    let tables: BTreeSet<&String> = warning_data.contexts.iter().flatten().collect();
+    if !tables.is_empty() {
+        let label = if tables.len() > 1 { "tables" } else { "table" };
+        let tables = tables
+            .into_iter()
+            .map(quote_identifier)
+            .collect::<Vec<_>>()
+            .join(", ");
+        output = format!("{output} ({label}: {tables})");
+    }
+    WarningText {
+        message: output,
+        hint: text.hint.clone(),
+    }
 }
 
 //

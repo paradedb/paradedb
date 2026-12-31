@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- If a Join Scan declines a `pdb.agg()` window, the error includes the reason when available. The `LIMIT` warning identifies which `SELECT` needs the limit. An unhandled `pdb.agg()` call returns `SQLSTATE 0A000`.

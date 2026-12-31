@@ -664,11 +664,7 @@ fn pdb_agg_with_parameterized_json(mut conn: PgConnection) {
     .fetch::<(serde_json::Value,)>(&mut conn);
     assert!(!baseline.is_empty(), "baseline should produce agg results");
 
-    // GENERIC plan with parameterized JSON. The bug was a Rust panic; the
-    // fix returns Err so aggregate pushdown is skipped. PG then tries the
-    // placeholder `pdb.agg` and surfaces a controlled SQL error (XX000)
-    // instead of crashing the backend. With force_generic_plan the GENERIC
-    // path is used immediately — no need to burn through CUSTOM executes.
+    // A generic plan cannot read the aggregate specification until execution.
     "SET plan_cache_mode = force_generic_plan".execute(&mut conn);
     "PREPARE agg_g(jsonb) AS
      SELECT pdb.agg($1)

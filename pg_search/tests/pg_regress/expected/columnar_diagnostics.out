@@ -570,7 +570,8 @@ SELECT a.id, pdb.agg('{"terms": {"field": "a.t"}}') OVER ()
 FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x' ORDER BY a.id LIMIT 1;
 WARNING:  JoinScan not used: field "t" is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (tables: a, b)
 HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
-ERROR:  pdb.agg() must be handled by ParadeDB's custom scan. This error usually means the query syntax is not supported. Try adding '@@@ pdb.all()' to your WHERE clause to force custom scan usage, or file an issue at https://github.com/paradedb/paradedb/issues if this should be supported.
+ERROR:  pdb.agg() was not handled by a ParadeDB scan. JoinScan not used: field "t" is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (tables: a, b)
+HINT:  Recreate index "columnar_diag_a_idx" and replace t with (t::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
 SELECT a.id, COUNT(a.t) OVER ()
 FROM columnar_diag_a a JOIN columnar_diag_b b ON a.id = b.a_id WHERE b.t ||| 'x' ORDER BY a.id LIMIT 1;
 WARNING:  JoinScan not used: window aggregate argument a.t is not columnar in index "columnar_diag_a_idx". Enable columnar storage as shown in the HINT. (tables: a, b)

@@ -181,8 +181,6 @@ SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb, false)
 FROM triple_pipe_agg_test
 WHERE description ||| 'running shoes';
 
--- This SELECT is the actual proof the bug is fixed: it previously errored with
--- "pdb.agg() must be handled by ParadeDB's custom scan..."
 SELECT pdb.agg('{"value_count": {"field": "id"}}'::jsonb, false)
 FROM triple_pipe_agg_test
 WHERE description ||| 'running shoes';

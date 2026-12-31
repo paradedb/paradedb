@@ -2692,8 +2692,31 @@ impl JoinScan {
             }
         };
 
-        // All tables in the join must have ParadeDB indexes.
+        // The planner can simplify the operator out of the quals, so the query as written counts too.
+        let searches = crate::gucs::enable_custom_scan_without_operator()
+            || uuid_window_field.is_some()
+            || sources
+                .iter()
+                .any(|source| search_operator_relations::applies_to(root, source.heap_rti));
+
+        // All tables in the join must have ParadeDB indexes. Without a search, nothing was asked of JoinScan.
+        // The plan is not built yet, so look for a search in the quals the planner gave each relation.
         if !datafusion_build::all_have_paradedb_index(&sources) {
+            let quals_search = sources.iter().any(|source| {
+                let rel = *(*root).simple_rel_array.add(source.heap_rti as usize);
+                !rel.is_null()
+                    && PgList::<pg_sys::RestrictInfo>::from_pg((*rel).baserestrictinfo)
+                        .iter_ptr()
+                        .chain(PgList::<pg_sys::RestrictInfo>::from_pg((*rel).joininfo).iter_ptr())
+                        .any(|ri| {
+                            search_operator_relations::contains_search_predicate(
+                                (*ri).clause.cast(),
+                            )
+                        })
+            });
+            if !searches && !quals_search {
+                return Err(JoinPathDecline::Quiet);
+            }
             return Err(decline(JoinDeclineReason::fixable(
                 "JoinScan not used: at least one relation lacks a ParadeDB index",
             )));
@@ -2721,14 +2744,7 @@ impl JoinScan {
 
         // Need at least one search predicate in the plan (unless enable_custom_scan_without_operator is set).
         // Quietly decline before validating clauses or join shapes to avoid false-alarm planner warnings.
-        // The planner can simplify the operator out of the quals, so the query as written counts too.
-        if !crate::gucs::enable_custom_scan_without_operator()
-            && uuid_window_field.is_none()
-            && !plan.has_search_predicate()
-            && !sources
-                .iter()
-                .any(|source| search_operator_relations::applies_to(root, source.heap_rti))
-        {
+        if !searches && !plan.has_search_predicate() {
             return Err(JoinPathDecline::Quiet);
         }
 

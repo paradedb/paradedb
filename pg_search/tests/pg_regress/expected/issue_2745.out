@@ -28,7 +28,6 @@ SET paradedb.enable_custom_scan = on;
 SELECT contact_name FROM contacts_companies
 WHERE contact_name SIMILAR TO 'Alice'
 AND NOT EXISTS (SELECT 1 FROM contact_list WHERE contact_id = contact_list.id);
-WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: contact_list, contacts_companies)
  contact_name 
 --------------
  Alice
@@ -38,7 +37,6 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
 SELECT contact_name FROM contacts_companies
 WHERE contact_name SIMILAR TO 'Alice'
 AND NOT EXISTS (SELECT 1 FROM contact_list WHERE contact_id = contact_list.id);
-WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: contact_list, contacts_companies)
                            QUERY PLAN                           
 ----------------------------------------------------------------
  Hash Right Anti Join
@@ -55,7 +53,6 @@ SET paradedb.enable_custom_scan = off;
 SELECT contact_name FROM contacts_companies
 WHERE contact_name SIMILAR TO 'Alice'
 AND NOT EXISTS (SELECT 1 FROM contact_list WHERE contact_id = contact_list.id);
-WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: contact_list, contacts_companies)
  contact_name 
 --------------
  Alice
@@ -69,7 +66,6 @@ WHERE contact_id = ANY(ARRAY[17969,17970,17971,17973])
 AND NOT EXISTS (
     SELECT 1 FROM contact_list cl WHERE contact_id = cl.id
 );
-WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: cl, contacts_companies)
  contact_id 
 ------------
       17969
@@ -84,7 +80,6 @@ WHERE contact_id = ANY(ARRAY[17969,17970,17971,17973])
 AND NOT EXISTS (
     SELECT 1 FROM contact_list cl WHERE contact_id = cl.id
 );
-WARNING:  JoinScan not used: at least one relation lacks a ParadeDB index (tables: cl, contacts_companies)
  contact_id 
 ------------
       17969

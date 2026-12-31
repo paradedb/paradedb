@@ -269,7 +269,7 @@ ERROR:  pdb.agg() calls have contradicting visibility settings: 'transaction' an
 -- declined when the query is planned.
 EXECUTE joined_window('raw');
 WARNING:  JoinScan not used: pdb.agg() as a window function over a join only supports visibility 'transaction' (tables: b, p)
-ERROR:  pdb.agg() must be handled by ParadeDB's custom scan. This error usually means the query syntax is not supported. Try adding '@@@ pdb.all()' to your WHERE clause to force custom scan usage, or file an issue at https://github.com/paradedb/paradedb/issues if this should be supported.
+ERROR:  pdb.agg() was not handled by a ParadeDB scan. JoinScan not used: pdb.agg() as a window function over a join only supports visibility 'transaction' (tables: b, p)
 EXECUTE joined_window('transaction');
  id |      agg       
 ----+----------------

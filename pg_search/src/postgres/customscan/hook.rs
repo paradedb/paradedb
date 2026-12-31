@@ -447,6 +447,7 @@ unsafe fn query_reads_inheritance_parent(parse: *mut pg_sys::Query) -> bool {
 unsafe fn paradedb_planner_hook_impl(
     parse: *mut pg_sys::Query,
     query_string: *const ::core::ffi::c_char,
+    bound_params: pg_sys::ParamListInfo,
     plan: impl FnOnce() -> *mut pg_sys::PlannedStmt,
 ) -> *mut pg_sys::PlannedStmt {
     in_planner_hook(|| {
@@ -457,30 +458,16 @@ unsafe fn paradedb_planner_hook_impl(
         }
 
         crate::api::v1::warn_query(parse, extension);
-        let has_paradedb_agg =
-            has_aggs_or_window_funcs(parse) && query_has_paradedb_agg(parse, true);
         replace_window_functions(parse);
         let result = search_operator_relations::record_during(parse, plan);
         if !result.is_null() {
             crate::postgres::customscan::aggregatescan::clean_explain_filters(result);
         }
         emit_planner_warnings();
-        if has_paradedb_agg && !result.is_null() {
-            record_planned_statement(query_string, (*result).stmt_location, (*result).stmt_len);
+        if let Some(stmt) = result.as_ref() {
+            record_planned_statement(query_string, stmt, bound_params);
         }
         result
-    })
-}
-
-/// Whether a query level of `parse` has an aggregate or a window function. Unlike
-/// `query_has_paradedb_agg`, it does no catalog lookup, so it can run for every statement.
-unsafe fn has_aggs_or_window_funcs(parse: *mut pg_sys::Query) -> bool {
-    walk_query_levels(parse, |query| {
-        if (*query).hasAggs || (*query).hasWindowFuncs {
-            QueryWalk::Break
-        } else {
-            QueryWalk::Descend
-        }
     })
 }
 
@@ -494,7 +481,7 @@ unsafe extern "C-unwind" fn paradedb_planner_hook(
     cursor_options: ::core::ffi::c_int,
     bound_params: pg_sys::ParamListInfo,
 ) -> *mut pg_sys::PlannedStmt {
-    paradedb_planner_hook_impl(parse, query_string, || {
+    paradedb_planner_hook_impl(parse, query_string, bound_params, || {
         if let Some(prev_hook) = PREV_PLANNER_HOOK {
             pg_sys::ffi::pg_guard_ffi_boundary(|| {
                 prev_hook(parse, query_string, cursor_options, bound_params)
@@ -514,7 +501,7 @@ unsafe extern "C-unwind" fn paradedb_planner_hook(
     bound_params: pg_sys::ParamListInfo,
     es: *mut pg_sys::ExplainState,
 ) -> *mut pg_sys::PlannedStmt {
-    paradedb_planner_hook_impl(parse, query_string, || {
+    paradedb_planner_hook_impl(parse, query_string, bound_params, || {
         if let Some(prev_hook) = PREV_PLANNER_HOOK {
             pg_sys::ffi::pg_guard_ffi_boundary(|| {
                 prev_hook(parse, query_string, cursor_options, bound_params, es)

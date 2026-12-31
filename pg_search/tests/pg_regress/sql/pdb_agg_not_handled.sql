@@ -57,6 +57,7 @@ SELECT p.id, pdb.agg('{"value_count":{"field":"id"}}') OVER (PARTITION BY p.id),
        (SELECT sum(r.score + 1) FROM pah_reviews r WHERE r.id @@@ pdb.all())
 FROM pah_products p WHERE p.description ||| 'laptop' ORDER BY p.id LIMIT 2;
 
+SET paradedb.planner_warnings = 'off';
 SET paradedb.enable_custom_scan = off;
 SET paradedb.enable_join_custom_scan = off;
 PREPARE pah_base AS

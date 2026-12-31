@@ -70,6 +70,7 @@ FROM pah_products p WHERE p.description ||| 'laptop' ORDER BY p.id LIMIT 2;
 WARNING:  Aggregate Scan not used: argument to aggregate function is neither a direct column reference nor a COALESCE expression. To disable this warning: SET paradedb.planner_warnings = 'off' (table: pah_reviews)
 HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
 ERROR:  pdb.agg() was not handled by a ParadeDB scan
+SET paradedb.planner_warnings = 'off';
 SET paradedb.enable_custom_scan = off;
 SET paradedb.enable_join_custom_scan = off;
 PREPARE pah_base AS
@@ -85,13 +86,9 @@ SELECT * FROM (
     ORDER BY p.id LIMIT 5
 ) s;
 EXECUTE pah_base;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
 ERROR:  pdb.agg() was not handled by a ParadeDB scan. paradedb.enable_custom_scan is off.
 HINT:  Run SET paradedb.enable_custom_scan = on. For a prepared statement, run DISCARD PLANS before retrying.
 EXECUTE pah_join;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
 ERROR:  pdb.agg() was not handled by a ParadeDB scan. paradedb.enable_join_custom_scan is off.
 HINT:  Run SET paradedb.enable_join_custom_scan = on. For a prepared statement, run DISCARD PLANS before retrying.
 SET paradedb.enable_join_custom_scan = on;

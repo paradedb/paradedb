@@ -78,19 +78,6 @@ pub struct WarningData {
     pub has_contexts: bool,
 }
 
-#[derive(Default)]
-struct PlannerWarningState {
-    /// Maps Category -> Generic warning text -> WarningData
-    warnings: HashMap<String, HashMap<WarningText, WarningData>>,
-    /// Contexts (e.g., table aliases) that have successfully been planned in the current query planning phase.
-    /// If a context is in this set, we suppress any future warnings for it across all categories.
-    successful_contexts: BTreeSet<WarningContext>,
-    /// Texts built by [`shared_warning_text`].
-    texts: HashMap<(pg_sys::Oid, String), WarningText>,
-    window_declines: HashMap<i32, Option<WarningText>>,
-    statement: Option<StatementKey>,
-}
-
 // PostgreSQL copies cached plans, so their addresses can change.
 struct StatementKey {
     text: Vec<u8>,
@@ -135,6 +122,19 @@ impl StatementKey {
             && self.len == stmt.stmt_len
             && statement_text(estate.es_sourceText, stmt) == Some(self.text.as_slice())
     }
+}
+
+#[derive(Default)]
+struct PlannerWarningState {
+    /// Maps Category -> Generic warning text -> WarningData
+    warnings: HashMap<String, HashMap<WarningText, WarningData>>,
+    window_declines: HashMap<i32, Option<WarningText>>,
+    statement: Option<StatementKey>,
+    /// Contexts (e.g., table aliases) that have successfully been planned in the current query planning phase.
+    /// If a context is in this set, we suppress any future warnings for it across all categories.
+    successful_contexts: BTreeSet<WarningContext>,
+    /// Texts built by [`shared_warning_text`].
+    texts: HashMap<(pg_sys::Oid, String), WarningText>,
 }
 
 thread_local! {
@@ -335,10 +335,10 @@ pub fn clear_planner_warnings() {
     PLANNER_STATE.with(|state| {
         let mut state = state.borrow_mut();
         state.warnings.clear();
-        state.successful_contexts.clear();
-        state.texts.clear();
         state.window_declines.clear();
         state.statement = None;
+        state.successful_contexts.clear();
+        state.texts.clear();
     });
 }
 

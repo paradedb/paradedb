@@ -30,14 +30,11 @@ LIMIT 25 OFFSET 0;
      : ProjectionExec: expr=[get_field(__topk@0, c0) as col_1, NULL as col_2, get_field(__topk@0, c1) as col_3, NULL as col_4, window_agg_1@1 as col_5, get_field(__topk@0, c2) as ctid_0]
      :   GlobalLimitExec: skip=0, fetch=25
      :     UnnestExec
-     :       AggregateExec: mode=Final, gby=[], aggr=[topk_as_agg(test_table_0.id, test_table_0.col_ts_1, test_table_0.ctid_0, 25, [2]) ORDER BY [test_table_0.col_ts_1 DESC NULLS FIRST, test_table_0.id DESC NULLS FIRST] as __topk, pdb_agg({"value_count":{"field":"id"}}) as window_agg_1]
-     :         TantivyDecodeExec: decode=[id[c0], id[c4]]
-     :           AggregateExec: mode=Partial, gby=[], aggr=[topk_as_agg(test_table_0.id, test_table_0.col_ts_1, test_table_0.ctid_0, 25, [2]) ORDER BY [test_table_0.col_ts_1 DESC NULLS FIRST, test_table_0.id DESC NULLS FIRST] as __topk, pdb_agg({"value_count":{"field":"id"}}) as window_agg_1]
-     :             TantivyFetchExec: fetch=[id]
-     :               ProjectionExec: expr=[id@2 as id, col_ts_1@1 as col_ts_1, ctid_0@0 as ctid_0]
-     :                 CooperativeExec
-     :                   PgSearchScan: table=test_table, segments=1, visibility=eager, query={"boolean":{"must":[{"term":{"field":"col_bool_1","value":true}},{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"col_uuid_1","value":"00000000-0000-0000-0000-000000000001"}}]}}
-(15 rows)
+     :       AggregateExec: mode=Single, gby=[], aggr=[topk_as_agg(test_table_0.id, test_table_0.col_ts_1, test_table_0.ctid_0, 25, [2]) ORDER BY [test_table_0.col_ts_1 DESC NULLS FIRST, test_table_0.id DESC NULLS FIRST] as __topk, pdb_agg({"value_count":{"field":"id"}}) as window_agg_1]
+     :         ProjectionExec: expr=[id@2 as id, col_ts_1@1 as col_ts_1, ctid_0@0 as ctid_0]
+     :           CooperativeExec
+     :             PgSearchScan: table=test_table, segments=1, eager=[id], visibility=eager, query={"boolean":{"must":[{"term":{"field":"col_bool_1","value":true}},{"with_index":{"query":{"all":{"field":"id"}}}},{"term":{"field":"col_uuid_1","value":"00000000-0000-0000-0000-000000000001"}}]}}
+(12 rows)
 
 SELECT *, pdb.agg('{"value_count":{"field":"id"}}') OVER () AS agg
 FROM "test_table"

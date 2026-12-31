@@ -196,6 +196,11 @@ static GLOBAL_ENABLE_BACKGROUND_MERGING: GucSetting<bool> = GucSetting::<bool>::
 /// Allows the user to stop `CREATE INDEX` from setting `vacuum_index_cleanup = on` on the table.
 static AUTO_SET_VACUUM_INDEX_CLEANUP: GucSetting<bool> = GucSetting::<bool>::new(true);
 static GLOBAL_MUTABLE_SEGMENT_ROWS: GucSetting<i32> = GucSetting::<i32>::new(-1);
+static UUID_COLUMN_CODEC: GucSetting<UuidColumnCodec> =
+    GucSetting::<UuidColumnCodec>::new(UuidColumnCodec::Auto);
+/// Up to about 12 rows per distinct value, a join or a `GROUP BY` is faster on the plain values.
+/// Above that, the plain values are not much faster and the dictionary is smaller.
+static UUID_AUTO_CODEC_MIN_ROWS_PER_VALUE: GucSetting<i32> = GucSetting::<i32>::new(12);
 static EXPLAIN_RECURSIVE_ESTIMATES: GucSetting<bool> = GucSetting::<bool>::new(false);
 
 /// When true, queries with expensive scorer construction (fuzzy, regex, range)
@@ -232,6 +237,16 @@ pub enum DeferredPlacement {
     On,
     #[name = c"off"]
     Off,
+}
+
+/// `Auto` picks the codec of each segment from its rows per distinct value.
+#[derive(pgrx::PostgresGucEnum, Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum UuidColumnCodec {
+    #[default]
+    #[name = c"auto"]
+    Auto,
+    #[name = c"dictionary"]
+    Dictionary,
 }
 
 static DEFER_COLUMN_FETCH: GucSetting<DeferredPlacement> =
@@ -1001,6 +1016,30 @@ pub fn init() {
         GucFlags::default(),
     );
 
+    GucRegistry::define_enum_guc(
+        c"paradedb.uuid_column_codec",
+        c"For testing, the codec of the uuid columns of a new index",
+        c"Read when an index is built. With 'auto' (default), a segment with few rows per \
+          distinct value stores the values and no term dictionary. With 'dictionary', every \
+          segment stores a term dictionary. A sort_by or partition_by field always stores a \
+          dictionary.",
+        &UUID_COLUMN_CODEC,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
+    GucRegistry::define_int_guc(
+        c"paradedb.uuid_auto_codec_min_rows_per_value",
+        c"For testing, the rows per distinct value from which an 'auto' uuid segment stores a term dictionary",
+        c"Read when an index is built with paradedb.uuid_column_codec = 'auto'. A segment with \
+          fewer rows per distinct value stores the values and no term dictionary.",
+        &UUID_AUTO_CODEC_MIN_ROWS_PER_VALUE,
+        1,
+        i32::MAX,
+        GucContext::Userset,
+        GucFlags::default(),
+    );
+
     GucRegistry::define_bool_guc(
         c"paradedb.add_doc_count_to_aggs",
         c"for testing, ensures the same handling of null aggregates as Postgres",
@@ -1469,6 +1508,14 @@ pub fn index_build_summary_min_duration() -> Option<std::time::Duration> {
 
 pub fn auto_set_vacuum_index_cleanup() -> bool {
     AUTO_SET_VACUUM_INDEX_CLEANUP.get()
+}
+
+pub fn uuid_column_codec() -> UuidColumnCodec {
+    UUID_COLUMN_CODEC.get()
+}
+
+pub fn uuid_auto_codec_min_rows_per_value() -> u32 {
+    UUID_AUTO_CODEC_MIN_ROWS_PER_VALUE.get() as u32
 }
 
 // NB:  MEMORY_BUDGET_NUM_BYTES_MIN comes from [`tantivy::index_writer::MEMORY_BUDGET_NUM_BYTES_MIN`], which is not publicly exposed

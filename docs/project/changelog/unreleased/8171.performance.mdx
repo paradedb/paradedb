@@ -1,0 +1,5 @@
+---
+header: performance
+---
+
+- In a new or rebuilt index, a `uuid` column with few rows per distinct value has no term dictionary. Joins and aggregates on such a key read the 16-byte values and are faster. Run `REINDEX` to change an existing index. Upgrade `pg_search` on the replicas before the primary, because an older version can't read these indexes.

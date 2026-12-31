@@ -235,7 +235,8 @@ impl std::fmt::Display for SetupScript {
 /// retry checks whether the fixture already committed before running its DDL again.
 /// `BEGIN`/`COMMIT` are kept out of the returned reproduction script.
 ///
-/// The seed also decides whether the ParadeDB indexes are `partition_by` (see `pick_partition_by`).
+/// The seed also decides whether the ParadeDB indexes are `partition_by` (see `pick_partition_by`)
+/// and the codec of their `uuid` columns.
 pub fn generated_queries_setup(
     pool: &QgenConnectionPool,
     tables: &[(&str, usize)],
@@ -287,6 +288,9 @@ pub fn generated_queries_setup(
     }
 }
 
+/// Dictionary segments and plain segments are read by different code.
+const UUID_COLUMN_CODECS: [&str; 2] = ["auto", "dictionary"];
+
 fn generated_queries_setup_inner(
     conn: &mut PgConnection,
     tables: &[(&str, usize)],
@@ -313,6 +317,13 @@ fn generated_queries_setup_inner(
         "-- qgen partition_by: {}\n",
         partition_by.as_deref().unwrap_or("none")
     ));
+
+    // The seed itself picks the codec, so a replay with a `PARADEDB_QGEN_*` override builds
+    // the same columns.
+    let uuid_codec = UUID_COLUMN_CODECS[(qgen_seed % UUID_COLUMN_CODECS.len() as u64) as usize];
+    let codec_sql = format!("SET paradedb.uuid_column_codec = '{uuid_codec}';\n");
+    codec_sql.as_str().execute_result(conn)?;
+    setup_sql.push_str(&codec_sql);
 
     // An index with a vector field builds with a scalar `partition_by` only while
     // `paradedb.vector_allow_scalar_partition` is on.

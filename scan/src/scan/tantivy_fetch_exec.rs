@@ -23,6 +23,9 @@
 //! row passes through untouched, so a scan that resolved ordinals already costs nothing
 //! here.
 //!
+//! The rows of a plain segment stay in State 0, and the fetch only writes a NULL for a doc that
+//! has no value.
+//!
 //! Fast-field reads are cheapest in doc order, which a join above the scan no longer keeps,
 //! so this node is the part of the lookup that is sensitive to where it sits in the plan.
 
@@ -339,6 +342,18 @@ pub(crate) fn fetch_term_ordinals(
             let mut ords: Vec<Option<TermOrdinal>> = vec![None; ids.len()];
             let column = ffhelper.column(segment_ord, field.canonical.ff_index);
             match column {
+                // A `COUNT` above reads the NULLs of these rows with no decode.
+                FFType::PlainUuid(col) => {
+                    if let Some(nulls) = col.nulls(&ids) {
+                        resolved.extend(
+                            rows.iter()
+                                .zip(nulls.iter())
+                                .filter(|(_, has_value)| !has_value)
+                                .map(|((row, _), _)| (*row, segment_ord, None)),
+                        );
+                    }
+                    return Ok(());
+                }
                 FFType::Bytes(col) if field.terms.reads(column) => {
                     col.ords().first_vals(&ids, &mut ords)
                 }

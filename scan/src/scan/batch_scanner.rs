@@ -686,7 +686,8 @@ impl Scanner {
 
         // Memoize fetched columns to avoid redundant fetches.
         // - Numeric columns: stores the values directly.
-        // - Text/Bytes columns: stores the term ordinals (UInt64Array).
+        // - Text/Bytes columns with a dictionary: stores the term ordinals (UInt64Array).
+        // - Plain `uuid` columns: stores the values.
         // This allows pre-filters to operate on the ordinals cheaply, and we only materialize
         // the string/bytes values at the end when constructing the Batch.
         // We must compact these arrays whenever we filter rows (pre-filtering or visibility)
@@ -747,7 +748,9 @@ impl Scanner {
         // Pre-fetch any eager named columns that weren't already fetched by pre-filters,
         // plus the deferred columns whose ordinals are fetched here rather than above.
         for (ff_index, which_ff) in self.which_fast_fields.iter().enumerate() {
-            if which_ff.is_eager_named() || self.fetch_ordinals_in_scan[ff_index] {
+            let reads_ordinals = self.fetch_ordinals_in_scan[ff_index]
+                && !ffhelper.column(segment_ord, ff_index).is_plain();
+            if which_ff.is_eager_named() || reads_ordinals {
                 ensure_column_fetched(
                     &mut memoized_columns,
                     &self.which_fast_fields,
@@ -832,11 +835,26 @@ impl Scanner {
                 WhichFastField::Named {
                     delivery: FieldDelivery::Deferred,
                     ..
-                } => match &memoized_columns[ff_index] {
-                    Some(_) if matches!(ffhelper.column(segment_ord, ff_index), FFType::Junk) => {
-                        None
+                } => match (
+                    ffhelper.column(segment_ord, ff_index),
+                    &memoized_columns[ff_index],
+                ) {
+                    (FFType::Junk, Some(_)) => None,
+                    // No `TantivyFetchExec` runs above a scan that does the fetch, so the scan
+                    // sets the NULLs of its plain rows.
+                    (FFType::PlainUuid(column), memoized) => {
+                        let nulls = match memoized {
+                            Some(values) => values.nulls().cloned(),
+                            None if self.fetch_ordinals_in_scan[ff_index] => column.nulls(&ids),
+                            None => None,
+                        };
+                        Some(crate::scan::deferred_encode::build_state_doc_address_with_nulls(
+                            segment_ord,
+                            &ids,
+                            nulls,
+                        ))
                     }
-                    Some(col_array) => {
+                    (_, Some(col_array)) => {
                         let ordinals = col_array
                             .as_any()
                             .downcast_ref::<UInt64Array>()
@@ -846,7 +864,7 @@ impl Scanner {
                             ordinals,
                         ))
                     }
-                    None => Some(crate::scan::deferred_encode::build_state_doc_address(
+                    (_, None) => Some(crate::scan::deferred_encode::build_state_doc_address(
                         segment_ord,
                         &ids,
                     )),

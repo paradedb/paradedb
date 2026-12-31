@@ -27,6 +27,9 @@
 //! state: it reaches this node as doc addresses, and each segment's lists are read and decoded
 //! here in one step, the way the scan reads an eager list.
 //!
+//! A row of a plain segment is the second exception. It is a doc address at this node, and its
+//! value is read here.
+//!
 //! Dictionary lookups are random access whatever the row order, and an ordinal is far
 //! narrower than the string it names, so this node is the half of the lookup that can be
 //! pushed above joins and shuffles without changing its cost per row. In addition to
@@ -37,7 +40,9 @@
 use std::sync::Arc;
 
 use crate::api::HashMap;
-use crate::index::fast_fields_helper::{FFHelper, FieldCardinality, for_each_segment};
+use crate::index::fast_fields_helper::{
+    FFHelper, FFType, FieldCardinality, TermKind, for_each_segment,
+};
 use crate::scan::deferred_encode::{DeferredColumn, DeferredValue};
 use crate::scan::deferred_lookup::{
     DecodeTarget, LookupRebuildContext, PhysicalDeferredField, ffhelper_for, preserved_ordering,
@@ -49,7 +54,7 @@ use arrow_array::cast::AsArray;
 use arrow_array::{
     Array, ArrayRef, ListArray, RecordBatch, StructArray, UInt64Array, new_null_array,
 };
-use arrow_schema::{DataType, Field, FieldRef, Fields, Schema, SchemaRef};
+use arrow_schema::{ArrowError, DataType, Field, FieldRef, Fields, Schema, SchemaRef};
 use arrow_select::interleave::interleave;
 use datafusion::common::{DataFusionError, Result, exec_err, internal_err, plan_err};
 use datafusion::execution::{SendableRecordBatchStream, TaskContext};
@@ -111,6 +116,16 @@ impl TantivyDecodeExec {
 
     pub fn ffhelper(&self, indexrelid: u32) -> Option<&Arc<FFHelper>> {
         self.ffhelpers.get(&indexrelid)
+    }
+
+    /// Whether a segment of `field` can be plain. Also `true` when this node has no reader for
+    /// the column.
+    pub fn may_read_plain_segment(&self, field: &PhysicalDeferredField) -> bool {
+        field.terms == TermKind::Uuid
+            && self
+                .ffhelper(field.canonical.indexrelid)
+                .filter(|ffhelper| ffhelper.lays_out(field.canonical.ff_index))
+                .is_none_or(|ffhelper| ffhelper.has_plain_segment(field.canonical.ff_index))
     }
 
     pub fn ffhelpers(&self) -> &HashMap<u32, Arc<FFHelper>> {
@@ -417,7 +432,20 @@ fn decode_batch(
     Ok(RecordBatch::try_new(schema.clone(), columns)?)
 }
 
-/// Decodes a State 1 deferred column into the array its term kind reads as.
+fn segment_out_of_range(
+    field: &PhysicalDeferredField,
+    row: usize,
+    segment_ord: SegmentOrdinal,
+    num_segments: usize,
+) -> DataFusionError {
+    DataFusionError::Execution(format!(
+        "TantivyDecodeExec: column '{}' row {row} names segment {segment_ord}, but its index has {num_segments} segments",
+        field.display_name
+    ))
+}
+
+/// Decodes a scalar deferred column into the array its term kind reads as. A row of a plain
+/// segment is a doc address, and its value is read from the column.
 ///
 /// Rows are grouped by segment for one bulk dictionary lookup per segment, and
 /// [`interleave_rows`] puts them back in their original order.
@@ -430,6 +458,7 @@ pub(crate) fn decode_term_ordinals(
     let num_rows = column.len();
     let num_segments = ffhelper.num_segments();
     let mut by_segment: Vec<Vec<(usize, TermOrdinal)>> = vec![Vec::new(); num_segments];
+    let mut plain_rows: Vec<(usize, DocAddress)> = Vec::new();
     let mut null_rows: Vec<usize> = Vec::new();
     for (row, value) in deferred.values().enumerate() {
         match value {
@@ -437,25 +466,38 @@ pub(crate) fn decode_term_ordinals(
                 segment_ord,
                 term_ord,
             } => {
-                let entry = by_segment.get_mut(segment_ord as usize).ok_or_else(|| {
-                    DataFusionError::Execution(format!(
-                        "TantivyDecodeExec: column '{}' row {row} names segment {segment_ord}, but its index has {num_segments} segments",
-                        field.display_name
-                    ))
-                })?;
+                let entry = by_segment
+                    .get_mut(segment_ord as usize)
+                    .ok_or_else(|| segment_out_of_range(field, row, segment_ord, num_segments))?;
                 entry.push((row, term_ord));
             }
             DeferredValue::Null => null_rows.push(row),
-            DeferredValue::DocAddress(_) => {
-                return Err(DataFusionError::Internal(format!(
-                    "TantivyDecodeExec: column '{}' row {row} still carries a doc address; a TantivyFetchExec must resolve it first",
-                    field.display_name
-                )));
+            DeferredValue::DocAddress(doc_address) => {
+                let segment_ord = doc_address.segment_ord;
+                if segment_ord as usize >= num_segments {
+                    return Err(segment_out_of_range(field, row, segment_ord, num_segments));
+                }
+                plain_rows.push((row, doc_address));
             }
         }
     }
 
     let mut segments: Vec<(ArrayRef, Vec<usize>)> = Vec::new();
+    for_each_segment(num_segments, plain_rows.into_iter(), |segment_ord, rows| {
+        let FFType::PlainUuid(column) = ffhelper.column(segment_ord, field.canonical.ff_index)
+        else {
+            return Err(ArrowError::InvalidArgumentError(format!(
+                "TantivyDecodeExec: column '{}' row {} still carries a doc address; a TantivyFetchExec must resolve it first",
+                field.display_name, rows[0].0
+            )));
+        };
+        let ids: Vec<DocId> = rows.iter().map(|(_, doc_id)| *doc_id).collect();
+        segments.push((
+            column.first_values(&ids)?,
+            rows.into_iter().map(|(row, _)| row).collect(),
+        ));
+        Ok(())
+    })?;
     for (segment_ord, rows) in by_segment.into_iter().enumerate() {
         if rows.is_empty() {
             continue;
@@ -490,10 +532,7 @@ fn decode_lists(
             DeferredValue::DocAddress(doc_address) => {
                 let segment_ord = doc_address.segment_ord;
                 if segment_ord as usize >= num_segments {
-                    return Err(DataFusionError::Execution(format!(
-                        "TantivyDecodeExec: column '{}' row {row} names segment {segment_ord}, but its index has {num_segments} segments",
-                        field.display_name
-                    )));
+                    return Err(segment_out_of_range(field, row, segment_ord, num_segments));
                 }
                 doc_addresses.push((row, doc_address));
             }

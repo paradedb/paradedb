@@ -1,0 +1,196 @@
+-- Issue #8228: a binary-compatible cast that changes the sort order (a RelabelType
+-- such as int::oid, oid::int or int::regclass) must not be pushed down as a sort
+-- on the inner column. oid compares as unsigned, so -1::oid sorts last.
+--
+-- varchar::text keeps the order and is still pushed down.
+\i common/common_setup.sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+-- Disable parallel workers to avoid differences in plans
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan to OFF;
+SET paradedb.enable_columnar_exec = true;
+SET paradedb.enable_join_custom_scan = on;
+CREATE TABLE issue_8228 (id int PRIMARY KEY, body text, n int, o oid, vc varchar);
+INSERT INTO issue_8228 VALUES
+    (1, 'doc', -1, 4294967295, 'c'),
+    (2, 'doc', 1, 1, 'a'),
+    (3, 'doc', 2, 2, 'b');
+CREATE INDEX issue_8228_idx ON issue_8228
+USING paradedb (id, body, n, o, (vc::pdb.literal_normalized('columnar=true')));
+CREATE TABLE issue_8228_other (id int PRIMARY KEY, t_id int, body text);
+INSERT INTO issue_8228_other VALUES (1, 1, 'doc'), (2, 2, 'doc'), (3, 3, 'doc');
+CREATE INDEX issue_8228_other_idx ON issue_8228_other USING paradedb (id, t_id, body);
+-- Top K: int::oid sorts -1 last.
+EXPLAIN (COSTS OFF)
+SELECT id, n::oid FROM issue_8228 WHERE body ||| 'doc' ORDER BY n::oid LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. (table: issue_8228)
+                                                                                              QUERY PLAN                                                                                              
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: ((n)::oid)
+         ->  Custom Scan (ParadeDB Base Scan) on issue_8228
+               Table: issue_8228
+               Index: issue_8228_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+SELECT id, n::oid FROM issue_8228 WHERE body ||| 'doc' ORDER BY n::oid LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. (table: issue_8228)
+ id | n 
+----+---
+  2 | 1
+  3 | 2
+(2 rows)
+
+-- Top K: oid::int sorts 4294967295 (-1) first.
+EXPLAIN (COSTS OFF)
+SELECT id, o::int FROM issue_8228 WHERE body ||| 'doc' ORDER BY o::int LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. (table: issue_8228)
+                                                                                              QUERY PLAN                                                                                              
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: ((o)::integer)
+         ->  Custom Scan (ParadeDB Base Scan) on issue_8228
+               Table: issue_8228
+               Index: issue_8228_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+SELECT id, o::int FROM issue_8228 WHERE body ||| 'doc' ORDER BY o::int LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. (table: issue_8228)
+ id | o  
+----+----
+  1 | -1
+  2 |  1
+(2 rows)
+
+-- Top K: int::regclass compares as oid.
+SELECT id FROM issue_8228 WHERE body ||| 'doc' ORDER BY n::regclass LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns cannot be pushed down to the index. This may cause poor performance on large datasets. (table: issue_8228)
+ id 
+----
+  2
+  3
+(2 rows)
+
+-- Join Scan.
+EXPLAIN (COSTS OFF)
+SELECT t.id, t.n::oid FROM issue_8228 t JOIN issue_8228_other u ON t.id = u.t_id
+WHERE t.body ||| 'doc' ORDER BY t.n::oid LIMIT 2;
+WARNING:  JoinScan not used: unsupported ORDER BY expression shape; expressions must be columnar fields, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>) (tables: t, u)
+                                                                                                    QUERY PLAN                                                                                                    
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: ((t.n)::oid)
+         ->  Nested Loop
+               Join Filter: (t.id = u.t_id)
+               ->  Seq Scan on issue_8228_other u
+               ->  Materialize
+                     ->  Custom Scan (ParadeDB Base Scan) on issue_8228 t
+                           Table: issue_8228
+                           Index: issue_8228_idx
+                           Exec Method: NormalScanExecState
+                           Scores: false
+                           Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(13 rows)
+
+SELECT t.id, t.n::oid FROM issue_8228 t JOIN issue_8228_other u ON t.id = u.t_id
+WHERE t.body ||| 'doc' ORDER BY t.n::oid LIMIT 2;
+WARNING:  JoinScan not used: unsupported ORDER BY expression shape; expressions must be columnar fields, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>) (tables: t, u)
+ id | n 
+----+---
+  2 | 1
+  3 | 2
+(2 rows)
+
+-- Aggregate Scan.
+EXPLAIN (COSTS OFF)
+SELECT n::oid, COUNT(*) FROM issue_8228 WHERE body ||| 'doc'
+GROUP BY n::oid ORDER BY n::oid LIMIT 2;
+                                                                                              QUERY PLAN                                                                                              
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: ((n)::oid)
+         ->  Custom Scan (ParadeDB Aggregate Scan) on issue_8228
+               Index: issue_8228_idx
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+                 Applies to Aggregates: COUNT(*)
+                 Group By: n
+                 Limit: 2
+                 Aggregate Definition: {"grouped":{"terms":{"field":"n","segment_size":65000,"size":65000}}}
+(10 rows)
+
+SELECT n::oid, COUNT(*) FROM issue_8228 WHERE body ||| 'doc'
+GROUP BY n::oid ORDER BY n::oid LIMIT 2;
+ n | count 
+---+-------
+ 1 |     1
+ 2 |     1
+(2 rows)
+
+-- Still pushed down: the column itself, and varchar::text.
+EXPLAIN (COSTS OFF)
+SELECT id, n FROM issue_8228 WHERE body ||| 'doc' ORDER BY n LIMIT 2;
+                                                                                           QUERY PLAN                                                                                           
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on issue_8228
+         Table: issue_8228
+         Index: issue_8228_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: n asc
+            TopK Limit: 2
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+SELECT id, n FROM issue_8228 WHERE body ||| 'doc' ORDER BY n LIMIT 2;
+ id | n  
+----+----
+  1 | -1
+  2 |  1
+(2 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id, vc FROM issue_8228 WHERE body ||| 'doc' ORDER BY vc::text COLLATE "C" LIMIT 2;
+                                                                                           QUERY PLAN                                                                                           
+------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on issue_8228
+         Table: issue_8228
+         Index: issue_8228_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: vc asc
+            TopK Limit: 2
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"body","value":"doc","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+SELECT id, vc FROM issue_8228 WHERE body ||| 'doc' ORDER BY vc::text COLLATE "C" LIMIT 2;
+ id | vc 
+----+----
+  2 | a
+  3 | b
+(2 rows)
+
+DROP TABLE issue_8228_other;
+DROP TABLE issue_8228;
+\i common/common_cleanup.sql
+-- Reset parallel workers setting to default
+RESET max_parallel_workers_per_gather;
+RESET enable_indexscan;
+RESET paradedb.enable_columnar_exec;
+SELECT 'Common tests cleanup complete' AS status; 
+            status             
+-------------------------------
+ Common tests cleanup complete
+(1 row)
+

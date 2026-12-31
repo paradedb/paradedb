@@ -18,8 +18,10 @@
 use crate::api::SortDirection;
 use crate::customscan::builders::custom_path::{CustomPathBuilder, pathkey_direction};
 use crate::customscan::{CreateUpperPathsHookArgs, CustomScan};
+use crate::nodecast;
 use crate::postgres::customscan::aggregatescan::GroupByClause;
 use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
+use crate::postgres::utils::relabel_preserves_order;
 use pgrx::{PgList, pg_sys};
 
 /// A single leading `GROUP BY` level whose Tantivy `TermsAggregation` is sorted
@@ -160,6 +162,14 @@ unsafe fn sort_pathkey_matches_group_pathkey(
         return false;
     }
     if sort_ec != group_ec || (*sort_pk).pk_opfamily != (*group_pk).pk_opfamily {
+        return false;
+    }
+    // Tantivy sorts the buckets by the indexed column, so it can't sort by a cast that changes
+    // the order of its values (`GROUP BY n::oid ORDER BY n::oid`).
+    let members = PgList::<pg_sys::EquivalenceMember>::from_pg((*group_ec).ec_members);
+    if members.iter_ptr().any(|member| {
+        nodecast!(RelabelType, (*member).em_expr).is_some_and(|r| !relabel_preserves_order(r))
+    }) {
         return false;
     }
     collation_supports((*sort_ec).ec_collation, CollationOperation::Ordering)

@@ -774,6 +774,20 @@ pub unsafe fn strip_relabel(mut node: *mut pg_sys::Node) -> *mut pg_sys::Node {
     node
 }
 
+/// True if the binary-compatible cast `relabel` sorts its values the same way as its input does,
+/// i.e. both types have the same default B-tree operator family. `varchar::text` keeps the order,
+/// but `int::oid` does not: `oid` compares as unsigned, so `-1::oid` sorts last.
+///
+/// # Safety
+/// `relabel` must point to a valid `RelabelType`.
+pub unsafe fn relabel_preserves_order(relabel: *mut pg_sys::RelabelType) -> bool {
+    let btree_opfamily = |typid: pg_sys::Oid| {
+        (*pg_sys::lookup_type_cache(typid, pg_sys::TYPECACHE_BTREE_OPFAMILY as i32)).btree_opf
+    };
+    let to = btree_opfamily((*relabel).resulttype);
+    to != pg_sys::InvalidOid && to == btree_opfamily(pg_sys::exprType((*relabel).arg.cast()))
+}
+
 /// Strips the `RelabelType` and `CoerceViaIO` wrappers from an expression.
 ///
 /// A field lookup needs the column under a cast, so a cast that changes the value is safe to strip.

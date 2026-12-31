@@ -300,9 +300,10 @@ pub unsafe fn analyze_sort_expression(
         return Some((SortExpressionType::Lower, var, field_name));
     }
 
-    // An I/O cast reorders the values (`n::text` sorts `10` before `2`), so it is
-    // never a raw sort on the inner column. `RelabelType` was already stripped above.
-    if nodecast!(CoerceViaIO, node).is_some() {
+    // An I/O cast reorders the values (`n::text` sorts `10` before `2`), and so does a
+    // `RelabelType` left by `strip_identity_wrappers` (`n::oid` sorts `-1` last), so
+    // neither is a raw sort on the inner column.
+    if nodecast!(CoerceViaIO, node).is_some() || nodecast!(RelabelType, node).is_some() {
         return None;
     }
 

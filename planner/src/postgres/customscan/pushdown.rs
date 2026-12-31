@@ -357,6 +357,11 @@ pub unsafe fn try_build_pushdown_qual(
 
             // The `opexpr` is one we can push down.
             if pushdown.varno() == rti {
+                // The value is computed before the scan has a row, so it can't read a column.
+                if maybe_value.contains_var() {
+                    return None;
+                }
+
                 let pushed_down_funcexpr = make_opexpr(
                     &pushdown.attname(),
                     opexpr,

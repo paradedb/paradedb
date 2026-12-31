@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- A join no longer loses rows when a filter reads a column of another table, such as `COALESCE(a.n, 0) > b.m` or `b.m % 10 = (SELECT 5)`. A filter that compares an indexed expression with a column of the same table no longer crashes the backend.

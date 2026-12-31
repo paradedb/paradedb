@@ -39,6 +39,23 @@ WHERE id @@@ pdb.parse('description:(running shoes) AND category:footwear', conj
 SELECT id, description, category FROM mock_items
 WHERE description @@@ pdb.parse_with_field('(running shoes)', lenient => true);
 
+-- A negated operand excludes matches from either side of AND (#7351).
+SELECT id FROM mock_items
+WHERE id @@@ pdb.parse('description:(shoes AND NOT running)', lenient => false)
+ORDER BY id;
+
+SELECT id FROM mock_items
+WHERE description @@@ pdb.parse_with_field('NOT (running OR jogging) AND shoes', lenient => true)
+ORDER BY id;
+
+SELECT id FROM mock_items
+WHERE id @@@ pdb.parse('description:(shoes AND NOT running^2)')
+ORDER BY id;
+
+SELECT id FROM mock_items
+WHERE id @@@ pdb.parse('description:(shoes AND NOT NOT running)')
+ORDER BY id;
+
 SELECT id, description, created_at FROM mock_items
 WHERE id @@@ pdb.parse('created_at:"2023-05-01 09:12:34"') ORDER BY id;
 

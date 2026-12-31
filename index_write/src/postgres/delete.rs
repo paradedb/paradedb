@@ -26,6 +26,7 @@
 //! A cancelled VACUUM can leave readers on both locks, so each pass first drains the inactive one.
 
 use crate::api::{CTID_FIELD_NAME, HashMap};
+use crate::index::directory::utils::VacuumDeleteReplacement;
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::writer::index::{Mergeable, SearchIndexMerger};
 use crate::postgres::locks::AdvisoryLock;
@@ -42,11 +43,10 @@ use pgrx::{IntoDatum, PgTryBuilder, direct_function_call, pg_sys::ItemPointerDat
 use std::cell::RefCell;
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
+use tantivy::index::{SegmentComponent, SegmentId};
 use tantivy::indexer::delete_queue::DeleteQueue;
 use tantivy::indexer::{DeleteOperation, SegmentEntry, advance_deletes};
-use tantivy::{
-    Directory, DocId, Index, IndexMeta, IndexReader, Opstamp, ReloadPolicy, SegmentMeta,
-};
+use tantivy::{DocId, Index, IndexReader, Opstamp, ReloadPolicy, SegmentMeta};
 
 // random key, ensures that this advisory lock key doesn't conflict
 // with other Postgres advisory locks
@@ -211,8 +211,8 @@ unsafe fn delete_segments(
     #[cfg(feature = "pg_test")]
     crate::postgres::storage::coordination_test::vacuum_pause();
 
-    let mut old_metas = Vec::new();
-    let mut new_metas = Vec::new();
+    let mut fully_deleted_ids = Vec::new();
+    let mut replacements = Vec::new();
 
     let directory = MvccSatisfies::Vacuum.directory(index_relation);
     let index = crate::index::open_index(directory.clone()).unwrap();
@@ -250,15 +250,12 @@ unsafe fn delete_segments(
         }
 
         if num_deleted == segment_reader.num_docs() {
-            old_metas.push(segment_meta.clone());
+            fully_deleted_ids.push(segment_id);
         } else if num_deleted > 0 {
-            let meta_change = deleter
+            let replacement = deleter
                 .commit(&index)
                 .expect("ambulkdelete: segment deleter commit should succeed");
-            if let Some((old_meta, new_meta)) = meta_change {
-                old_metas.push(old_meta);
-                new_metas.push(new_meta);
-            }
+            replacements.push(replacement);
         }
     }
     // Release our shared admission before requesting exclusive cleanup admission.
@@ -267,9 +264,11 @@ unsafe fn delete_segments(
     drop(reader_index);
     drop(cleanup_lock);
 
-    if !old_metas.is_empty() {
-        // Save the new delete metas entries in one atomic operation
-        save_delete_metas(&index, old_metas, new_metas)
+    if !fully_deleted_ids.is_empty() || !replacements.is_empty() {
+        // Atomically retire deleted segments and publish copy-on-write replacements under fresh
+        // SegmentIds so immutable segments never change components under the same SegmentId.
+        directory
+            .commit_vacuum_deletes(&fully_deleted_ids, &replacements)
             .expect("ambulkdelete: should be able to save delete metas entries");
         #[cfg(feature = "pg_test")]
         crate::postgres::storage::coordination_test::pause(
@@ -365,22 +364,22 @@ impl SegmentDeleter {
         });
     }
 
-    fn commit(mut self, index: &Index) -> Result<Option<(SegmentMeta, SegmentMeta)>> {
+    fn commit(mut self, index: &Index) -> Result<VacuumDeleteReplacement> {
         let old_meta = self.segment_entry.meta().clone();
         let segment = index.segment(self.segment_entry.meta().clone());
         advance_deletes(segment, &mut self.segment_entry, self.opstamp + 1)?;
         let new_meta = self.segment_entry.meta().clone();
-        // [dst correctness] VACUUM delete is monotonic and same-segment: applying this
-        // VACUUM's tombstones to an immutable segment must (a) keep the same segment id and
-        // physical max_doc (advance_deletes never rewrites the segment's docs, only its .del
-        // file), and (b) never resurrect a deleted doc -- num_deleted only grows and live docs
-        // only shrink. A violation means the atomic swap would pair mismatched segments or
-        // un-delete already-dead rows (wrong results / resurrected tuples).
+        let replacement_segment_id = SegmentId::generate_random();
+        let delete_path = new_meta.relative_path(SegmentComponent::Delete);
+        // [dst correctness] VACUUM delete is monotonic and copy-on-write: applying this
+        // VACUUM's tombstones to an immutable segment must (a) mint a fresh replacement
+        // segment id while keeping the physical max_doc unchanged (advance_deletes only writes
+        // a new .del file), and (b) never resurrect a deleted doc -- num_deleted strictly grows
+        // and live docs strictly shrink.
         // Partial immutable-segment deletes need not occur in every run: VACUUM may
         // delete nothing, remove whole segments, or only flush mutable segments.
         dst::observe!(|| {
             let old_segment_id = old_meta.id();
-            let new_segment_id = new_meta.id();
             let old_max_doc = old_meta.max_doc();
             let new_max_doc = new_meta.max_doc();
             let old_num_deleted_docs = old_meta.num_deleted_docs();
@@ -388,14 +387,15 @@ impl SegmentDeleter {
             let old_num_docs = old_meta.num_docs();
             let new_num_docs = new_meta.num_docs();
             dst::assert_always_or_unreachable!(
-                new_segment_id == old_segment_id
+                replacement_segment_id != old_segment_id
+                    && new_meta.id() == old_segment_id
                     && new_max_doc == old_max_doc
-                    && new_num_deleted_docs >= old_num_deleted_docs
-                    && new_num_docs <= old_num_docs,
-                "pg_search: ambulkdelete immutable delete counts are monotonic and same-segment",
+                    && new_num_deleted_docs > old_num_deleted_docs
+                    && new_num_docs < old_num_docs,
+                "pg_search: ambulkdelete immutable delete is monotonic and copy-on-write",
                 &::serde_json::json!({
                     "old_segment_id": old_segment_id.to_string(),
-                    "new_segment_id": new_segment_id.to_string(),
+                    "replacement_segment_id": replacement_segment_id.to_string(),
                     "old_max_doc": old_max_doc,
                     "new_max_doc": new_max_doc,
                     "old_num_deleted_docs": old_num_deleted_docs,
@@ -405,28 +405,13 @@ impl SegmentDeleter {
                 })
             );
         });
-        Ok(Some((old_meta, new_meta)))
+        Ok(VacuumDeleteReplacement {
+            retired_segment_id: old_meta.id(),
+            delete_path,
+            num_deleted_docs: new_meta.num_deleted_docs(),
+            replacement_segment_id,
+        })
     }
-}
-
-fn save_delete_metas(
-    index: &Index,
-    old_metas: Vec<SegmentMeta>,
-    new_metas: Vec<SegmentMeta>,
-) -> Result<()> {
-    let current_metas = index.load_metas()?;
-    let old_index_meta = IndexMeta {
-        segments: old_metas,
-        ..current_metas.clone()
-    };
-    let new_index_meta = IndexMeta {
-        segments: new_metas.clone(),
-        ..current_metas.clone()
-    };
-    index
-        .directory()
-        .save_metas(&new_index_meta, &old_index_meta, &mut ())?;
-    Ok(())
 }
 
 #[cfg(any(test, feature = "pg_test"))]
@@ -434,7 +419,6 @@ fn save_delete_metas(
 mod tests {
     use super::*;
     use crate::postgres::storage::block::{MutableSegmentEntry, SegmentMetaEntryMutable};
-    use tantivy::index::SegmentId;
 
     #[pg_test(error = "canceling statement due to user request")]
     unsafe fn test_vacuum_flush_preserves_query_cancellation() {
@@ -482,7 +466,7 @@ mod tests {
         );
         let mut metadata = MetaPage::open(&indexrel);
         let mut metas = metadata.segment_metas();
-        let original = metas.list(None)[0];
+        let original = metas.list(None)[0].clone();
         let mut ctids = original.mutable_snapshot(&indexrel).unwrap();
         ctids.sort_unstable();
         assert_eq!(ctids.len(), 10);

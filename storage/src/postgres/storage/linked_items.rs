@@ -165,10 +165,25 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
 
     /// Return a Vec of all the items in this linked list
     pub unsafe fn list(&self, many: Option<usize>) -> Vec<T> {
-        self.list_range(0..many.unwrap_or(usize::MAX))
+        match many {
+            None => self.list_with_header_lock().1,
+            Some(limit) => self.list_range(0..limit),
+        }
+    }
+
+    /// Return all items in this linked list together with the shared lock on its header buffer.
+    ///
+    /// Holding the returned [`Buffer`] prevents concurrent `atomically()` + `commit()` swaps while
+    /// the caller coordinates a mark-and-sweep pass with another list.
+    pub unsafe fn list_with_header_lock(&self) -> (Buffer, Vec<T>) {
+        self.list_range_with_header_lock(0..usize::MAX)
     }
 
     pub unsafe fn list_range(&self, range: Range<usize>) -> Vec<T> {
+        self.list_range_with_header_lock(range).1
+    }
+
+    unsafe fn list_range_with_header_lock(&self, range: Range<usize>) -> (Buffer, Vec<T>) {
         let mut items = vec![];
         // Acquire and hold a shared lock on the header for the entire iteration, preventing
         // the list from being swapped out from under us by `atomically()` + `commit()` which
@@ -179,7 +194,7 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
         // but correctness requires it — the old per-block hand-over-hand locking via
         // get_buffer_exchange() was insufficient because it released the header lock before
         // iteration began, allowing the list to be swapped out mid-traversal.
-        let (_header_lock, mut blockno) = self.get_header_and_start_blockno();
+        let (header_lock, mut blockno) = self.get_header_and_start_blockno();
         let mut found = 0;
 
         'outer: while blockno != pg_sys::InvalidBlockNumber {
@@ -209,7 +224,7 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
             blockno = page.next_blockno();
         }
 
-        items
+        (header_lock, items)
     }
 
     pub unsafe fn is_empty(&self) -> bool {
@@ -245,6 +260,37 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
                 RetainItem::Retain
             }
         })
+    }
+
+    /// Like [`Self::retain`], but also returns every entry kept in the list so callers can
+    /// perform mark-and-sweep over resources shared between removed and retained entries.
+    pub unsafe fn retain_partitioned(
+        &mut self,
+        when_recyclable: pg_sys::FullTransactionId,
+        mut should_remove: impl FnMut(&mut BufferManager, &T) -> bool,
+    ) -> GarbageCollectionPartition<T> {
+        let mut retained = Vec::new();
+        let removed = self.retain(when_recyclable, |bman, entry| {
+            if should_remove(bman, &entry) {
+                RetainItem::Remove(entry)
+            } else {
+                retained.push(entry);
+                RetainItem::Retain
+            }
+        });
+        GarbageCollectionPartition { removed, retained }
+    }
+
+    /// Like [`Self::garbage_collect`], but also returns every entry kept in the list so callers
+    /// can perform mark-and-sweep over resources shared between removed and retained entries.
+    pub unsafe fn garbage_collect_partitioned(
+        &mut self,
+        when_recyclable: pg_sys::FullTransactionId,
+    ) -> GarbageCollectionPartition<T>
+    where
+        T: MVCCEntry,
+    {
+        self.retain_partitioned(when_recyclable, |bman, entry| entry.recyclable(bman))
     }
 
     /// Return the freeable blocks of this list, including the header block.
@@ -717,6 +763,14 @@ impl<T: From<PgItem> + Into<PgItem> + Debug + Clone> LinkedItemList<T> {
 pub enum RetainItem<T> {
     Remove(T),
     Retain,
+}
+
+/// Partition of a [`LinkedItemList`] produced by [`LinkedItemList::retain_partitioned`] or
+/// [`LinkedItemList::garbage_collect_partitioned`].
+#[derive(Debug, Default)]
+pub struct GarbageCollectionPartition<T> {
+    pub removed: Vec<T>,
+    pub retained: Vec<T>,
 }
 
 pub struct AtomicGuard<'s, T: From<PgItem> + Into<PgItem> + Debug + Clone> {

@@ -101,3 +101,63 @@ fn bulk_insert_segments_behavior(mut conn: PgConnection) {
         .0 as usize;
     assert_eq!(nsegments, 2);
 }
+
+#[rstest]
+fn vacuum_mints_new_immutable_segment_id(mut conn: PgConnection) {
+    r#"
+        DROP TABLE IF EXISTS vacuum_cow_table;
+        CREATE TABLE vacuum_cow_table (id INT PRIMARY KEY, body TEXT NOT NULL);
+        INSERT INTO vacuum_cow_table SELECT g, 'hello ' || g FROM generate_series(1, 10) g;
+        CREATE INDEX vacuum_cow_idx ON vacuum_cow_table
+        USING paradedb (id, body)
+        WITH (mutable_segment_rows = 0, layer_sizes = '0', background_layer_sizes = '0');
+    "#
+    .execute(&mut conn);
+
+    let (seg0, docs0, deleted0) =
+        "SELECT segno, num_docs::bigint, num_deleted::bigint FROM pdb.index_info('vacuum_cow_idx')"
+            .fetch_one::<(String, i64, i64)>(&mut conn);
+    assert_eq!((docs0, deleted0), (10, 0));
+
+    // First partial delete + VACUUM must mint a new immutable SegmentId and GC the retired entry.
+    "DELETE FROM vacuum_cow_table WHERE id <= 3".execute(&mut conn);
+    "VACUUM vacuum_cow_table".execute(&mut conn);
+
+    let (seg1, docs1, deleted1) =
+        "SELECT segno, num_docs::bigint, num_deleted::bigint FROM pdb.index_info('vacuum_cow_idx')"
+            .fetch_one::<(String, i64, i64)>(&mut conn);
+    assert_ne!(seg1, seg0);
+    assert_eq!((docs1, deleted1), (7, 3));
+    let (total_entries,) = "SELECT count(*) FROM pdb.index_info('vacuum_cow_idx', true)"
+        .fetch_one::<(i64,)>(&mut conn);
+    assert_eq!(total_entries, 1);
+
+    // Second partial delete + VACUUM must mint a third distinct immutable SegmentId.
+    "DELETE FROM vacuum_cow_table WHERE id <= 6".execute(&mut conn);
+    "VACUUM vacuum_cow_table".execute(&mut conn);
+
+    let (seg2, docs2, deleted2) =
+        "SELECT segno, num_docs::bigint, num_deleted::bigint FROM pdb.index_info('vacuum_cow_idx')"
+            .fetch_one::<(String, i64, i64)>(&mut conn);
+    assert_ne!(seg2, seg0);
+    assert_ne!(seg2, seg1);
+    assert_eq!((docs2, deleted2), (4, 6));
+    let (total_entries,) = "SELECT count(*) FROM pdb.index_info('vacuum_cow_idx', true)"
+        .fetch_one::<(i64,)>(&mut conn);
+    assert_eq!(total_entries, 1);
+
+    let (verified,) =
+        "SELECT bool_and(passed) FROM pdb.verify_index('vacuum_cow_idx', heapallindexed => true)"
+            .fetch_one::<(bool,)>(&mut conn);
+    assert!(verified);
+    let (matches,) = "SELECT count(*) FROM vacuum_cow_table WHERE body @@@ 'hello'"
+        .fetch_one::<(i64,)>(&mut conn);
+    assert_eq!(matches, 4);
+
+    // Deleting the remaining rows retires and reclaims the final copy-on-write successor.
+    "DELETE FROM vacuum_cow_table".execute(&mut conn);
+    "VACUUM vacuum_cow_table".execute(&mut conn);
+    let (remaining,) = "SELECT count(*) FROM pdb.index_info('vacuum_cow_idx', true)"
+        .fetch_one::<(i64,)>(&mut conn);
+    assert_eq!(remaining, 0);
+}

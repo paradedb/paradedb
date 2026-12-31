@@ -38,17 +38,20 @@ unsafe extern "C-unwind" {
     );
 }
 
-/// Returns the ranges of `multirange`, a non-NULL value of the multirange type `typoid`.
+/// # Safety
+/// `multirange` must be a non-NULL value of type `typoid` with range subtype `T`.
+/// `T::from_datum` must not borrow from the temporary ranges.
 pub unsafe fn multirange_ranges<T: RangeSubType>(
     multirange: Datum,
     typoid: pg_sys::Oid,
 ) -> Vec<Range<T>> {
-    // `multirange_deserialize` allocates each range on its own. This context frees them together.
+    // `multirange_deserialize` allocates each range separately.
     let mut scratch = PgMemoryContexts::new("pg_search multirange");
     unsafe {
-        scratch.switch_to(|_| {
+        let (ranges, range_count) = scratch.switch_to(|_| {
             let typcache =
                 pg_sys::lookup_type_cache(typoid, pg_sys::TYPECACHE_MULTIRANGE_INFO as i32);
+            assert!(!(*typcache).rngtype.is_null());
             let multirange = pg_sys::pg_detoast_datum(multirange.cast_mut_ptr());
             let mut range_count = 0;
             let mut ranges = std::ptr::null_mut();
@@ -60,10 +63,12 @@ pub unsafe fn multirange_ranges<T: RangeSubType>(
                     &mut ranges,
                 )
             });
-            (0..range_count as usize)
-                .filter_map(|i| Range::from_datum(Datum::from(*ranges.add(i)), false))
-                .collect()
-        })
+            (ranges, range_count)
+        });
+        // `T::from_datum` may allocate bounds in `CurrentMemoryContext`.
+        (0..range_count as usize)
+            .filter_map(|i| Range::from_datum(Datum::from(*ranges.add(i)), false))
+            .collect()
     }
 }
 

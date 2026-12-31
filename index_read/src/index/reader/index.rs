@@ -3713,6 +3713,13 @@ impl SearchIndexReader {
                         let results = shared
                             .get()
                             .expect("vector routing results should be available");
+                        let widen_rank_start = results
+                            .candidates
+                            .values()
+                            .flatten()
+                            .map(|c| c.rank)
+                            .max()
+                            .map_or(0, |rank| rank.saturating_add(1));
                         let candidates = routing_segments
                             .iter()
                             .flat_map(|segment| {
@@ -3727,18 +3734,20 @@ impl SearchIndexReader {
                         prepared
                             .with_candidates(candidates, shared_work.clone())
                             .map(|inputs| {
-                                inputs.with_routing_statistics(
-                                    results
-                                        .statistics
-                                        .iter()
-                                        .filter(|stat| {
-                                            segments.iter().any(|segment| {
-                                                segment.ordinal == stat.segment_ordinal
+                                inputs
+                                    .with_widen_rank_start(widen_rank_start)
+                                    .with_routing_statistics(
+                                        results
+                                            .statistics
+                                            .iter()
+                                            .filter(|stat| {
+                                                segments.iter().any(|segment| {
+                                                    segment.ordinal == stat.segment_ordinal
+                                                })
                                             })
-                                        })
-                                        .cloned()
-                                        .collect(),
-                                )
+                                            .cloned()
+                                            .collect(),
+                                    )
                             })
                     }
                     .expect("vector candidates should match prepared segments");

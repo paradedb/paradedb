@@ -49,6 +49,11 @@ enum Lacks {
     Column(pg_sys::Oid),
     /// The scan can't sort by a column of this type, even if it is indexed.
     SortableType(pg_sys::Oid),
+    /// No field of the index sorts by the ORDER BY expression, which is of this type.
+    Expression {
+        type_oid: pg_sys::Oid,
+        indexable: bool,
+    },
 }
 
 impl UnreadableField {
@@ -74,6 +79,21 @@ impl UnreadableField {
         type_oid: pg_sys::Oid,
     ) -> Self {
         Self::new(shown, index, column, Lacks::SortableType(type_oid))
+    }
+
+    /// An ORDER BY expression that no field of `index` sorts. The message shows it as `shown`,
+    /// and so does the HINT when the scan can sort by it as an index field.
+    pub fn unsorted_expression(
+        shown: String,
+        index: &PgSearchRelation,
+        type_oid: pg_sys::Oid,
+        indexable: bool,
+    ) -> Self {
+        let lacks = Lacks::Expression {
+            type_oid,
+            indexable,
+        };
+        Self::new(shown, index, "", lacks)
     }
 
     fn new(what: String, index: &PgSearchRelation, field: &str, lacks: Lacks) -> Self {
@@ -113,7 +133,22 @@ impl UnreadableField {
             ),
             Lacks::Column(type_oid) | Lacks::SortableType(type_oid) => {
                 let type_name = format_type_name(type_oid);
-                return wrap(&format!("cannot sort by column {what} of type {type_name}")).into();
+                let reason = format!("cannot sort by column {what} of type {type_name}");
+                return WarningText::from(wrap(&reason)).or_feature_request();
+            }
+            Lacks::Expression {
+                type_oid,
+                indexable: true,
+            } if sorts_as_text(type_oid).is_some() => (
+                format!(
+                    "ORDER BY expression {what} is not a sortable field of index \"{index_name}\""
+                ),
+                add_expression_remedy(&self.index, what, type_oid),
+                "Add the expression to the index as shown in the HINT.",
+            ),
+            Lacks::Expression { .. } => {
+                let reason = format!("cannot sort by expression {what}");
+                return WarningText::from(wrap(&reason)).or_feature_request();
             }
         };
         let message = wrap(&reason);
@@ -125,6 +160,7 @@ impl UnreadableField {
             message,
             hint: remedy,
         }
+        .or_feature_request()
     }
 
     /// Raises an ERROR with the message that `wrap` makes from the reason.
@@ -170,7 +206,45 @@ fn add_column_remedy(
         return None;
     }
     let column = quote_identifier(column);
-    let field = match unsafe { pg_sys::getBaseType(type_oid) } {
+    // Text has no columnar storage by default. The column isn't searched yet, so a tokenizer that
+    // keeps the value as is changes no results.
+    let field = if sorts_as_text(type_oid)? {
+        format!("({column}::pdb.literal)")
+    } else {
+        column
+    };
+    Some(format!(
+        "Recreate index \"{}\" and add {field} to its columns.",
+        root_index_name(index)
+    ))
+}
+
+/// How to add `expression`, of type `type_oid`, to `index` so that a scan can sort by it.
+/// `None` for a type that may not sort once indexed.
+fn add_expression_remedy(
+    index: &PgSearchRelation,
+    expression: &str,
+    type_oid: pg_sys::Oid,
+) -> Option<String> {
+    let schema = index.schema().ok()?;
+    let name = std::iter::once("sort_key".to_string())
+        .chain((2..).map(|n| format!("sort_key{n}")))
+        .find(|name| schema.search_field(name).is_none())?;
+    let cast = if sorts_as_text(type_oid)? {
+        format!("pdb.literal('alias={name}')")
+    } else {
+        format!("pdb.alias('{name}')")
+    };
+    Some(format!(
+        "Recreate index \"{}\" and add ({expression}::{cast}) to its columns.",
+        root_index_name(index)
+    ))
+}
+
+/// Whether an index field of this type needs a text tokenizer to sort like the original values.
+/// `None` for a type that may not sort once indexed.
+pub fn sorts_as_text(type_oid: pg_sys::Oid) -> Option<bool> {
+    match unsafe { pg_sys::getBaseType(type_oid) } {
         pg_sys::INT2OID
         | pg_sys::INT4OID
         | pg_sys::INT8OID
@@ -179,18 +253,13 @@ fn add_column_remedy(
         | pg_sys::NUMERICOID
         | pg_sys::BOOLOID
         | pg_sys::DATEOID
+        | pg_sys::TIMEOID
         | pg_sys::TIMESTAMPOID
         | pg_sys::TIMESTAMPTZOID
-        | pg_sys::UUIDOID => column,
-        // Text has no columnar storage by default. The column isn't searched yet, so a
-        // tokenizer that keeps the value as is changes no results.
-        pg_sys::TEXTOID | pg_sys::VARCHAROID => format!("({column}::pdb.literal)"),
-        _ => return None,
-    };
-    Some(format!(
-        "Recreate index \"{}\" and add {field} to its columns.",
-        root_index_name(index)
-    ))
+        | pg_sys::UUIDOID => Some(false),
+        pg_sys::TEXTOID | pg_sys::VARCHAROID => Some(true),
+        _ => None,
+    }
 }
 
 /// How to add columnar storage to a text or JSON field of `index`. `None` when the field has no

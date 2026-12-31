@@ -4,6 +4,8 @@ description: JOIN types and pushdown requirements supported by ParadeDB
 canonical: https://www.paradedb.com/docs/reference/joins/overview
 ---
 
+import OrdersSetup from "/snippets/orders-setup.mdx";
+
 ParadeDB supports all standard Postgres `JOIN` types, including:
 
 - `INNER JOIN`
@@ -41,27 +43,56 @@ Join pushdown is automatically used when a query meets the following conditions 
 
 If any checks fail (including unsupported `ORDER BY` shapes), ParadeDB emits a `WARNING` controlled by `paradedb.planner_warnings` explaining why and falls back to Postgres' native join execution. Vector distance `ORDER BY` currently requires ascending order on `INNER` or `SEMI` joins and excludes rows with a `NULL` vector (matching Base Scan behavior).
 
-To demonstrate, let's create a second table called `orders` that can be joined with `mock_items`. If you already set up `orders` in [Joined Scores](/reference/full-text/score#joined-scores), skip the following block.
+To demonstrate, let's create a second table called `orders` that can be joined with `mock_items`. If you already set up `orders` in [Joined Scores](/reference/full-text/score#joined-scores), skip this step.
 
-```sql
-CALL pdb.create_paradedb_test_table(
-  schema_name => 'public',
-  table_name => 'orders',
-  table_type => 'Orders'
-);
+<OrdersSetup />
 
-CREATE INDEX orders_idx ON orders
-USING paradedb (order_id, product_id, order_quantity, order_total, customer_name);
+To see the first three orders, run the following query:
 
-ALTER TABLE orders
-ADD CONSTRAINT foreign_key_product_id
-FOREIGN KEY (product_id)
-REFERENCES mock_items(id);
-```
-
-```sql
+<CodeGroup>
+```sql SQL
 SELECT * FROM orders ORDER BY order_id LIMIT 3;
 ```
+
+```ts Prisma
+await orders.query(
+  orders.sql.public.orders
+    .select(
+      "order_id",
+      "product_id",
+      "order_quantity",
+      "order_total",
+      "customer_name",
+    )
+    .orderBy("order_id")
+    .limit(3)
+    .build(),
+);
+```
+
+```ts Drizzle
+await db.select().from(orders).orderBy(orders.orderId).limit(3);
+```
+
+```python Django
+Order.objects.order_by("order_id").values()[:3]
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+
+session.execute(select(Order.__table__).order_by(Order.order_id).limit(3)).all()
+```
+
+```ruby Rails
+Order.order(:order_id).limit(3)
+```
+
+```cs EF Core
+PrintResults(await dbContext.Orders.OrderBy(order => order.OrderId).Take(3).ToListAsync());
+```
+
+</CodeGroup>
 
 ```csv Expected Response
  order_id | product_id | order_quantity | order_total | customer_name
@@ -83,7 +114,8 @@ SELECT * FROM orders ORDER BY order_id LIMIT 3;
 
 An inner join returns rows where a matching row exists in both tables according to the join condition.
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT o.order_id, o.customer_name, o.order_total, m.description
 FROM orders o
 INNER JOIN mock_items m
@@ -93,6 +125,101 @@ AND o.customer_name ||| 'John'
 ORDER BY o.order_total DESC
 LIMIT 5;
 ```
+
+```ts Prisma
+await orders.query(
+  orders.sql.public.orders
+    .innerJoin(orders.sql.public.mock_items, (f, fn) =>
+      fn.eq(f.product_id, f.id),
+    )
+    .select("order_id", "customer_name", "order_total", "description")
+    .where((f, fn) =>
+      fn.and(
+        search.matchAny(f.description, "keyboard"),
+        search.matchAny(f.customer_name, "John"),
+      ),
+    )
+    .orderBy("order_total", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+await db
+  .select({
+    orderId: orders.orderId,
+    customerName: orders.customerName,
+    orderTotal: orders.orderTotal,
+    description: mockItems.description,
+  })
+  .from(orders)
+  .innerJoin(mockItems, eq(orders.productId, mockItems.id))
+  .where(
+    and(
+      search.matchAny(mockItems.description, "keyboard"),
+      search.matchAny(orders.customerName, "John"),
+    ),
+  )
+  .orderBy(desc(orders.orderTotal))
+  .limit(5);
+```
+
+```python Django
+from django.db.models import F
+from paradedb import MatchAny, ParadeDB
+
+(
+    Order.objects.filter(
+        customer_name=ParadeDB(MatchAny("John")),
+        product__description=ParadeDB(MatchAny("keyboard")),
+    )
+    .values("order_id", "customer_name", "order_total", description=F("product__description"))
+    .order_by("-order_total")[:5]
+)
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from paradedb.sqlalchemy import search
+
+stmt = (
+    select(Order.order_id, Order.customer_name, Order.order_total, MockItem.description)
+    .select_from(Order)
+    .join(MockItem, Order.product_id == MockItem.id)
+    .where(
+        search.match_any(MockItem.description, "keyboard")
+        & search.match_any(Order.customer_name, "John")
+    )
+    .order_by(Order.order_total.desc())
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+items = MockItem.arel_table
+joined = Order.joins(:mock_item)
+joined.search(:customer_name).match_any("John")
+      .search(items[:description]).match_any("keyboard")
+      .select(:order_id, :customer_name, :order_total, items[:description])
+      .order(order_total: :desc)
+      .limit(5)
+```
+
+```cs EF Core
+PrintResults(await (
+    from order in dbContext.Orders
+    join item in dbContext.MockItems on order.ProductId equals item.Id
+    where EF.Functions.MatchAny(order.CustomerName, "John")
+       && EF.Functions.MatchAny(item.Description, "keyboard")
+    orderby order.OrderTotal descending
+    select new { order.OrderId, order.CustomerName, order.OrderTotal, item.Description }
+).Take(5).ToListAsync());
+```
+
+</CodeGroup>
 
 ```csv Expected Response
  order_id | customer_name | order_total |       description
@@ -128,7 +255,8 @@ LIMIT 5;
 A semi join returns rows from the left table when a matching row exists in the right table.
 In SQL, this usually appears as an `IN` or `EXISTS` query:
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT o.order_id, o.order_total FROM orders o
 WHERE o.product_id IN (
   SELECT m.id
@@ -138,6 +266,85 @@ WHERE o.product_id IN (
 ORDER BY o.order_total DESC
 LIMIT 5;
 ```
+
+```ts Prisma
+var keyboards = orders.sql.public.mock_items
+  .select("id")
+  .where((f) => search.matchAny(f.description, "keyboard"));
+
+await orders.query(
+  orders.sql.public.orders
+    .select("order_id", "order_total")
+    .where((f, fn) => fn.in(f.product_id, keyboards))
+    .orderBy("order_total", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+var keyboards = db
+  .select({ id: mockItems.id })
+  .from(mockItems)
+  .where(search.matchAny(mockItems.description, "keyboard"));
+
+await db
+  .select({ orderId: orders.orderId, orderTotal: orders.orderTotal })
+  .from(orders)
+  .where(inArray(orders.productId, keyboards))
+  .orderBy(desc(orders.orderTotal))
+  .limit(5);
+```
+
+```python Django
+from paradedb import MatchAny, ParadeDB
+
+keyboards = MockItem.objects.filter(description=ParadeDB(MatchAny("keyboard")))
+
+(
+    Order.objects.filter(product_id__in=keyboards.values("id"))
+    .values("order_id", "order_total")
+    .order_by("-order_total")[:5]
+)
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from paradedb.sqlalchemy import search
+
+keyboards = select(MockItem.id).where(search.match_any(MockItem.description, "keyboard"))
+stmt = (
+    select(Order.order_id, Order.order_total)
+    .where(Order.product_id.in_(keyboards))
+    .order_by(Order.order_total.desc())
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+keyboards = MockItem.search(:description).match_any("keyboard")
+
+Order.where(product_id: keyboards.select(:id))
+     .select(:order_id, :order_total)
+     .order(order_total: :desc)
+     .limit(5)
+```
+
+```cs EF Core
+var keyboards = dbContext.MockItems
+    .Where(item => EF.Functions.MatchAny(item.Description, "keyboard"));
+
+PrintResults(await dbContext.Orders
+    .Where(order => keyboards.Select(item => item.Id).Contains(order.ProductId))
+    .OrderByDescending(order => order.OrderTotal)
+    .Select(order => new { order.OrderId, order.OrderTotal })
+    .Take(5)
+    .ToListAsync());
+```
+
+</CodeGroup>
 
 ```csv Expected Response
  order_id | order_total
@@ -175,7 +382,8 @@ LIMIT 5;
 
 An anti join returns rows from the left table when no matching row exists in the right table. This typically appears as NOT EXISTS or NOT IN.
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT o.order_id, o.order_total FROM orders o
 WHERE NOT EXISTS (
   SELECT 1
@@ -186,6 +394,101 @@ WHERE NOT EXISTS (
 ORDER BY o.order_total DESC
 LIMIT 5;
 ```
+
+```ts Prisma
+await orders.query(
+  orders.sql.public.orders
+    .select("order_id", "order_total")
+    .where((order, fn) =>
+      fn.notExists(
+        orders.sql.public.mock_items
+          .select("id")
+          .where((item, fn) =>
+            fn.and(
+              fn.eq(item.id, order.product_id),
+              search.matchAny(item.description, "keyboard"),
+            ),
+          ),
+      ),
+    )
+    .orderBy("order_total", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+const { notExists } = await import("drizzle-orm");
+
+var keyboards = db
+  .select({ id: mockItems.id })
+  .from(mockItems)
+  .where(
+    and(
+      eq(mockItems.id, orders.productId),
+      search.matchAny(mockItems.description, "keyboard"),
+    ),
+  );
+
+await db
+  .select({ orderId: orders.orderId, orderTotal: orders.orderTotal })
+  .from(orders)
+  .where(notExists(keyboards))
+  .orderBy(desc(orders.orderTotal))
+  .limit(5);
+```
+
+```python Django
+from django.db.models import Exists, OuterRef
+from paradedb import MatchAny, ParadeDB
+
+keyboards = MockItem.objects.filter(description=ParadeDB(MatchAny("keyboard")))
+
+(
+    Order.objects.filter(~Exists(keyboards.filter(id=OuterRef("product_id"))))
+    .values("order_id", "order_total")
+    .order_by("-order_total")[:5]
+)
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from paradedb.sqlalchemy import search
+
+keyboards = select(MockItem.id).where(search.match_any(MockItem.description, "keyboard"))
+stmt = (
+    select(Order.order_id, Order.order_total)
+    .where(~keyboards.where(MockItem.id == Order.product_id).exists())
+    .order_by(Order.order_total.desc())
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+keyboards = MockItem.search(:description).match_any("keyboard")
+
+matches = keyboards.where(MockItem.arel_table[:id].eq(Order.arel_table[:product_id]))
+Order.where(matches.arel.exists.not)
+     .select(:order_id, :order_total)
+     .order(order_total: :desc)
+     .limit(5)
+```
+
+```cs EF Core
+var keyboards = dbContext.MockItems
+    .Where(item => EF.Functions.MatchAny(item.Description, "keyboard"));
+
+PrintResults(await dbContext.Orders
+    .Where(order => !keyboards.Any(item => item.Id == order.ProductId))
+    .OrderByDescending(order => order.OrderTotal)
+    .Select(order => new { order.OrderId, order.OrderTotal })
+    .Take(5)
+    .ToListAsync());
+```
+
+</CodeGroup>
 
 ```csv Expected Response
  order_id | order_total
@@ -223,7 +526,8 @@ LIMIT 5;
 
 A left join returns all rows from the left table and matching rows from the right table.
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT o.order_id, o.customer_name, o.order_total, m.description
 FROM orders o
 LEFT JOIN mock_items m
@@ -232,6 +536,90 @@ WHERE o.customer_name ||| 'John'
 ORDER BY o.order_total DESC
 LIMIT 5;
 ```
+
+```ts Prisma
+await orders.query(
+  orders.sql.public.orders
+    .outerLeftJoin(orders.sql.public.mock_items, (f, fn) =>
+      fn.eq(f.product_id, f.id),
+    )
+    .select("order_id", "customer_name", "order_total", "description")
+    .where((f) => search.matchAny(f.customer_name, "John"))
+    .orderBy("order_total", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+await db
+  .select({
+    orderId: orders.orderId,
+    customerName: orders.customerName,
+    orderTotal: orders.orderTotal,
+    description: mockItems.description,
+  })
+  .from(orders)
+  .leftJoin(mockItems, eq(orders.productId, mockItems.id))
+  .where(search.matchAny(orders.customerName, "John"))
+  .orderBy(desc(orders.orderTotal))
+  .limit(5);
+```
+
+```python Django
+from django.db import connection
+
+# Django uses an INNER JOIN for this non-nullable foreign key, so we use SQL to force a LEFT JOIN.
+with connection.cursor() as cursor:
+    cursor.execute("""
+        SELECT o.order_id, o.customer_name, o.order_total, m.description
+        FROM orders o
+        LEFT JOIN mock_items m
+          ON o.product_id = m.id
+        WHERE o.customer_name ||| 'John'
+        ORDER BY o.order_total DESC
+        LIMIT 5
+    """)
+    rows = cursor.fetchall()
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from paradedb.sqlalchemy import search
+
+stmt = (
+    select(Order.order_id, Order.customer_name, Order.order_total, MockItem.description)
+    .select_from(Order)
+    .outerjoin(MockItem, Order.product_id == MockItem.id)
+    .where(search.match_any(Order.customer_name, "John"))
+    .order_by(Order.order_total.desc())
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+items = MockItem.arel_table
+joined = Order.left_joins(:mock_item)
+joined.search(:customer_name).match_any("John")
+      .select(:order_id, :customer_name, :order_total, items[:description])
+      .order(order_total: :desc)
+      .limit(5)
+```
+
+```cs EF Core
+PrintResults(await (
+    from order in dbContext.Orders
+    join item in dbContext.MockItems on order.ProductId equals item.Id into products
+    from product in products.DefaultIfEmpty()
+    where EF.Functions.MatchAny(order.CustomerName, "John")
+    orderby order.OrderTotal descending
+    select new { order.OrderId, order.CustomerName, order.OrderTotal, Description = product == null ? null : product.Description }
+).Take(5).ToListAsync());
+```
+
+</CodeGroup>
 
 ```csv Expected Response
  order_id | customer_name | order_total |       description
@@ -267,7 +655,8 @@ LIMIT 5;
 
 A right join returns all rows from the right table and matching rows from the left table.
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT o.order_id, o.customer_name, o.order_total, m.description
 FROM orders o
 RIGHT JOIN mock_items m
@@ -276,6 +665,99 @@ WHERE m.description ||| 'book'
 ORDER BY o.order_total DESC
 LIMIT 5;
 ```
+
+```ts Prisma
+await orders.query(
+  orders.sql.public.orders
+    .outerRightJoin(orders.sql.public.mock_items, (f, fn) =>
+      fn.eq(f.product_id, f.id),
+    )
+    .select("order_id", "customer_name", "order_total", "description")
+    .where((f) => search.matchAny(f.description, "book"))
+    .orderBy("order_total", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+await db
+  .select({
+    orderId: orders.orderId,
+    customerName: orders.customerName,
+    orderTotal: orders.orderTotal,
+    description: mockItems.description,
+  })
+  .from(orders)
+  .rightJoin(mockItems, eq(orders.productId, mockItems.id))
+  .where(search.matchAny(mockItems.description, "book"))
+  .orderBy(desc(orders.orderTotal))
+  .limit(5);
+```
+
+```python Django
+from django.db.models import F
+from paradedb import MatchAny, ParadeDB
+
+# Start from MockItem so Django keeps items without a matching order.
+(
+    MockItem.objects.filter(description=ParadeDB(MatchAny("book")))
+    .values(
+        "description",
+        order_id=F("order__order_id"),
+        customer_name=F("order__customer_name"),
+        order_total=F("order__order_total"),
+    )
+    .order_by("-order_total")[:5]
+)
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from paradedb.sqlalchemy import search
+
+stmt = (
+    select(Order.order_id, Order.customer_name, Order.order_total, MockItem.description)
+    .select_from(MockItem)
+    .outerjoin(Order, Order.product_id == MockItem.id)
+    .where(search.match_any(MockItem.description, "book"))
+    .order_by(Order.order_total.desc())
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+items = MockItem.arel_table
+orders = Order.arel_table
+join = orders.join(items, Arel::Nodes::RightOuterJoin)
+             .on(orders[:product_id].eq(items[:id]))
+joined = Order.joins(join.join_sources)
+joined.search(items[:description]).match_any("book")
+      .select(:order_id, :customer_name, :order_total, items[:description])
+      .order(order_total: :desc)
+      .limit(5)
+```
+
+```cs EF Core
+PrintResults(await (
+    from item in dbContext.MockItems
+    join order in dbContext.Orders on item.Id equals order.ProductId into matches
+    from match in matches.DefaultIfEmpty()
+    where EF.Functions.MatchAny(item.Description, "book")
+    orderby match.OrderTotal descending
+    select new
+    {
+        OrderId = (int?)match.OrderId,
+        match.CustomerName,
+        OrderTotal = (decimal?)match.OrderTotal,
+        item.Description
+    }
+).Take(5).ToListAsync());
+```
+
+</CodeGroup>
 
 ```csv Expected Response
  order_id | customer_name | order_total |        description
@@ -314,7 +796,8 @@ LIMIT 5;
 
 A full join returns all rows when there is a match in either the left or the right table.
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT o.order_id, o.customer_name, o.order_total, m.description
 FROM orders o
 FULL JOIN mock_items m
@@ -323,6 +806,114 @@ WHERE (m.description ||| 'book' OR o.customer_name ||| 'John')
 ORDER BY o.order_total DESC
 LIMIT 5;
 ```
+
+```ts Prisma
+await orders.query(
+  orders.sql.public.orders
+    .outerFullJoin(orders.sql.public.mock_items, (f, fn) =>
+      fn.eq(f.product_id, f.id),
+    )
+    .select("order_id", "customer_name", "order_total", "description")
+    .where((f, fn) =>
+      fn.or(
+        search.matchAny(f.description, "book"),
+        search.matchAny(f.customer_name, "John"),
+      ),
+    )
+    .orderBy("order_total", { direction: "desc" })
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+await db
+  .select({
+    orderId: orders.orderId,
+    customerName: orders.customerName,
+    orderTotal: orders.orderTotal,
+    description: mockItems.description,
+  })
+  .from(orders)
+  .fullJoin(mockItems, eq(orders.productId, mockItems.id))
+  .where(
+    or(
+      search.matchAny(mockItems.description, "book"),
+      search.matchAny(orders.customerName, "John"),
+    ),
+  )
+  .orderBy(desc(orders.orderTotal))
+  .limit(5);
+```
+
+```python Django
+from django.db import connection
+
+# Django's QuerySet API doesn't support FULL JOIN, so we use SQL.
+with connection.cursor() as cursor:
+    cursor.execute("""
+        SELECT o.order_id, o.customer_name, o.order_total, m.description
+        FROM orders o
+        FULL JOIN mock_items m
+          ON o.product_id = m.id
+        WHERE (m.description ||| 'book' OR o.customer_name ||| 'John')
+        ORDER BY o.order_total DESC
+        LIMIT 5
+    """)
+    rows = cursor.fetchall()
+```
+
+```python SQLAlchemy
+from sqlalchemy import select
+from paradedb.sqlalchemy import search
+
+stmt = (
+    select(Order.order_id, Order.customer_name, Order.order_total, MockItem.description)
+    .select_from(Order)
+    .join(MockItem, Order.product_id == MockItem.id, full=True)
+    .where(
+        search.match_any(MockItem.description, "book")
+        | search.match_any(Order.customer_name, "John")
+    )
+    .order_by(Order.order_total.desc())
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+items = MockItem.arel_table
+orders = Order.arel_table
+join = orders.join(items, Arel::Nodes::FullOuterJoin)
+             .on(orders[:product_id].eq(items[:id]))
+joined = Order.joins(join.join_sources)
+books = joined.search(items[:description]).match_any("book")
+john = joined.search(:customer_name).match_any("John")
+
+books.or(john)
+      .select(:order_id, :customer_name, :order_total, items[:description])
+      .order(order_total: :desc)
+      .limit(5)
+```
+
+```cs EF Core
+// EF Core doesn't expose FULL JOIN in LINQ, so we use SQL.
+PrintResults(await dbContext.Database.SqlQueryRaw<JoinedItem>("""
+    SELECT o.order_id AS "OrderId", o.customer_name AS "CustomerName",
+           o.order_total AS "OrderTotal", m.description AS "Description"
+    FROM orders o
+    FULL JOIN mock_items m ON o.product_id = m.id
+    WHERE m.description ||| 'book' OR o.customer_name ||| 'John'
+    ORDER BY o.order_total DESC
+    LIMIT 5
+    """).ToListAsync());
+
+public sealed record JoinedItem(
+    int? OrderId, string? CustomerName, decimal? OrderTotal, string? Description);
+```
+
+</CodeGroup>
 
 ```csv Expected Response
  order_id | customer_name | order_total |        description
@@ -363,7 +954,8 @@ LIMIT 5;
 
 Join pushdown supports ordering by [`pdb.score`](/reference/full-text/score#joined-scores) from a single table or by a monotonic combination of scores across tables using `+`, `*`, and positive constants:
 
-```sql
+<CodeGroup>
+```sql SQL
 SELECT
   o.order_id,
   o.customer_name,
@@ -377,6 +969,135 @@ WHERE o.customer_name ||| 'Johnson'
 ORDER BY score DESC, o.order_id
 LIMIT 5;
 ```
+
+```ts Prisma
+await orders.query(
+  orders.sql.public.orders
+    .innerJoin(orders.sql.public.mock_items, (f, fn) =>
+      fn.eq(f.product_id, f.id),
+    )
+    .select((f, fn) => ({
+      order_id: f.order_id,
+      customer_name: f.customer_name,
+      description: f.description,
+      score:
+        fn.raw`2.0 * ${search.score(f.id)} + ${search.score(f.order_id)}`.returns(
+          "pg/float8@1",
+        ),
+    }))
+    .where((f, fn) =>
+      fn.or(
+        search.matchAny(f.customer_name, "Johnson"),
+        search.matchAny(f.description, "running shoes"),
+      ),
+    )
+    .orderBy("score", { direction: "desc" })
+    .orderBy("order_id")
+    .limit(5)
+    .build(),
+);
+```
+
+```ts Drizzle
+var score =
+  sql`2.0 * ${search.score(mockItems.id)} + ${search.score(orders.orderId)}`.as(
+    "score",
+  );
+
+await db
+  .select({
+    orderId: orders.orderId,
+    customerName: orders.customerName,
+    description: mockItems.description,
+    score,
+  })
+  .from(orders)
+  .innerJoin(mockItems, eq(orders.productId, mockItems.id))
+  .where(
+    or(
+      search.matchAny(orders.customerName, "Johnson"),
+      search.matchAny(mockItems.description, "running shoes"),
+    ),
+  )
+  .orderBy(desc(score), orders.orderId)
+  .limit(5);
+```
+
+```python Django
+from django.db.models import F, Q
+from paradedb import MatchAny, ParadeDB, Score
+
+(
+    Order.objects.filter(
+        Q(customer_name=ParadeDB(MatchAny("Johnson")))
+        | Q(product__description=ParadeDB(MatchAny("running shoes")))
+    )
+    .annotate(
+        score=2.0 * Score("product__description") + Score("order_id"),
+        description=F("product__description"),
+    )
+    .values("order_id", "customer_name", "description", "score")
+    .order_by("-score", "order_id")[:5]
+)
+```
+
+```python SQLAlchemy
+from sqlalchemy import or_, select
+from paradedb.sqlalchemy import pdb, search
+
+score = (2.0 * pdb.score(MockItem.id) + pdb.score(Order.order_id)).label("score")
+
+stmt = (
+    select(Order.order_id, Order.customer_name, MockItem.description, score)
+    .join(MockItem, MockItem.id == Order.product_id)
+    .where(
+        or_(
+            search.match_any(Order.customer_name, "Johnson"),
+            search.match_any(MockItem.description, "running shoes"),
+        )
+    )
+    .order_by(score.desc(), Order.order_id)
+    .limit(5)
+)
+
+session.execute(stmt).all()
+```
+
+```ruby Rails
+orders = Order.arel_table
+products = MockItem.arel_table
+joined = Order.joins(:mock_item)
+customers = joined.search(:customer_name).match_any("Johnson")
+items = joined.search(products[:description]).match_any("running shoes")
+score = customers.builder.score(products[:id]) * Arel::Nodes.build_quoted(2.0) + customers.builder.score(orders[:order_id])
+
+customers.or(items)
+         .select(orders[:order_id], orders[:customer_name], products[:description], score.as("score"))
+         .order(score.desc, orders[:order_id])
+         .limit(5)
+```
+
+```cs EF Core
+var results = await (
+    from order in dbContext.Orders
+    join item in dbContext.MockItems on order.ProductId equals item.Id
+    where EF.Functions.MatchAny(order.CustomerName, "Johnson")
+       || EF.Functions.MatchAny(item.Description, "running shoes")
+    let score = 2.0 * EF.Functions.Score(item.Id) + EF.Functions.Score(order.OrderId)
+    orderby score descending, order.OrderId
+    select new
+    {
+        order.OrderId,
+        order.CustomerName,
+        item.Description,
+        Score = score,
+    }
+).Take(5).ToListAsync();
+
+PrintResults(results);
+```
+
+</CodeGroup>
 
 Each `pdb.score(...)` call computes a BM25 score against that table's index, and `+` sums the per-table scores in the same way a single-table BM25 query sums its clauses (unmatched `OR` branches contribute `0.0`). See [How Schema Shape Affects BM25 Scoring](/start/schema-modeling#how-schema-shape-affects-bm25-scoring) for how corpus statistics behave across tables.
 

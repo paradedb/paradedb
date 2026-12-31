@@ -54,7 +54,9 @@ impl CustomScanClause for Option<LimitOffset> {
         if let Some(fetch) = limit_offset.as_ref().and_then(|lo| lo.static_fetch()) {
             let parse = unsafe { &*parse };
             if !parse.groupClause.is_null() && fetch > gucs::max_term_agg_buckets() as usize {
-                return Err("limit + offset exceeds max_term_agg_buckets".into());
+                return Err(CustomScanBuildError::Fixable(
+                    "limit + offset exceeds max_term_agg_buckets".into(),
+                ));
             }
         }
 

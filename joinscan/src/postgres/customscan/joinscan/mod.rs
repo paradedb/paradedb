@@ -210,12 +210,12 @@ use arrow_buffer::ScalarBuffer;
 use datafusion::logical_expr::LogicalPlan;
 
 use crate::postgres::ParallelScanArgs;
-use crate::postgres::customscan::aggregatescan::datafusion_build;
+use crate::postgres::customscan::aggregatescan::{CustomScanBuildError, datafusion_build};
 use crate::postgres::customscan::parameterized_value::ParameterizedValue;
 use crate::postgres::customscan::{CreateUpperPathsHookArgs, CustomScan};
 use crate::postgres::heap::VisibilityChecker;
 use crate::postgres::pgstat::count_index_scan;
-use crate::postgres::planner_warnings::WarningText;
+use crate::postgres::planner_warnings::{WarningText, feature_request};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::search_operator_relations;
 use crate::postgres::serializable::predicate_lock_read;
@@ -279,9 +279,26 @@ pub enum JoinDeclineReason {
 }
 
 impl JoinDeclineReason {
+    /// The HINT asks for a feature request, unless `message` has a HINT.
     pub fn new(message: impl Into<WarningText>) -> Self {
         Self::Message {
+            message: message.into().or_feature_request(),
+            details: None,
+        }
+    }
+
+    /// `message` tells the user what to change, so there is no HINT.
+    pub fn fixable(message: &str) -> Self {
+        Self::Message {
             message: message.into(),
+            details: None,
+        }
+    }
+
+    /// The message that `wrap` makes from `error`, with the remedy of `error`.
+    pub fn from_error(error: CustomScanBuildError, wrap: impl Fn(&str) -> String) -> Self {
+        Self::Message {
+            message: error.text(wrap),
             details: None,
         }
     }
@@ -346,6 +363,12 @@ impl JoinDeclineReason {
             Self::Message { message, .. } => message.clone(),
             Self::VectorSort(decline) => decline.warning(),
         }
+    }
+}
+
+impl From<CustomScanBuildError> for JoinDeclineReason {
+    fn from(error: CustomScanBuildError) -> Self {
+        Self::from_error(error, |reason| format!("JoinScan not used: {reason}"))
     }
 }
 
@@ -610,7 +633,7 @@ impl JoinScan {
             .iter()
             .any(|s| s.scan_info.indexrelid == pg_sys::InvalidOid)
         {
-            return Err(JoinDeclineReason::new(
+            return Err(JoinDeclineReason::fixable(
                 "JoinScan not used: at least one relation lacks a ParadeDB index",
             ));
         }
@@ -654,12 +677,12 @@ impl JoinScan {
         let limit_offset = LimitOffset::from_root(root);
         let is_subquery = !(*root).parent_root.is_null();
         if limit_offset.is_none() && !is_subquery {
-            return Err(JoinDeclineReason::new(
+            return Err(JoinDeclineReason::fixable(
                 "JoinScan not used: LIMIT is required for top-level queries",
             ));
         }
         if limit_offset.is_none() && (*root).tuple_fraction < 1.0 {
-            return Err(JoinDeclineReason::new(
+            return Err(JoinDeclineReason::fixable(
                 "JoinScan not used: a subquery, CTE or UNION branch needs its own LIMIT",
             ));
         }
@@ -676,13 +699,8 @@ impl JoinScan {
             ));
         }
 
-        if has_distinct && distinct_columns_are_fast_fields(root, &plan).is_none() {
-            return Err(JoinDeclineReason::new(
-                "JoinScan not used: DISTINCT columns must be columnar indexed",
-            ));
-        }
-
         if has_distinct {
+            distinct_columns_are_fast_fields(root, &plan)?;
             let parse = (*root).parse;
             let distinct_list = PgList::<pg_sys::SortGroupClause>::from_pg((*parse).distinctClause);
             let target_list = PgList::<pg_sys::TargetEntry>::from_pg((*parse).targetList);
@@ -734,19 +752,12 @@ impl JoinScan {
                     ));
                 }
             } else if let Some(wf) = nodecast!(WindowFunc, check_expr) {
-                let window_agg = match extract_window_agg(
+                let window_agg = extract_window_agg(
                     wf,
                     root,
                     &plan,
                     window_func::WindowAggId::bare(te.resno as pg_sys::AttrNumber),
-                ) {
-                    Ok(wa) => wa,
-                    Err(e) => {
-                        return Err(JoinDeclineReason::new(
-                            e.text(|reason| format!("JoinScan not used: {reason}")),
-                        ));
-                    }
-                };
+                )?;
                 window_aggs.push(window_agg);
             } else {
                 match planning::resolve_target_entry_expr(check_expr, root, &plan, !has_distinct) {
@@ -776,7 +787,7 @@ impl JoinScan {
             .iter()
             .any(|agg| agg.agg_def.pdb_agg().is_some());
         if has_pdb_agg && limit_offset.is_none() {
-            return Err(JoinDeclineReason::new(
+            return Err(JoinDeclineReason::fixable(
                 "JoinScan not used: pdb.agg(...) window functions require a LIMIT",
             ));
         }
@@ -794,8 +805,7 @@ impl JoinScan {
             }
         }
 
-        rewrite_and_validate_join_keys(&mut plan, root)
-            .map_err(|e| JoinDeclineReason::new(format!("JoinScan not used: {e}")))?;
+        rewrite_and_validate_join_keys(&mut plan, root)?;
 
         // --- Build JoinCSClause ---
         let mut join_clause = JoinCSClause::new(plan)
@@ -1264,7 +1274,10 @@ impl CustomScan for JoinScan {
                         pgrx::function_name!(),
                     )
                     .set_detail(detail.message);
-                    if let Some(hint) = detail.hint {
+                    // `message` has a remedy, so the error does not ask for a feature request.
+                    if let Some(hint) = detail.hint
+                        && hint != feature_request("this query")
+                    {
                         report = report.set_hint(hint);
                     }
                     report.report(PgLogLevel::ERROR);
@@ -2318,7 +2331,7 @@ unsafe fn build_output_projection(
     // calls walk the same parse tree. Consider caching the result in a
     // planning-phase-scoped structure to avoid redundant work.
     let distinct_entries = if private_data.join_clause.has_distinct {
-        distinct_columns_are_fast_fields(root, &private_data.join_clause.plan)
+        distinct_columns_are_fast_fields(root, &private_data.join_clause.plan).ok()
     } else {
         None
     };
@@ -2681,7 +2694,7 @@ impl JoinScan {
 
         // All tables in the join must have ParadeDB indexes.
         if !datafusion_build::all_have_paradedb_index(&sources) {
-            return Err(decline(JoinDeclineReason::new(
+            return Err(decline(JoinDeclineReason::fixable(
                 "JoinScan not used: at least one relation lacks a ParadeDB index",
             )));
         }
@@ -2692,10 +2705,7 @@ impl JoinScan {
         ) {
             datafusion_build::JoinPathPredicateCheck::Complete(info) => info,
             datafusion_build::JoinPathPredicateCheck::Unsupported(reason) => {
-                return Err(decline(JoinDeclineReason::new(format!(
-                    "JoinScan not used: {}",
-                    reason.detail()
-                ))));
+                return Err(decline(reason.into()));
             }
             datafusion_build::JoinPathPredicateCheck::IncompletePath(_) => {
                 return Err(decline(JoinDeclineReason::new(
@@ -2705,14 +2715,9 @@ impl JoinScan {
         };
 
         // Extract join tree from parse
-        let (plan, multi_table_clauses) = datafusion_build::extract_join_tree_from_parse(
-            root, &sources, path_info,
-        )
-        .map_err(|e| {
-            decline(JoinDeclineReason::new(
-                e.text(|reason| format!("JoinScan not used: {reason}")),
-            ))
-        })?;
+        let (plan, multi_table_clauses) =
+            datafusion_build::extract_join_tree_from_parse(root, &sources, path_info)
+                .map_err(|e| decline(e.into()))?;
 
         // Need at least one search predicate in the plan (unless enable_custom_scan_without_operator is set).
         // Quietly decline before validating clauses or join shapes to avoid false-alarm planner warnings.

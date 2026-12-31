@@ -15,13 +15,14 @@ CREATE INDEX search_idx ON mock_items
 USING paradedb (
   id,
   description,
-  embedding pdb.vector_cosine_ops,
-  category,
   rating,
+  category,
   in_stock,
-  created_at,
   (metadata::pdb.unicode_words('columnar=true')),
+  created_at,
   weight_range,
+  embedding pdb.vector_cosine_ops,
+  tags,
   (description::pdb.simple('alias=description_simple')),
   (lower(description)::pdb.literal('alias=literal_description'))
 );
@@ -35,16 +36,17 @@ USING paradedb (
 await indexing.createIndex(db, "mock_items", "search_idx", [
   "id",
   "description",
-  indexing.vectorField("embedding", "cosine"),
-  "category",
   "rating",
+  "category",
   "in_stock",
-  "created_at",
   indexing.paradedbField(
     "metadata",
     tokenizer.unicodeWords({ columnar: true }),
   ),
+  "created_at",
   "weight_range",
+  indexing.vectorField("embedding", "cosine"),
+  "tags",
   indexing.paradedbField(
     "description",
     tokenizer.simple({ alias: "description_simple" }),
@@ -67,16 +69,17 @@ await indexing.createIndex(db, mockItems, (table) =>
     .on(
       table.id,
       table.description,
-      indexing.vectorField(table.embedding, "cosine"),
-      table.category,
       table.rating,
+      table.category,
       table.inStock,
-      table.createdAt,
       indexing.paradedbField(
         table.metadata,
         tokenizer.unicodeWords({ columnar: true }),
       ),
+      table.createdAt,
       table.weightRange,
+      indexing.vectorField(table.embedding, "cosine"),
+      table.tags,
       indexing.paradedbField(
         table.description,
         tokenizer.simple({ alias: "description_simple" }),
@@ -104,13 +107,14 @@ index = ParadeDBIndex(
     fields={
         "id": {},
         "description": {},
-        "embedding": {"metric": "cosine"},
-        "category": {},
         "rating": {},
+        "category": {},
         "in_stock": {},
-        "created_at": {},
         "metadata": {"tokenizer": Tokenizer.unicode_words(options={"columnar": True})},
+        "created_at": {},
         "weight_range": {},
+        "embedding": {"metric": "cosine"},
+        "tags": {},
     },
     expressions=[
         IndexExpression(
@@ -142,16 +146,17 @@ idx = Index(
     "search_idx",
     indexing.ParadeDBField(MockItem.id),
     indexing.ParadeDBField(MockItem.description),
-    indexing.VectorField(MockItem.embedding, metric="cosine"),
-    indexing.ParadeDBField(MockItem.category),
     indexing.ParadeDBField(MockItem.rating),
+    indexing.ParadeDBField(MockItem.category),
     indexing.ParadeDBField(MockItem.in_stock),
-    indexing.ParadeDBField(MockItem.created_at),
     indexing.ParadeDBField(
         MockItem.metadata_,
         tokenizer=tokenizer.unicode_words(options={"columnar": True}),
     ),
+    indexing.ParadeDBField(MockItem.created_at),
     indexing.ParadeDBField(MockItem.weight_range),
+    indexing.VectorField(MockItem.embedding, metric="cosine"),
+    indexing.ParadeDBField(MockItem.tags),
     indexing.ParadeDBField(
         MockItem.description,
         tokenizer=tokenizer.simple(options={"alias": "description_simple"}),
@@ -176,13 +181,14 @@ ActiveRecord::Base.connection.add_paradedb_index(
   fields: {
     id: {},
     description: {},
-    embedding: { metric: :cosine },
-    category: {},
     rating: {},
+    category: {},
     in_stock: {},
-    created_at: {},
     metadata: { tokenizer: ParadeDB::Tokenizer.unicode_words(options: { columnar: true }) },
+    created_at: {},
     weight_range: {},
+    embedding: { metric: :cosine },
+    tags: {},
     "(description)" => {
       tokenizer: ParadeDB::Tokenizer.simple(options: { alias: "description_simple" })
     },
@@ -205,13 +211,14 @@ await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
     e => e.Id,
     index => index
         .HasField(e => e.Description)
-        .HasField(e => e.Embedding, VectorMetric.Cosine)
-        .HasField(e => e.Category)
         .HasField(e => e.Rating)
+        .HasField(e => e.Category)
         .HasField(e => e.InStock)
-        .HasField(e => e.CreatedAt)
         .HasField(e => e.Metadata, Tokenizer.Unicode(new() { ["columnar"] = true }))
+        .HasField(e => e.CreatedAt)
         .HasField(e => e.WeightRange)
+        .HasField(e => e.Embedding, VectorMetric.Cosine)
+        .HasField(e => e.Tags)
         .HasField(e => e.Description, Tokenizer.Simple(new() { ["alias"] = "description_simple" }))
         .HasField("lower(description)", Tokenizer.Literal(new() { ["alias"] = "literal_description" }))
 );

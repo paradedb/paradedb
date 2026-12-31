@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- When Top K, Join Scan or Aggregate Scan can't run a query, the warning now has a `HINT`. For an `ORDER BY` expression that isn't indexed, such as `upper(name)`, it shows the expression to add to the index. For a text sort key whose collation isn't byte-ordered, it shows the `COLLATE` to use. If the message doesn't give a fix, the `HINT` asks for a feature request, because the query may be supported later.

@@ -65,7 +65,7 @@ Once the replicated tables are caught up, create ParadeDB indexes locally on the
 
 ```sql
 CREATE INDEX mock_items_search_idx ON public.mock_items
-USING paradedb (id, description, category, rating);
+USING paradedb (id, description, rating, category);
 ```
 
 After this, ongoing replicated `INSERT`, `UPDATE`, and `DELETE` operations will keep the ParadeDB index current automatically.

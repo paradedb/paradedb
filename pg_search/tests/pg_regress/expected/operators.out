@@ -37,11 +37,11 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE desc
 (6 rows)
 
 SELECT * FROM mock_items WHERE description @@@ pdb.parse_with_field('running shoes');
- id |     description     | rating | category | in_stock |                    metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+---------------------+--------+----------+----------+-------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
-  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | da2fea21-0004-411b-9e8c-2cb64e471293
-  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | da2fea21-0005-411b-9e8c-2cb64e471293
+ id |     description     | rating | category | in_stock |                           metadata                           |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+---------------------+--------+----------+----------+--------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
+  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "weight": 4, "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | {jogging,fitness} | da2fea21-0004-411b-9e8c-2cb64e471293
+  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "weight": 6, "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | {casual,footwear} | da2fea21-0005-411b-9e8c-2cb64e471293
 (3 rows)
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE lower(description) @@@ pdb.parse_with_field('running shoes');
@@ -56,11 +56,11 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE lowe
 (6 rows)
 
 SELECT * FROM mock_items WHERE lower(description) @@@ pdb.parse_with_field('running shoes') ORDER BY id;
- id |     description     | rating | category | in_stock |                    metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+---------------------+--------+----------+----------+-------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
-  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | da2fea21-0004-411b-9e8c-2cb64e471293
-  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | da2fea21-0005-411b-9e8c-2cb64e471293
+ id |     description     | rating | category | in_stock |                           metadata                           |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+---------------------+--------+----------+----------+--------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
+  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "weight": 4, "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | {jogging,fitness} | da2fea21-0004-411b-9e8c-2cb64e471293
+  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "weight": 6, "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | {casual,footwear} | da2fea21-0005-411b-9e8c-2cb64e471293
 (3 rows)
 
 --
@@ -78,9 +78,9 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE desc
 (6 rows)
 
 SELECT * FROM mock_items WHERE description &&& 'running shoes' ORDER BY id;
- id |     description     | rating | category | in_stock |                metadata                |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+---------------------+--------+----------+----------+----------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "location": "China"} | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
+ id |     description     | rating | category | in_stock |                      metadata                       |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+---------------------+--------+----------+----------+-----------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"} | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
 (1 row)
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE lower(description) &&& 'running shoes';
@@ -95,9 +95,9 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE lowe
 (6 rows)
 
 SELECT * FROM mock_items WHERE lower(description) &&& 'running shoes' ORDER BY id;
- id |     description     | rating | category | in_stock |                metadata                |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+---------------------+--------+----------+----------+----------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "location": "China"} | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
+ id |     description     | rating | category | in_stock |                      metadata                       |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+---------------------+--------+----------+----------+-----------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"} | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
 (1 row)
 
 --
@@ -115,11 +115,11 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE desc
 (6 rows)
 
 SELECT * FROM mock_items WHERE description ||| 'running shoes' ORDER BY id;
- id |     description     | rating | category | in_stock |                    metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+---------------------+--------+----------+----------+-------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
-  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | da2fea21-0004-411b-9e8c-2cb64e471293
-  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | da2fea21-0005-411b-9e8c-2cb64e471293
+ id |     description     | rating | category | in_stock |                           metadata                           |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+---------------------+--------+----------+----------+--------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
+  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "weight": 4, "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | {jogging,fitness} | da2fea21-0004-411b-9e8c-2cb64e471293
+  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "weight": 6, "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | {casual,footwear} | da2fea21-0005-411b-9e8c-2cb64e471293
 (3 rows)
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE lower(description) ||| 'running shoes';
@@ -134,11 +134,11 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE lowe
 (6 rows)
 
 SELECT * FROM mock_items WHERE lower(description) ||| 'running shoes' ORDER BY id;
- id |     description     | rating | category | in_stock |                    metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+---------------------+--------+----------+----------+-------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
-  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | da2fea21-0004-411b-9e8c-2cb64e471293
-  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | da2fea21-0005-411b-9e8c-2cb64e471293
+ id |     description     | rating | category | in_stock |                           metadata                           |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+---------------------+--------+----------+----------+--------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
+  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "weight": 4, "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | {jogging,fitness} | da2fea21-0004-411b-9e8c-2cb64e471293
+  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "weight": 6, "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | {casual,footwear} | da2fea21-0005-411b-9e8c-2cb64e471293
 (3 rows)
 
 --
@@ -156,9 +156,9 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE desc
 (6 rows)
 
 SELECT * FROM mock_items WHERE description ### 'running shoes' ORDER BY id;
- id |     description     | rating | category | in_stock |                metadata                |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+---------------------+--------+----------+----------+----------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "location": "China"} | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
+ id |     description     | rating | category | in_stock |                      metadata                       |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+---------------------+--------+----------+----------+-----------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"} | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
 (1 row)
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE lower(description) ### 'running shoes';
@@ -173,9 +173,9 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE lowe
 (6 rows)
 
 SELECT * FROM mock_items WHERE lower(description) ### 'running shoes' ORDER BY id;
- id |     description     | rating | category | in_stock |                metadata                |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+---------------------+--------+----------+----------+----------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "location": "China"} | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
+ id |     description     | rating | category | in_stock |                      metadata                       |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+---------------------+--------+----------+----------+-----------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"} | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
 (1 row)
 
 --
@@ -193,11 +193,11 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE desc
 (6 rows)
 
 SELECT * FROM mock_items WHERE description === 'shoes' ORDER BY id;
- id |     description     | rating | category | in_stock |                    metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+---------------------+--------+----------+----------+-------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
-  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | da2fea21-0004-411b-9e8c-2cb64e471293
-  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | da2fea21-0005-411b-9e8c-2cb64e471293
+ id |     description     | rating | category | in_stock |                           metadata                           |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+---------------------+--------+----------+----------+--------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
+  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "weight": 4, "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | {jogging,fitness} | da2fea21-0004-411b-9e8c-2cb64e471293
+  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "weight": 6, "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | {casual,footwear} | da2fea21-0005-411b-9e8c-2cb64e471293
 (3 rows)
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE lower(description) === 'shoes';
@@ -212,11 +212,11 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE lowe
 (6 rows)
 
 SELECT * FROM mock_items WHERE lower(description) === 'shoes' ORDER BY id;
- id |     description     | rating | category | in_stock |                    metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+---------------------+--------+----------+----------+-------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
-  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | da2fea21-0004-411b-9e8c-2cb64e471293
-  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | da2fea21-0005-411b-9e8c-2cb64e471293
+ id |     description     | rating | category | in_stock |                           metadata                           |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+---------------------+--------+----------+----------+--------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
+  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "weight": 4, "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | {jogging,fitness} | da2fea21-0004-411b-9e8c-2cb64e471293
+  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "weight": 6, "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | {casual,footwear} | da2fea21-0005-411b-9e8c-2cb64e471293
 (3 rows)
 
 --
@@ -234,11 +234,11 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE desc
 (6 rows)
 
 SELECT * FROM mock_items WHERE description === ARRAY['shoes', 'SHOES'] ORDER BY id;
- id |     description     | rating | category | in_stock |                    metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+---------------------+--------+----------+----------+-------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
-  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | da2fea21-0004-411b-9e8c-2cb64e471293
-  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | da2fea21-0005-411b-9e8c-2cb64e471293
+ id |     description     | rating | category | in_stock |                           metadata                           |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+---------------------+--------+----------+----------+--------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
+  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "weight": 4, "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | {jogging,fitness} | da2fea21-0004-411b-9e8c-2cb64e471293
+  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "weight": 6, "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | {casual,footwear} | da2fea21-0005-411b-9e8c-2cb64e471293
 (3 rows)
 
 EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE lower(description) === ARRAY['shoes', 'SHOES'];
@@ -253,11 +253,11 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF) SELECT * FROM mock_items WHERE lowe
 (6 rows)
 
 SELECT * FROM mock_items WHERE lower(description) === ARRAY['shoes', 'SHOES'] ORDER BY id;
- id |     description     | rating | category | in_stock |                    metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+---------------------+--------+----------+----------+-------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
-  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | da2fea21-0004-411b-9e8c-2cb64e471293
-  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | da2fea21-0005-411b-9e8c-2cb64e471293
+ id |     description     | rating | category | in_stock |                           metadata                           |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+---------------------+--------+----------+----------+--------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
+  4 | White jogging shoes |      3 | Footwear | f        | {"color": "White", "weight": 4, "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | {jogging,fitness} | da2fea21-0004-411b-9e8c-2cb64e471293
+  5 | Generic shoes       |      4 | Footwear | t        | {"color": "Brown", "weight": 6, "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | {casual,footwear} | da2fea21-0005-411b-9e8c-2cb64e471293
 (3 rows)
 
 ---
@@ -266,41 +266,41 @@ SELECT * FROM mock_items WHERE lower(description) === ARRAY['shoes', 'SHOES'] OR
 select * from mock_items where description @@@ pdb.parse_with_field(case when id = 1 then 'keyboard' else 'DoesNotExist' end);
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
 if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
- id |       description        | rating |  category   | in_stock |                     metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+--------------------------+--------+-------------+----------+--------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  1 | Ergonomic metal keyboard |      4 | Electronics | t        | {"color": "Silver", "location": "United States"} | Mon May 01 09:12:34 2023 | 05-03-2023        | 09:12:34              | [1,10)       | da2fea21-0001-411b-9e8c-2cb64e471293
+ id |       description        | rating |  category   | in_stock |                           metadata                            |        created_at        | last_updated_date | latest_available_time | weight_range |              tags               |                 sku                  
+----+--------------------------+--------+-------------+----------+---------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+---------------------------------+--------------------------------------
+  1 | Ergonomic metal keyboard |      4 | Electronics | t        | {"color": "Silver", "weight": 5, "location": "United States"} | Mon May 01 09:12:34 2023 | 05-03-2023        | 09:12:34              | [1,10)       | {office,"computer accessories"} | da2fea21-0001-411b-9e8c-2cb64e471293
 (1 row)
 
 select * from mock_items where description &&& case when id = 1 then 'keyboard' else 'DoesNotExist' end;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
 if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
- id |       description        | rating |  category   | in_stock |                     metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+--------------------------+--------+-------------+----------+--------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  1 | Ergonomic metal keyboard |      4 | Electronics | t        | {"color": "Silver", "location": "United States"} | Mon May 01 09:12:34 2023 | 05-03-2023        | 09:12:34              | [1,10)       | da2fea21-0001-411b-9e8c-2cb64e471293
+ id |       description        | rating |  category   | in_stock |                           metadata                            |        created_at        | last_updated_date | latest_available_time | weight_range |              tags               |                 sku                  
+----+--------------------------+--------+-------------+----------+---------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+---------------------------------+--------------------------------------
+  1 | Ergonomic metal keyboard |      4 | Electronics | t        | {"color": "Silver", "weight": 5, "location": "United States"} | Mon May 01 09:12:34 2023 | 05-03-2023        | 09:12:34              | [1,10)       | {office,"computer accessories"} | da2fea21-0001-411b-9e8c-2cb64e471293
 (1 row)
 
 select * from mock_items where description ||| case when id = 1 then 'keyboard' else 'DoesNotExist' end;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
 if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
- id |       description        | rating |  category   | in_stock |                     metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+--------------------------+--------+-------------+----------+--------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  1 | Ergonomic metal keyboard |      4 | Electronics | t        | {"color": "Silver", "location": "United States"} | Mon May 01 09:12:34 2023 | 05-03-2023        | 09:12:34              | [1,10)       | da2fea21-0001-411b-9e8c-2cb64e471293
+ id |       description        | rating |  category   | in_stock |                           metadata                            |        created_at        | last_updated_date | latest_available_time | weight_range |              tags               |                 sku                  
+----+--------------------------+--------+-------------+----------+---------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+---------------------------------+--------------------------------------
+  1 | Ergonomic metal keyboard |      4 | Electronics | t        | {"color": "Silver", "weight": 5, "location": "United States"} | Mon May 01 09:12:34 2023 | 05-03-2023        | 09:12:34              | [1,10)       | {office,"computer accessories"} | da2fea21-0001-411b-9e8c-2cb64e471293
 (1 row)
 
 select * from mock_items where description ### case when id = 1 then 'keyboard' else 'DoesNotExist' end;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
 if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
- id |       description        | rating |  category   | in_stock |                     metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+--------------------------+--------+-------------+----------+--------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  1 | Ergonomic metal keyboard |      4 | Electronics | t        | {"color": "Silver", "location": "United States"} | Mon May 01 09:12:34 2023 | 05-03-2023        | 09:12:34              | [1,10)       | da2fea21-0001-411b-9e8c-2cb64e471293
+ id |       description        | rating |  category   | in_stock |                           metadata                            |        created_at        | last_updated_date | latest_available_time | weight_range |              tags               |                 sku                  
+----+--------------------------+--------+-------------+----------+---------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+---------------------------------+--------------------------------------
+  1 | Ergonomic metal keyboard |      4 | Electronics | t        | {"color": "Silver", "weight": 5, "location": "United States"} | Mon May 01 09:12:34 2023 | 05-03-2023        | 09:12:34              | [1,10)       | {office,"computer accessories"} | da2fea21-0001-411b-9e8c-2cb64e471293
 (1 row)
 
 select * from mock_items where description === case when id = 1 then 'keyboard' else 'DoesNotExist' end;
 WARNING:  the table is being sequentially scanned for this query, so performance may be slow
 if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
- id |       description        | rating |  category   | in_stock |                     metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+--------------------------+--------+-------------+----------+--------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  1 | Ergonomic metal keyboard |      4 | Electronics | t        | {"color": "Silver", "location": "United States"} | Mon May 01 09:12:34 2023 | 05-03-2023        | 09:12:34              | [1,10)       | da2fea21-0001-411b-9e8c-2cb64e471293
+ id |       description        | rating |  category   | in_stock |                           metadata                            |        created_at        | last_updated_date | latest_available_time | weight_range |              tags               |                 sku                  
+----+--------------------------+--------+-------------+----------+---------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+---------------------------------+--------------------------------------
+  1 | Ergonomic metal keyboard |      4 | Electronics | t        | {"color": "Silver", "weight": 5, "location": "United States"} | Mon May 01 09:12:34 2023 | 05-03-2023        | 09:12:34              | [1,10)       | {office,"computer accessories"} | da2fea21-0001-411b-9e8c-2cb64e471293
 (1 row)
 
 --
@@ -318,58 +318,58 @@ ERROR:  expression "(description)::character varying" is not included in ParadeD
 SELECT * FROM mock_items WHERE description::varchar === 'keyboard' ORDER BY id;
 ERROR:  expression "(description)::character varying" is not included in ParadeDB index "idxregress_mock_items"
 SELECT * FROM mock_items WHERE category ||| 'footwear' ORDER BY id;
- id |     description      | rating | category | in_stock |                    metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+----------------------+--------+----------+----------+-------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes  |      5 | Footwear | t        | {"color": "Blue", "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
-  4 | White jogging shoes  |      3 | Footwear | f        | {"color": "White", "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | da2fea21-0004-411b-9e8c-2cb64e471293
-  5 | Generic shoes        |      4 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | da2fea21-0005-411b-9e8c-2cb64e471293
- 13 | Sturdy hiking boots  |      4 | Footwear | t        | {"color": "Brown", "location": "United States"} | Fri May 05 13:45:22 2023 | 05-07-2023        | 13:45:22              | [3,9)        | da2fea21-000d-411b-9e8c-2cb64e471293
- 23 | Comfortable slippers |      3 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Sun Apr 16 09:20:37 2023 | 04-17-2023        | 09:20:37              | (,10)        | da2fea21-0017-411b-9e8c-2cb64e471293
- 33 | Winter woolen socks  |      5 | Footwear | f        | {"color": "Gray", "location": "China"}          | Tue Apr 25 14:55:08 2023 | 04-27-2023        | 14:55:08              | [4,10)       | da2fea21-0021-411b-9e8c-2cb64e471293
+ id |     description      | rating | category | in_stock |                           metadata                           |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+----------------------+--------+----------+----------+--------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes  |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
+  4 | White jogging shoes  |      3 | Footwear | f        | {"color": "White", "weight": 4, "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | {jogging,fitness} | da2fea21-0004-411b-9e8c-2cb64e471293
+  5 | Generic shoes        |      4 | Footwear | t        | {"color": "Brown", "weight": 6, "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | {casual,footwear} | da2fea21-0005-411b-9e8c-2cb64e471293
+ 13 | Sturdy hiking boots  |      4 | Footwear | t        | {"color": "Brown", "weight": 8, "location": "United States"} | Fri May 05 13:45:22 2023 | 05-07-2023        | 13:45:22              | [3,9)        | {hiking,outdoors} | da2fea21-000d-411b-9e8c-2cb64e471293
+ 23 | Comfortable slippers |      3 | Footwear | t        | {"color": "Brown", "weight": 2, "location": "Canada"}        | Sun Apr 16 09:20:37 2023 | 04-17-2023        | 09:20:37              | (,10)        | {comfort,indoor}  | da2fea21-0017-411b-9e8c-2cb64e471293
+ 33 | Winter woolen socks  |      5 | Footwear | f        | {"color": "Gray", "weight": 4, "location": "China"}          | Tue Apr 25 14:55:08 2023 | 04-27-2023        | 14:55:08              | [4,10)       | {winter,wool}     | da2fea21-0021-411b-9e8c-2cb64e471293
 (6 rows)
 
 SELECT * FROM mock_items WHERE category &&& 'footwear' ORDER BY id;
- id |     description      | rating | category | in_stock |                    metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+----------------------+--------+----------+----------+-------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes  |      5 | Footwear | t        | {"color": "Blue", "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
-  4 | White jogging shoes  |      3 | Footwear | f        | {"color": "White", "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | da2fea21-0004-411b-9e8c-2cb64e471293
-  5 | Generic shoes        |      4 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | da2fea21-0005-411b-9e8c-2cb64e471293
- 13 | Sturdy hiking boots  |      4 | Footwear | t        | {"color": "Brown", "location": "United States"} | Fri May 05 13:45:22 2023 | 05-07-2023        | 13:45:22              | [3,9)        | da2fea21-000d-411b-9e8c-2cb64e471293
- 23 | Comfortable slippers |      3 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Sun Apr 16 09:20:37 2023 | 04-17-2023        | 09:20:37              | (,10)        | da2fea21-0017-411b-9e8c-2cb64e471293
- 33 | Winter woolen socks  |      5 | Footwear | f        | {"color": "Gray", "location": "China"}          | Tue Apr 25 14:55:08 2023 | 04-27-2023        | 14:55:08              | [4,10)       | da2fea21-0021-411b-9e8c-2cb64e471293
+ id |     description      | rating | category | in_stock |                           metadata                           |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+----------------------+--------+----------+----------+--------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes  |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
+  4 | White jogging shoes  |      3 | Footwear | f        | {"color": "White", "weight": 4, "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | {jogging,fitness} | da2fea21-0004-411b-9e8c-2cb64e471293
+  5 | Generic shoes        |      4 | Footwear | t        | {"color": "Brown", "weight": 6, "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | {casual,footwear} | da2fea21-0005-411b-9e8c-2cb64e471293
+ 13 | Sturdy hiking boots  |      4 | Footwear | t        | {"color": "Brown", "weight": 8, "location": "United States"} | Fri May 05 13:45:22 2023 | 05-07-2023        | 13:45:22              | [3,9)        | {hiking,outdoors} | da2fea21-000d-411b-9e8c-2cb64e471293
+ 23 | Comfortable slippers |      3 | Footwear | t        | {"color": "Brown", "weight": 2, "location": "Canada"}        | Sun Apr 16 09:20:37 2023 | 04-17-2023        | 09:20:37              | (,10)        | {comfort,indoor}  | da2fea21-0017-411b-9e8c-2cb64e471293
+ 33 | Winter woolen socks  |      5 | Footwear | f        | {"color": "Gray", "weight": 4, "location": "China"}          | Tue Apr 25 14:55:08 2023 | 04-27-2023        | 14:55:08              | [4,10)       | {winter,wool}     | da2fea21-0021-411b-9e8c-2cb64e471293
 (6 rows)
 
 SELECT * FROM mock_items WHERE category ||| 'footwear' ORDER BY id;
- id |     description      | rating | category | in_stock |                    metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+----------------------+--------+----------+----------+-------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes  |      5 | Footwear | t        | {"color": "Blue", "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
-  4 | White jogging shoes  |      3 | Footwear | f        | {"color": "White", "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | da2fea21-0004-411b-9e8c-2cb64e471293
-  5 | Generic shoes        |      4 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | da2fea21-0005-411b-9e8c-2cb64e471293
- 13 | Sturdy hiking boots  |      4 | Footwear | t        | {"color": "Brown", "location": "United States"} | Fri May 05 13:45:22 2023 | 05-07-2023        | 13:45:22              | [3,9)        | da2fea21-000d-411b-9e8c-2cb64e471293
- 23 | Comfortable slippers |      3 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Sun Apr 16 09:20:37 2023 | 04-17-2023        | 09:20:37              | (,10)        | da2fea21-0017-411b-9e8c-2cb64e471293
- 33 | Winter woolen socks  |      5 | Footwear | f        | {"color": "Gray", "location": "China"}          | Tue Apr 25 14:55:08 2023 | 04-27-2023        | 14:55:08              | [4,10)       | da2fea21-0021-411b-9e8c-2cb64e471293
+ id |     description      | rating | category | in_stock |                           metadata                           |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+----------------------+--------+----------+----------+--------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes  |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
+  4 | White jogging shoes  |      3 | Footwear | f        | {"color": "White", "weight": 4, "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | {jogging,fitness} | da2fea21-0004-411b-9e8c-2cb64e471293
+  5 | Generic shoes        |      4 | Footwear | t        | {"color": "Brown", "weight": 6, "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | {casual,footwear} | da2fea21-0005-411b-9e8c-2cb64e471293
+ 13 | Sturdy hiking boots  |      4 | Footwear | t        | {"color": "Brown", "weight": 8, "location": "United States"} | Fri May 05 13:45:22 2023 | 05-07-2023        | 13:45:22              | [3,9)        | {hiking,outdoors} | da2fea21-000d-411b-9e8c-2cb64e471293
+ 23 | Comfortable slippers |      3 | Footwear | t        | {"color": "Brown", "weight": 2, "location": "Canada"}        | Sun Apr 16 09:20:37 2023 | 04-17-2023        | 09:20:37              | (,10)        | {comfort,indoor}  | da2fea21-0017-411b-9e8c-2cb64e471293
+ 33 | Winter woolen socks  |      5 | Footwear | f        | {"color": "Gray", "weight": 4, "location": "China"}          | Tue Apr 25 14:55:08 2023 | 04-27-2023        | 14:55:08              | [4,10)       | {winter,wool}     | da2fea21-0021-411b-9e8c-2cb64e471293
 (6 rows)
 
 SELECT * FROM mock_items WHERE category ### 'footwear' ORDER BY id;
- id |     description      | rating | category | in_stock |                    metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+----------------------+--------+----------+----------+-------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes  |      5 | Footwear | t        | {"color": "Blue", "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
-  4 | White jogging shoes  |      3 | Footwear | f        | {"color": "White", "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | da2fea21-0004-411b-9e8c-2cb64e471293
-  5 | Generic shoes        |      4 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | da2fea21-0005-411b-9e8c-2cb64e471293
- 13 | Sturdy hiking boots  |      4 | Footwear | t        | {"color": "Brown", "location": "United States"} | Fri May 05 13:45:22 2023 | 05-07-2023        | 13:45:22              | [3,9)        | da2fea21-000d-411b-9e8c-2cb64e471293
- 23 | Comfortable slippers |      3 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Sun Apr 16 09:20:37 2023 | 04-17-2023        | 09:20:37              | (,10)        | da2fea21-0017-411b-9e8c-2cb64e471293
- 33 | Winter woolen socks  |      5 | Footwear | f        | {"color": "Gray", "location": "China"}          | Tue Apr 25 14:55:08 2023 | 04-27-2023        | 14:55:08              | [4,10)       | da2fea21-0021-411b-9e8c-2cb64e471293
+ id |     description      | rating | category | in_stock |                           metadata                           |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+----------------------+--------+----------+----------+--------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes  |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
+  4 | White jogging shoes  |      3 | Footwear | f        | {"color": "White", "weight": 4, "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | {jogging,fitness} | da2fea21-0004-411b-9e8c-2cb64e471293
+  5 | Generic shoes        |      4 | Footwear | t        | {"color": "Brown", "weight": 6, "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | {casual,footwear} | da2fea21-0005-411b-9e8c-2cb64e471293
+ 13 | Sturdy hiking boots  |      4 | Footwear | t        | {"color": "Brown", "weight": 8, "location": "United States"} | Fri May 05 13:45:22 2023 | 05-07-2023        | 13:45:22              | [3,9)        | {hiking,outdoors} | da2fea21-000d-411b-9e8c-2cb64e471293
+ 23 | Comfortable slippers |      3 | Footwear | t        | {"color": "Brown", "weight": 2, "location": "Canada"}        | Sun Apr 16 09:20:37 2023 | 04-17-2023        | 09:20:37              | (,10)        | {comfort,indoor}  | da2fea21-0017-411b-9e8c-2cb64e471293
+ 33 | Winter woolen socks  |      5 | Footwear | f        | {"color": "Gray", "weight": 4, "location": "China"}          | Tue Apr 25 14:55:08 2023 | 04-27-2023        | 14:55:08              | [4,10)       | {winter,wool}     | da2fea21-0021-411b-9e8c-2cb64e471293
 (6 rows)
 
 SELECT * FROM mock_items WHERE category === 'footwear' ORDER BY id;
- id |     description      | rating | category | in_stock |                    metadata                     |        created_at        | last_updated_date | latest_available_time | weight_range |                 sku                  
-----+----------------------+--------+----------+----------+-------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+--------------------------------------
-  3 | Sleek running shoes  |      5 | Footwear | t        | {"color": "Blue", "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | da2fea21-0003-411b-9e8c-2cb64e471293
-  4 | White jogging shoes  |      3 | Footwear | f        | {"color": "White", "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | da2fea21-0004-411b-9e8c-2cb64e471293
-  5 | Generic shoes        |      4 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | da2fea21-0005-411b-9e8c-2cb64e471293
- 13 | Sturdy hiking boots  |      4 | Footwear | t        | {"color": "Brown", "location": "United States"} | Fri May 05 13:45:22 2023 | 05-07-2023        | 13:45:22              | [3,9)        | da2fea21-000d-411b-9e8c-2cb64e471293
- 23 | Comfortable slippers |      3 | Footwear | t        | {"color": "Brown", "location": "Canada"}        | Sun Apr 16 09:20:37 2023 | 04-17-2023        | 09:20:37              | (,10)        | da2fea21-0017-411b-9e8c-2cb64e471293
- 33 | Winter woolen socks  |      5 | Footwear | f        | {"color": "Gray", "location": "China"}          | Tue Apr 25 14:55:08 2023 | 04-27-2023        | 14:55:08              | [4,10)       | da2fea21-0021-411b-9e8c-2cb64e471293
+ id |     description      | rating | category | in_stock |                           metadata                           |        created_at        | last_updated_date | latest_available_time | weight_range |       tags        |                 sku                  
+----+----------------------+--------+----------+----------+--------------------------------------------------------------+--------------------------+-------------------+-----------------------+--------------+-------------------+--------------------------------------
+  3 | Sleek running shoes  |      5 | Footwear | t        | {"color": "Blue", "weight": 8, "location": "China"}          | Fri Apr 28 10:55:43 2023 | 04-29-2023        | 10:55:43              | [2,10)       | {running,fitness} | da2fea21-0003-411b-9e8c-2cb64e471293
+  4 | White jogging shoes  |      3 | Footwear | f        | {"color": "White", "weight": 4, "location": "United States"} | Thu Apr 20 16:38:02 2023 | 04-22-2023        | 16:38:02              | (,11)        | {jogging,fitness} | da2fea21-0004-411b-9e8c-2cb64e471293
+  5 | Generic shoes        |      4 | Footwear | t        | {"color": "Brown", "weight": 6, "location": "Canada"}        | Tue May 02 08:45:11 2023 | 05-03-2023        | 08:45:11              | [3,)         | {casual,footwear} | da2fea21-0005-411b-9e8c-2cb64e471293
+ 13 | Sturdy hiking boots  |      4 | Footwear | t        | {"color": "Brown", "weight": 8, "location": "United States"} | Fri May 05 13:45:22 2023 | 05-07-2023        | 13:45:22              | [3,9)        | {hiking,outdoors} | da2fea21-000d-411b-9e8c-2cb64e471293
+ 23 | Comfortable slippers |      3 | Footwear | t        | {"color": "Brown", "weight": 2, "location": "Canada"}        | Sun Apr 16 09:20:37 2023 | 04-17-2023        | 09:20:37              | (,10)        | {comfort,indoor}  | da2fea21-0017-411b-9e8c-2cb64e471293
+ 33 | Winter woolen socks  |      5 | Footwear | f        | {"color": "Gray", "weight": 4, "location": "China"}          | Tue Apr 25 14:55:08 2023 | 04-27-2023        | 14:55:08              | [4,10)       | {winter,wool}     | da2fea21-0021-411b-9e8c-2cb64e471293
 (6 rows)
 
 --

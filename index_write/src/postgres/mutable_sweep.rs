@@ -375,6 +375,7 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
     let mut interval = INTERVAL_MS.get();
     let mut previous_counts = HashMap::default();
     let mut merge_retry_after = HashMap::default();
+    let mut sweep_retry_after = HashMap::default();
     loop {
         reload();
         if INTERVAL_MS.get() != interval {
@@ -382,6 +383,7 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
             next_sweep = Instant::now();
             previous_counts.clear();
             merge_retry_after.clear();
+            sweep_retry_after.clear();
         }
         if interval == 0 {
             return;
@@ -393,6 +395,7 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
         }
         if sweeping {
             merge_retry_after.retain(|_, deadline| *deadline > Instant::now());
+            sweep_retry_after.retain(|_, deadline| *deadline > Instant::now());
             // `None` when the worker has to stop, with the database unlocked.
             let observed_counts = pass_context.switch_to(|_| {
                 let indexes = BackgroundWorker::transaction(|| {
@@ -411,6 +414,9 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                     reload();
                     if INTERVAL_MS.get() == 0 {
                         break;
+                    }
+                    if sweep_retry_after.contains_key(&oid) {
+                        continue;
                     }
                     let swept = try_transaction(|index_name| {
                         let Some(index) = free_leaf_partition_indexes(&[oid]).next() else {
@@ -439,6 +445,8 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                         // One broken index must not hold up the others.
                         Err(error) => {
                             report_crash(&error);
+                            sweep_retry_after
+                                .insert(oid, Instant::now() + BACKGROUND_MERGE_COOLDOWN);
                             if !try_lock_database(true) {
                                 return None;
                             }

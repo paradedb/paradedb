@@ -305,8 +305,8 @@ impl Drop for HeapFetchState {
 
 /// A wrapper for expression evaluation state.
 ///
-/// Index expressions can call functions of the table owner, so creating and evaluating this takes the
-/// [`IndexOwnerGuard`] of the same index.
+/// Creating and evaluating this takes the [`IndexOwnerGuard`] of the same index, which decides which
+/// user runs the functions in the expressions.
 #[derive(Debug)]
 pub struct ExpressionState {
     index: pg_sys::Oid,

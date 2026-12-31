@@ -1225,7 +1225,8 @@ fn periodic_sweep_cancellation_releases_vacuum_barriers() {
             .batch_execute(&format!("VACUUM {table}"))
             .unwrap();
         fixture.assert_rows(50);
-        // The launcher replaces a terminated worker at its 30-second check.
+        // The launcher replaces a terminated worker at its 30-second check. A cancelled one skips
+        // the index for as long.
         let deadline = Instant::now() + Duration::from_secs(45);
         while !fixture.value::<bool>(&format!(
             "SELECT NOT EXISTS(SELECT FROM pdb.index_info('{}') WHERE visible AND mutable)",

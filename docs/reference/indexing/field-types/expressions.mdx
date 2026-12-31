@@ -137,9 +137,9 @@ WHERE (description || ' ' || category) &&& 'running shoes';
 
 ## Using Your Own Functions
 
-An index expression can call a function that you wrote. ParadeDB may run it again after the row is written, as the owner
-of the table and with a restricted `search_path`. If your function uses other functions, types, or operators of your own,
-include their schema:
+An index expression can call a function that you wrote. ParadeDB may run it again after the row is written, so users who
+search the table need permission to run it. Background merges run it as the owner of the table and with a restricted
+`search_path`. If your function uses other functions, types, or operators of your own, include their schema:
 
 ```sql
 CREATE FUNCTION public.clean_name(name text) RETURNS text

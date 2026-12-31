@@ -293,7 +293,8 @@ async fn background_merge_restricts_search_path(
     Ok(())
 }
 
-/// An index function that raises an error must not keep the sweep from the other indexes.
+/// An index function that raises an error must not keep the sweep from the other indexes, and must
+/// not fail again on every pass.
 /// With a constant argument, the function already runs before the sweeper picks segments to merge.
 #[rstest]
 #[case::merging("public.clean_name(name)")]
@@ -312,11 +313,18 @@ async fn periodic_sweep_continues_after_a_failing_index(
              AS 'SELECT lower(t)';
          CREATE FUNCTION public.clean_name(t text) RETURNS text LANGUAGE plpgsql IMMUTABLE
              AS $$ BEGIN RETURN public.fold_name(t); END $$;
+         CREATE SEQUENCE public.failures;
          CREATE TABLE failing (id int PRIMARY KEY, name text);
          CREATE INDEX failing_idx ON failing
              USING paradedb (id, ({expression}::pdb.simple('alias=clean_name')));
          CREATE OR REPLACE FUNCTION public.clean_name(t text) RETURNS text LANGUAGE plpgsql
-             IMMUTABLE AS $$ BEGIN RETURN fold_name(t); END $$;
+             IMMUTABLE AS $$ BEGIN
+                 IF to_regproc('fold_name') IS NULL THEN
+                     -- Unlike a table, a sequence keeps this when the sweep fails.
+                     PERFORM nextval('public.failures');
+                 END IF;
+                 RETURN fold_name(t);
+             END $$;
          CREATE TABLE healthy (id int PRIMARY KEY, name text);
          CREATE INDEX healthy_idx ON healthy USING paradedb (id, name);
          INSERT INTO failing VALUES (1, 'Name');
@@ -328,6 +336,30 @@ async fn periodic_sweep_continues_after_a_failing_index(
     // each time.
     assert!(wait_until_merged(&mut conn, "healthy_idx", Duration::from_secs(60)).await?);
     assert!(!wait_until_merged(&mut conn, "failing_idx", Duration::ZERO).await?);
+
+    let failures = "SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM public.failures";
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut before: i64 = 0;
+    while before == 0 {
+        anyhow::ensure!(Instant::now() < deadline, "the first index did not fail");
+        async_std::task::sleep(Duration::from_millis(100)).await;
+        before = sqlx::query_scalar(failures).fetch_one(&mut conn).await?;
+    }
+    // A segment is swept once two passes find it unchanged.
+    conn.execute("INSERT INTO healthy VALUES (2, 'Name')")
+        .await?;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM pdb.index_info('healthy_idx') WHERE visible AND mutable)",
+    )
+    .fetch_one(&mut conn)
+    .await?
+    {
+        anyhow::ensure!(Instant::now() < deadline, "the sweeper stopped");
+        async_std::task::sleep(Duration::from_millis(100)).await;
+    }
+    let after: i64 = sqlx::query_scalar(failures).fetch_one(&mut conn).await?;
+    assert_eq!(after, before);
     Ok(())
 }
 

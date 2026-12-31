@@ -18,15 +18,22 @@
 
 use crate::postgres::PgSearchRelation;
 use pgrx::pg_sys;
+use std::marker::PhantomData;
 
 /// Run as the index owner until dropped, as PostgreSQL index maintenance does.
 /// PostgreSQL keeps the index owner identical to the table owner. Read it
 /// from the locked index so we don't need another lock in reverse order.
+///
+/// A caller without the privileges of the owner stays who they are. The restricted `search_path`
+/// can't protect the owner from them: the cached index expressions and compiled PL/pgSQL functions
+/// of the session may already refer to functions and types found through their `search_path`.
 #[must_use]
 pub struct IndexOwnerGuard {
     index: pg_sys::Oid,
-    /// `None` when the owner already was the current user.
+    /// `None` when the guard didn't switch.
     caller: Option<Caller>,
+    /// The current user belongs to the backend's main thread.
+    _not_send: PhantomData<*const ()>,
 }
 
 struct Caller {
@@ -35,18 +42,16 @@ struct Caller {
     nest_level: i32,
 }
 
-impl IndexOwnerGuard {
-    /// For maintenance: always switch, even when the owner is already the current user.
-    pub unsafe fn enter(index: &PgSearchRelation) -> Self {
+impl Caller {
+    unsafe fn switch_to(owner: pg_sys::Oid) -> Self {
         let mut user = pg_sys::InvalidOid;
         let mut context = 0;
         pg_sys::GetUserIdAndSecContext(&mut user, &mut context);
         pg_sys::SetUserIdAndSecContext(
-            (*index.rd_rel).relowner,
+            owner,
             context | pg_sys::SECURITY_RESTRICTED_OPERATION as i32,
         );
         let nest_level = pg_sys::NewGUCNestLevel();
-        // Otherwise the caller's `search_path` could make the owner run the caller's functions.
         #[cfg(not(any(feature = "pg15", feature = "pg16")))]
         pg_sys::RestrictSearchPath();
         #[cfg(any(feature = "pg15", feature = "pg16"))]
@@ -61,25 +66,36 @@ impl IndexOwnerGuard {
             false,
         );
         Self {
-            index: index.oid(),
-            caller: Some(Caller {
-                user,
-                context,
-                nest_level,
-            }),
+            user,
+            context,
+            nest_level,
+        }
+    }
+}
+
+impl IndexOwnerGuard {
+    /// For maintenance: also restrict the `search_path` when the owner is the current user.
+    pub unsafe fn enter(index: &PgSearchRelation) -> Self {
+        let owner = (*index.rd_rel).relowner;
+        // `CREATE INDEX` asks for the same privileges before it runs functions as the owner.
+        let can_switch = pg_sys::has_privs_of_role(pg_sys::GetUserId(), owner);
+        Self::new(index, can_switch.then(|| Caller::switch_to(owner)))
+    }
+
+    /// For a user's session or an index build: owners keep their `search_path`.
+    pub unsafe fn enter_if_needed(index: &PgSearchRelation) -> Self {
+        if pg_sys::GetUserId() == (*index.rd_rel).relowner {
+            Self::new(index, None)
+        } else {
+            Self::enter(index)
         }
     }
 
-    /// For a user's session or an index build: switch only when the owner isn't the current user.
-    /// An owner gains no rights, so they keep their `search_path`.
-    pub unsafe fn enter_if_needed(index: &PgSearchRelation) -> Self {
-        if pg_sys::GetUserId() == (*index.rd_rel).relowner {
-            Self {
-                index: index.oid(),
-                caller: None,
-            }
-        } else {
-            Self::enter(index)
+    fn new(index: &PgSearchRelation, caller: Option<Caller>) -> Self {
+        Self {
+            index: index.oid(),
+            caller,
+            _not_send: PhantomData,
         }
     }
 

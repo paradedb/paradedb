@@ -30,7 +30,6 @@ use std::marker::PhantomData;
 #[must_use]
 pub struct IndexOwnerGuard {
     index: pg_sys::Oid,
-    /// `None` when the guard didn't switch.
     caller: Option<Caller>,
     /// The current user belongs to the backend's main thread.
     _not_send: PhantomData<*const ()>,

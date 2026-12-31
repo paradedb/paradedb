@@ -91,7 +91,7 @@ impl Query for MoreLikeThisQuery {
     }
 }
 
-/// Evaluate the required index expressions. The results live in the current memory context.
+/// The results live in the current memory context.
 unsafe fn evaluate_expressions(
     index_relation: &PgSearchRelation,
     heap_relation: &PgSearchRelation,

@@ -1576,7 +1576,7 @@ pub mod pdb {
         let mut results = Vec::new();
         for partition in partitions {
             let partition_name = partition.name().to_owned();
-            // As amcheck does: the heap check evaluates the index expressions.
+            // The heap check evaluates the index expressions.
             let _owner = unsafe { IndexOwnerGuard::enter(&partition) };
 
             if report_progress {

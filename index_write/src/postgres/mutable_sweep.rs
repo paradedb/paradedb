@@ -437,11 +437,12 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                     // A cancel meant for this index must not hit the next one.
                     pg_sys::QueryCancelPending = 0;
                     match swept {
-                        Ok(true) => {
-                            merge_retry_after
-                                .insert(oid, Instant::now() + BACKGROUND_MERGE_COOLDOWN);
+                        Ok(no_candidates) => {
+                            if no_candidates {
+                                merge_retry_after
+                                    .insert(oid, Instant::now() + BACKGROUND_MERGE_COOLDOWN);
+                            }
                         }
-                        Ok(false) => {}
                         // One broken index must not hold up the others.
                         Err(error) => {
                             report_crash(&error);

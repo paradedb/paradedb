@@ -57,8 +57,8 @@ use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::buffer::BorrowedBuffer;
 use crate::postgres::utils::{
-    FieldSource, item_pointer_to_u64, resolve_field_value, scalar_datum_to_tantivy_value,
-    unwrap_alias_datum,
+    FieldSource, collect_composites_from_expressions, item_pointer_to_u64, resolve_field_value,
+    scalar_datum_to_tantivy_value, unwrap_alias_datum,
 };
 use crate::schema::{CategorizedFieldData, SearchField};
 use crate::vector::metric::VectorMetric;
@@ -860,19 +860,10 @@ unsafe fn project_row<P: PartitionProjection + ?Sized>(
     created_by_version: Option<Version>,
 ) -> anyhow::Result<P::Point> {
     let unpacked_composites = unsafe {
-        CompositeSlotValues::from_composites(projection.fields().filter_map(|field| {
-            if let FieldSource::CompositeField {
-                expression_idx,
-                composite_type_oid,
-                ..
-            } = field.categorized.source
-            {
-                let (datum, is_null) = expr_results[expression_idx];
-                Some((expression_idx, datum, is_null, composite_type_oid))
-            } else {
-                None
-            }
-        }))
+        CompositeSlotValues::from_composites(collect_composites_from_expressions(
+            projection.fields().map(|field| &field.categorized),
+            expr_results,
+        ))
     };
 
     unsafe {

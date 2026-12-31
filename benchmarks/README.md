@@ -22,6 +22,8 @@ RunsOn benchmarks default to Spot. For on-demand, add `benchmark-nonspot` before
 
 ## Benchmarking a PR
 
+Evaluate performance changes and regressions via CI benchmark runs rather than local runs. As a rule of thumb, regressions above 15-20% on existing CI benchmark queries are unacceptable without strong justification (for example, a small regression accompanied by a significant simplification).
+
 Apply `benchmark-stackoverflow` to run the Stack Overflow query suite on the `bm25` index. `benchmark-stackoverflow-vector-by-join-key`, `benchmark-stackoverflow-vector-by-embedding` and `benchmark-stackoverflow-vector-unpartitioned` run its vector queries on one layout each. Apply `benchmark-stressgres` to run Stressgres. Apply `benchmark-benchmarker-all` to run all Benchmarker text datasets. See the [Cohere](cohere/README.md), [Hacker News](hn/README.md), and [MS MARCO](msmarco/README.md) labels for vector runs.
 
 To run a subset of Stack Overflow queries on a PR, manually run **Benchmark pg_search (Queries)** from `main` and set `commit` to the reviewed PR commit SHA. Set `query_filter` to a regex such as `^count_filter` and select a dataset `size` (`100k` or `1m` gives a faster turnaround than `20m`). Turn off `publish_baseline` for PR comparisons.
@@ -29,6 +31,8 @@ To run a subset of Stack Overflow queries on a PR, manually run **Benchmark pg_s
 Manual `workflow_dispatch` runs on both the query and vector workflows also accept `rebuild_index=true` to bypass the S3 index snapshot cache and force rebuilding from the heap snapshot.
 
 ## Running Query Benchmarks Locally
+
+We do not rely on local benchmark runs for PR latency comparisons: use CI benchmark runs for regression evaluation. Local instances are useful for iterating on query plans, checking selectivities and `Buffers: shared hit` (on debug builds, never comparing absolute latencies), and capturing local CPU profiles.
 
 The `benchmarks` binary also runs single-query latency benchmarks locally against a Postgres instance. After setup, each query runs until a 3-run window shows <0.1% variance/mean (or 10 runs pass), then `--runs` samples are taken for hot measurements. The cold measurement is always recorded from the first run.
 
@@ -89,6 +93,10 @@ cargo run -- index-fingerprint \
 
 CI-only snapshot and cache subcommands (`snapshot-heap`, `restore-snapshot`, `snapshot-index`, `refresh-extension`, `check-visibility-map`) are documented in `cargo run -- --help`.
 
+### Local Profiling
+
+When diagnosing a CI regression locally, build with `--profile release-with-debug` and capture a profile with `samply` / Firefox Profiler using `max_parallel_workers_per_gather` set to 1 or 2 so samples land in the leader process. Watch for stale visibility maps (`VACUUM`) skewing timings.
+
 ### Notable `benchmark` Options
 
 - `--dataset`: Dataset directory under `datasets/` (defaults to `stackoverflow`).
@@ -114,6 +122,12 @@ Each query benchmark dataset lives under `datasets/{name}/`:
 - `query_fixtures/{query_set}.sql` (optional): what the queries of a set read, such as query vectors. It runs before the queries of that set, with and without `--skip-index`, and it is not an input of the index cache key.
 
 Queries can be defined either as a nested directory (e.g. `queries/{query}/` containing a `README.md` and one or more `.sql` variant files such as `postgres.sql`, `hash_partitioned.sql`, `range_partitioned.sql`) or as a standalone `queries/{query}.sql` file. When multiple variants are present in a query directory, they are benchmarked and charted together under `{query} - {variant}`.
+
+When adding or editing benchmark queries:
+
+- Keep queries realistic and grounded in general end-user patterns; never overfit to a single customer or include customer names.
+- Use numerical selectivity labels rather than ambiguous t-shirt sizes (such as `high`/`medium`/`low`).
+- Verify via `EXPLAIN` that each variant actually produces the execution plan its name claims, and keep unoptimized Postgres baselines realistic without blowing CI runtime budgets.
 
 A query file joins a query set with a `-- @query_set {name}` line. A file without the line is in the `default` set. An index runs the `default` set, unless `config.toml` gives it other sets:
 

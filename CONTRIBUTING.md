@@ -39,15 +39,15 @@ All changes to ParadeDB happen through GitHub pull requests. Here is the recomme
 2. If there is not, please open an issue first. This gives the community visibility into your work and allows others to make suggestions and leave comments.
 3. Fork the ParadeDB repo and branch out from the `main` branch.
 4. Install [prek](https://github.com/j178/prek) hooks within your fork with `prek install` to ensure code quality and consistency with upstream.
-5. Make your changes. If you've added new functionality, please add tests. We will not merge a feature without appropriate tests.
+5. Make your changes and add tests; we will not merge a feature without appropriate tests. Evaluate deprecation and backwards compatibility relative to `main`: changes to already-released SQL objects or public APIs require a backwards-compatible migration path, whereas unreleased APIs or internal GUCs introduced on the current branch can be changed or removed directly.
 6. Add any required [release fragments](#release-fragments) and update the [documentation](#documentation).
-7. Open a pull request towards the `main` branch. Ensure that all tests and checks pass. Note that the ParadeDB repository has pull request title linting in place and follows the [Conventional Commits spec](https://github.com/amannn/action-semantic-pull-request).
+7. Open a pull request towards the `main` branch. Ensure that all tests and checks pass, and follow the [Conventional Commits spec](https://github.com/amannn/action-semantic-pull-request) for the title (enforced by CI). Because we merge via Squash and Merge, the PR description becomes the commit message on `main`: keep it concise and plain-language, put non-obvious design explanations in code comments or rustdocs and reference them rather than duplicating them, and do not repeat CI check results.
 8. Keep your pull request focused on the scope of its associated issue. Pull requests that balloon in scope (e.g. bundling unrelated refactors, tangential cleanups, or additional features into a single change) will not be reviewed or merged. If you discover related work that should be done, please open a separate issue and pull request for it.
-9. Include evidence that the change solves the problem:
+9. Include evidence that the change solves the problem, keeping all code, tests, docs, issues, and PRs free of customer or company names (and non-anonymized customer examples):
    - Bug fixes need a reproducer and a regression test that fails before the fix and passes with it.
-   - Performance changes need a reproducible benchmark with before and after results.
+   - Performance changes need reproducible CI benchmark results comparing before and after.
    - Features need a clear description of the intended behavior and relevant tests.
-   - Explain what you tested, the results, and any limitations. Passing CI alone does not establish correctness or usefulness.
+   - Explain any behavioral tradeoffs or limitations. Passing CI alone does not establish correctness or usefulness.
 
 ## Formatting and CI
 
@@ -83,7 +83,7 @@ Global window aggregates are now pushed down over joins via the ParadeDB Join Sc
 ...
 ```
 
-Any fragment that is not formatted as a single bullet point must declare a `title` in its frontmatter (enforced in CI).
+Any fragment that is not formatted as a single bullet point must declare a `title` in its frontmatter (enforced in CI). Keep changelog entries concise, user-focused, and free of internal implementation jargon: prefer a single-line bullet unless a dedicated subsection is genuinely warranted.
 
 ### SQL migration fragments
 
@@ -91,6 +91,7 @@ If your PR modifies the SQL schema/DDL of `pg_search` (such as adding or modifyi
 
 **Fragment Rules & Dependencies:**
 
+- **Idempotent & Non-Destructive:** Write migration fragments to be idempotent where possible, and avoid unnecessary `DROP` statements that could cascade onto dependent user objects (prefer `CREATE OR REPLACE` or `ALTER`).
 - **Atomic & Identical:** Fragments on stable branches (`0.*.x`) must be byte-for-byte identical to their counterpart on `main`.
 - **Separate Released vs. Unreleased Modifications:** Never modify an object introduced in an unreleased fragment in the same fragment that modifies previously released objects. If a PR touches both (e.g. adding `PARALLEL = SAFE` to an existing function and a newly introduced function), split them into two fragments:
   1. `<PR_NUMBER>.<desc>.sql`: touches released objects only (can be safely backported to stable branches).
@@ -122,27 +123,35 @@ ParadeDB's public-facing documentation is stored in the `docs` folder. If you ar
 
 ## Testing
 
-ParadeDB has four main test categories. For a full overview of how and when to use them, please see their respective documentation:
+ParadeDB has four main test categories, listed below in descending order of preference (prefer fewer, higher-coverage tests over many small unit tests). For a full overview of how and when to use each category, see their respective documentation:
 
-### 1. pg_regress tests
-
-Located in `pg_search/tests/pg_regress`.
-
-- **Purpose:** These are golden-output tests, useful when the output is small enough to inspect visually for correctness.
-- **Running:** From `pg_search/`, run them with `cargo pgrx regress --auto`. To run a specific test, pass its name, for example `cargo pgrx regress --auto pg19 PREFIX_your_test`. There is no need to manually install the extension: it is handled automatically.
-- **Details:** See [`pg_search/tests/pg_regress/README.md`](pg_search/tests/pg_regress/README.md) for more details.
-
-### 2. Integration tests
+### 1. Integration and property tests
 
 Located in the `tests/` directory.
 
-- **Purpose:** These tests run outside the Postgres process as a client. They should be used to assert things when output is too complicated to visually inspect, or is non-deterministic (such as property testing).
+- **Purpose:** These tests run outside the Postgres process as a client. Property tests in `tests/tests/qgen.rs` are the primary vehicle for correctness and PostgreSQL equivalence; parameterized case tests (`rstest`) in `tests/tests/` cover targeted client and multi-connection behavior where output is too complicated to inspect visually or is non-deterministic.
 - **Running:** Since these run outside the process, they need the extension to already be installed. Run them with `cargo test -p tests -- a_specific_method_to_run`.
 - **Details:** See [`tests/README.md`](tests/README.md) for more details.
 
-### 3. Unit tests
+### 2. Stress tests (Stressgres)
 
-Located across `pg_search` and its internal workspace crates (see [`pg_search/README.md`](pg_search/README.md#crate-layout)).
+Located in the `stressgres/` directory.
+
+- **Purpose:** Replicate representative workloads and PostgreSQL topologies against ParadeDB to surface concurrency, cancellation, replication, correctness, and performance regressions that don't show up in shorter-lived tests.
+- **Running:** Run a suite interactively with `cargo run -p stressgres -- ui stressgres/suites/single-node-planner-paths.toml`, or headlessly with `cargo run -p stressgres -- headless stressgres/suites/single-node-planner-paths.toml --runtime=300000`.
+- **Details:** See [`stressgres/README.md`](stressgres/README.md) for more details.
+
+### 3. pg_regress tests
+
+Located in `pg_search/tests/pg_regress`.
+
+- **Purpose:** These are golden-output tests, primarily for demonstrating SQL UX, `EXPLAIN` plans, and small output that is easy to inspect visually for correctness.
+- **Running:** From `pg_search/`, run them with `cargo pgrx regress`. To run a specific test, pass its name, for example `cargo pgrx regress pg19 PREFIX_your_test` (pass `--auto` only when intentionally updating expected output). There is no need to manually install the extension: it is handled automatically.
+- **Details:** See [`pg_search/tests/pg_regress/README.md`](pg_search/tests/pg_regress/README.md) for more details.
+
+### 4. Unit tests
+
+Located across `pg_search` and its internal workspace crates (see [`pg_search/README.md`](pg_search/README.md#crate-layout)). Use sparingly, favoring high-value property or `rstest` case tests over scattered unit tests or mocks.
 
 - **Purpose:** They are either:
   - **Unit tests without Postgres** (`#[test]` inside `#[cfg(test)] mod tests`). These run directly in the standalone test binary and must not reference any Postgres (`pgrx` / `pg_sys`) symbols, even transitively (for example via GUC readers, session builders, or plan codecs).
@@ -150,14 +159,6 @@ Located across `pg_search` and its internal workspace crates (see [`pg_search/RE
 - **Troubleshooting missing symbol / linker errors:** If a plain `#[test]` transitively references Postgres backend symbols (such as `_BufferBlocks` or `_CurrentMemoryContext`), the standalone `cargo test` binary will fail to link on Linux or abort at startup on macOS with `dyld: symbol not found in flat namespace`. Prefer simplifying the test so it does not pull in `pgrx`/`pg_sys` symbols transitively; if the test genuinely needs Postgres, use `#[pg_test]` inside a `#[cfg(any(test, feature = "pg_test"))]` and `#[pgrx::pg_schema]` module.
 - **Running:** Run them with `cargo test -p <crate> -- a_specific_method_to_run`. There is no need to pre-install the extension for `#[pg_test]` annotated tests (the annotation automatically handles it).
 - **Details:** See [`pg_search/README.md`](pg_search/README.md#testing) for more details.
-
-### 4. Stress tests (Stressgres)
-
-Located in the `stressgres/` directory.
-
-- **Purpose:** Replicate representative customer workloads and PostgreSQL topologies against ParadeDB to surface concurrency, correctness, and performance regressions that don't show up in shorter-lived tests.
-- **Running:** Run a suite interactively with `cargo run -p stressgres -- ui stressgres/suites/single-node-planner-paths.toml`, or headlessly with `cargo run -p stressgres -- headless stressgres/suites/single-node-planner-paths.toml --runtime=300000`.
-- **Details:** See [`stressgres/README.md`](stressgres/README.md) for more details.
 
 ### Helper scripts
 

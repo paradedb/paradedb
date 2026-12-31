@@ -89,7 +89,7 @@ SELECT
   COUNT(*) FILTER (WHERE category === ARRAY(SELECT category FROM allowed_categories LIMIT 2)),
   COUNT(*) FILTER (WHERE category === ARRAY(SELECT category FROM allowed_categories LIMIT 2 OFFSET 2))
 FROM mock_items;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow. Find the scan that runs the search as shown in the HINT.
+WARNING:  PostgreSQL checks each row against the search results, which can be slow
  total | count | count 
 -------+-------+-------
     41 |     5 |     0

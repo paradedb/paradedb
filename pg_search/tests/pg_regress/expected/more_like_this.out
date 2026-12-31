@@ -319,7 +319,7 @@ SET enable_indexscan = off;
 SET enable_bitmapscan = off;
 DISCARD PLANS;
 EXECUTE mlt_lookup('alpha''s');
-WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow. Turn on paradedb.enable_custom_scan as shown in the HINT.
+WARNING:  PostgreSQL checks each row against the search results, which can be slow. "paradedb.enable_custom_scan" is off.
  tenant | id 
 --------+----
      10 |  1
@@ -327,7 +327,7 @@ WARNING:  the table is being sequentially scanned for this query because "parade
 (2 rows)
 
 EXECUTE mlt_lookup('beta');
-WARNING:  the table is being sequentially scanned for this query because "paradedb.enable_custom_scan" is off, so performance may be slow. Turn on paradedb.enable_custom_scan as shown in the HINT.
+WARNING:  PostgreSQL checks each row against the search results, which can be slow. "paradedb.enable_custom_scan" is off.
  tenant | id 
 --------+----
      20 |  1

@@ -2,4 +2,4 @@
 header: stability
 ---
 
-- The warning for a search that runs as a filter on each row now has a `HINT`. When `paradedb.enable_custom_scan` is off, the `HINT` gives the `SET` statement that turns it on. Otherwise, it says which table and ParadeDB index to look for in `EXPLAIN`. The `work_mem` spill warning now says which rows the filter collects, and its `HINT` gives the `work_mem` that keeps them in memory.
+- The search warning no longer reports a sequential scan for every row filter. The spill warning explains why the filter can exceed `work_mem` even when the query returns few rows.

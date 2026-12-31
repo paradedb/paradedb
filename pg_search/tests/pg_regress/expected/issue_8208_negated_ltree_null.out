@@ -52,24 +52,21 @@ SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::l
 
 SET paradedb.enable_custom_scan = off;
 SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree) ORDER BY id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  PostgreSQL checks each row against the search results, which can be slow. "paradedb.enable_custom_scan" is off.
  id 
 ----
   2
 (1 row)
 
 SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree AND path <@ 'Top.Science'::ltree) ORDER BY id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  PostgreSQL checks each row against the search results, which can be slow. "paradedb.enable_custom_scan" is off.
  id 
 ----
   2
 (1 row)
 
 SELECT id FROM issue_8208_ltree WHERE id @@@ pdb.all() AND NOT (path <@ 'Top'::ltree AND id < 3) ORDER BY id;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  PostgreSQL checks each row against the search results, which can be slow. "paradedb.enable_custom_scan" is off.
  id 
 ----
   2

@@ -26,7 +26,6 @@ pub(crate) use inline::MaybeInlineRow;
 use self::args::{FakeAnyElement, FakeCtid, FakeRecord, FakeRow, FakeSearchQueryInput};
 use self::inline::RowMatcher;
 use crate::api::HashMap;
-use crate::gucs;
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::SearchIndexReader;
 use crate::postgres::heap::VisibilityChecker;
@@ -34,7 +33,7 @@ use crate::postgres::index::{
     any_leaf_partition_index, is_partitioned_index, partition_member_index,
 };
 use crate::postgres::pgstat::count_index_scan;
-use crate::postgres::planner_warnings::{SearchedIndex, warn_filter_spilled, warn_sequential_scan};
+use crate::postgres::planner_warnings::{SearchFilter, warn_search_filter};
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::types::TantivyValue;
 use crate::postgres::utils::{Ctid, pg_getarg_datum};
@@ -276,10 +275,7 @@ fn search_with_query_input_impl(
         cache.by_query.remove(&key);
     }
 
-    let mut newly_built = false;
-    let mut searched = None;
     let query_cache = cache.by_query.entry(key).or_insert_with(|| {
-        newly_built = true;
         let search_query_input = unsafe { deserialize_query(query_datum) };
 
         // `empty()` cannot match any index document, including for a partial index.
@@ -288,6 +284,7 @@ fn search_with_query_input_impl(
             &search_query_input,
             SearchQueryInput::Empty | SearchQueryInput::Null
         ) {
+            warn_search_filter(None);
             return QueryCacheEntry {
                 matches: KeySet::None,
                 missing_values: None,
@@ -299,19 +296,10 @@ fn search_with_query_input_impl(
         let index_relation = resolve_index(&search_query_input, tableoid, |_| {
             report_missing_row_identity()
         });
-        searched = searched_index(&search_query_input, &index_relation);
         build_query_cache_entry(fcinfo, ctid, index_relation, Arc::new(search_query_input))
     });
 
-    // Reaching this function at all means the search-operator predicate is being applied as a
-    // per-row filter rather than an index scan, so warn whenever we evaluate a query here -- regardless of the
-    // all()/empty() short-circuits -- but at most once per statement. Separately warn if the
-    // materialized match set spilled past work_mem.
-    let matches_spilled = newly_built && matches!(query_cache.matches, KeySet::Spilled(_));
-    let missing_values_spilled =
-        newly_built && matches!(&query_cache.missing_values, Some(KeySet::Spilled(_)));
-
-    let result = match (&query_cache.matches, &query_cache.missing_values) {
+    match (&query_cache.matches, &query_cache.missing_values) {
         (KeySet::All, None) => Some(true),
         (KeySet::None, None) => Some(false),
         (matches, missing_values) => {
@@ -328,33 +316,7 @@ fn search_with_query_input_impl(
                 Some(matches.contains(&row_identity))
             }
         }
-    };
-
-    if newly_built {
-        warn_sequential_scan(searched.as_ref());
     }
-    if matches_spilled || missing_values_spilled {
-        let resident_bytes = [
-            Some(&query_cache.matches),
-            query_cache.missing_values.as_ref(),
-        ]
-        .into_iter()
-        .flatten()
-        .filter_map(|set| match set {
-            KeySet::Spilled(spilled) => Some(spilled.resident_bytes()),
-            _ => None,
-        })
-        .max()
-        .unwrap_or_default();
-        warn_filter_spilled(
-            searched.as_ref(),
-            matches_spilled,
-            missing_values_spilled,
-            resident_bytes,
-        );
-    }
-
-    result
 }
 
 /// Materialize the match sets for one concrete leaf index: the slow path behind the
@@ -376,6 +338,7 @@ fn build_query_cache_entry(
 
     // `all()` matches every document, but a partial index may not contain every table row.
     if is_match_all && null_guard.is_none() {
+        warn_search_filter(None);
         return QueryCacheEntry {
             matches: KeySet::All,
             missing_values: None,
@@ -459,33 +422,19 @@ fn build_query_cache_entry(
         None
     };
 
+    warn_search_filter(Some(SearchFilter {
+        table: heap_relation.name(),
+        index: index_relation.name(),
+        spilled_matches: matches.estimated_bytes_if_spilled(),
+        spilled_missing_values: missing_values
+            .as_ref()
+            .and_then(KeySet::estimated_bytes_if_spilled),
+    }));
+
     QueryCacheEntry {
         matches,
         missing_values,
     }
-}
-
-/// The index that the search filter warnings name. It is read only when they can be shown.
-fn searched_index(
-    query: &SearchQueryInput,
-    index_relation: &PgSearchRelation,
-) -> Option<SearchedIndex> {
-    if gucs::planner_warnings() == gucs::PlannerWarnings::Off {
-        return None;
-    }
-    let query_index_oid = query.index_oid()?;
-    let partitioned = query_index_oid != index_relation.oid();
-    let named = if partitioned {
-        PgSearchRelation::open(query_index_oid)
-    } else {
-        index_relation.clone()
-    };
-    let table = named.heap_relation()?;
-    Some(SearchedIndex {
-        index: named.name().to_string(),
-        table: table.name().to_string(),
-        partitioned,
-    })
 }
 
 /// The index a row is matched against: the query's own index, or, when that is a

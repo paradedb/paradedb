@@ -1,6 +1,6 @@
 # Test suite for `pg_search`
 
-This directory contains the **integration tests** and **client property tests** for the `pg_search` extension. Because these tests run outside the Postgres process, they require the extension to already be installed.
+This directory contains the **integration tests** (including parameterized `rstest` case tests) and **client property tests** for the `pg_search` extension. Because these tests run outside the Postgres process, they require the extension to already be installed.
 
 For a complete overview of ParadeDB's testing infrastructure (including unit tests and pg regress tests), please see the [Testing section in `CONTRIBUTING.md`](../CONTRIBUTING.md#testing).
 
@@ -19,7 +19,12 @@ Dedicated compatibility tests also cover the old access-method name, ignored key
 
 ## Client Property Tests
 
-Client property tests are a particularly interesting subcategory of integration tests. Most live in [`qgen.rs`](tests/qgen.rs), but other files also use `crate::fixtures::querygen` to generate tests.
+Client property tests are the primary vehicle for correctness and PostgreSQL equivalence coverage. Most live in [`qgen.rs`](tests/qgen.rs), and other files also use `crate::fixtures::querygen` to generate tests.
+
+- Prefer expanding existing generators and property tests in `qgen.rs` over adding brand-new proptests or many small unit tests.
+- Avoid brittle plan-shape assertions in property tests when the oracle already validates query equivalence.
+- Exercise production APIs rather than adding test-only visibility leaks, test-only GUCs, or assertions that test the tests.
+- Strip runtime-costly diagnostic assertions added during DST/Antithesis triage before final review.
 
 ## Environment Variables
 

@@ -13,3 +13,6 @@
 /stressgres/                                                   @paradedb/pg_search-maintainers
 /tests/                                                        @paradedb/pg_search-maintainers
 /tokenizers/                                                   @paradedb/pg_search-maintainers
+
+# Dedicated owners for agent guidance
+/AGENTS.md                                                     @philippemnoel @stuhood @rebasedming

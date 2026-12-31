@@ -13,9 +13,11 @@ For a complete overview of ParadeDB's testing infrastructure (including unit tes
 
 ## Adding New Tests
 
-### Step 1: Create the SQL Test
+Prefer expanding an existing nearby file in `sql/` (reusing its tables and setup) over creating a brand-new test file, minimize bug repros to the smallest schema/data/query that reproduces the issue, and anonymize any customer details. Reserve `pg_regress` primarily for demonstrating SQL UX, `EXPLAIN` plans, and small visually inspectable output; use [`tests/tests/qgen.rs`](../../../tests/tests/qgen.rs) for broad correctness and equivalence coverage.
 
-1. Name the file after the feature, behavior, or issue it covers, following nearby tests.
+### Step 1: Create or Update the SQL Test
+
+1. If adding a new file, name it after the feature or behavior it covers, following nearby tests (avoid naming files after issue numbers when a descriptive name fits).
 2. If the test belongs to a group with shared setup, include the corresponding script from `common/`, for example:
 
    ```sql
@@ -70,12 +72,19 @@ cargo pgrx regress pg19 PREFIX_your_test
 
 Use `--auto` only when you intentionally want to replace the expected output of a failing test with its current output.
 
+### Updating, Inspecting, and Debugging
+
+- Never hand-edit files in `expected/*.out`, including during merge conflicts: always re-run `cargo pgrx regress` to regenerate them.
+- For large `.out` files, slice out a single case with `awk` (for example, `awk '/-- TEST 9/,/-- TEST 10/' expected/your_test.out`).
+- When debugging a failing test, temporary `pgrx::warning!` statements in Rust code render inline in `.out` files (unlike `(e)println!`). Remove all temporary warnings once triage is done.
+
 ## Common Pitfalls
 
-1. **Non-deterministic Results**: Use fixed dates and ORDER BY clauses to ensure consistent results
-2. **Missing Data**: Verify that all test queries return at least one row of data
-3. **Timing Variations**: Use `COSTS OFF, TIMING OFF` in EXPLAIN to avoid timing-dependent output
-4. **Segment Layout**: Shared setup disables periodic mutable segment flushing with `ALTER SYSTEM` and a config reload, then waits for its workers to exit. Run regressions on a dedicated test cluster; this setting persists until reset. Integration tests cover flushing with it enabled.
+1. **Non-deterministic Results**: Use fixed dates and `ORDER BY` clauses to ensure consistent results.
+2. **Missing Data**: Verify that all test queries return at least one row of data (and non-zero scores when testing scoring).
+3. **Unstable `EXPLAIN` Output**: Keep `EXPLAIN` output deterministic without output stripping: use `COSTS OFF, TIMING OFF`, avoid emitting unstable OIDs, and avoid `EXPLAIN ANALYZE` in MPP tests where worker counts or timings vary.
+4. **Silent Coverage Loss on Plan Changes**: Always audit `git diff -- pg_search/tests/pg_regress/expected/`. When a new optimization shifts plans in existing tests meant to cover an older execution path, disable the new optimization for those specific cases rather than silently losing coverage.
+5. **Segment Layout**: Shared setup disables periodic mutable segment flushing with `ALTER SYSTEM` and a config reload, then waits for its workers to exit. Run regressions on a dedicated test cluster; this setting persists until reset. Integration tests cover flushing with it enabled.
 
 ## Contributing New Tests
 

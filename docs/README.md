@@ -17,6 +17,12 @@ Run the following command from `docs/`, where `docs.json` is located:
 mint dev
 ```
 
+## Writing Guidelines
+
+- Keep user-facing docs and [changelog fragments](../CONTRIBUTING.md#changelog-fragments) concise, end-user-focused, and free of internal implementation jargon (such as internal executor or hook names).
+- Match the tone and detail level of surrounding pages, avoid LaTeX syntax (use backticked symbols), and never include customer or company names.
+- Update `docs/docs.json` for navigation changes and run `mint broken-links` from `docs/` after changing links.
+
 ## 😎 Publishing Changes
 
 After a stable release updates `main`, the release workflow runs

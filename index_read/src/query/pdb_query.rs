@@ -16,8 +16,8 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(rustdoc::private_intra_doc_links)]
 
+use crate::api::FieldName;
 use crate::api::version::{Version, VersionInfo};
-use crate::api::{FieldName, HashSet};
 use crate::gucs;
 use crate::index::synonym_index::{
     expand_each_with_index, expand_each_with_rules, open_synonym_index, rule_tokenizer,
@@ -3397,251 +3397,146 @@ pub(super) fn parse_tantivy_query(
     } else {
         let mut ast = query_grammar::parse_query(query_string)
             .map_err(|_| QueryError::GrammarParseError(query_string.to_string()))?;
-        let written = WrittenFields::of(&ast);
         rewrite_field_literals(&mut ast, parser, schema, index_created_by_version, lenient)?;
         let parsed_query = parser
             .build_query_from_user_input_ast(ast)
-            .map_err(|err| parse_error(err, query_string, schema, &written))?;
+            .map_err(|err| parse_error(err, query_string, schema))?;
         Ok(parsed_query)
     }
 }
 
-/// Keeps the message for a wide index short.
-const MAX_LISTED_FIELDS: usize = 20;
-
-/// The fields written in a query string. A term without a field searches every default field,
-/// so an error can be about a field that the query does not contain.
-struct WrittenFields {
-    fields: HashSet<String>,
-    has_term_without_field: bool,
-    /// The phrase and field of each phrase prefix term, as in `field:"phrase"*`.
-    prefixes: Vec<(String, Option<String>)>,
-}
-
-impl WrittenFields {
-    fn of(ast: &UserInputAst) -> Self {
-        let mut written = Self {
-            fields: HashSet::default(),
-            has_term_without_field: false,
-            prefixes: Vec::new(),
-        };
-        written.add(ast);
-        written
+fn phrase_prefix_remedy(schema: &SearchIndexSchema, leaf: &UserInputLeaf) -> Option<Remedy> {
+    let UserInputLeaf::Literal(literal) = leaf else {
+        return None;
+    };
+    let name = literal.field_name.as_deref()?;
+    let (field, data) = schema.search_field_with_data(name)?;
+    if !field.is_text()
+        || !matches!(data.source, FieldSource::Heap { .. })
+        || field.field_config().alias().is_some()
+    {
+        return None;
     }
 
-    fn add(&mut self, ast: &UserInputAst) {
-        let field = match ast {
-            UserInputAst::Clause(children) => {
-                children.iter().for_each(|(_, child)| self.add(child));
-                return;
-            }
-            UserInputAst::Boost(inner, _) => return self.add(inner),
-            UserInputAst::Leaf(leaf) => match leaf.as_ref() {
-                UserInputLeaf::Literal(literal) => {
-                    if literal.prefix {
-                        self.prefixes
-                            .push((literal.phrase.clone(), literal.field_name.clone()));
-                    }
-                    literal.field_name.clone()
-                }
-                UserInputLeaf::Range { field, .. }
-                | UserInputLeaf::Set { field, .. }
-                | UserInputLeaf::Regex { field, .. } => field.clone(),
-                UserInputLeaf::Exists { field } => Some(field.clone()),
-                UserInputLeaf::All => return,
-            },
-        };
-        match field {
-            Some(field) => {
-                self.fields.insert(field);
-            }
-            None => self.has_term_without_field = true,
-        }
+    // The array overload expects tokens. It does not run the field's tokenizer.
+    let field = field.with_phrase_positions(false).ok()?;
+    let mut analyzer = parser_tokenizer(&field)?.to_tantivy_tokenizer()?;
+    let mut stream = analyzer.token_stream(&literal.phrase);
+    if !stream.advance() {
+        return None;
     }
-
-    /// Whether an error about `field` comes from a term without a field.
-    fn is_default(&self, field: &str) -> bool {
-        self.has_term_without_field && !self.fields.contains(field)
+    let token = stream.token().text.clone();
+    if token.is_empty() || stream.advance() {
+        return None;
     }
-
-    /// Whether every term of the query is without a field.
-    fn has_none(&self) -> bool {
-        self.has_term_without_field && self.fields.is_empty()
-    }
-
-    /// The field of the only phrase prefix term for `phrase`.
-    fn prefix_field(&self, phrase: &str) -> Option<&str> {
-        let mut fields = self
-            .prefixes
-            .iter()
-            .filter(|(written, _)| written == phrase)
-            .map(|(_, field)| field.as_deref());
-        match (fields.next(), fields.next()) {
-            (Some(field), None) => field,
-            _ => None,
-        }
-    }
-}
-
-/// Tantivy error text is a sentence, but here it follows a colon.
-fn as_clause(text: impl ToString) -> String {
-    let text = text.to_string();
-    let text = text.trim_end_matches('.');
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => first.to_lowercase().chain(chars).collect(),
-        None => String::new(),
-    }
-}
-
-/// The one-word search that keeps what `field:"phrase"*` means. It is given only for a table
-/// column whose name SQL takes without quotes, so that the statement runs as written.
-fn phrase_prefix_remedy(schema: &SearchIndexSchema, field: &str, phrase: &str) -> Option<Remedy> {
-    let is_column = schema
-        .search_field_with_data(field)
-        .is_some_and(|(_, data)| matches!(data.source, FieldSource::Heap { .. }));
-    let is_plain_name = field
-        .chars()
-        .next()
-        .is_some_and(|first| first.is_ascii_lowercase() || first == '_')
-        && field
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
-    (is_column && is_plain_name).then(|| Remedy {
-        action: "Search the term with pdb.phrase_prefix as shown in the HINT.",
+    Some(Remedy {
+        action: "Use pdb.phrase_prefix as shown in the HINT.",
         hint: format!(
-            "Use {field} @@@ pdb.phrase_prefix(ARRAY['{}']) in place of the term {field}:\"{phrase}\"*.",
-            phrase.replace('\'', "''")
+            "Use {} @@@ pdb.phrase_prefix(ARRAY[{}]).",
+            pgrx::spi::quote_identifier(name),
+            pgrx::spi::quote_literal(token),
         ),
     })
 }
 
-/// A [`QueryError::ParseError`] that says what is wrong with `query_string`.
+#[cold]
 fn parse_error(
     error: QueryParserError,
     query_string: &str,
     schema: &SearchIndexSchema,
-    written: &WrittenFields,
 ) -> QueryError {
-    let value_cause = |cause: String| {
-        if written.has_none() {
-            format!("{cause}. A term without a field searches every field of the index")
-        } else {
-            cause
-        }
+    // A SQL predicate cannot replace one term in a compound query.
+    let single_term = || match query_grammar::parse_query(query_string).ok()? {
+        UserInputAst::Leaf(leaf) => Some(leaf),
+        _ => None,
     };
-    let (cause, remedy) = match &error {
+    let mut remedy = None;
+    let cause = match &error {
         QueryParserError::FieldDoesNotExist(field) => {
+            const MAX_LISTED_FIELDS: usize = 20;
             let mut fields = schema
-                .categorized_fields()
-                .iter()
-                .filter(|(field, _)| !field.is_ctid())
-                .map(|(field, _)| field.field_name().to_string())
+                .fields()
+                .filter(|(_, entry)| {
+                    entry.is_indexed() && entry.name() != crate::api::CTID_FIELD_NAME
+                })
+                .map(|(_, entry)| entry.name())
                 .collect::<Vec<_>>();
-            fields.sort();
-            let listed = if fields.len() > MAX_LISTED_FIELDS {
-                format!(
-                    "{}, and {} more",
-                    fields[..MAX_LISTED_FIELDS].join(", "),
-                    fields.len() - MAX_LISTED_FIELDS
-                )
-            } else {
-                fields.join(", ")
-            };
-            (
-                format!("'{field}' is not an indexed field. The indexed fields are {listed}"),
-                None,
-            )
+            fields.sort_unstable();
+            let mut listed = fields
+                .iter()
+                .take(MAX_LISTED_FIELDS)
+                .map(pgrx::spi::quote_identifier)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if fields.len() > MAX_LISTED_FIELDS {
+                listed.push_str(&format!(", and {} more", fields.len() - MAX_LISTED_FIELDS));
+            }
+            format!("'{field}' is not an indexed field. Searchable fields include {listed}")
         }
         QueryParserError::FieldDoesNotHavePositionsIndexed(field) => {
             let positions = schema
                 .search_field(field)
-                .and_then(|field| field.with_positions().err());
-            match positions {
-                Some(QueryError::PositionsRequired { cause, remedy, .. }) => (
-                    format!(
-                        "this query requires token positions, but field '{field}' is indexed \
-                         without them{cause}"
-                    ),
-                    remedy,
-                ),
-                _ => (
-                    format!(
-                        "this query requires token positions, but field '{field}' is indexed \
-                         without them"
-                    ),
-                    None,
-                ),
+                .and_then(|field| field.with_positions().err())
+                .unwrap_or_else(|| QueryError::PositionsRequired {
+                    field: field.as_str().into(),
+                    cause: String::new(),
+                    remedy: None,
+                });
+            remedy = positions.remedy().cloned();
+            positions.to_string()
+        }
+        QueryParserError::PhrasePrefixRequiresAtLeastTwoTerms { phrase, .. } => {
+            remedy = single_term().and_then(|leaf| phrase_prefix_remedy(schema, &leaf));
+            format!("the phrase prefix '{phrase}' needs at least two tokens")
+        }
+        QueryParserError::ExpectedInt(_) => {
+            if let Some(UserInputLeaf::Literal(literal)) = single_term().as_deref()
+                && let Some(name) = &literal.field_name
+            {
+                if is_json_dynamic_date_path(schema, name)
+                    || matches!(schema.get_field_type(name), Some(SearchFieldType::I64(oid)) if is_datetime_type(oid))
+                {
+                    format!("invalid date or time for field '{name}'")
+                } else {
+                    format!("invalid integer for field '{name}'")
+                }
+            } else {
+                "a value does not match the field type".into()
             }
         }
-        QueryParserError::PhrasePrefixRequiresAtLeastTwoTerms { phrase, .. } => (
-            format!("the phrase prefix '{phrase}' does not produce at least two terms"),
-            written
-                .prefix_field(phrase)
-                .and_then(|field| phrase_prefix_remedy(schema, field, phrase)),
-        ),
-        QueryParserError::ExpectedInt(err) => (
-            value_cause(format!("a value is not a valid integer: {err}")),
-            None,
-        ),
-        QueryParserError::ExpectedFloat(err) => (
-            value_cause(format!("a value is not a valid number: {err}")),
-            None,
-        ),
-        QueryParserError::ExpectedBool(err) => (
-            value_cause(format!("a value is not a valid boolean: {err}")),
-            None,
-        ),
-        QueryParserError::ExpectedBase64(err) => (
-            value_cause(format!("a value is not valid base64: {}", as_clause(err))),
-            None,
-        ),
-        QueryParserError::FieldNotIndexed(field) if written.is_default(field) => (
-            format!(
-                "a term without a field searches field '{field}', which is not indexed for search"
-            ),
-            None,
-        ),
+        QueryParserError::ExpectedFloat(_) => "invalid number".into(),
+        QueryParserError::ExpectedBool(_) => "invalid boolean".into(),
+        QueryParserError::ExpectedBase64(_) => "invalid base64 value".into(),
         QueryParserError::FieldNotIndexed(field) => {
-            (format!("field '{field}' is not indexed for search"), None)
+            if matches!(single_term().as_deref(), Some(UserInputLeaf::Literal(literal)) if literal.field_name.is_none())
+            {
+                format!(
+                    "a term without a field also searches '{field}', which is not indexed for search"
+                )
+            } else {
+                format!("field '{field}' is not indexed for search")
+            }
         }
-        QueryParserError::AllButQueryForbidden => (
-            "the query has no term left to match, because each term is excluded or is a stopword \
-             that the tokenizer removes"
-                .to_string(),
-            None,
-        ),
-        QueryParserError::NoDefaultFieldDeclared => (
-            "a term has no field, and the index has no default field".to_string(),
-            None,
-        ),
-        QueryParserError::SyntaxError(message) => (
-            format!("the syntax is not valid: {}", as_clause(message)),
-            None,
-        ),
-        QueryParserError::UnsupportedQuery(message) => (
-            format!("this query is not supported: {}", as_clause(message)),
-            None,
-        ),
-        QueryParserError::UnknownTokenizer { tokenizer, field } => (
-            format!("field '{field}' uses tokenizer '{tokenizer}', which is not registered"),
-            None,
-        ),
-        QueryParserError::RangeMustNotHavePhrase => {
-            ("a range bound cannot be a phrase".to_string(), None)
+        QueryParserError::AllButQueryForbidden => {
+            "no terms remain after tokenization and exclusions".into()
         }
-        QueryParserError::DateFormatError(err) => (
-            format!("a date value is not in RFC 3339 format: {}", as_clause(err)),
-            None,
-        ),
-        QueryParserError::FacetFormatError(err) => (
-            format!("a facet value is not valid: {}", as_clause(err)),
-            None,
-        ),
-        QueryParserError::IpFormatError(err) => (
-            format!("an IP address is not valid: {}", as_clause(err)),
-            None,
-        ),
+        QueryParserError::NoDefaultFieldDeclared => {
+            "a term has no field and the index has no default field".into()
+        }
+        QueryParserError::SyntaxError(_) => "invalid syntax".into(),
+        QueryParserError::UnsupportedQuery(message)
+            if message.starts_with("Range query boundary cannot have multiple tokens") =>
+        {
+            "each range bound or set value must produce exactly one token".into()
+        }
+        QueryParserError::UnsupportedQuery(message) => message.clone(),
+        QueryParserError::UnknownTokenizer { field, .. } => {
+            format!("the tokenizer for field '{field}' is not registered")
+        }
+        QueryParserError::RangeMustNotHavePhrase => "a range bound cannot be a phrase".into(),
+        QueryParserError::DateFormatError(_) => "expected a date in RFC 3339 format".into(),
+        QueryParserError::FacetFormatError(_) => "invalid facet value".into(),
+        QueryParserError::IpFormatError(_) => "invalid IP address".into(),
     };
     QueryError::ParseError {
         source: Box::new(error),

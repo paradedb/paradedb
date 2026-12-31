@@ -63,9 +63,9 @@ ERROR:  field "metadata.color" is not columnar in index "field_requirements_idx"
 HINT:  Recreate index "field_requirements_idx" and replace metadata with (metadata::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
 -- An unrelated collection failure must retain the underlying error.
 \set VERBOSITY terse
-SELECT pdb.agg('{"histogram":{"field":"id","interval":0}}')
+SELECT pdb.agg('{"histogram":{"field":"id","interval":1,"min_doc_count":1,"extended_bounds":{"min":0,"max":2}}}')
 FROM field_requirements WHERE id @@@ pdb.all();
-ERROR:  histogram interval must be greater than zero. The "interval" of a "histogram" aggregation or the "fixed_interval" of a "date_histogram" aggregation is zero or negative
+ERROR:  should be able to collect in segment: InvalidArgument("Cannot set min_doc_count and extended_bounds at the same time")
 \set VERBOSITY default
 -- Both explicit columnar storage and literal's default support aggregation.
 DROP INDEX field_requirements_idx;

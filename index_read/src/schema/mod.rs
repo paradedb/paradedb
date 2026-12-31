@@ -104,24 +104,35 @@ impl SearchFieldQueryExt for SearchField {
         let mut cause = String::new();
         let mut remedy = None;
         match self.field_config().tokenizer() {
-            // Only a fixed-size ngram records positions, and adding them keeps its matches.
+            // A tokenizer cast would discard the field rules in `pdb.json_dynamic`.
+            _ if self.json_dynamic().is_some() => {}
             Some(SearchTokenizer::Ngram {
                 min_gram,
                 max_gram,
                 prefix_only,
                 ..
             }) if min_gram == max_gram => {
-                let prefix_only = if *prefix_only {
+                let prefix = if *prefix_only {
                     "'prefix_only=true',"
                 } else {
                     ""
                 };
+                // The index can omit positions even when the tokenizer supplies them.
+                let record = if self
+                    .field_entry()
+                    .field_type()
+                    .get_index_record_option()
+                    .is_some_and(|option| option.has_positions())
+                {
+                    ""
+                } else {
+                    ",'record=position'"
+                };
                 remedy = Some(Remedy {
                     action: "Recreate the index as shown in the HINT.",
                     hint: format!(
-                        "Recreate the index with field '{field}' as \
-                         pdb.ngram({min_gram},{max_gram},{prefix_only}'positions=true'), and keep \
-                         the other options of its tokenizer."
+                        "Use pdb.ngram({min_gram},{max_gram},{prefix}'positions=true'{record}) \
+                         for field '{field}'. Keep the other tokenizer options."
                     ),
                 });
             }

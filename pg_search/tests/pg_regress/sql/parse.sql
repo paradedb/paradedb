@@ -446,6 +446,7 @@ SELECT id FROM unfielded_numeric_unindexed
 WHERE id @@@ pdb.parse('1.234 AND id:1', lenient => true) ORDER BY id;
 SELECT id FROM unfielded_numeric_unindexed
 WHERE id @@@ pdb.parse('1.234') ORDER BY id;
+SELECT id FROM unfielded_numeric_unindexed WHERE id @@@ pdb.parse('missing:1');
 DROP TABLE unfielded_numeric_unindexed;
 
 -- Expansion preserves aliased tokenizers, stopword removal, and score boosts.

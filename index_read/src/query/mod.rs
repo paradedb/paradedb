@@ -2328,7 +2328,6 @@ pub enum QueryError {
     )]
     PositionsRequired {
         field: FieldName,
-        /// Empty, or a sentence that starts with ". ".
         cause: String,
         remedy: Option<Remedy>,
     },
@@ -2342,7 +2341,7 @@ pub enum QueryError {
     FieldTypeMismatch,
     #[error("could not build regex with pattern '{1}': {0}")]
     RegexError(#[source] tantivy::TantivyError, String),
-    #[error("could not parse query string '{0}': the syntax is not valid")]
+    #[error("could not parse query string '{0}'. Invalid syntax")]
     GrammarParseError(String),
     #[error("could not parse query string '{query}': {cause}")]
     ParseError {
@@ -2358,18 +2357,13 @@ pub enum QueryError {
     InternalError(#[source] anyhow::Error),
 }
 
-/// The one fix for a [`QueryError`], given only when it is sure to work.
 #[derive(Debug, Clone)]
 pub struct Remedy {
-    /// The sentence of the message that points to the `HINT`.
     pub action: &'static str,
-    /// The fix, with the values of this query.
     pub hint: String,
 }
 
 impl QueryError {
-    /// The message gets [`Remedy::action`] only where the error is reported with its `HINT`, so
-    /// that no other report points to a `HINT` it does not have.
     pub fn remedy(&self) -> Option<&Remedy> {
         match self {
             QueryError::PositionsRequired { remedy, .. }

@@ -101,7 +101,8 @@ const DEFAULT_VECTOR_MATCH_FRACTION: f64 = 0.01;
 #[cold]
 #[track_caller]
 fn report_segment_collection_error(index: &PgSearchRelation, error: TantivyError) -> ! {
-    // Tantivy has no distinct error type for these invalid arguments.
+    // Tantivy exposes this failure as a string, not a distinct error variant.
+    // Keep its quoted field name and leave unrelated collection errors intact.
     if let TantivyError::InvalidArgument(message) = &error
         && let Some(field) = message
             .strip_prefix("Field ")
@@ -110,27 +111,12 @@ fn report_segment_collection_error(index: &PgSearchRelation, error: TantivyError
         UnreadableField::not_columnar(format!("field {field}"), index, field.trim_matches('"'))
             .report(str::to_string);
     }
-    // Tantivy does not say which aggregation has the interval, so the error has no HINT.
-    if matches!(&error, TantivyError::InvalidArgument(message)
-        if message == "interval must be a positive value")
-    {
-        pgrx::pg_sys::panic::ErrorReport::new(
-            pgrx::PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
-            "histogram interval must be greater than zero. The \"interval\" of a \"histogram\" \
-             aggregation or the \"fixed_interval\" of a \"date_histogram\" aggregation is zero or \
-             negative",
-            pgrx::function_name!(),
-        )
-        .report(pgrx::PgLogLevel::ERROR);
-    }
     if let TantivyError::SchemaError(message) = error {
         panic!("{message}");
     }
     panic!("should be able to collect in segment: {error:?}");
 }
 
-/// Reports a query that could not be built. An error with a sure fix points to it, and the fix
-/// goes in the `HINT`.
 #[cold]
 #[track_caller]
 fn report_query_error(error: anyhow::Error) -> ! {

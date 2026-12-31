@@ -1,69 +1,49 @@
 \i common/common_setup.sql
--- An error with a sure fix has a HINT.
 \set VERBOSITY default
 
--- A phrase query on a field indexed without token positions.
-CREATE TABLE qeh_positions (id serial8 PRIMARY KEY, t text);
-INSERT INTO qeh_positions (t) VALUES ('AAABBB'), ('BBBAAA');
-CREATE INDEX qeh_positions_idx ON qeh_positions USING paradedb (id, (t::pdb.ngram(3,3)));
-SELECT * FROM qeh_positions WHERE t @@@ pdb.phrase('aaa');
+CREATE TABLE qeh_docs (id int PRIMARY KEY, "order" text, created date);
+CREATE INDEX qeh_idx ON qeh_docs USING paradedb (id, "order", created);
 
-DROP INDEX qeh_positions_idx;
-CREATE INDEX qeh_positions_idx ON qeh_positions USING paradedb (id, (t::pdb.ngram(2,3)));
-SELECT * FROM qeh_positions WHERE t @@@ pdb.phrase('aaa');
+-- An empty index skips segment collection.
+SELECT pdb.agg('{"histogram":{"field":"id","interval":0}}') FROM qeh_docs WHERE id @@@ pdb.all();
+\echo :SQLSTATE
 
-DROP INDEX qeh_positions_idx;
-CREATE INDEX qeh_positions_idx ON qeh_positions USING paradedb (id, (t::pdb.ngram(3,3,'prefix_only=true')));
-SELECT * FROM qeh_positions WHERE t @@@ pdb.phrase('aaa');
+INSERT INTO qeh_docs VALUES (1, 'alpha', '2026-01-01'), (2, 'beta', '2026-01-02');
+SELECT pdb.agg('{"terms":{"field":"id"},"aggs":{"dates":{"date_histogram":{"field":"created","fixed_interval":"0d"}}}}')
+FROM qeh_docs WHERE id @@@ pdb.all();
+\echo :SQLSTATE
 
--- A field that is not text.
-SELECT * FROM qeh_positions WHERE id @@@ pdb.phrase('1');
+-- `pdb.phrase_prefix` expects the token after normalization.
+SELECT id FROM qeh_docs WHERE id @@@ pdb.parse('order:"ALPHA"*');
+SELECT id FROM qeh_docs WHERE "order" @@@ pdb.phrase_prefix(ARRAY['alpha']);
+SELECT id FROM qeh_docs WHERE id @@@ pdb.parse('order:""*');
+SELECT id FROM qeh_docs WHERE id @@@ pdb.parse('order:"alpha"* AND id:1');
+SELECT id FROM qeh_docs WHERE id @@@ pdb.parse('created:bogus');
 
--- The index that the HINT of the fixed-size ngram gives makes the query work.
-DROP INDEX qeh_positions_idx;
-CREATE INDEX qeh_positions_idx ON qeh_positions USING paradedb (id, (t::pdb.ngram(3,3,'positions=true')));
-SELECT * FROM qeh_positions WHERE t @@@ pdb.phrase('aaa') ORDER BY id;
-DROP TABLE qeh_positions;
+DROP INDEX qeh_idx;
+CREATE INDEX qeh_idx ON qeh_docs USING paradedb (id, ("order"::pdb.ngram(2,3)));
+SELECT id FROM qeh_docs WHERE "order" @@@ pdb.phrase('alp');
 
--- An unknown field keeps the parser's cause. Malformed syntax keeps its own error.
-CREATE TABLE qeh_parse (id int PRIMARY KEY, fixed_precision numeric(10,2), title text, created date);
-INSERT INTO qeh_parse VALUES (1, 1.23, 'alpha', '2026-01-01'), (2, 2.34, 'beta', '2026-01-02');
-CREATE INDEX qeh_parse_idx ON qeh_parse USING paradedb (id, fixed_precision, title, created);
-SELECT id FROM qeh_parse WHERE id @@@ pdb.parse('missing:123 OR alpha') ORDER BY id;
-SELECT id FROM qeh_parse WHERE id @@@ pdb.parse('alpha AND (') ORDER BY id;
-SELECT id FROM qeh_parse WHERE id @@@ pdb.parse('title:"alpha"*') ORDER BY id;
--- The search that the HINT gives.
-SELECT id FROM qeh_parse WHERE title @@@ pdb.phrase_prefix(ARRAY['alpha']) ORDER BY id;
+-- Only the first row matches when the index keeps `prefix_only`.
+DROP INDEX qeh_idx;
+CREATE INDEX qeh_idx ON qeh_docs USING paradedb
+    (id, ("order"::pdb.ngram(3,3,'prefix_only=true','positions=true','record=basic')));
+INSERT INTO qeh_docs VALUES (3, 'halfalpha', '2026-01-03');
+SELECT id FROM qeh_docs WHERE "order" @@@ pdb.phrase('alp');
+DROP INDEX qeh_idx;
+CREATE INDEX qeh_idx ON qeh_docs USING paradedb
+    (id, ("order"::pdb.ngram(3,3,'prefix_only=true','positions=true','record=position')));
+SELECT id FROM qeh_docs WHERE "order" @@@ pdb.phrase('alp');
 
+DROP TABLE qeh_docs;
+
+-- A `pdb.ngram` cast would remove the date rule.
+CREATE TABLE qeh_json (id int PRIMARY KEY, m jsonb);
+INSERT INTO qeh_json VALUES (1, '{"body":"alpha","created":"2026-01-01"}');
+CREATE INDEX qeh_json_idx ON qeh_json USING paradedb
+    (id, (m::pdb.json_dynamic('match_key(created)=date','fallback_tokenizer=ngram(3,3)')));
+SELECT id FROM qeh_json WHERE id @@@ pdb.parse('m.created:bogus');
+SELECT id FROM qeh_json WHERE (m->>'body') @@@ pdb.phrase('alp');
+DROP TABLE qeh_json;
 \set VERBOSITY terse
-
--- A histogram interval of zero is an invalid parameter, not an internal error.
-SELECT pdb.agg('{"histogram": {"field": "id", "interval": 0}}') FROM qeh_parse WHERE id @@@ pdb.all();
-\set VERBOSITY sqlstate
-SELECT pdb.agg('{"histogram": {"field": "id", "interval": 0}}') FROM qeh_parse WHERE id @@@ pdb.all();
-\set VERBOSITY terse
-SELECT pdb.agg('{"histogram": {"field": "id", "interval": 1}}') FROM qeh_parse WHERE id @@@ pdb.all();
-SELECT pdb.agg('{"date_histogram": {"field": "created", "fixed_interval": "0d"}}') FROM qeh_parse WHERE id @@@ pdb.all();
-DROP TABLE qeh_parse;
-
--- A term without a field also searches a field that is not indexed for search.
-CREATE TABLE qeh_unindexed (id int PRIMARY KEY, amount numeric(10,2));
-INSERT INTO qeh_unindexed VALUES (1, 1.23);
-CREATE INDEX qeh_unindexed_idx ON qeh_unindexed USING paradedb (id, amount)
-WITH (numeric_fields = '{"amount":{"indexed":false,"fast":true}}');
-SELECT id FROM qeh_unindexed WHERE id @@@ pdb.parse('1.234') ORDER BY id;
-DROP TABLE qeh_unindexed;
-
--- The error lists the first 20 fields of a wide index.
-DO $$
-BEGIN
-    EXECUTE format('CREATE TABLE qeh_wide (id int PRIMARY KEY, %s)',
-        (SELECT string_agg(format('c%s text', lpad(i::text, 2, '0')), ', ') FROM generate_series(1, 22) i));
-    EXECUTE format('CREATE INDEX qeh_wide_idx ON qeh_wide USING paradedb (id, %s)',
-        (SELECT string_agg(format('c%s', lpad(i::text, 2, '0')), ', ') FROM generate_series(1, 22) i));
-END;
-$$;
-SELECT id FROM qeh_wide WHERE id @@@ pdb.parse('missing:x');
-DROP TABLE qeh_wide;
-
 \i common/common_cleanup.sql

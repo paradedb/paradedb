@@ -45,7 +45,7 @@ ORDER BY pdb.score(id) DESC LIMIT 1;
 
 -- An unrelated collection failure must retain the underlying error.
 \set VERBOSITY terse
-SELECT pdb.agg('{"histogram":{"field":"id","interval":0}}')
+SELECT pdb.agg('{"histogram":{"field":"id","interval":1,"min_doc_count":1,"extended_bounds":{"min":0,"max":2}}}')
 FROM field_requirements WHERE id @@@ pdb.all();
 \set VERBOSITY default
 

@@ -197,6 +197,21 @@ impl<'a> SegmentPruner<'a> {
                 };
                 range_can_match(self.empirical(segment, &field).as_ref(), &lower, &upper)
             }
+            pdb::Query::RangeSet { ranges } => {
+                let Some(field) = self.eligible_value_field(field) else {
+                    return !ranges.is_empty();
+                };
+                let Some(segment) = segment else {
+                    return false;
+                };
+                let stats = self.empirical(segment, &field);
+                ranges.iter().any(|range| {
+                    self.range_bounds(&field, &range.lower_bound, &range.upper_bound)
+                        .is_none_or(|(lower, upper)| {
+                            range_can_match(stats.as_ref(), &lower, &upper)
+                        })
+                })
+            }
             _ => true,
         }
     }
@@ -244,6 +259,21 @@ impl<'a> SegmentPruner<'a> {
                     return false;
                 };
                 range_matches_all(self.empirical(segment, &field).as_ref(), &lower, &upper)
+            }
+            pdb::Query::RangeSet { ranges } => {
+                let Some(field) = self.eligible_value_field(field) else {
+                    return false;
+                };
+                let Some(segment) = segment else {
+                    return !ranges.is_empty();
+                };
+                let stats = self.empirical(segment, &field);
+                ranges.iter().any(|range| {
+                    self.range_bounds(&field, &range.lower_bound, &range.upper_bound)
+                        .is_some_and(|(lower, upper)| {
+                            range_matches_all(stats.as_ref(), &lower, &upper)
+                        })
+                })
             }
             _ => false,
         }
@@ -907,5 +937,46 @@ mod tests {
             "a heap filter can only inherit rejections"
         );
         assert_eq!(truths(&heap_filter(never)), [NEVER, NEVER]);
+    }
+
+    #[pg_test]
+    fn range_set_takes_the_strongest_proof_of_its_ranges() {
+        let (index_rel, _heap) = segmented_index_fixture("range_set_pruning", 2, false);
+        let reader = open_snapshot_reader(&index_rel, SearchQueryInput::All, false);
+        let pruner = SegmentPruner::new(
+            reader.segment_stats_snapshot(),
+            reader.schema(),
+            reader.index_created_by_version(),
+        );
+        let truths = |ranges: &[(i64, i64)]| {
+            let bound = |value| Bound::Included(PdbOwnedValue::I64(value));
+            let query = SearchQueryInput::FieldedQuery {
+                field: "id".into(),
+                query: pdb::Query::RangeSet {
+                    ranges: ranges
+                        .iter()
+                        .map(|(lower, upper)| pdb::ValueRange {
+                            lower_bound: bound(*lower),
+                            upper_bound: bound(*upper),
+                        })
+                        .collect(),
+                },
+            };
+            let mut truths = (0..reader.searcher().segment_readers().len() as SegmentOrdinal)
+                .map(|ord| {
+                    (
+                        pruner.can_match(ord, &query),
+                        pruner.matches_all(ord, &query),
+                    )
+                })
+                .collect::<Vec<_>>();
+            truths.sort_unstable();
+            truths
+        };
+        // The ids are 1..=10 in one segment and 11..=20 in the other.
+        assert_eq!(truths(&[]), [NEVER, NEVER]);
+        assert_eq!(truths(&[(-9, 0), (21, 30)]), [NEVER, NEVER]);
+        assert_eq!(truths(&[(-9, 0), (3, 4)]), [NEVER, MAYBE]);
+        assert_eq!(truths(&[(3, 4), (11, 20)]), [MAYBE, ALWAYS]);
     }
 }

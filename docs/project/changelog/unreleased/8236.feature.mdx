@@ -1,0 +1,5 @@
+---
+header: features
+---
+
+- Filters with `<@` and `@>` on a range or multirange, such as `rating <@ '{[1,2],[4,5]}'::int4multirange`, are now pushed down into the ParadeDB index. This works on `int4`, `int8`, `date`, `timestamp` and `timestamptz` columns. Like other pushed-down filters, each one adds `1.0` to `pdb.score()`. An index created before `0.24.1` needs a `REINDEX` for its `date`, `timestamp` and `timestamptz` columns.

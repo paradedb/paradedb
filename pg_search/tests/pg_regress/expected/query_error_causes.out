@@ -1,0 +1,80 @@
+\i common/common_setup.sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+-- Disable parallel workers to avoid differences in plans
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan to OFF;
+SET paradedb.enable_columnar_exec = true;
+\set VERBOSITY default
+CREATE TABLE qeh_docs (id int PRIMARY KEY, "order" text, created date);
+CREATE INDEX qeh_idx ON qeh_docs USING paradedb (id, "order", created);
+-- An empty index skips segment collection.
+SELECT pdb.agg('{"histogram":{"field":"id","interval":0}}') FROM qeh_docs WHERE id @@@ pdb.all();
+ERROR:  histogram on field 'id' requires a positive interval
+\echo :SQLSTATE
+22023
+INSERT INTO qeh_docs VALUES (1, 'alpha', '2026-01-01'), (2, 'beta', '2026-01-02');
+SELECT pdb.agg('{"terms":{"field":"id"},"aggs":{"dates":{"date_histogram":{"field":"created","fixed_interval":"0d"}}}}')
+FROM qeh_docs WHERE id @@@ pdb.all();
+ERROR:  date_histogram on field 'created' requires a positive fixed_interval
+\echo :SQLSTATE
+22023
+-- `pdb.phrase_prefix` expects the token after normalization.
+SELECT id FROM qeh_docs WHERE id @@@ pdb.parse('order:"ALPHA"*');
+ERROR:  could not parse query string 'order:"ALPHA"*': the phrase prefix 'ALPHA' needs at least two tokens. Use pdb.phrase_prefix as shown in the HINT.
+HINT:  Use "order" @@@ pdb.phrase_prefix(ARRAY['alpha']).
+SELECT id FROM qeh_docs WHERE "order" @@@ pdb.phrase_prefix(ARRAY['alpha']);
+ id 
+----
+  1
+(1 row)
+
+SELECT id FROM qeh_docs WHERE id @@@ pdb.parse('order:""*');
+ERROR:  could not parse query string 'order:""*': the phrase prefix '' needs at least two tokens
+SELECT id FROM qeh_docs WHERE id @@@ pdb.parse('order:"alpha"* AND id:1');
+ERROR:  could not parse query string 'order:"alpha"* AND id:1': the phrase prefix 'alpha' needs at least two tokens
+SELECT id FROM qeh_docs WHERE id @@@ pdb.parse('created:bogus');
+ERROR:  could not parse query string 'created:bogus': invalid date or time for field 'created'
+DROP INDEX qeh_idx;
+CREATE INDEX qeh_idx ON qeh_docs USING paradedb (id, ("order"::pdb.ngram(2,3)));
+SELECT id FROM qeh_docs WHERE "order" @@@ pdb.phrase('alp');
+ERROR:  this query requires token positions, but field 'order' is indexed without them. pdb.ngram(2,3) cannot record positions because its grams have different sizes
+-- Only the first row matches when the index keeps `prefix_only`.
+DROP INDEX qeh_idx;
+CREATE INDEX qeh_idx ON qeh_docs USING paradedb
+    (id, ("order"::pdb.ngram(3,3,'prefix_only=true','positions=true','record=basic')));
+INSERT INTO qeh_docs VALUES (3, 'halfalpha', '2026-01-03');
+SELECT id FROM qeh_docs WHERE "order" @@@ pdb.phrase('alp');
+ERROR:  this query requires token positions, but field 'order' is indexed without them. Recreate the index as shown in the HINT.
+HINT:  Use pdb.ngram(3,3,'prefix_only=true','positions=true','record=position') for field 'order'. Keep the other tokenizer options.
+DROP INDEX qeh_idx;
+CREATE INDEX qeh_idx ON qeh_docs USING paradedb
+    (id, ("order"::pdb.ngram(3,3,'prefix_only=true','positions=true','record=position')));
+SELECT id FROM qeh_docs WHERE "order" @@@ pdb.phrase('alp');
+ id 
+----
+  1
+(1 row)
+
+DROP TABLE qeh_docs;
+-- A `pdb.ngram` cast would remove the date rule.
+CREATE TABLE qeh_json (id int PRIMARY KEY, m jsonb);
+INSERT INTO qeh_json VALUES (1, '{"body":"alpha","created":"2026-01-01"}');
+CREATE INDEX qeh_json_idx ON qeh_json USING paradedb
+    (id, (m::pdb.json_dynamic('match_key(created)=date','fallback_tokenizer=ngram(3,3)')));
+SELECT id FROM qeh_json WHERE id @@@ pdb.parse('m.created:bogus');
+ERROR:  could not parse query string 'm.created:bogus': invalid date or time for field 'm.created'
+SELECT id FROM qeh_json WHERE (m->>'body') @@@ pdb.phrase('alp');
+ERROR:  this query requires token positions, but field 'm' is indexed without them
+DROP TABLE qeh_json;
+\set VERBOSITY terse
+\i common/common_cleanup.sql
+-- Reset parallel workers setting to default
+RESET max_parallel_workers_per_gather;
+RESET enable_indexscan;
+RESET paradedb.enable_columnar_exec;
+SELECT 'Common tests cleanup complete' AS status; 
+            status             
+-------------------------------
+ Common tests cleanup complete
+(1 row)
+

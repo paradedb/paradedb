@@ -2324,16 +2324,13 @@ pub enum QueryError {
     #[error("field map json must be an object")]
     FieldMapJsonObject,
     #[error(
-        "field '{field}' was tokenized with '{tokenizer:?}' which does not support this query type"
+        "this query requires token positions, but field '{field}' is indexed without them{cause}"
     )]
-    TokenizerDoesNotSupportQueryType {
+    PositionsRequired {
         field: FieldName,
-        tokenizer: Option<String>,
+        cause: String,
+        remedy: Option<Remedy>,
     },
-    #[error(
-        "query requires fields indexed with positions; field '{field}' does not support positions"
-    )]
-    PositionsRequired { field: FieldName },
     #[error("field '{0}' is not part of the pg_search index")]
     NonIndexedField(FieldName),
     #[error(
@@ -2344,23 +2341,37 @@ pub enum QueryError {
     FieldTypeMismatch,
     #[error("could not build regex with pattern '{1}': {0}")]
     RegexError(#[source] tantivy::TantivyError, String),
-    #[error(
-        r#"could not parse query string '{0}'.
-           make sure to use column:term pairs, and to capitalize AND/OR."#
-    )]
+    #[error("could not parse query string '{0}'. Invalid syntax")]
     GrammarParseError(String),
-    #[error(
-        r#"could not parse query string '{1}'.
-           make sure to use column:term pairs, and to capitalize AND/OR."#
-    )]
-    ParseError(#[source] tantivy::query::QueryParserError, String),
+    #[error("could not parse query string '{query}': {cause}")]
+    ParseError {
+        #[source]
+        source: Box<tantivy::query::QueryParserError>,
+        query: String,
+        cause: String,
+        remedy: Option<Remedy>,
+    },
     #[error("{0}")]
     TantivyError(#[source] tantivy::TantivyError),
     #[error("{0}")]
     InternalError(#[source] anyhow::Error),
 }
 
+#[derive(Debug, Clone)]
+pub struct Remedy {
+    pub action: &'static str,
+    pub hint: String,
+}
+
 impl QueryError {
+    pub fn remedy(&self) -> Option<&Remedy> {
+        match self {
+            QueryError::PositionsRequired { remedy, .. }
+            | QueryError::ParseError { remedy, .. } => remedy.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn uuid_has_no_text(schema: &SearchIndexSchema, field: &str) -> Self {
         let data = schema.search_field_with_data(field).map(|(_, data)| data);
         let is_array = data.as_ref().is_some_and(|data| data.is_array);

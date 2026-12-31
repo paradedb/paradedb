@@ -42,11 +42,12 @@ use crate::query::proximity::query::ProximityQuery;
 use crate::query::range::{Comparison, RangeField};
 use crate::query::range_set::RangeSetQuery;
 use crate::query::{
-    QueryError, SearchQueryInput, check_range_bounds, coerce_bound_to_field_type, value_to_term,
+    QueryError, Remedy, SearchQueryInput, check_range_bounds, coerce_bound_to_field_type,
+    value_to_term,
 };
 use crate::schema::{
-    IndexRecordOption, JsonDynamicLeaf, SearchField, SearchFieldQueryExt, SearchFieldType,
-    SearchIndexSchema, uuid_bytes_to_term, uuid_term_to_bytes,
+    FieldSource, IndexRecordOption, JsonDynamicLeaf, SearchField, SearchFieldQueryExt,
+    SearchFieldType, SearchIndexSchema, uuid_bytes_to_term, uuid_term_to_bytes,
 };
 use anyhow::Context;
 use base64::Engine;
@@ -3397,18 +3398,151 @@ pub(super) fn parse_tantivy_query(
         let mut ast = query_grammar::parse_query(query_string)
             .map_err(|_| QueryError::GrammarParseError(query_string.to_string()))?;
         rewrite_field_literals(&mut ast, parser, schema, index_created_by_version, lenient)?;
-        let parsed_query =
-            parser
-                .build_query_from_user_input_ast(ast)
-                .map_err(|err| match err {
-                    QueryParserError::FieldDoesNotHavePositionsIndexed(field) => {
-                        QueryError::PositionsRequired {
-                            field: field.into(),
-                        }
-                    }
-                    err => QueryError::ParseError(err, query_string.to_string()),
-                })?;
+        let parsed_query = parser
+            .build_query_from_user_input_ast(ast)
+            .map_err(|err| parse_error(err, query_string, schema))?;
         Ok(parsed_query)
+    }
+}
+
+fn phrase_prefix_remedy(schema: &SearchIndexSchema, leaf: &UserInputLeaf) -> Option<Remedy> {
+    let UserInputLeaf::Literal(literal) = leaf else {
+        return None;
+    };
+    let name = literal.field_name.as_deref()?;
+    let (field, data) = schema.search_field_with_data(name)?;
+    if !field.is_text()
+        || !matches!(data.source, FieldSource::Heap { .. })
+        || field.field_config().alias().is_some()
+    {
+        return None;
+    }
+
+    // The array overload expects tokens. It does not run the field's tokenizer.
+    let field = field.with_phrase_positions(false).ok()?;
+    let mut analyzer = parser_tokenizer(&field)?.to_tantivy_tokenizer()?;
+    let mut stream = analyzer.token_stream(&literal.phrase);
+    if !stream.advance() {
+        return None;
+    }
+    let token = stream.token().text.clone();
+    if token.is_empty() || stream.advance() {
+        return None;
+    }
+    Some(Remedy {
+        action: "Use pdb.phrase_prefix as shown in the HINT.",
+        hint: format!(
+            "Use {} @@@ pdb.phrase_prefix(ARRAY[{}]).",
+            pgrx::spi::quote_identifier(name),
+            pgrx::spi::quote_literal(token),
+        ),
+    })
+}
+
+#[cold]
+fn parse_error(
+    error: QueryParserError,
+    query_string: &str,
+    schema: &SearchIndexSchema,
+) -> QueryError {
+    // A SQL predicate cannot replace one term in a compound query.
+    let single_term = || match query_grammar::parse_query(query_string).ok()? {
+        UserInputAst::Leaf(leaf) => Some(leaf),
+        _ => None,
+    };
+    let mut remedy = None;
+    let cause = match &error {
+        QueryParserError::FieldDoesNotExist(field) => {
+            const MAX_LISTED_FIELDS: usize = 20;
+            let mut fields = schema
+                .fields()
+                .filter(|(_, entry)| {
+                    entry.is_indexed() && entry.name() != crate::api::CTID_FIELD_NAME
+                })
+                .map(|(_, entry)| entry.name())
+                .collect::<Vec<_>>();
+            fields.sort_unstable();
+            let mut listed = fields
+                .iter()
+                .take(MAX_LISTED_FIELDS)
+                .map(pgrx::spi::quote_identifier)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if fields.len() > MAX_LISTED_FIELDS {
+                listed.push_str(&format!(", and {} more", fields.len() - MAX_LISTED_FIELDS));
+            }
+            format!("'{field}' is not an indexed field. Searchable fields include {listed}")
+        }
+        QueryParserError::FieldDoesNotHavePositionsIndexed(field) => {
+            let positions = schema
+                .search_field(field)
+                .and_then(|field| field.with_positions().err())
+                .unwrap_or_else(|| QueryError::PositionsRequired {
+                    field: field.as_str().into(),
+                    cause: String::new(),
+                    remedy: None,
+                });
+            remedy = positions.remedy().cloned();
+            positions.to_string()
+        }
+        QueryParserError::PhrasePrefixRequiresAtLeastTwoTerms { phrase, .. } => {
+            remedy = single_term().and_then(|leaf| phrase_prefix_remedy(schema, &leaf));
+            format!("the phrase prefix '{phrase}' needs at least two tokens")
+        }
+        QueryParserError::ExpectedInt(_) => {
+            if let Some(UserInputLeaf::Literal(literal)) = single_term().as_deref()
+                && let Some(name) = &literal.field_name
+            {
+                if is_json_dynamic_date_path(schema, name)
+                    || matches!(schema.get_field_type(name), Some(SearchFieldType::I64(oid)) if is_datetime_type(oid))
+                {
+                    format!("invalid date or time for field '{name}'")
+                } else {
+                    format!("invalid integer for field '{name}'")
+                }
+            } else {
+                "a value does not match the field type".into()
+            }
+        }
+        QueryParserError::ExpectedFloat(_) => "invalid number".into(),
+        QueryParserError::ExpectedBool(_) => "invalid boolean".into(),
+        QueryParserError::ExpectedBase64(_) => "invalid base64 value".into(),
+        QueryParserError::FieldNotIndexed(field) => {
+            if matches!(single_term().as_deref(), Some(UserInputLeaf::Literal(literal)) if literal.field_name.is_none())
+            {
+                format!(
+                    "a term without a field also searches '{field}', which is not indexed for search"
+                )
+            } else {
+                format!("field '{field}' is not indexed for search")
+            }
+        }
+        QueryParserError::AllButQueryForbidden => {
+            "no terms remain after tokenization and exclusions".into()
+        }
+        QueryParserError::NoDefaultFieldDeclared => {
+            "a term has no field and the index has no default field".into()
+        }
+        QueryParserError::SyntaxError(_) => "invalid syntax".into(),
+        QueryParserError::UnsupportedQuery(message)
+            if message.starts_with("Range query boundary cannot have multiple tokens") =>
+        {
+            "each range bound or set value must produce exactly one token".into()
+        }
+        QueryParserError::UnsupportedQuery(message) => message.clone(),
+        QueryParserError::UnknownTokenizer { field, .. } => {
+            format!("the tokenizer for field '{field}' is not registered")
+        }
+        QueryParserError::RangeMustNotHavePhrase => "a range bound cannot be a phrase".into(),
+        QueryParserError::DateFormatError(_) => "expected a date in RFC 3339 format".into(),
+        QueryParserError::FacetFormatError(_) => "invalid facet value".into(),
+        QueryParserError::IpFormatError(_) => "invalid IP address".into(),
+    };
+    QueryError::ParseError {
+        source: Box::new(error),
+        query: query_string.to_string(),
+        cause,
+        remedy,
     }
 }
 

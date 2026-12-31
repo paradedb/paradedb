@@ -154,7 +154,45 @@ pub unsafe fn pdb_agg_spec(
     if let Some(known) = visibility.static_value() {
         CountLimit::check_visibility(&spec, *known);
     }
+    // An empty index has no segment collector to check the interval.
+    if (spec.get("histogram").is_some()
+        || spec.get("date_histogram").is_some()
+        || spec.get("aggs").is_some())
+        && let Ok(request) = Aggregation::deserialize(&spec)
+    {
+        check_histogram_intervals(&request);
+    }
     Some((spec, visibility))
+}
+
+fn check_histogram_intervals(request: &Aggregation) {
+    let invalid = match &request.agg {
+        AggregationVariants::Histogram(histogram) if histogram.interval <= 0.0 => {
+            Some(("histogram", "interval", &histogram.field))
+        }
+        AggregationVariants::DateHistogram(date)
+            if date
+                .fixed_interval
+                .as_deref()
+                .is_some_and(|value| value.starts_with('-'))
+                || date
+                    .to_histogram_req()
+                    .is_ok_and(|histogram| histogram.interval <= 0.0) =>
+        {
+            Some(("date_histogram", "fixed_interval", &date.field))
+        }
+        _ => None,
+    };
+    if let Some((kind, option, field)) = invalid {
+        pgrx::ereport!(
+            ERROR,
+            pgrx::PgSqlErrorCode::ERRCODE_INVALID_PARAMETER_VALUE,
+            format!("{kind} on field '{field}' requires a positive {option}")
+        );
+    }
+    for child in request.sub_aggregation.values() {
+        check_histogram_intervals(child);
+    }
 }
 
 /// A `{"count": {"up_to": 1000}}` at the top of a `pdb.agg()` spec: Tantivy's

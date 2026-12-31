@@ -17,7 +17,7 @@
 
 pub use storage::schema::*;
 
-use crate::query::{QueryError, SearchQueryInput, pdb_query::pdb};
+use crate::query::{QueryError, Remedy, SearchQueryInput, pdb_query::pdb};
 use tokenizers::SearchTokenizer;
 
 pub trait SearchIndexSchemaQueryExt {
@@ -100,25 +100,59 @@ impl SearchFieldQueryExt for SearchField {
         if self.supports_positions() {
             return Ok(self);
         }
-
-        let record_has_positions = self
-            .field_entry()
-            .field_type()
-            .get_index_record_option()
-            .is_some_and(|record| record.has_positions());
-        if !record_has_positions {
-            return Err(QueryError::PositionsRequired {
-                field: self.field_name().clone(),
-            });
+        let field = self.field_name().clone();
+        let mut cause = String::new();
+        let mut remedy = None;
+        match self.field_config().tokenizer() {
+            // A tokenizer cast would discard the field rules in `pdb.json_dynamic`.
+            _ if self.json_dynamic().is_some() => {}
+            Some(SearchTokenizer::Ngram {
+                min_gram,
+                max_gram,
+                prefix_only,
+                ..
+            }) if min_gram == max_gram => {
+                let prefix = if *prefix_only {
+                    "'prefix_only=true',"
+                } else {
+                    ""
+                };
+                // The index can omit positions even when the tokenizer supplies them.
+                let record = if self
+                    .field_entry()
+                    .field_type()
+                    .get_index_record_option()
+                    .is_some_and(|option| option.has_positions())
+                {
+                    ""
+                } else {
+                    ",'record=position'"
+                };
+                remedy = Some(Remedy {
+                    action: "Recreate the index as shown in the HINT.",
+                    hint: format!(
+                        "Use pdb.ngram({min_gram},{max_gram},{prefix}'positions=true'{record}) \
+                         for field '{field}'. Keep the other tokenizer options."
+                    ),
+                });
+            }
+            Some(SearchTokenizer::Ngram {
+                min_gram, max_gram, ..
+            }) => {
+                cause = format!(
+                    ". pdb.ngram({min_gram},{max_gram}) cannot record positions because its grams \
+                     have different sizes"
+                );
+            }
+            _ if !self.is_text() && !self.is_json() => {
+                cause = ". Phrase and proximity queries apply only to text and JSON fields".into();
+            }
+            _ => {}
         }
-
-        let tokenizer = self
-            .field_config()
-            .tokenizer()
-            .map(|t| t.name().to_string());
-        Err(QueryError::TokenizerDoesNotSupportQueryType {
-            field: self.field_name().clone(),
-            tokenizer,
+        Err(QueryError::PositionsRequired {
+            field,
+            cause,
+            remedy,
         })
     }
 
@@ -186,7 +220,7 @@ mod tests {
         }));
         assert!(matches!(
             ngram_no_pos.with_phrase_positions(false),
-            Err(QueryError::TokenizerDoesNotSupportQueryType { .. })
+            Err(QueryError::PositionsRequired { .. })
         ));
     }
 }

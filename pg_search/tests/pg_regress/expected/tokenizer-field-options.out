@@ -25,9 +25,9 @@ SELECT id, pdb.score(id) FROM record_items WHERE body ||| 'running' ORDER BY id;
 (2 rows)
 
 SELECT id FROM record_items WHERE body ### 'running shoes' ORDER BY id;
-ERROR:  query requires fields indexed with positions; field 'body' does not support positions
+ERROR:  this query requires token positions, but field 'body' is indexed without them
 SELECT id FROM record_items WHERE body @@@ '"running shoes"' ORDER BY id;
-ERROR:  query requires fields indexed with positions; field 'body' does not support positions
+ERROR:  could not parse query string 'body:("running shoes")': this query requires token positions, but field 'body' is indexed without them
 DROP INDEX record_idx;
 CREATE INDEX record_idx ON record_items USING paradedb (id, (body::pdb.simple('record=freq')));
 SELECT name, record FROM pdb.schema('record_idx') WHERE name = 'body';

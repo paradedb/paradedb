@@ -53,7 +53,6 @@ use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::sequentialscan::KeySet;
 use crate::postgres::storage::metadata::{CleanupAdmission, MetaPage};
 use crate::postgres::types::TantivyValue;
-use crate::query::SearchQueryInput;
 use crate::query::estimate::{EstimateContext, PgColumnStats, QueryEstimate};
 use crate::query::estimate_tree::QueryWithEstimates;
 use crate::query::proximity::ProximityClause;
@@ -61,6 +60,7 @@ use crate::query::proximity::highlight::{
     Expansions, FieldFilter, Highlighter, leaves, split_proximity, without_exclusions,
 };
 use crate::query::segment_pruning::SegmentPruner;
+use crate::query::{QueryError, SearchQueryInput};
 use crate::scan::info::RowEstimate;
 use crate::schema::{SearchFieldType, SearchIndexSchema};
 
@@ -115,6 +115,24 @@ fn report_segment_collection_error(index: &PgSearchRelation, error: TantivyError
         panic!("{message}");
     }
     panic!("should be able to collect in segment: {error:?}");
+}
+
+#[cold]
+#[track_caller]
+fn report_query_error(error: anyhow::Error) -> ! {
+    if let Some(remedy) = error
+        .downcast_ref::<QueryError>()
+        .and_then(QueryError::remedy)
+    {
+        pgrx::pg_sys::panic::ErrorReport::new(
+            pgrx::PgSqlErrorCode::ERRCODE_INTERNAL_ERROR,
+            format!("{error}. {}", remedy.action),
+            pgrx::function_name!(),
+        )
+        .set_hint(remedy.hint.clone())
+        .report(pgrx::PgLogLevel::ERROR);
+    }
+    panic!("{error}");
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1441,7 +1459,7 @@ impl SearchIndexReader {
                 expr_context,
                 planstate,
             )
-            .unwrap_or_else(|e| panic!("{e}"));
+            .unwrap_or_else(|e| report_query_error(e));
 
         let candidate_segments = (0..searcher.segment_readers().len())
             .map(|_| OnceLock::new())
@@ -1694,7 +1712,7 @@ impl SearchIndexReader {
                 expr_context,
                 None, // no planstate
             )
-            .unwrap_or_else(|e| panic!("{e}"))
+            .unwrap_or_else(|e| report_query_error(e))
     }
 
     pub fn index_created_by_version(&self) -> Option<Version> {

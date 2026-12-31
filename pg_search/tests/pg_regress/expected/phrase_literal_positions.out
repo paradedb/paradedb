@@ -30,13 +30,13 @@ SELECT id FROM phrase_literal_test WHERE body @@@ pdb.phrase_prefix(ARRAY['runni
 
 -- Multi-term phrases and position-based queries fail with PositionsRequired.
 SELECT id FROM phrase_literal_test WHERE body @@@ pdb.phrase(ARRAY['running', 'shoes']) ORDER BY id;
-ERROR:  query requires fields indexed with positions; field 'body' does not support positions
+ERROR:  this query requires token positions, but field 'body' is indexed without them
 SELECT id FROM phrase_literal_test WHERE body @@@ pdb.phrase_prefix(ARRAY['running', 'sh']) ORDER BY id;
-ERROR:  query requires fields indexed with positions; field 'body' does not support positions
+ERROR:  this query requires token positions, but field 'body' is indexed without them
 SELECT id FROM phrase_literal_test WHERE body @@@ pdb.regex_phrase(ARRAY['run.*', 'sh.*']) ORDER BY id;
-ERROR:  query requires fields indexed with positions; field 'body' does not support positions
+ERROR:  this query requires token positions, but field 'body' is indexed without them
 SELECT id FROM phrase_literal_test WHERE body @@@ ('running' ## 1 ## 'shoes') ORDER BY id;
-ERROR:  query requires fields indexed with positions; field 'body' does not support positions
+ERROR:  this query requires token positions, but field 'body' is indexed without them
 DROP INDEX phrase_literal_idx;
 -- Default pdb.literal (record=basic, no positions indexed).
 CREATE INDEX phrase_literal_idx ON phrase_literal_test
@@ -48,13 +48,13 @@ SELECT id FROM phrase_literal_test WHERE body ### ARRAY['running shoes'] ORDER B
 (1 row)
 
 SELECT id FROM phrase_literal_test WHERE body ### ARRAY['running', 'shoes'] ORDER BY id;
-ERROR:  query requires fields indexed with positions; field 'body' does not support positions
+ERROR:  this query requires token positions, but field 'body' is indexed without them
 DROP INDEX phrase_literal_idx;
 -- Multi-token search_tokenizer on a record=basic literal_normalized field.
 CREATE INDEX phrase_literal_idx ON phrase_literal_test
     USING paradedb (id, (body::pdb.literal_normalized)) WITH (search_tokenizer = 'simple');
 SELECT id FROM phrase_literal_test WHERE body ### 'running shoes' ORDER BY id;
-ERROR:  query requires fields indexed with positions; field 'body' does not support positions
+ERROR:  this query requires token positions, but field 'body' is indexed without them
 SELECT id FROM phrase_literal_test WHERE body ### 'running' ORDER BY id;
  id 
 ----

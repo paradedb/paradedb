@@ -21,6 +21,7 @@ use super::mvcc::MvccSatisfies;
 use crate::api::{HashMap, HashSet};
 use crate::index::open_index;
 use crate::index::reader::io_stats::{S3Stats, Trace};
+use crate::postgres::access::check_planner_permissions;
 use crate::postgres::catalog::paradedb_index_oids;
 use crate::postgres::customscan::mpp::interrupt::{
     cancel_pending, handle_read_cancel, is_main_thread, read_cancel_pending,
@@ -30,15 +31,15 @@ use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::LinkedBytesList;
 use crate::postgres::storage::block::{
     FileEntry, SegmentFileDetails, SegmentMetaEntry, SegmentMetaEntryContent,
-    SegmentMetaEntryImmutable,
+    SegmentMetaEntryImmutable, bm25_max_free_space,
 };
 use crate::postgres::storage::metadata::MetaPage;
-use anyhow::{Context, Result, anyhow, bail, ensure};
-use cache::Probe;
+use anyhow::{Context, Error as AnyError, Result, bail, ensure};
 pub use cache::Scratch;
+use cache::{Pin, Probe};
 use paradedb_s3::{
-    BLOCK_BYTES, DigestBytes, MalformedGet, Object, Profile, RequestCancelled, Store, digest,
-    part_bytes,
+    BLOCK_BYTES, DigestBytes, GetObserver, MalformedGet, Object, Profile, RequestCancelled, Store,
+    digest, part_bytes,
 };
 use parking_lot::Mutex;
 use pgrx::{GucContext, GucFlags, GucRegistry, GucSetting, pg_sys};
@@ -46,7 +47,8 @@ use pgrx::{
     PgSubXactCallbackEvent, PgXactCallbackEvent, register_subxact_callback, register_xact_callback,
 };
 use serde::{Deserialize, Serialize};
-use std::cell::{Cell, RefCell};
+use std::borrow::Cow;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 use std::ffi::{CString, c_char};
@@ -56,15 +58,17 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tantivy::directory::{FileHandle, FileSlice, OwnedBytes};
 use tantivy::index::{SegmentComponent, SegmentId, SegmentMetaInventory};
 use tantivy::{Directory, HasLen, IndexMeta, Result as TantivyResult, TantivyError};
 
 const FORMAT: u8 = 1;
 const RANGE_BLOCKS: usize = 32;
+const MAX_CONCURRENT_GETS: usize = 2;
 const WINDOW_BYTES: usize = 8 * 1024 * 1024;
 const WINDOW_ENTRIES: usize = 64;
+const WINDOW_BLOCKS: usize = WINDOW_BYTES / BLOCK_BYTES;
 // Merges interleave the dictionary, postings and positions for every active input.
 const STREAMS_PER_INPUT: usize = 3;
 const VERIFY_ATTEMPTS: usize = 2;
@@ -292,6 +296,7 @@ fn read_parts(files: &Files, range: Range<usize>) -> Result<Vec<u8>> {
 
 #[derive(Default)]
 pub(super) struct Prepared {
+    pub migration: bool,
     pub files: HashMap<PathBuf, FileEntry>,
     pub references: Vec<Vec<u8>>,
 }
@@ -465,8 +470,9 @@ pub(super) fn prepare(
 
 #[derive(Debug, Default)]
 struct Window<K, V> {
-    entries: VecDeque<(K, V, usize)>,
+    entries: VecDeque<(K, V, usize, u64)>,
     bytes: usize,
+    clock: u64,
 }
 
 impl<K: Eq, V> Window<K, V> {
@@ -474,21 +480,29 @@ impl<K: Eq, V> Window<K, V> {
         Self {
             entries: VecDeque::new(),
             bytes: 0,
+            clock: 0,
         }
     }
 
     fn get(&mut self, key: &K) -> Option<&V> {
-        let slot = self.entries.iter().position(|(k, _, _)| k == key)?;
+        self.find(|k, _| k == key).map(|(_, v)| v)
+    }
+
+    fn find(&mut self, matches: impl Fn(&K, &V) -> bool) -> Option<(&K, &V)> {
+        let slot = self.entries.iter().position(|(k, v, _, _)| matches(k, v))?;
         if slot > 0 {
             let entry = self.entries.remove(slot).unwrap();
             self.entries.push_front(entry);
         }
-        Some(&self.entries[0].1)
+        self.clock += 1;
+        let (key, value, _, touched) = &mut self.entries[0];
+        *touched = self.clock;
+        Some((key, value))
     }
 
     fn remove(&mut self, key: &K) -> Option<V> {
-        let slot = self.entries.iter().position(|(k, _, _)| k == key)?;
-        let (_, value, bytes) = self.entries.remove(slot)?;
+        let slot = self.entries.iter().position(|(k, _, _, _)| k == key)?;
+        let (_, value, bytes, _) = self.entries.remove(slot)?;
         self.bytes -= bytes;
         Some(value)
     }
@@ -502,13 +516,15 @@ impl<K: Eq, V> Window<K, V> {
             self.bytes -= self.entries.pop_back().unwrap().2;
         }
         self.bytes += bytes;
-        self.entries.push_front((key, value, bytes));
+        self.clock += 1;
+        self.entries.push_front((key, value, bytes, self.clock));
     }
 }
 
 #[derive(Debug, Default)]
 struct Streams {
     recent: Window<(DigestBytes, usize), Vec<u8>>,
+    rejected: VecDeque<(DigestBytes, usize, u64)>,
     merging: HashMap<pg_sys::BlockNumber, VecDeque<(usize, Vec<u8>)>>,
 }
 
@@ -519,14 +535,50 @@ impl Streams {
                 bytes.get(range.start.checked_sub(*base)?..range.end.checked_sub(*base)?)
             });
         }
-        let block = range.start / BLOCK_BYTES;
-        let base = block * BLOCK_BYTES;
-        self.recent
-            .get(&(reader.identity, block))?
-            .get(range.start - base..range.end - base)
+        let ((_, base), bytes) = self.recent.find(|(id, base), bytes| {
+            *base <= range.start && range.end <= *base + bytes.len() && *id == reader.identity
+        })?;
+        bytes.get(range.start - *base..range.end - *base)
     }
 
-    fn insert(&mut self, reader: &Reader, base: usize, start: usize, data: &[u8]) {
+    fn admit_prefix(&mut self, reader: &Reader, base: usize, len: usize, tail: usize) -> bool {
+        let mut bytes = len + tail;
+        let mut entries = 1 + usize::from(tail > 0);
+        if self.recent.bytes + bytes <= WINDOW_BYTES
+            && self.recent.entries.len() + entries <= WINDOW_ENTRIES
+        {
+            return true;
+        }
+        let previous = self
+            .rejected
+            .iter()
+            .position(|(id, pos, _)| *pos == base && *id == reader.identity)
+            .and_then(|slot| self.rejected.remove(slot))
+            .map(|(_, _, when)| when);
+        // Only protect entries used since this prefix was last rejected, newest first.
+        for ((id, pos), _, size, touched) in &self.recent.entries {
+            if previous.is_some_and(|when| *touched <= when) {
+                break;
+            }
+            if len == BLOCK_BYTES
+                && *id == reader.identity
+                && *pos / BLOCK_BYTES == base / BLOCK_BYTES
+            {
+                continue;
+            }
+            bytes += size;
+            entries += 1;
+            if bytes > WINDOW_BYTES || entries > WINDOW_ENTRIES {
+                self.rejected.truncate(WINDOW_BLOCKS - 1);
+                self.rejected
+                    .push_front((reader.identity, base, self.recent.clock));
+                return false;
+            }
+        }
+        true
+    }
+
+    fn insert(&mut self, reader: &Reader, base: usize, start: usize, data: Cow<'_, [u8]>) {
         let inputs = self.merging.len();
         if let Some(buffers) = self.merging.get_mut(&reader.block) {
             let len = data.len().min(WINDOW_BYTES / inputs / STREAMS_PER_INPUT);
@@ -534,17 +586,152 @@ impl Streams {
             buffers.push_front((base + offset, data[offset..offset + len].to_vec()));
             buffers.truncate(STREAMS_PER_INPUT);
         } else if self.merging.is_empty() {
-            self.recent.insert(
-                (reader.identity, base / BLOCK_BYTES),
-                data.to_vec(),
-                data.len(),
-            );
+            if data.len() == BLOCK_BYTES
+                && self.recent.bytes < self.recent.entries.len() * BLOCK_BYTES
+            {
+                self.recent.entries.retain(|((id, pos), _, bytes, _)| {
+                    if *id == reader.identity && *pos / BLOCK_BYTES == base / BLOCK_BYTES {
+                        self.recent.bytes -= *bytes;
+                        return false;
+                    }
+                    true
+                });
+            } else if data.len() == SECTOR_BYTES
+                && self.get(reader, base..base + data.len()).is_some()
+            {
+                return;
+            }
+            let data = data.into_owned();
+            let bytes = data.capacity();
+            self.recent.insert((reader.identity, base), data, bytes);
         }
     }
 }
 
 type StreamWindow = Arc<Mutex<Streams>>;
-static FOOTERS: Mutex<Window<DigestBytes, Arc<Footer>>> = Mutex::new(Window::new());
+
+thread_local! {
+    static PLAN_WINDOW: RefCell<Option<OnceCell<StreamWindow>>> = const { RefCell::new(None) };
+}
+
+pub struct PlanningReads(Option<OnceCell<StreamWindow>>);
+
+impl PlanningReads {
+    pub fn enter() -> Self {
+        Self(PLAN_WINDOW.replace(Some(OnceCell::new())))
+    }
+}
+
+// We intentionally do NOT use `impl_safe_drop!` here because the Rust window must be restored on unwind without PostgreSQL calls.
+impl Drop for PlanningReads {
+    fn drop(&mut self) {
+        PLAN_WINDOW.set(self.0.take());
+    }
+}
+
+const SECTOR_BYTES: usize = pg_sys::BLCKSZ as usize;
+const SECTOR_BUDGET: usize = WINDOW_BYTES / 8;
+const SECTOR_SLOTS: usize = SECTOR_BUDGET / size_of::<Option<Sector>>();
+// Prefer one block read once the slices cover a quarter of a block, even if scattered.
+const DENSE_SECTORS: usize = BLOCK_BYTES / SECTOR_BYTES / 4;
+
+enum CachedRead {
+    Block,
+    Observe,
+    Learn,
+    Sector(DigestBytes),
+}
+
+#[derive(Clone, Copy)]
+struct Sector {
+    block: DigestBytes,
+    offset: usize,
+    hash: Option<DigestBytes>,
+}
+
+impl Sector {
+    fn requires_block(start: usize, end: usize, base: usize) -> bool {
+        let lo = start.max(base);
+        let hi = end.min(base.saturating_add(BLOCK_BYTES));
+        hi.saturating_sub(lo) > SECTOR_BYTES
+    }
+
+    fn slots(key: &DigestBytes) -> impl Iterator<Item = [usize; 2]> {
+        (0..BLOCK_BYTES)
+            .step_by(SECTOR_BYTES)
+            .map(|offset| Self::pair(key, offset))
+    }
+
+    fn pair(key: &DigestBytes, offset: usize) -> [usize; 2] {
+        // Aligned and crossing slices can start in the same sector.
+        let hash = u32::from_le_bytes(key[..size_of::<u32>()].try_into().unwrap()) as usize;
+        let index = hash ^ (2 * (offset / SECTOR_BYTES));
+        [index % SECTOR_SLOTS, (index ^ 1) % SECTOR_SLOTS]
+    }
+
+    fn slot(key: &DigestBytes, offset: usize) -> usize {
+        Self::pair(key, offset)[usize::from(!offset.is_multiple_of(SECTOR_BYTES))]
+    }
+}
+
+struct Metadata {
+    footers: Window<DigestBytes, Arc<Footer>>,
+    sectors: Vec<Option<Sector>>,
+}
+
+static METADATA: Mutex<Metadata> = Mutex::new(Metadata {
+    footers: Window::new(),
+    sectors: Vec::new(),
+});
+
+impl Metadata {
+    fn insert(&mut self, key: DigestBytes, footer: Arc<Footer>, bytes: usize) {
+        self.footers.insert(key, footer, bytes);
+        if self.footers.bytes > WINDOW_BYTES - SECTOR_BUDGET {
+            self.sectors = Vec::new();
+        }
+    }
+
+    fn prefer_block(&mut self, key: &DigestBytes) {
+        if !self.sectors.is_empty() {
+            for index in Sector::slots(key).flatten() {
+                let slot = &mut self.sectors[index];
+                if slot.is_some_and(|sector| sector.block == *key) {
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    fn lookup(&self, key: &DigestBytes, offset: usize) -> CachedRead {
+        if self.sectors.is_empty() {
+            return CachedRead::Observe;
+        }
+        let mut samples = 0;
+        for index in Sector::slots(key).flatten() {
+            if self.sectors[index].is_some_and(|sector| sector.block == *key) {
+                samples += 1;
+                if samples >= DENSE_SECTORS {
+                    return CachedRead::Block;
+                }
+            }
+        }
+        if samples == 0 {
+            return CachedRead::Observe;
+        }
+        self.sectors[Sector::slot(key, offset)]
+            .filter(|s| s.block == *key && s.offset == offset)
+            .and_then(|s| s.hash)
+            .map_or(CachedRead::Learn, CachedRead::Sector)
+    }
+
+    fn remember(&mut self, slot: usize, sector: Sector) {
+        if self.footers.bytes <= WINDOW_BYTES - SECTOR_BUDGET {
+            self.sectors.resize(SECTOR_SLOTS, None);
+            self.sectors[slot] = Some(sector);
+        }
+    }
+}
 
 #[derive(Debug)]
 struct Reader {
@@ -605,23 +792,37 @@ impl Readers {
         let mut map = self.readers.lock();
         let block = entry.starting_block;
         if let Entry::Vacant(slot) = map.entry(block) {
-            let (identity, descriptor, store) = run_on_main_thread(|_| -> Result<_> {
-                let bytes = unsafe { LinkedBytesList::open(index, block).read_all() };
-                let descriptor: Descriptor = serde_json::from_slice(&bytes)?;
-                ensure!(descriptor.format == FORMAT, "unsupported S3 descriptor");
-                let current = profile(&descriptor.profile)?;
-                ensure!(
-                    current.bucket == descriptor.location.bucket
-                        && current.region == descriptor.location.region
-                        && current.endpoint == descriptor.location.endpoint,
-                    "S3 profile no longer matches stored location"
-                );
-                let store = Store::new(current, read_cancel_pending, stalled);
-                Ok((digest(&bytes), descriptor, store))
-            })?;
+            let (identity, descriptor, store, trace, window) =
+                run_on_main_thread(|_| -> Result<_> {
+                    check_planner_permissions();
+                    let bytes = unsafe { LinkedBytesList::open(index, block).read_all() };
+                    let descriptor: Descriptor = serde_json::from_slice(&bytes)?;
+                    ensure!(descriptor.format == FORMAT, "unsupported S3 descriptor");
+                    let current = profile(&descriptor.profile)?;
+                    ensure!(
+                        current.bucket == descriptor.location.bucket
+                            && current.region == descriptor.location.region
+                            && current.endpoint == descriptor.location.endpoint,
+                        "S3 profile no longer matches stored location"
+                    );
+                    let store = Store::new(current, read_cancel_pending, stalled);
+                    Ok((
+                        digest(&bytes),
+                        descriptor,
+                        store,
+                        trace.or_else(Trace::current_explain),
+                        PLAN_WINDOW.with_borrow(|window| {
+                            window
+                                .as_ref()
+                                .map(|w| w.get_or_init(StreamWindow::default).clone())
+                        }),
+                    ))
+                })?;
             let admit = matches!(
                 style,
-                MvccSatisfies::Snapshot | MvccSatisfies::ParallelWorker(_)
+                MvccSatisfies::Snapshot
+                    | MvccSatisfies::LargestSegment
+                    | MvccSatisfies::ParallelWorker(_)
             );
             slot.insert(Arc::new(Reader {
                 block,
@@ -631,7 +832,11 @@ impl Readers {
                 footer: OnceLock::new(),
                 admit,
                 trace,
-                window: self.window.clone(),
+                window: if admit {
+                    window.unwrap_or_else(|| self.window.clone())
+                } else {
+                    self.window.clone()
+                },
             }));
         }
         Ok(Arc::new(Handle {
@@ -654,46 +859,79 @@ impl Reader {
         }
     }
 
+    fn block_key(&self, pos: usize, hash: &DigestBytes) -> DigestBytes {
+        const POS: usize = size_of::<DigestBytes>();
+        const HASH: usize = POS + size_of::<usize>();
+        let mut key = [0; HASH + size_of::<DigestBytes>()];
+        key[..POS].copy_from_slice(&self.identity);
+        key[POS..HASH].copy_from_slice(&pos.to_le_bytes());
+        key[HASH..].copy_from_slice(hash);
+        digest(&key)
+    }
+
+    fn transfer<T>(
+        &self,
+        read: impl FnOnce(Option<GetObserver>, &mut Duration) -> Result<T>,
+    ) -> Result<T> {
+        let observer = self.trace.as_ref().map(|_| GetObserver::default());
+        let start = Instant::now();
+        let mut local = Duration::ZERO;
+        let result = read(observer.clone(), &mut local);
+        let (requests, bytes) = observer.map(GetObserver::finish).unwrap_or_default();
+        self.record(S3Stats {
+            requests,
+            bytes,
+            download_us: start.elapsed().saturating_sub(local).as_micros() as u64,
+            ..Default::default()
+        });
+        result
+    }
+
+    fn verify(&self, result: Result<Vec<u8>>, expected: &[DigestBytes]) -> Result<Vec<u8>> {
+        let mut verified_bytes = 0;
+        let verified = result.as_ref().is_ok_and(|data| {
+            data.chunks(BLOCK_BYTES)
+                .map(|bytes| {
+                    verified_bytes += bytes.len() as u64;
+                    digest(bytes)
+                })
+                .eq(expected.iter().copied())
+        });
+        self.record(S3Stats {
+            verified_bytes,
+            ..Default::default()
+        });
+
+        let data = result?;
+        ensure!(verified, MalformedGet::Checksum);
+        Ok(data)
+    }
+
     fn download(
         &self,
         mut range: Range<usize>,
         mut expected: &[DigestBytes],
         required_end: usize,
+        mut initial_failure: Option<AnyError>,
     ) -> Result<Vec<u8>> {
-        #[cfg(feature = "pg_test")]
-        tests::cancel_at(c"pg_search.test_cancel_s3_offset", range.start);
         for attempt in 1..=VERIFY_ATTEMPTS {
             ensure!(!read_cancel_pending(), RequestCancelled);
-            let start = Instant::now();
-            let result = self.store.read(&self.descriptor.object, range.clone());
-            let received = match &result {
-                Ok(bytes) => bytes.len(),
-                Err(error) => match error.downcast_ref::<MalformedGet>() {
-                    Some(MalformedGet::Body { received }) => *received,
-                    _ => 0,
-                },
-            };
-            self.record(S3Stats {
-                requests: 1,
-                bytes: received as u64,
-                download_us: start.elapsed().as_micros() as u64,
-                ..Default::default()
-            });
-            let failure = match result {
-                Ok(data)
-                    if data
-                        .chunks(BLOCK_BYTES)
-                        .map(digest)
-                        .eq(expected.iter().copied()) =>
-                {
-                    return Ok(data);
+            let failure = if let Some(error) = initial_failure.take() {
+                error
+            } else {
+                let result = self.transfer(|observer, _| {
+                    self.store
+                        .read_with_progress(&self.descriptor.object, range.clone(), observer)
+                });
+                match self.verify(result, expected) {
+                    Ok(data) => return Ok(data),
+                    Err(error) => error,
                 }
-                Ok(_) => anyhow!("S3 checksum mismatch"),
-                Err(error) if error.is::<RequestCancelled>() => return Err(error),
-                Err(error) if range.end > required_end || error.is::<MalformedGet>() => error,
-                Err(error) => return Err(error),
             };
-            if attempt == VERIFY_ATTEMPTS {
+            if attempt == VERIFY_ATTEMPTS
+                || failure.is::<RequestCancelled>()
+                || range.end <= required_end && !failure.is::<MalformedGet>()
+            {
                 return Err(failure);
             }
             // Retry only the required range if the optional block failed.
@@ -705,14 +943,81 @@ impl Reader {
         unreachable!()
     }
 
+    fn read_cached(
+        &self,
+        pin: &Pin,
+        pos: usize,
+        key: DigestBytes,
+        hash: DigestBytes,
+        len: usize,
+        wanted: Range<usize>,
+    ) -> Option<(usize, Vec<u8>)> {
+        let aligned = wanted.start / SECTOR_BYTES * SECTOR_BYTES;
+        let offset = if wanted.end > aligned + SECTOR_BYTES {
+            wanted.start
+        } else {
+            aligned
+        };
+        let narrow =
+            self.admit && len == BLOCK_BYTES && !wanted.is_empty() && wanted.len() <= SECTOR_BYTES;
+        let read = if narrow {
+            let pressure = {
+                let window = self.window.lock();
+                let recent = &window.recent;
+                recent.entries.len() == WINDOW_ENTRIES
+                    && recent.bytes + BLOCK_BYTES <= WINDOW_BYTES
+                    && recent.entries.iter().any(|((id, base), _, _, _)| {
+                        *id == self.identity && *base / BLOCK_BYTES == pos / BLOCK_BYTES
+                    })
+            };
+            if pressure {
+                CachedRead::Block
+            } else {
+                METADATA.lock().lookup(&key, offset)
+            }
+        } else {
+            CachedRead::Block
+        };
+        let (range, expected) = match read {
+            CachedRead::Sector(hash) => (offset..offset + SECTOR_BYTES, hash),
+            _ => (0..len, hash),
+        };
+        let bytes = pin.read(range.clone()).ok()?;
+        let valid = digest(&bytes) == expected;
+        self.record(S3Stats {
+            hits: u64::from(valid),
+            verified_bytes: bytes.len() as u64,
+            ..Default::default()
+        });
+        if !valid {
+            return None;
+        }
+        if matches!(read, CachedRead::Observe | CachedRead::Learn) {
+            // Wider reads already verify the whole block, so they retire the sample.
+            let hash = matches!(read, CachedRead::Learn)
+                .then(|| digest(&bytes[offset..offset + SECTOR_BYTES]));
+            METADATA.lock().remember(
+                Sector::slot(&key, offset),
+                Sector {
+                    block: key,
+                    offset,
+                    hash,
+                },
+            );
+        }
+        Some((range.start, bytes))
+    }
+
     fn blocks(
         &self,
-        start: usize,
-        limit: usize,
+        span: Range<usize>,
+        wanted: Range<usize>,
         hashes: &[DigestBytes],
         read_ahead: bool,
-        mut emit: impl FnMut(usize, &[u8]),
+        mut cached: &[usize],
+        mut emit: impl FnMut(usize, Cow<'_, [u8]>),
     ) -> Result<bool> {
+        let Range { start, end: limit } = span;
         ensure!(
             start <= limit
                 && (limit - start).div_ceil(BLOCK_BYTES) + usize::from(read_ahead) == hashes.len(),
@@ -720,64 +1025,137 @@ impl Reader {
         );
         let required = hashes.len() - usize::from(read_ahead);
         let mut cacheable = self.admit;
+        let byte_range = |span: &Range<usize>| {
+            let end = if span.end > required {
+                limit + BLOCK_BYTES
+            } else {
+                start.saturating_add(span.end * BLOCK_BYTES).min(limit)
+            };
+            start + span.start * BLOCK_BYTES..end
+        };
         let mut i = 0;
         while i < required {
             ensure!(!read_cancel_pending(), RequestCancelled);
-            let offset = start + i * BLOCK_BYTES;
+            let mut spans = Vec::<Range<usize>>::new();
             let mut pins = Vec::new();
-            for (j, hash) in hashes.iter().enumerate().skip(i).take(RANGE_BLOCKS) {
+            for (j, hash) in hashes.iter().enumerate().skip(i) {
+                if pins.len() == RANGE_BLOCKS {
+                    break;
+                }
+                if j > 0 && j.is_multiple_of(RANGE_BLOCKS) {
+                    ensure!(!read_cancel_pending(), RequestCancelled);
+                }
+                let adjacent = spans.last().is_some_and(|span| span.end == j);
+                // Don't hold a reservation to search a long tail or split a later run.
+                if !adjacent
+                    && (spans.len() == MAX_CONCURRENT_GETS
+                        || j == required
+                        || !pins.is_empty() && required - j > RANGE_BLOCKS - pins.len())
+                {
+                    break;
+                }
                 let pos = start + j * BLOCK_BYTES;
-                let mut key = self.identity.to_vec();
-                key.extend_from_slice(&pos.to_le_bytes());
-                key.extend_from_slice(hash);
-                match cache::probe(digest(&key), self.admit) {
+                if cached.first() == Some(&(pos / BLOCK_BYTES)) {
+                    cached = &cached[1..];
+                    i += 1;
+                    continue;
+                }
+                let key = self.block_key(pos, hash);
+                if self.admit && Sector::requires_block(wanted.start, wanted.end, pos) {
+                    METADATA.lock().prefer_block(&key);
+                }
+                let pin = match cache::probe(key, self.admit) {
                     Probe::Bypass => {
                         cacheable = false;
-                        pins.push(None);
+                        None
                     }
-                    Probe::Fill(pin) => pins.push(Some(pin)),
-                    Probe::Busy if pins.is_empty() => {
-                        #[cfg(feature = "pg_test")]
-                        tests::cancel_at(c"pg_search.test_cancel_s3_wait_offset", pos);
-                        let begin = Instant::now();
-                        cache::wait()?;
-                        self.record(S3Stats {
-                            wait_us: begin.elapsed().as_micros() as u64,
-                            ..Default::default()
-                        });
-                        break;
-                    }
-                    Probe::Hit(pin) if pins.is_empty() => {
-                        match pin.read((limit - pos).min(BLOCK_BYTES)) {
-                            Ok(bytes) if digest(&bytes) == *hash => {
-                                self.record(S3Stats {
-                                    hits: 1,
-                                    ..Default::default()
-                                });
-                                emit(pos, &bytes);
-                                i += 1;
-                            }
-                            _ => pin.invalidate(),
+                    Probe::Fill(pin) => Some(pin),
+                    Probe::Busy => {
+                        if pins.is_empty() {
+                            #[cfg(feature = "pg_test")]
+                            tests::cancel_at(c"pg_search.test_cancel_s3_wait_offset", pos);
+                            let begin = Instant::now();
+                            cache::wait()?;
+                            self.record(S3Stats {
+                                wait_us: begin.elapsed().as_micros() as u64,
+                                ..Default::default()
+                            });
                         }
                         break;
                     }
-                    Probe::Busy | Probe::Hit(_) => break,
-                }
-            }
-            if !pins.is_empty() {
-                let stop = if i + pins.len() > required {
-                    limit + BLOCK_BYTES
-                } else {
-                    offset.saturating_add(pins.len() * BLOCK_BYTES).min(limit)
+                    Probe::Hit(_) if j == required || !pins.is_empty() && wanted.is_empty() => {
+                        break;
+                    }
+                    Probe::Hit(pin) => {
+                        let len = (limit - pos).min(BLOCK_BYTES);
+                        let requested = wanted.start.saturating_sub(pos)
+                            ..wanted.end.saturating_sub(pos).min(len);
+                        let Some((offset, bytes)) =
+                            self.read_cached(&pin, pos, key, *hash, len, requested)
+                        else {
+                            pin.invalidate();
+                            break;
+                        };
+                        emit(pos + offset, Cow::Owned(bytes));
+                        i += 1;
+                        continue;
+                    }
                 };
-                let data = self.download(offset..stop, &hashes[i..i + pins.len()], limit)?;
-                for (bytes, pin) in data.chunks(BLOCK_BYTES).zip(pins) {
-                    if let Some(pin) = pin {
+                if adjacent {
+                    spans.last_mut().unwrap().end += 1;
+                } else {
+                    #[cfg(feature = "pg_test")]
+                    tests::cancel_at(c"pg_search.test_cancel_s3_offset", pos);
+                    spans.push(j..j + 1);
+                }
+                pins.push(pin);
+                i += 1;
+            }
+            let mut publish = |index: usize, data: Vec<u8>| {
+                let offset = start + spans[index].start * BLOCK_BYTES;
+                let first_pin = if index == 0 { 0 } else { spans[0].len() };
+                for (block, (bytes, pin)) in data
+                    .chunks(BLOCK_BYTES)
+                    .zip(&mut pins[first_pin..])
+                    .enumerate()
+                {
+                    if let Some(pin) = pin.take() {
                         pin.publish(bytes);
                     }
-                    emit(start + i * BLOCK_BYTES, bytes);
-                    i += 1;
+                    emit(offset + block * BLOCK_BYTES, Cow::Borrowed(bytes));
                 }
+            };
+            let mut failures = [None, None];
+            if let [left, right] = spans.as_slice() {
+                ensure!(!read_cancel_pending(), RequestCancelled);
+                self.transfer(|observer, local| {
+                    self.store.read_pair(
+                        &self.descriptor.object,
+                        byte_range(left),
+                        byte_range(right),
+                        observer,
+                        |index, result| {
+                            let begin = Instant::now();
+                            match self.verify(result, &hashes[spans[index].clone()]) {
+                                Ok(data) => publish(index, data),
+                                Err(error) => failures[index] = Some(error),
+                            }
+                            *local += begin.elapsed();
+                        },
+                    )
+                })?;
+            }
+            for (index, span) in spans.iter().enumerate() {
+                if spans.len() == MAX_CONCURRENT_GETS && failures[index].is_none() {
+                    continue;
+                }
+                let data = self.download(
+                    byte_range(span),
+                    &hashes[span.clone()],
+                    limit,
+                    failures[index].take(),
+                )?;
+                publish(index, data);
             }
         }
         Ok(cacheable)
@@ -788,26 +1166,40 @@ impl Reader {
             return Ok(footer);
         }
         let d = &self.descriptor;
+        let cached = if self.admit {
+            METADATA.lock().footers.get(&self.identity).cloned()
+        } else {
+            None
+        };
         let mut tail = Vec::new();
         let cacheable = self.blocks(
-            d.footer_start,
-            d.object.length,
+            d.footer_start..d.object.length,
+            0..0,
             &d.footer_blocks,
             false,
-            |_, bytes| tail.extend_from_slice(bytes),
+            &[],
+            |_, bytes| {
+                if cached.is_none() {
+                    tail.extend_from_slice(&bytes)
+                }
+            },
         )?;
-        ensure!(digest(&tail) == d.footer_hash, "invalid S3 footer hash");
-        // Reuse only the decode. Every open still checks the profile and verifies the cached bytes.
-        if cacheable && let Some(footer) = FOOTERS.lock().get(&self.identity).cloned() {
+        // The descriptor pins both the verified blocks and the already checked whole-footer hash.
+        if let Some(footer) = cached {
             return Ok(self.footer.get_or_init(|| footer));
         }
+        ensure!(digest(&tail) == d.footer_hash, "invalid S3 footer hash");
         ensure!(tail.len() >= TRAILER, "truncated S3 footer");
         let (body, trailer) = tail.split_at(tail.len() - TRAILER);
         ensure!(
             u64::from_le_bytes(trailer.try_into()?) == body.len() as u64,
             "invalid S3 trailer"
         );
-        let footer: Footer = serde_json::from_slice(body)?;
+        self.record(S3Stats {
+            footer_decodes: 1,
+            ..Default::default()
+        });
+        let mut footer: Footer = serde_json::from_slice(body)?;
         let mut offset = 0usize;
         for file in &footer.files {
             ensure!(file.offset == offset, "invalid S3 component offset");
@@ -819,6 +1211,7 @@ impl Reader {
             offset == d.footer_start && footer.checksums.len() == offset.div_ceil(BLOCK_BYTES),
             "invalid S3 footer"
         );
+        footer.checksums.shrink_to_fit();
         let footer = Arc::new(footer);
         if cacheable {
             let bytes = footer.checksums.capacity() * size_of::<DigestBytes>()
@@ -828,7 +1221,7 @@ impl Reader {
                     .iter()
                     .map(|f| f.name.capacity())
                     .sum::<usize>();
-            FOOTERS.lock().insert(self.identity, footer.clone(), bytes);
+            METADATA.lock().insert(self.identity, footer.clone(), bytes);
         }
         Ok(self.footer.get_or_init(|| footer))
     }
@@ -866,7 +1259,7 @@ impl Handle {
         ensure!(file.length == self.len, "S3 component length mismatch");
         let start = file.offset + range.start;
         let end = file.offset + range.end;
-        let mut result = Vec::with_capacity(range.len());
+        let mut result = vec![0; range.len()];
         let mut first = start / BLOCK_BYTES;
         let last = end.div_ceil(BLOCK_BYTES);
         let sequential = self.reader.admit
@@ -874,57 +1267,89 @@ impl Handle {
             && self.positions_end.swap(range.end, Ordering::Relaxed) == range.start
             && range.start != 0
             && range.len() == BLOCK_BYTES;
-        ensure!(!read_cancel_pending(), RequestCancelled);
-        // A logical file block can straddle two packed blocks. Reuse the preceding read's tail.
-        let read_ahead = {
+        let initial = first;
+        let mut cached = Vec::new();
+        for batch in (initial..last).step_by(RANGE_BLOCKS) {
+            ensure!(!read_cancel_pending(), RequestCancelled);
             let mut window = self.reader.window.lock();
-            while first < last {
-                let base = first * BLOCK_BYTES;
+            for block in batch..last.min(batch + RANGE_BLOCKS) {
+                let base = block * BLOCK_BYTES;
                 let span = start.max(base)..end.min(base.saturating_add(BLOCK_BYTES));
-                let Some(bytes) = window.get(&self.reader, span) else {
-                    break;
-                };
-                result.extend_from_slice(bytes);
-                first += 1;
+                if let Some(bytes) = window.get(&self.reader, span.clone()) {
+                    result[span.start - start..span.end - start].copy_from_slice(bytes);
+                    if block == first {
+                        first += 1;
+                    } else {
+                        cached.push(block);
+                    }
+                }
             }
-            sequential
-                && first < last
-                && last < (file.offset + file.length) / BLOCK_BYTES
-                && window
-                    .get(&self.reader, last * BLOCK_BYTES..(last + 1) * BLOCK_BYTES)
-                    .is_none()
-        };
-        if first == last {
-            return Ok(OwnedBytes::new(result));
         }
-        let limit = last
-            .saturating_mul(BLOCK_BYTES)
-            .min(self.reader.descriptor.footer_start);
-        self.reader.blocks(
-            first * BLOCK_BYTES,
-            limit,
-            &footer.checksums[first..last + usize::from(read_ahead)],
-            read_ahead,
-            |base, data| {
-                if base < end {
-                    result.extend_from_slice(
-                        &data[start.saturating_sub(base)..end.min(base + data.len()) - base],
-                    );
+        let read_ahead = sequential
+            && first < last
+            && cached.last() != Some(&(last - 1))
+            && last < (file.offset + file.length) / BLOCK_BYTES
+            && self
+                .reader
+                .window
+                .lock()
+                .get(&self.reader, last * BLOCK_BYTES..(last + 1) * BLOCK_BYTES)
+                .is_none();
+        if self.reader.admit && range.len() > SECTOR_BYTES && !METADATA.lock().sectors.is_empty() {
+            for block in (initial..first).chain(cached.iter().copied()) {
+                let pos = block * BLOCK_BYTES;
+                if Sector::requires_block(start, end, pos) {
+                    let key = self.reader.block_key(pos, &footer.checksums[block]);
+                    METADATA.lock().prefer_block(&key);
                 }
-                if base + data.len() >= limit {
-                    self.reader
-                        .window
-                        .lock()
-                        .insert(&self.reader, base, start, data);
-                }
-            },
-        )?;
+            }
+        }
+        if first < last {
+            let limit = last
+                .saturating_mul(BLOCK_BYTES)
+                .min(self.reader.descriptor.footer_start);
+            let keep_prefix = self.reader.admit && range.len() < WINDOW_BYTES;
+            let mut tail_bytes = if cached.last() == Some(&(last - 1)) {
+                0
+            } else {
+                limit - (last - 1) * BLOCK_BYTES
+            };
+            self.reader.blocks(
+                first * BLOCK_BYTES..limit,
+                start..end,
+                &footer.checksums[first..last + usize::from(read_ahead)],
+                read_ahead,
+                &cached,
+                |base, data| {
+                    if base < end {
+                        let lo = start.max(base);
+                        let hi = end.min(base + data.len());
+                        result[lo - start..hi - start].copy_from_slice(&data[lo - base..hi - base]);
+                    }
+                    let tail = base + data.len() >= end;
+                    if tail || keep_prefix {
+                        if tail {
+                            tail_bytes = 0;
+                        }
+                        let mut window = self.reader.window.lock();
+                        if tail || window.admit_prefix(&self.reader, base, data.len(), tail_bytes) {
+                            window.insert(&self.reader, base, start, data);
+                        }
+                    }
+                },
+            )?;
+        }
         Ok(OwnedBytes::new(result))
     }
 }
 impl FileHandle for Handle {
     fn storage_block_len(&self) -> Option<usize> {
-        Some(BLOCK_BYTES)
+        // Price vector reads in the same logical pages as local indexes.
+        Some(if self.file == "vec" {
+            bm25_max_free_space()
+        } else {
+            BLOCK_BYTES
+        })
     }
 
     fn read_bytes(&self, range: Range<usize>) -> io::Result<OwnedBytes> {
@@ -1052,6 +1477,7 @@ pub fn migrate(index: &PgSearchRelation, source: SegmentMetaEntry) -> Result<()>
     }
     upload(index, base, &mut entries)?;
     upload(index, masks, &mut entries)?;
+    entries.migration = true;
     directory.save_metas(&meta, &previous, &mut entries)?;
     Ok(())
 }
@@ -1076,6 +1502,686 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn fixture_reader(key: &str, length: usize, tail: &[u8]) -> Reader {
+        assert!(unsafe { pg_sys::superuser() });
+        let location = profile("test").unwrap();
+        assert!(
+            location
+                .endpoint
+                .as_ref()
+                .is_some_and(|s| s.starts_with("http://127.0.0.1:"))
+        );
+        let descriptor = Descriptor {
+            format: FORMAT,
+            profile: "test".into(),
+            object: Object {
+                key: key.into(),
+                version: "v0".into(),
+                length: length + tail.len(),
+            },
+            footer_start: length,
+            footer_hash: digest(tail),
+            footer_blocks: tail.chunks(BLOCK_BYTES).map(digest).collect(),
+            location: location.clone(),
+        };
+        Reader {
+            block: 0,
+            identity: digest(&serde_json::to_vec(&descriptor).unwrap()),
+            descriptor,
+            store: Store::new(location, read_cancel_pending, stalled),
+            footer: OnceLock::new(),
+            admit: true,
+            trace: Some(Trace::s3_only()),
+            window: StreamWindow::default(),
+        }
+    }
+
+    #[pg_extern]
+    fn test_s3_footer_working_set() {
+        const CHECKSUM_COUNTS: [usize; 8] = [5272, 16434, 20720, 23505, 22070, 23429, 32504, 34590];
+        let mut readers = Vec::new();
+        for count in CHECKSUM_COUNTS {
+            let length = count * BLOCK_BYTES;
+            let footer = Footer {
+                files: vec![Component {
+                    name: "vec".into(),
+                    offset: 0,
+                    length,
+                }],
+                checksums: vec![[0; size_of::<DigestBytes>()]; count],
+            };
+            let mut tail = serde_json::to_vec(&footer).unwrap();
+            tail.extend_from_slice(&(tail.len() as u64).to_le_bytes());
+            let reader = fixture_reader("footers", length, &tail);
+            for (i, bytes) in tail.chunks(BLOCK_BYTES).enumerate() {
+                let key = reader.block_key(length + i * BLOCK_BYTES, &digest(bytes));
+                let Probe::Fill(pin) = cache::probe(key, true) else {
+                    panic!("test fixture needs a cold shared cache");
+                };
+                pin.publish(bytes);
+            }
+            assert_eq!(reader.footer().unwrap().checksums.len(), count);
+            readers.push(reader);
+        }
+        let mut hits = 0;
+        for mut reader in readers {
+            let before = reader.footer.take().unwrap();
+            reader.footer().unwrap();
+            hits += usize::from(Arc::ptr_eq(&before, reader.footer.get().unwrap()));
+        }
+        assert_eq!(hits, CHECKSUM_COUNTS.len());
+        let mut meta = METADATA.lock();
+        meta.remember(
+            0,
+            Sector {
+                block: [0; size_of::<DigestBytes>()],
+                offset: 0,
+                hash: Some([0; size_of::<DigestBytes>()]),
+            },
+        );
+        assert!(!meta.sectors.is_empty());
+        let retained = |meta: &Metadata| {
+            meta.footers
+                .entries
+                .iter()
+                .map(|(_, f, _, _)| {
+                    f.checksums.capacity() * size_of::<DigestBytes>()
+                        + f.files.capacity() * size_of::<Component>()
+                        + f.files.iter().map(|c| c.name.capacity()).sum::<usize>()
+                })
+                .sum::<usize>()
+                + meta.sectors.capacity() * size_of::<Option<Sector>>()
+        };
+        assert_eq!(
+            retained(&meta),
+            meta.footers.bytes + meta.sectors.capacity() * size_of::<Option<Sector>>()
+        );
+        assert!(retained(&meta) <= WINDOW_BYTES);
+        let key = digest(b"boundary");
+        for extra in [0, size_of::<DigestBytes>()] {
+            let count = (WINDOW_BYTES + extra) / size_of::<DigestBytes>();
+            let footer = Arc::new(Footer {
+                files: Vec::new(),
+                checksums: Vec::with_capacity(count),
+            });
+            let bytes = footer.checksums.capacity() * size_of::<DigestBytes>();
+            assert_eq!(bytes, WINDOW_BYTES + extra);
+            meta.insert(key, footer.clone(), bytes);
+            assert_eq!(retained(&meta), WINDOW_BYTES);
+            assert!(meta.sectors.is_empty());
+            assert_eq!(
+                Arc::ptr_eq(&footer, meta.footers.get(&key).unwrap()),
+                extra == 0
+            );
+        }
+    }
+
+    const HEADER: usize = 13;
+    const PARTIAL: usize = 29;
+
+    fn packed_handle(key: &str, payload: &[u8]) -> Handle {
+        let data = &payload[HEADER..];
+        let reader = fixture_reader(key, payload.len(), &[]);
+        reader
+            .footer
+            .set(Arc::new(Footer {
+                files: vec![Component {
+                    name: "vec".into(),
+                    offset: HEADER,
+                    length: data.len(),
+                }],
+                checksums: payload.chunks(BLOCK_BYTES).map(digest).collect(),
+            }))
+            .unwrap();
+        Handle {
+            reader: Arc::new(reader),
+            file: "vec".into(),
+            len: data.len(),
+            positions_end: AtomicUsize::new(0),
+        }
+    }
+
+    fn packed_pattern(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|i| (i ^ (i >> u8::BITS) ^ (i / BLOCK_BYTES)) as u8)
+            .collect()
+    }
+
+    fn packed_data() -> Vec<u8> {
+        packed_pattern(3 * BLOCK_BYTES + PARTIAL)
+    }
+
+    #[pg_extern]
+    fn test_s3_prime_verified_sector() {
+        let payload = packed_data();
+        let start = BLOCK_BYTES - HEADER;
+        for expected in [BLOCK_BYTES, BLOCK_BYTES, SECTOR_BYTES] {
+            let handle = packed_handle("ranges", &payload);
+            assert_eq!(
+                handle.read_bytes(start..start + 1).unwrap().as_slice(),
+                &[1]
+            );
+            let stats = handle.reader.trace.as_ref().unwrap().s3();
+            assert_eq!(stats.requests, 0);
+            assert_eq!(stats.verified_bytes, expected as u64);
+            let other = packed_handle("ranges", &payload);
+            let pos = 2 * BLOCK_BYTES + SECTOR_BYTES + HEADER;
+            let start = pos - HEADER;
+            assert_eq!(
+                other.read_bytes(start..start + PARTIAL).unwrap().as_slice(),
+                &payload[pos..pos + PARTIAL]
+            );
+            let stats = other.reader.trace.as_ref().unwrap().s3();
+            assert_eq!(stats.hits, 1);
+            assert_eq!(stats.requests, 0);
+            assert_eq!(stats.verified_bytes, expected as u64);
+        }
+    }
+
+    #[pg_extern]
+    fn test_s3_dense_sectors() {
+        const SECTORS: usize = BLOCK_BYTES / SECTOR_BYTES;
+        let payload = packed_data();
+        let mut work = Vec::new();
+        for _ in 0..SECTORS + 2 {
+            let handle = packed_handle("ranges", &payload);
+            for sector in 0..SECTORS {
+                let start = BLOCK_BYTES + sector * SECTOR_BYTES;
+                let actual = handle.read_bytes(start..start + 1).unwrap();
+                assert_eq!(
+                    actual.as_slice(),
+                    &payload[HEADER + start..HEADER + start + 1]
+                );
+            }
+            let stats = handle.reader.trace.as_ref().unwrap().s3();
+            assert_eq!(stats.requests, 0);
+            work.push((stats.hits, stats.verified_bytes));
+        }
+        let peak = SECTORS / 4;
+        assert!(
+            work.iter().all(|&(hits, bytes)| hits <= (peak + 1) as u64
+                && bytes <= (BLOCK_BYTES + peak * SECTOR_BYTES) as u64),
+            "{work:?}"
+        );
+        assert_eq!(work.last(), Some(&(1, BLOCK_BYTES as u64)));
+    }
+
+    fn check_slice(handle: &Handle, payload: &[u8], pos: usize, width: usize) {
+        let start = pos - HEADER;
+        assert_eq!(
+            handle.read_bytes(start..start + width).unwrap().as_slice(),
+            &payload[pos..pos + width]
+        );
+    }
+
+    fn packed_cycle(
+        blocks: usize,
+        opens: usize,
+        mut exercise: impl FnMut(&Handle, &[u8], usize),
+    ) -> Vec<(u64, u64)> {
+        let payload = packed_pattern(blocks * BLOCK_BYTES);
+        // Keep the slot layout independent of the fixture's random port.
+        let identity = digest(&payload);
+        let open = || {
+            let mut handle = packed_handle("batches", &payload);
+            Arc::get_mut(&mut handle.reader).unwrap().identity = identity;
+            handle
+        };
+        let prime = open();
+        prime.read_bytes(0..prime.len).unwrap();
+        drop(prime);
+        let mut work = Vec::new();
+        for round in 0..opens {
+            let handle = open();
+            exercise(&handle, &payload, round);
+            let stats = handle.reader.trace.as_ref().unwrap().s3();
+            assert_eq!(stats.requests, 0);
+            work.push((stats.hits, stats.verified_bytes));
+        }
+        work
+    }
+
+    fn sector_cycle(
+        blocks: usize,
+        reads: usize,
+        width: usize,
+        offset: usize,
+        stride: usize,
+    ) -> Vec<(u64, u64)> {
+        const PASSES: usize = 10;
+        packed_cycle(blocks, reads + 2, |handle, payload, _| {
+            for _ in 0..PASSES {
+                for base in (0..payload.len()).step_by(BLOCK_BYTES) {
+                    for index in 0..reads {
+                        let pos = base + offset + index * stride;
+                        check_slice(handle, payload, pos, width);
+                    }
+                }
+            }
+        })
+    }
+
+    #[pg_extern]
+    fn test_s3_pressure_is_local() {
+        const READS: usize = 4;
+        const BLOCKS: usize = WINDOW_ENTRIES / READS;
+        const TRAIN: usize = READS + 2;
+        let width = SECTOR_BYTES.min((DENSE_SECTORS - 1) * SECTOR_BYTES / (READS + 2));
+        let last = (BLOCKS - 1) * BLOCK_BYTES;
+        let work = packed_cycle(BLOCKS, TRAIN + 2, |handle, payload, round| {
+            if round >= TRAIN {
+                check_slice(handle, payload, last + width, width);
+                return;
+            }
+            for base in (0..payload.len()).step_by(BLOCK_BYTES) {
+                for i in 1..=READS {
+                    check_slice(handle, payload, base + i * width, width);
+                }
+            }
+            if round == TRAIN - 1 {
+                check_slice(handle, payload, last + (READS + 1) * width, width);
+            }
+        });
+        assert!(
+            work[TRAIN..]
+                .iter()
+                .all(|&sample| sample == (1, SECTOR_BYTES as u64)),
+            "{work:?}"
+        );
+    }
+
+    #[pg_extern]
+    fn test_s3_full_blocks_replace_slices() {
+        const BLOCKS: usize = WINDOW_BYTES / BLOCK_BYTES;
+        const KIB: usize = 1024;
+        const WIDTH: usize = 8 * KIB;
+        const OFFSETS: [usize; 3] = [8 * KIB, 18 * KIB, 20 * KIB];
+        const MIXED: usize = 2;
+        const PASSES: usize = 10;
+        let work = packed_cycle(BLOCKS, OFFSETS.len() + 2, |handle, payload, _| {
+            for _ in 0..PASSES {
+                for block in 0..BLOCKS {
+                    let base = block * BLOCK_BYTES;
+                    if block < MIXED {
+                        for offset in OFFSETS {
+                            check_slice(handle, payload, base + offset, WIDTH);
+                        }
+                    } else {
+                        check_slice(handle, payload, base + WIDTH, 2 * WIDTH);
+                    }
+                }
+            }
+        });
+        let limit = BLOCKS + MIXED * (OFFSETS.len() - 1);
+        assert!(
+            work.iter().all(|&(hits, _)| hits <= limit as u64),
+            "{work:?}"
+        );
+    }
+
+    #[pg_extern]
+    fn test_s3_sector_pressure(sparse: bool) {
+        const SLICE: usize = 8 * 1024;
+        let reads = if sparse { 4 } else { 8 };
+        let blocks = if sparse { 18 } else { 9 };
+        let work = sector_cycle(blocks, reads, SLICE, SLICE, SLICE);
+        assert!(
+            work.iter()
+                .all(|&(hits, _)| hits <= (WINDOW_ENTRIES + 2 * blocks) as u64),
+            "{work:?}"
+        );
+        if !sparse {
+            assert_eq!(
+                work.last(),
+                Some(&(blocks as u64, (blocks * BLOCK_BYTES) as u64)),
+                "{work:?}"
+            );
+        }
+    }
+
+    #[pg_extern]
+    fn test_s3_strided_sectors() {
+        const STRIDE: usize = 2 * SECTOR_BYTES;
+        const READS: usize = BLOCK_BYTES / STRIDE;
+        const BLOCKS: usize = WINDOW_ENTRIES / READS + 1;
+        let payload_len = BLOCKS * BLOCK_BYTES;
+        let work = sector_cycle(BLOCKS, READS, SECTOR_BYTES, SECTOR_BYTES / 2, STRIDE);
+        let peak = BLOCKS * (BLOCK_BYTES / SECTOR_BYTES / 4);
+        assert!(
+            work.iter()
+                .all(|&(hits, bytes)| hits <= (BLOCKS + peak) as u64
+                    && bytes <= (payload_len + peak * SECTOR_BYTES) as u64),
+            "{work:?}"
+        );
+        assert_eq!(
+            work.last(),
+            Some(&(BLOCKS as u64, payload_len as u64)),
+            "{work:?}"
+        );
+    }
+
+    #[pg_extern]
+    fn test_s3_mixed_width() {
+        const NARROW_READS: usize = 8;
+        let payload = packed_data();
+        let crossing = SECTOR_BYTES - HEADER - 1;
+        for expected in [BLOCK_BYTES, BLOCK_BYTES, SECTOR_BYTES] {
+            let handle = packed_handle("ranges", &payload);
+            assert_eq!(
+                handle
+                    .read_bytes(crossing..crossing + PARTIAL)
+                    .unwrap()
+                    .as_slice(),
+                &payload[SECTOR_BYTES - 1..SECTOR_BYTES - 1 + PARTIAL]
+            );
+            assert_eq!(
+                handle.reader.trace.as_ref().unwrap().s3().verified_bytes,
+                expected as u64
+            );
+            let aligned = packed_handle("ranges", &payload);
+            assert_eq!(
+                aligned.read_bytes(0..1).unwrap().as_slice(),
+                &payload[HEADER..HEADER + 1]
+            );
+        }
+        let mut work = Vec::new();
+        let middle = BLOCK_BYTES - HEADER;
+        for _ in 0..NARROW_READS + 3 {
+            let handle = packed_handle("ranges", &payload);
+            for i in 0..NARROW_READS {
+                let pos = middle + i * 2 * SECTOR_BYTES;
+                assert_eq!(
+                    handle.read_bytes(pos..pos + 1).unwrap().as_slice(),
+                    &payload[HEADER + pos..HEADER + pos + 1]
+                );
+            }
+            let end = middle + 2 * SECTOR_BYTES;
+            assert_eq!(
+                handle.read_bytes(middle..end).unwrap().as_slice(),
+                &payload[BLOCK_BYTES..HEADER + end]
+            );
+            let stats = handle.reader.trace.as_ref().unwrap().s3();
+            assert_eq!(stats.requests, 0);
+            work.push((stats.hits, stats.verified_bytes));
+        }
+        assert!(
+            work.iter().all(|&sample| sample == (1, BLOCK_BYTES as u64)),
+            "{work:?}"
+        );
+    }
+
+    #[pg_extern]
+    fn test_s3_packed_tail() -> i64 {
+        let payload = packed_data();
+        let handle = packed_handle("ranges", &payload);
+        let start = 2 * BLOCK_BYTES;
+        assert_eq!(
+            handle
+                .read_bytes(start - HEADER..handle.len)
+                .unwrap()
+                .as_slice(),
+            &payload[start..]
+        );
+        i64::try_from(handle.reader.trace.as_ref().unwrap().s3().hits).unwrap()
+    }
+
+    #[cfg(feature = "pg_test")]
+    #[pg_extern]
+    fn test_s3_packed_timeout(paired: bool) -> String {
+        const DEADLINE: Duration = Duration::from_secs(3);
+        let mut handle = packed_handle("ranges", &packed_data());
+        Arc::get_mut(&mut handle.reader)
+            .unwrap()
+            .store
+            .test_request_timeout = Some(DEADLINE);
+        let end = if paired {
+            let middle = BLOCK_BYTES - HEADER;
+            handle.read_bytes(middle..middle + 1).unwrap();
+            handle.len
+        } else {
+            1
+        };
+        let failure = handle.bytes(0..end).unwrap_err();
+        assert!(failure.to_string().contains("timed out"), "{failure:#}");
+        let stats = handle.reader.trace.as_ref().unwrap().s3();
+        format!("{}|{}", stats.requests, stats.bytes)
+    }
+
+    #[pg_extern]
+    fn test_s3_packed_fault() -> String {
+        let handle = packed_handle("ranges", &packed_data());
+        assert!(
+            handle
+                .bytes(BLOCK_BYTES - HEADER..BLOCK_BYTES - HEADER + 1)
+                .is_ok()
+        );
+        assert!(
+            handle
+                .bytes(0..handle.len())
+                .unwrap_err()
+                .to_string()
+                .contains("checksum")
+        );
+        let stats = handle.reader.trace.as_ref().unwrap().s3();
+        format!("{}|{}", stats.requests, stats.bytes)
+    }
+
+    #[pg_extern]
+    fn test_s3_rotating_boundaries() {
+        const PASSES: usize = 4;
+        const HOT: usize = WINDOW_BYTES / BLOCK_BYTES - 1;
+        let payload = packed_pattern((HOT + 2 * PASSES) * BLOCK_BYTES);
+        let handle = packed_handle("batches", &payload);
+        for round in 0..PASSES {
+            for block in 0..HOT {
+                check_slice(&handle, &payload, block * BLOCK_BYTES + HEADER, 1);
+            }
+            let boundary = (HOT + 2 * round + 1) * BLOCK_BYTES;
+            check_slice(&handle, &payload, boundary - 1, 2);
+            let requests = handle.reader.trace.as_ref().unwrap().s3().requests;
+            assert_eq!(requests, (HOT + round + 1) as u64);
+        }
+    }
+
+    #[pg_extern]
+    fn test_s3_resident_tail() {
+        const BLOCKS: usize = WINDOW_BYTES / BLOCK_BYTES;
+        let payload = packed_pattern(BLOCKS * BLOCK_BYTES);
+        let handle = packed_handle("batches", &payload);
+        let boundary = (BLOCKS - 1) * BLOCK_BYTES;
+        for block in 0..BLOCKS - 2 {
+            check_slice(&handle, &payload, block * BLOCK_BYTES + HEADER, 1);
+        }
+        check_slice(&handle, &payload, boundary, 1);
+        for _ in 0..2 {
+            check_slice(&handle, &payload, boundary - 1, 2);
+        }
+        let requests = handle.reader.trace.as_ref().unwrap().s3().requests;
+        assert_eq!(requests, BLOCKS as u64);
+    }
+
+    #[pg_extern]
+    fn test_s3_repeated_boundary() {
+        const BLOCKS: usize = WINDOW_BYTES / BLOCK_BYTES;
+        const PASSES: usize = 6;
+        let payload = packed_pattern((BLOCKS + 2) * BLOCK_BYTES);
+        let handle = packed_handle("batches", &payload);
+        for block in 0..BLOCKS {
+            check_slice(&handle, &payload, block * BLOCK_BYTES + HEADER, 1);
+        }
+        let boundary = (BLOCKS + 1) * BLOCK_BYTES;
+        for _ in 0..PASSES {
+            check_slice(&handle, &payload, boundary - 1, 2);
+        }
+        let requests = handle.reader.trace.as_ref().unwrap().s3().requests;
+        assert!(requests <= (BLOCKS + 2) as u64, "{requests} GETs");
+    }
+
+    #[pg_extern]
+    fn test_s3_boundary_replaces_sector() {
+        const BLOCKS: usize = WINDOW_BYTES / BLOCK_BYTES;
+        const TRAIN: usize = 2;
+        const WIDTH: usize = 2 * SECTOR_BYTES;
+        let work = packed_cycle(BLOCKS, TRAIN + 1, |handle, payload, round| {
+            check_slice(handle, payload, BLOCK_BYTES - SECTOR_BYTES, SECTOR_BYTES);
+            if round < TRAIN {
+                return;
+            }
+            for _ in 0..2 {
+                for block in 1..BLOCKS {
+                    check_slice(handle, payload, block * BLOCK_BYTES, WIDTH);
+                }
+                check_slice(handle, payload, BLOCK_BYTES - WIDTH, WIDTH + 1);
+            }
+        });
+        assert_eq!(
+            work[TRAIN],
+            ((BLOCKS + 1) as u64, (WINDOW_BYTES + SECTOR_BYTES) as u64)
+        );
+    }
+
+    #[pg_extern]
+    fn test_s3_boundary_turnover() {
+        const BLOCKS: usize = WINDOW_BYTES / BLOCK_BYTES;
+        const PASSES: usize = 4;
+        let payload = packed_pattern(2 * WINDOW_BYTES);
+        let mut requests = Vec::new();
+        for (hot, crossing) in [
+            (1..BLOCKS + 1, BLOCK_BYTES - 1..BLOCK_BYTES + 1),
+            (0..BLOCKS - 1, WINDOW_BYTES - 1..WINDOW_BYTES + 1),
+            (BLOCKS..2 * BLOCKS, BLOCK_BYTES - 1..WINDOW_BYTES + 1),
+        ] {
+            let handle = packed_handle("batches", &payload);
+            for _ in 0..PASSES {
+                for block in hot.clone() {
+                    check_slice(&handle, &payload, block * BLOCK_BYTES + HEADER, 1);
+                }
+                check_slice(&handle, &payload, crossing.start, crossing.len());
+            }
+            requests.push(handle.reader.trace.as_ref().unwrap().s3().requests);
+        }
+        let full = (BLOCKS + PASSES) as u64;
+        assert_eq!(requests, [full, full - 1, full]);
+    }
+
+    #[pg_extern]
+    fn test_s3_repeated_tail_hits() {
+        const PASSES: usize = 4;
+        let payload = packed_pattern(2 * WINDOW_BYTES);
+        let mut requests = Vec::new();
+        for (first, crossing, repeats) in [
+            (WINDOW_BLOCKS, HEADER..WINDOW_BYTES, 1),
+            (1, BLOCK_BYTES - 1..BLOCK_BYTES + 1, WINDOW_BLOCKS - 1),
+        ] {
+            let handle = packed_handle("batches", &payload);
+            for block in first..first + WINDOW_BLOCKS {
+                check_slice(&handle, &payload, block * BLOCK_BYTES + HEADER, 1);
+            }
+            for _ in 0..PASSES {
+                check_slice(&handle, &payload, crossing.start, crossing.len());
+                for _ in 0..repeats {
+                    check_slice(&handle, &payload, crossing.end - 1, 1);
+                }
+            }
+            requests.push(handle.reader.trace.as_ref().unwrap().s3().requests);
+        }
+        assert!(
+            requests.iter().all(|&n| n <= (WINDOW_BLOCKS + 2) as u64),
+            "{requests:?}"
+        );
+    }
+
+    #[pg_extern]
+    fn test_s3_packed_window_edges() {
+        const PASSES: usize = 4;
+        let payload = packed_pattern(WINDOW_BYTES + 1);
+        let open = || packed_handle("batches", &payload);
+        check_slice(&open(), &payload, HEADER, payload.len() - HEADER);
+        let start = BLOCK_BYTES - 1;
+        for _ in 0..2 {
+            check_slice(&open(), &payload, start, 1);
+        }
+        let handle = open();
+        for _ in 0..PASSES {
+            check_slice(&handle, &payload, start, payload.len() - start);
+        }
+        let stats = handle.reader.trace.as_ref().unwrap().s3();
+        assert_eq!(stats.requests, 0);
+        assert_eq!(stats.hits, (WINDOW_BLOCKS + 1) as u64);
+        assert_eq!(
+            stats.verified_bytes,
+            (payload.len() - BLOCK_BYTES + SECTOR_BYTES) as u64
+        );
+    }
+
+    #[pg_extern]
+    fn test_s3_fragmented_batches() {
+        let payload = packed_pattern((RANGE_BLOCKS + 2) * BLOCK_BYTES);
+        let middle = BLOCK_BYTES - HEADER;
+        packed_handle("batches", &payload)
+            .read_bytes(middle..middle + 1)
+            .unwrap();
+        let handle = packed_handle("batches", &payload);
+        assert_eq!(
+            handle.read_bytes(0..handle.len).unwrap().as_slice(),
+            &payload[HEADER..]
+        );
+        assert_eq!(handle.reader.trace.as_ref().unwrap().s3().hits, 1);
+    }
+
+    #[pg_extern]
+    fn test_s3_packed_batches() -> i64 {
+        read_batches(false)
+    }
+
+    #[pg_extern]
+    fn test_s3_reopened_batches() -> i64 {
+        read_batches(true)
+    }
+
+    fn read_batches(reopen: bool) -> i64 {
+        let batch = RANGE_BLOCKS * BLOCK_BYTES;
+        let payload = packed_pattern(HEADER + 2 * batch);
+        let mut handle = packed_handle("batches", &payload);
+        handle.read_bytes(0..1).unwrap();
+        for start in [0, batch] {
+            if reopen {
+                handle = packed_handle("batches", &payload);
+            }
+            let data = handle.read_bytes(start..start + batch).unwrap();
+            assert_eq!(
+                data.as_slice(),
+                &payload[HEADER + start..HEADER + start + batch]
+            );
+        }
+        i64::try_from(handle.reader.window.lock().recent.bytes).unwrap()
+    }
+
+    #[pg_extern]
+    fn test_s3_packed_ranges() -> i64 {
+        let payload = packed_data();
+        let data = &payload[HEADER..];
+        let handle = packed_handle("ranges", &payload);
+        let middle = BLOCK_BYTES - HEADER;
+        for range in [
+            0..0,
+            middle..middle + 1,
+            0..data.len(),
+            middle - 1..middle + 1,
+            middle..2 * BLOCK_BYTES - HEADER,
+            1..data.len() - 1,
+            data.len()..data.len(),
+        ] {
+            assert_eq!(
+                handle.read_bytes(range.clone()).unwrap().as_slice(),
+                &data[range]
+            );
+            assert!(handle.reader.window.lock().recent.bytes <= WINDOW_BYTES);
+        }
+        let stats = handle.reader.trace.as_ref().unwrap().s3();
+        i64::try_from(stats.hits).unwrap()
     }
 
     #[pg_test]

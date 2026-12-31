@@ -92,9 +92,6 @@ pub struct PgSearchTableProvider {
     /// Never propagate this mode to execution workers through serialization.
     #[serde(skip)]
     explain_only: bool,
-    /// A serial JoinScan with a JSON window must replay the view used for type checks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub serial_manifest_position: Option<usize>,
     /// The visibility strategy for this source.
     ///
     /// `Deferred { plan_position }` means the scan emits packed DocAddresses in its
@@ -143,10 +140,7 @@ pub struct PgSearchTableProvider {
     /// ignores parallel state segments and yields statically partitioned streams.
     range_split_points: Option<RangeSplitPoints>,
 
-    /// The manifest this source was captured with, for an MPP source: `scan()` builds its
-    /// reader from it, replaying exactly the view the DSM was populated from. Backend-local
-    /// (readers do not travel), so re-injected by the codec on deserialization, keyed by
-    /// `source_idx`.
+    /// Re-injected by the codec so the scan replays the view validated by the leader.
     #[serde(skip)]
     manifest: Option<SearchIndexManifest>,
 }
@@ -181,7 +175,6 @@ impl Clone for PgSearchTableProvider {
             parallel_state: self.parallel_state,
             expr_context: self.expr_context,
             explain_only: self.explain_only,
-            serial_manifest_position: self.serial_manifest_position,
             visibility_mode: self.visibility_mode,
             late_materialization_active: std::sync::atomic::AtomicBool::new(
                 self.late_materialization_active
@@ -236,7 +229,6 @@ impl PgSearchTableProvider {
             parallel_state: None,
             expr_context: None,
             explain_only: false,
-            serial_manifest_position: None,
             visibility_mode: VisibilityMode::Eager,
             late_materialization_active: AtomicBool::new(false),
             deferred_visibility_active: AtomicBool::new(false),
@@ -795,15 +787,7 @@ impl PgSearchTableProvider {
         let expr_ctx = expr_context.and_then(std::ptr::NonNull::new);
         let needs_tokenizer = scan_mode.needs_tokenizer();
         let query = scan_mode.query();
-        // Keep the query on the display plan without solving runtime expressions,
-        // expanding remote synonyms or fetching remote pruning statistics.
-        let reader_query = if self.explain_only
-            && (has_runtime_expressions
-                || index_rel.uses_s3()
-                || scan_mode
-                    .queries()
-                    .any(SearchQueryInput::has_remote_synonyms))
-        {
+        let reader_query = if self.explain_only && has_runtime_expressions {
             Arc::new(SearchQueryInput::All)
         } else {
             query.clone()
@@ -838,13 +822,7 @@ impl PgSearchTableProvider {
         .map_err(|e| DataFusionError::Internal(format!("Failed to open reader: {e}")))?;
 
         let scan_ffhelper = Arc::new(FFHelper::with_fields(&reader, &projected_fields));
-        // The aggregate optimizer can use its unknown-cardinality fallback in plain
-        // EXPLAIN instead of opening remote dictionaries to count terms.
-        let table_ffhelper = Arc::new(if self.explain_only && index_rel.uses_s3() {
-            FFHelper::empty()
-        } else {
-            FFHelper::with_fields(&reader, &active_fields)
-        });
+        let table_ffhelper = Arc::new(FFHelper::with_fields(&reader, &active_fields));
         let snapshot = unsafe { pg_sys::GetActiveSnapshot() };
         // The aggregate scan settles a `threshold` for the whole query before
         // execution; one that reaches here unsettled, as on an EXPLAIN build,

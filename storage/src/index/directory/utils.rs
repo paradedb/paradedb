@@ -21,6 +21,7 @@ use crate::api::{HashMap, HashSet};
 use crate::index::mvcc::{MvccSatisfies, PinCushion, SegmentViewDocs};
 #[cfg(feature = "pg_test")]
 use crate::index::open_index;
+use crate::postgres::cost::IndexPages;
 use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{
@@ -31,6 +32,7 @@ use crate::postgres::storage::block::{
 use crate::postgres::storage::metadata::MetaPage;
 use anyhow::{Result, anyhow, ensure};
 use pgrx::pg_sys;
+use std::mem::replace;
 use std::path::PathBuf;
 use tantivy::index::SegmentComponent;
 use tantivy::{
@@ -346,6 +348,13 @@ pub(super) unsafe fn save_new_metas(
     // now change things on disk
     //
 
+    if pending.migration {
+        ensure!(
+            deleted_entries.len() == 1 && created_entries.len() == 1,
+            "migration must replace one segment"
+        );
+    }
+
     // Retire entries removed by a merge or VACUUM.
     for (entry, blockno) in &deleted_entries {
         assert!(entry.xmax() == pg_sys::FrozenTransactionId);
@@ -361,12 +370,27 @@ pub(super) unsafe fn save_new_metas(
             );
         };
 
-        let PgItem(pg_item, size) = (*entry).into();
-
+        // The estimator breaks ties by segment order. Keep a migrated segment's slot,
+        // and append its retired predecessor for the usual pin-aware reclamation.
+        let replacement = if pending.migration {
+            replace(&mut created_entries[0], *entry)
+        } else {
+            *entry
+        };
+        let PgItem(pg_item, size) = replacement.into();
         let did_replace = page.replace_item(offno, pg_item, size);
-        assert!(did_replace);
-
         drop(buffer);
+        if !did_replace {
+            assert!(pending.migration);
+            // Older entries can be smaller than the new descriptor.
+            let mut entries = linked_list.list(None);
+            let pos = entries
+                .iter()
+                .position(|old| old.segment_id() == entry.segment_id())
+                .unwrap();
+            entries[pos] = replacement;
+            linked_list.truncate_and_add_items(pos, &entries[pos..]);
+        }
     }
 
     // replace the modified entries -- only happens because of vacuum
@@ -493,6 +517,12 @@ pub unsafe fn load_metas(
         _ => HashSet::default(),
     };
     let is_largest_only = &MvccSatisfies::LargestSegment == solve_mvcc;
+    let mut pages = match solve_mvcc {
+        MvccSatisfies::Snapshot | MvccSatisfies::LargestSegment => {
+            IndexPages::for_reader(indexrel.oid(), segment_metas.get_header_blockno())
+        }
+        _ => None,
+    };
     // Prefer non-empty persisted segments over mutable segments so estimation never
     // materializes a mutable segment from the heap when any persisted segment exists.
     let mut largest_key = (false, 0usize);
@@ -513,6 +543,10 @@ pub unsafe fn load_metas(
             ) && !entry.visible()
             {
                 return;
+            }
+
+            if let Some(pages) = pages.as_mut() {
+                pages.add(&entry);
             }
 
             // nobody sees recyclable segments
@@ -669,6 +703,9 @@ pub unsafe fn load_metas(
         }
     }
 
+    if let Some(pages) = pages {
+        pages.finish(indexrel.oid());
+    }
     Ok(LoadedMetas {
         entries: alive_entries,
         meta: IndexMeta {

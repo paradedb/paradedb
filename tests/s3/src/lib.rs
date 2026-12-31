@@ -107,6 +107,20 @@ pub fn nodes(plan: &Value) -> Vec<&Value> {
     nodes
 }
 
+pub fn total_s3(plan: &Value, key: &str) -> u64 {
+    let nodes = nodes(plan);
+    let count = |io: &Value| io[key].as_u64().unwrap();
+    let nested = |group: &str| {
+        nodes
+            .iter()
+            .filter_map(|node| node.get(group))
+            .map(count)
+            .sum::<u64>()
+    };
+    let phase = |group: &str| plan[0].get(group).map_or_else(|| nested(group), count);
+    nested("S3") + phase("S3 Planning") + phase("S3 Execution")
+}
+
 pub struct Cluster {
     root: TempDir,
     pub data: PathBuf,
@@ -191,6 +205,21 @@ wal_keep_size = '128MB'",
     pub fn gets(&self) -> Vec<Request> {
         self.bucket().gets()
     }
+    #[track_caller]
+    pub fn assert_downloads(&self, plans: &[Value]) {
+        let total = |key: &str| plans.iter().map(|plan| total_s3(plan, key)).sum::<u64>();
+        assert_eq!(
+            total("Range Requests"),
+            self.gets().len() as u64,
+            "{plans:?}"
+        );
+        assert_eq!(
+            total("Bytes Downloaded"),
+            self.bucket().downloaded as u64,
+            "{plans:?}"
+        );
+    }
+
     pub fn objects(&self) -> Vec<Object> {
         self.bucket().objects.clone()
     }

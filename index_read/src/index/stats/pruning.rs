@@ -38,7 +38,7 @@ pub fn persisted_split_points(
     indexrel: &PgSearchRelation,
     partition_by: &str,
 ) -> anyhow::Result<Option<Vec<PdbOwnedValue>>> {
-    if indexrel.options().partition_by().is_empty() || indexrel.uses_s3() {
+    if indexrel.options().partition_by().is_empty() {
         return Ok(None);
     }
     let index = crate::index::open_index(MvccSatisfies::Snapshot.directory(indexrel))?;

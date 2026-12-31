@@ -210,7 +210,6 @@ use arrow_buffer::ScalarBuffer;
 use datafusion::logical_expr::LogicalPlan;
 
 use crate::postgres::ParallelScanArgs;
-use crate::postgres::customscan::aggregatescan::pdb_agg::PdbAggRequest;
 use crate::postgres::customscan::aggregatescan::{CustomScanBuildError, datafusion_build};
 use crate::postgres::customscan::parameterized_value::ParameterizedValue;
 use crate::postgres::customscan::{CreateUpperPathsHookArgs, CustomScan};
@@ -231,6 +230,8 @@ use datafusion::physical_plan::ExecutionPlan;
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::{PgList, PgLogLevel, PgMemoryContexts, PgSqlErrorCode, pg_sys};
 use std::ffi::CStr;
+#[cfg(feature = "pg_test")]
+use std::ptr::null_mut;
 use std::sync::Arc;
 
 use super::aggregatescan::datafusion_project::datafusion_agg_to_datum;
@@ -1097,31 +1098,18 @@ impl JoinScan {
             }
         }
 
-        let rebound = if state
-            .custom_state()
-            .join_clause
-            .window_aggs
-            .has_deferred_json()
-        {
+        if !state.custom_state().join_clause.window_aggs.is_empty() {
             Self::ensure_source_manifests(state);
-            let JoinScanState {
-                join_clause,
-                source_manifests,
-                ..
-            } = state.custom_state_mut();
-            let requests =
-                join_clause
+            let cs = state.custom_state();
+            datafusion_build::validate_json_bindings(
+                &cs.join_clause.plan,
+                &cs.source_manifests,
+                cs.join_clause
                     .window_aggs
-                    .iter_mut()
-                    .filter_map(|agg| match &mut agg.agg_def {
-                        WindowAggDef::PdbAgg(request) => Some(request.as_mut()),
-                        WindowAggDef::Sql(_) => None,
-                    });
-            PdbAggRequest::resolve_json_fields(requests, source_manifests)
-                .unwrap_or_else(|e| e.report())
-        } else {
-            false
-        };
+                    .iter()
+                    .filter_map(|agg| agg.agg_def.pdb_agg()),
+            );
+        }
 
         // Evaluate MPP eligibility after solving/re-estimating (`ExecutePlan` has now set
         // `estate->es_use_parallel_mode`, which is still `false` during `ExecutorStart` and
@@ -1144,7 +1132,7 @@ impl JoinScan {
             LogicalPlanMode::Serial
         };
 
-        if needs_solve || rebound || state.custom_state().logical_plan_mode != target_mode {
+        if needs_solve || state.custom_state().logical_plan_mode != target_mode {
             let bytes = unsafe { Self::rebake_logical_plan(state, target_mode) };
             // Keep the leader's own execution in sync with what's dispatched to workers:
             // exec_custom_scan's build_plan closure deserializes this same field.
@@ -1563,6 +1551,22 @@ impl CustomScan for JoinScan {
     ) {
         let join_clause = &state.custom_state().join_clause;
         explainer.add_text("Relation Tree", join_clause.plan.explain());
+        #[cfg(feature = "pg_test")]
+        if unsafe {
+            !pg_sys::GetConfigOptionByName(c"s3_test.join_estimates".as_ptr(), null_mut(), true)
+                .is_null()
+        } {
+            for source in join_clause.plan.sources() {
+                if let Some(estimate) = source.scan_info.estimate.known_rows() {
+                    explainer.add_float(
+                        &format!("Estimated rows {}", source.display_alias()),
+                        estimate,
+                        0,
+                        None,
+                    );
+                }
+            }
+        }
 
         let mut contexts = Vec::new();
         join_clause.collect_source_contexts(&mut contexts);

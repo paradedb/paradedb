@@ -24,6 +24,7 @@
 use crate::api::operator::row_expr_from_indexed_expr;
 use crate::api::{CTID_FIELD_NAME, FieldName};
 use crate::index::fast_fields_helper::{FieldCardinality, FieldDelivery, WhichFastField};
+use crate::index::reader::index::SearchIndexManifest;
 use crate::postgres::columnar_remedy::{UnreadableField, sorts_as_text};
 use crate::postgres::composite::get_composite_type_fields;
 use crate::postgres::customscan::aggregatescan::CustomScanBuildError;
@@ -34,6 +35,7 @@ use crate::schema::{
     CategorizedFieldData, FieldSource, SearchField, SearchFieldType, SearchIndexSchema,
 };
 use pgrx::{PgList, PgTupleDesc, pg_sys};
+use std::cell::OnceCell;
 
 /// what the caller wants from a single source
 pub enum ResTarget<'a> {
@@ -116,6 +118,7 @@ pub struct SourceContext {
     pub heaprel: PgSearchRelation,
     pub indexrel: Option<PgSearchRelation>,
     pub alias: Option<String>,
+    pub json_manifest: OnceCell<SearchIndexManifest>,
 }
 impl SourceContext {
     pub fn new(
@@ -129,6 +132,7 @@ impl SourceContext {
             heaprel,
             indexrel,
             alias,
+            json_manifest: OnceCell::new(),
         }
     }
 

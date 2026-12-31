@@ -22,7 +22,7 @@ fn parallel_scan(db: &Cluster, buffers: &str, rounds: usize) -> (Value, Vec<Vec<
     let output = db.sql(&format!(
         "{PARALLEL} EXPLAIN (ANALYZE, BUFFERS {buffers}, FORMAT JSON)
         CREATE TEMP TABLE scan_result AS
-        SELECT n, (SELECT array_agg(id) FROM ({QUERY}) s WHERE n > 0) AS ids
+        SELECT n, (SELECT array_agg(id) FROM ({MATCH}) s WHERE n > 0) AS ids
         FROM generate_series(1, {rounds}) n;
         SELECT jsonb_agg(ids ORDER BY n) FROM scan_result"
     ));
@@ -38,7 +38,7 @@ fn parallel_scan(db: &Cluster, buffers: &str, rounds: usize) -> (Value, Vec<Vec<
         .find(|n| n["Index"] == "idx" && n["Parallel Aware"] == true)
         .unwrap();
     assert!(scan["Actual Rows"].as_f64().unwrap() > 0.0);
-    (scan["S3"].clone(), serde_json::from_str(ids).unwrap())
+    (plan, serde_json::from_str(ids).unwrap())
 }
 
 #[test]
@@ -63,28 +63,82 @@ fn publication_rejects_a_different_mask_with_the_same_count() {
 fn parallel_scan_accounts_for_worker_downloads() {
     let db = Cluster::new();
     remote_batches(&db);
+    let measured = |buffers, rounds| {
+        let (plan, _) = parallel_scan(&db, buffers, rounds);
+        db.assert_downloads(std::slice::from_ref(&plan));
+        nodes(&plan)
+            .into_iter()
+            .find(|n| n["Index"] == "idx" && n["Parallel Aware"] == true)
+            .unwrap()["S3"]
+            .clone()
+    };
     for (buffers, rounds) in [("OFF", 1), ("ON", 2)] {
         db.bucket().clear();
-        let (stats, _) = parallel_scan(&db, buffers, rounds);
+        let stats = measured(buffers, rounds);
         assert!(!db.gets().is_empty());
-        assert_eq!(stats["Range Requests"], db.gets().len());
-        assert_eq!(stats["Bytes Downloaded"], db.bucket().downloaded);
+        assert!(stats["Range Requests"].as_u64().unwrap() > 0);
+        assert!(stats["Bytes Downloaded"].as_u64().unwrap() > 0);
         assert_eq!(stats["Cache Hits"], 0);
         assert_eq!(stats["Cache Wait (us)"], 0);
     }
 
     db.restart_with(&format!("paradedb.s3_cache_size='{BUDGET}'"));
     db.bucket().clear();
-    let (cold, _) = parallel_scan(&db, "OFF", 1);
+    let cold = measured("OFF", 1);
     assert!(!db.gets().is_empty());
-    assert_eq!(cold["Range Requests"], db.gets().len());
-    assert_eq!(cold["Bytes Downloaded"], db.bucket().downloaded);
+    assert!(cold["Range Requests"].as_u64().unwrap() > 0);
     db.offline();
-    let (warm, _) = parallel_scan(&db, "ON", 1);
+    let warm = measured("ON", 1);
     assert!(warm["Cache Hits"].as_u64().unwrap() > 0);
     assert_eq!(warm["Range Requests"], 0);
     assert_eq!(warm["Bytes Downloaded"], 0);
     assert!(db.bucket().requests.is_empty());
+}
+
+#[test]
+fn planner_mask_read_allows_vacuum_publication() {
+    let db = Cluster::new();
+    db.create(ROWS, true, 0);
+    db.sql("DELETE FROM docs WHERE id=1");
+    db.sql(VACUUM);
+    let original = db.objects().pop().unwrap();
+    db.sql("DELETE FROM docs WHERE id=2");
+    db.bucket().clear();
+    db.bucket().pause_key = Some(original.key.clone());
+    db.store.read.pause();
+    thread::scope(|scope| {
+        let plan = scope.spawn(|| db.json(&format!("EXPLAIN (FORMAT JSON) {MATCH}")));
+        db.store.read.wait();
+        assert!(
+            db.gets()
+                .iter()
+                .any(|r| r.key == original.key && r.version.as_ref() == Some(&original.version))
+        );
+        db.bucket().pause_key = Some(String::new());
+        let vacuum = scope.spawn(|| db.sql(VACUUM));
+        wait_until(SHORT_WAIT, || {
+            db.number("SELECT sum(num_deleted) FROM pdb.index_info('idx') WHERE visible") == 2
+        });
+        let replacement = db.objects().pop().unwrap();
+        assert_ne!(replacement.version, original.version);
+        db.bucket().clear();
+        assert_eq!(db.sql(MATCH), "3\n4\n5\n6");
+        assert!(
+            db.gets()
+                .iter()
+                .any(|r| r.version.as_ref() == Some(&replacement.version))
+        );
+        assert!(
+            !db.gets()
+                .iter()
+                .any(|r| r.version.as_ref() == Some(&original.version))
+        );
+        db.store.read.release();
+        let plan = plan.join().unwrap();
+        assert!(plan[0]["S3 Planning"]["Range Requests"].as_u64().unwrap() > 0);
+        vacuum.join().unwrap();
+    });
+    assert_eq!(db.sql(MATCH), "3\n4\n5\n6");
 }
 
 #[test]
@@ -216,9 +270,9 @@ const MATCH: &str = "SELECT id FROM docs WHERE body === 'match' ORDER BY id LIMI
 const INPUTS: usize = 2;
 const WRITE_MEMORY: &str = "64MB";
 
-fn wide_inputs(db: &Cluster) {
+fn wide_inputs(db: &Cluster, inputs: usize) {
     db.create(0, true, 0);
-    for start in (0..INPUTS * PAYLOAD_ROWS).step_by(PAYLOAD_ROWS) {
+    for start in (0..inputs * PAYLOAD_ROWS).step_by(PAYLOAD_ROWS) {
         db.sql(&format!(
             "SET work_mem='{WRITE_MEMORY}';
              INSERT INTO docs SELECT i, 'match ' || md5(i::text),
@@ -228,13 +282,14 @@ fn wide_inputs(db: &Cluster) {
             start + PAYLOAD_ROWS
         ));
     }
-    assert_eq!(db.objects().len(), INPUTS);
+    assert_eq!(db.objects().len(), inputs);
 }
 
 fn scan_cancel(parallel: bool) {
     let db = Cluster::new();
     if parallel {
-        wide_inputs(&db);
+        // Three segments leave two workers useful with leader participation off.
+        wide_inputs(&db, 3);
     } else {
         remote_batches(&db);
     }
@@ -243,6 +298,9 @@ fn scan_cancel(parallel: bool) {
     let expected = db.sql(&format!("{HEAP} SELECT id FROM docs ORDER BY id LIMIT 4"));
     assert_eq!(expected, "2\n3\n4\n5");
     let settings = if parallel { PARALLEL } else { "" };
+    db.bucket().clear();
+    db.sql(&format!("{settings} EXPLAIN {MATCH}"));
+    let planned = db.gets();
     db.bucket().clear();
     let plan = db.json(&format!("{settings} EXPLAIN (ANALYZE,FORMAT JSON) {MATCH}"));
     assert!(
@@ -260,6 +318,7 @@ fn scan_cancel(parallel: bool) {
         );
         objects
             .iter()
+            .filter(|o| !planned.iter().any(|r| r.key == o.key))
             .find_map(|o| {
                 let block = o
                     .interior_blocks("term")?
@@ -272,6 +331,7 @@ fn scan_cancel(parallel: bool) {
         assert!(mask.interior_blocks("del").is_some());
         (mask, 0)
     };
+    assert!(!planned.iter().any(|r| r.key == object.key));
     assert!(object.requested(&db, offset));
     let query = format!("{settings} {MATCH}");
 
@@ -664,7 +724,7 @@ fn cancel_foreground_merge(reset: bool) {
     const VISIBLE: &str =
         "SELECT segno FROM pdb.index_info('idx') WHERE visible AND num_docs>1 ORDER BY segno";
     let db = Cluster::configured("0", "0");
-    wide_inputs(&db);
+    wide_inputs(&db, INPUTS);
     if reset {
         db.sql(RESET);
     }

@@ -37,7 +37,6 @@ use heap_field_filter::HeapFieldFilter;
 use crate::api::FieldName;
 use crate::api::operator::searchqueryinput_typoid;
 use crate::api::version::{Version, VersionInfo};
-use crate::index::synonym_index::open_synonym_index;
 use crate::postgres::customscan::explain::{ExplainFormat, format_for_explain};
 use crate::postgres::datetime::PostgresDateTime;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
@@ -917,9 +916,6 @@ impl SearchQueryInput {
     /// Whether a synonym rule turns the token of this one-token match or parsed term into a
     /// group of alternatives. `is_topk_prunable` sees only the query input, and not the rules.
     pub fn expands_with_synonyms(&self, schema: &SearchIndexSchema) -> bool {
-        if self.has_remote_synonyms() {
-            return true;
-        }
         let (field, value, rules, parsed) = match self {
             SearchQueryInput::FieldedQuery {
                 field,
@@ -1159,14 +1155,6 @@ impl SearchQueryInput {
     /// Read-only query-tree traversal sharing [`Self::visit`]'s recursive enum walk.
     pub fn visit_ref(&self, visitor: &mut impl FnMut(&SearchQueryInput)) {
         visit_search_query_input!(self, visitor, visit_ref, as_ref);
-    }
-
-    pub fn has_remote_synonyms(&self) -> bool {
-        self.synonym_indexes().into_iter().any(|oid| {
-            open_synonym_index(oid)
-                .unwrap_or_else(|err| pgrx::error!("{err}"))
-                .uses_s3()
-        })
     }
 
     /// The synonym indexes that the queries of this tree read.

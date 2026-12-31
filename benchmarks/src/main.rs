@@ -15,12 +15,14 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-use anyhow::{Context, bail};
+use anyhow::{Context, Error, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use paradedb::{Window, confidence_interval_half_width, mean, percentile};
 use regex::Regex;
-use sha2::{Digest, Sha256, digest::Output};
-use sqlx::{AssertSqlSafe, Connection, PgConnection, Row};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::types::Json;
+use sqlx::{AssertSqlSafe, Connection, Error as SqlError, PgConnection, Row};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
@@ -37,12 +39,12 @@ mod backrest;
 mod config;
 mod convert;
 mod fingerprint;
+mod replay;
 mod sample;
 mod utils;
 mod visibility;
 
 use config::{DEFAULT_QUERY_SET, LoadFormat, load_dataset_config};
-use fingerprint::to_hex;
 
 #[derive(Parser)]
 #[command(author, version, about, long_about = None)]
@@ -437,7 +439,19 @@ pub struct QueryRunResults {
     pub num_results: usize,
     /// The last run reached its `statement_timeout`, and its sample is the timeout.
     pub timed_out: bool,
+    evidence: SegmentEvidence,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct SegmentEvidence {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    query_id_explain: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     answer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replay: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unstable_rows: Option<Value>,
 }
 
 enum IndexCreationResult {
@@ -514,15 +528,15 @@ enum CacheClearing {
     EveryRun,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct JSONBenchmarkResult {
     name: String,
     unit: Cow<'static, str>,
     value: f64,
     range: String,
     extra: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    answer: Option<String>,
+    #[serde(flatten)]
+    evidence: SegmentEvidence,
 }
 
 const TRACKED_PERCENTILES: [(&str, f64); 3] = [("p50", 0.50), ("p95", 0.95), ("p99", 0.99)];
@@ -565,7 +579,7 @@ impl JSONBenchmarkResult {
             value,
             range,
             extra,
-            answer: res.results.answer,
+            evidence: res.results.evidence,
         }]
     }
 
@@ -586,7 +600,7 @@ impl JSONBenchmarkResult {
                 value: result.duration_min_ms(),
                 range: String::new(),
                 extra: extra.clone(),
-                answer: None,
+                evidence: SegmentEvidence::default(),
             },
             Self::index_size_only(
                 result.index_name(),
@@ -606,7 +620,7 @@ impl JSONBenchmarkResult {
             value: index_size as f64,
             range: String::new(),
             extra,
-            answer: None,
+            evidence: SegmentEvidence::default(),
         }
     }
 }
@@ -2242,18 +2256,41 @@ fn load_benchmark_queries(queries_dir: &Path) -> anyhow::Result<Vec<BenchmarkQue
     Ok(queries)
 }
 
-async fn get_query_id(query: &str, conn: &mut PgConnection) -> anyhow::Result<i64> {
+fn statement_group(plan: &Value, key: &str) -> anyhow::Result<Option<Value>> {
+    if let Some(group) = plan.get(key) {
+        return Ok(Some(group.clone()));
+    }
+    let mut totals = BTreeMap::new();
+    let mut nodes = vec![&plan["Plan"]];
+    while let Some(node) = nodes.pop() {
+        if let Some(group) = node[key].as_object() {
+            for (name, count) in group {
+                *totals.entry(name).or_insert(0u64) +=
+                    count.as_u64().context("Invalid S3 EXPLAIN counter")?;
+            }
+        }
+        if let Some(children) = node["Plans"].as_array() {
+            nodes.extend(children);
+        }
+    }
+    Ok((!totals.is_empty()).then(|| json!(totals)))
+}
+
+async fn get_query_id(query: &str, conn: &mut PgConnection) -> anyhow::Result<(i64, Value)> {
     let explain_str = format!("EXPLAIN (VERBOSE, FORMAT JSON) {query}");
-    let sqlx::types::Json(res): sqlx::types::Json<serde_json::Value> =
-        sqlx::query_scalar(AssertSqlSafe(explain_str.as_str()))
-            .fetch_one(conn)
-            .await?;
+    let Json(res): Json<Value> = sqlx::query_scalar(AssertSqlSafe(explain_str.as_str()))
+        .fetch_one(conn)
+        .await?;
 
     let query_id = res[0]["Query Identifier"]
         .as_i64()
         .ok_or_else(|| anyhow::anyhow!("Failed to find query id"))?;
 
-    Ok(query_id)
+    let evidence = json!({
+        "planning": statement_group(&res[0], "S3 Planning")?,
+        "execution": statement_group(&res[0], "S3 Execution")?,
+    });
+    Ok((query_id, evidence))
 }
 
 /// Run the query once and read back its server-side timing, returning `(exec + plan ms, rows)`.
@@ -2282,11 +2319,11 @@ async fn run_once(
 /// A query that errors either aborts the run or is skipped, depending on `--fail-on-error`.
 fn on_query_error(
     query_type: &str,
-    err: anyhow::Error,
+    err: Error,
     fail_on_error: bool,
 ) -> anyhow::Result<Option<QueryRunResults>> {
     if fail_on_error {
-        panic!("Failed to execute benchmark query `{query_type}`:  {err}");
+        return Err(err.context(format!("Failed to execute benchmark query `{query_type}`")));
     }
     eprintln!("WARNING: Skipping query `{query_type}` due to error: {err}");
     Ok(None)
@@ -2354,7 +2391,30 @@ async fn execute_query_multiple_times(
         }
     }
 
-    let query_id = get_query_id(measured_query, &mut conn).await?;
+    let segments = matches!(env::var("SEGMENT_MODE").as_deref(), Ok("local" | "s3"));
+    let timeout = |err: &Error| {
+        statement_timeout_ms.filter(|_| {
+            err.downcast_ref::<SqlError>()
+                .is_some_and(is_statement_timeout)
+        })
+    };
+    let start = Instant::now();
+    let explain = get_query_id(measured_query, &mut conn).await;
+    let client_ms = start.elapsed().as_secs_f64() * 1000.0;
+    let (query_id, mut evidence) = match explain {
+        Err(err) if let Some(timeout_ms) = timeout(&err) => {
+            if segments {
+                results.evidence.query_id_explain =
+                    Some(json!({"client_ms": client_ms, "timed_out": true}));
+            }
+            return Ok(Some(record_timeout(query_type, timeout_ms, true, results)));
+        }
+        other => other?,
+    };
+    if segments {
+        evidence["client_ms"] = json!(client_ms);
+        results.evidence.query_id_explain = Some(evidence);
+    }
     let stats_query = format!(
         "SELECT max_exec_time, max_plan_time, rows FROM pg_stat_statements WHERE queryid = {query_id};"
     );
@@ -2363,6 +2423,7 @@ async fn execute_query_multiple_times(
     // until 10 runs have passed, then take the next sample_count results
     let mut runs_completed = 0;
     let mut samples_taken = 0;
+    let mut run_rows = Vec::new();
     while samples_taken < sample_count {
         let clear = match clearing {
             CacheClearing::Off => false,
@@ -2377,6 +2438,10 @@ async fn execute_query_multiple_times(
 
         match result {
             Ok((time, rows)) => {
+                let rows = usize::try_from(rows)?;
+                if segments {
+                    run_rows.push(rows);
+                }
                 window.push(time);
                 let warmed = (window.is_full()
                     && window
@@ -2385,7 +2450,7 @@ async fn execute_query_multiple_times(
                         .is_some())
                     || runs_completed >= 10;
                 if runs_completed == 0 {
-                    results.num_results = rows as usize;
+                    results.num_results = rows;
                     results.cold = time;
                 }
                 // only record once the query is sufficiently warm, or if we've already ran 10
@@ -2394,69 +2459,49 @@ async fn execute_query_multiple_times(
                     samples_taken += 1;
                 }
             }
-            Err(err) => match statement_timeout_ms {
-                Some(timeout_ms)
-                    if err
-                        .downcast_ref::<sqlx::Error>()
-                        .is_some_and(is_statement_timeout) =>
-                {
-                    log_executed_plan(&mut conn, query_type, measured_query, false).await;
-                    return Ok(Some(record_timeout(
-                        query_type,
-                        timeout_ms,
-                        runs_completed == 0,
-                        results,
-                    )));
-                }
-                _ => return on_query_error(query_type, err, fail_on_error),
-            },
+            Err(err) if let Some(timeout_ms) = timeout(&err) => {
+                log_executed_plan(&mut conn, query_type, measured_query, false, segments).await?;
+                return Ok(Some(record_timeout(
+                    query_type,
+                    timeout_ms,
+                    runs_completed == 0,
+                    results,
+                )));
+            }
+            Err(err) => return on_query_error(query_type, err, fail_on_error),
         }
 
         runs_completed += 1;
     }
 
-    // The warm runs of the same query already logged its plan.
-    if clearing != CacheClearing::EveryRun {
-        log_executed_plan(&mut conn, query_type, measured_query, true).await;
-    }
-    if matches!(env::var("SEGMENT_MODE").as_deref(), Ok("local" | "s3")) {
-        let rows = sqlx::raw_sql(AssertSqlSafe(measured_query))
-            .fetch_all(&mut conn)
-            .await
-            .with_context(|| format!("Failed to verify {query_type}"))?;
-        if rows.len() != results.num_results {
-            bail!("Row count changed during replay of {query_type}");
+    let verification = async {
+        // The warm runs of the same query already logged its plan.
+        if clearing != CacheClearing::EveryRun {
+            log_executed_plan(&mut conn, query_type, measured_query, true, segments).await?;
         }
-        let mut hashes = Vec::with_capacity(rows.len());
-        for row in rows {
-            let mut hash = Sha256::new();
-            for column in 0..row.len() {
-                // The simple query protocol returns every non-null column as text.
-                if let Some(value) = row.try_get_unchecked::<Option<&str>, _>(column)? {
-                    hash.update((value.len() as u64).to_le_bytes());
-                    hash.update(value.as_bytes());
-                } else {
-                    hash.update(u64::MAX.to_le_bytes());
-                }
+        if segments {
+            let (answer, replay, rows) =
+                replay::verify(&mut conn, query_type, measured_query).await?;
+            if run_rows.iter().any(|&count| count != rows) {
+                eprintln!(
+                    "::warning::Row count changed for `{query_type}` across runs {run_rows:?} and replay {rows}"
+                );
+                results.evidence.unstable_rows = Some(json!({"runs": run_rows, "replay": rows}));
             }
-            hashes.push(hash.finalize());
+            results.evidence.answer = Some(answer);
+            results.evidence.replay = Some(replay);
         }
-        let ordered = measured_query.to_ascii_uppercase().contains("ORDER BY");
-        results.answer = Some(result_digest(hashes, ordered));
+        Ok(())
     }
+    .await;
+    if let Err(err) = &verification
+        && let Some(timeout_ms) = timeout(err)
+    {
+        return Ok(Some(record_timeout(query_type, timeout_ms, false, results)));
+    }
+    verification.with_context(|| format!("Failed to verify {query_type}"))?;
 
     Ok(Some(results))
-}
-
-fn result_digest(mut hashes: Vec<Output<Sha256>>, ordered: bool) -> String {
-    if !ordered {
-        hashes.sort_unstable();
-    }
-    let mut hash = Sha256::new();
-    for row in hashes {
-        hash.update(row);
-    }
-    to_hex(&hash.finalize())
 }
 
 /// Log the plan the timings measured, so a benchmark run's logs show which execution path
@@ -2472,8 +2517,8 @@ async fn log_executed_plan(
     query_type: &str,
     measured_query: &str,
     analyze: bool,
-) {
-    use sqlx::Row;
+    segments: bool,
+) -> anyhow::Result<()> {
     // VERBOSE because the JoinScan renderer only includes per-node `elapsed_compute`
     // timing for verbose EXPLAINs.
     let options = if analyze {
@@ -2495,8 +2540,10 @@ async fn log_executed_plan(
                 }
             }
         }
+        Err(e) if segments && (analyze || !is_statement_timeout(&e)) => return Err(e.into()),
         Err(e) => println!("plan for `{query_type}`: EXPLAIN failed: {e}"),
     }
+    Ok(())
 }
 
 fn record_timeout(
@@ -2518,8 +2565,9 @@ fn record_timeout(
 /// SQLSTATE `query_canceled`, which `statement_timeout` raises.
 const QUERY_CANCELED: &str = "57014";
 
-fn is_statement_timeout(err: &sqlx::Error) -> bool {
-    matches!(err, sqlx::Error::Database(db) if db.code().as_deref() == Some(QUERY_CANCELED))
+fn is_statement_timeout(err: &SqlError) -> bool {
+    matches!(err, SqlError::Database(db) if db.code().as_deref() == Some(QUERY_CANCELED)
+        && db.message().contains("statement timeout"))
 }
 
 fn drop_os_page_cache() -> Result<(), String> {
@@ -2590,6 +2638,29 @@ async fn evict_postgres_buffer_cache(conn: &mut PgConnection) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use replay::result_digest;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn query_id_explain_finds_statement_groups_once() {
+        let io = json!({"Range Requests": 1});
+        for key in ["S3 Planning", "S3 Execution"] {
+            let nested = json!({"Plan":{"Plans":[{}, {"Plans":[{(key): io}]}]}});
+            assert_eq!(statement_group(&nested, key).unwrap().as_ref(), Some(&io));
+            let multiple = json!({"Plan":{(key): io, "Plans":[{(key): io}, {(key): {"Range Requests": 3, "Cache Hits": 2}}]}});
+            let totals = json!({"Range Requests": 5, "Cache Hits": 2});
+            assert_eq!(
+                statement_group(&multiple, key).unwrap().as_ref(),
+                Some(&totals)
+            );
+            let both = json!({(key): io, "Plan":{(key): {"Range Requests": 2}}});
+            assert_eq!(statement_group(&both, key).unwrap().as_ref(), Some(&io));
+            assert_eq!(
+                statement_group(&json!({"Plan":{"S3":io}}), key).unwrap(),
+                None
+            );
+        }
+    }
 
     #[test]
     fn segment_result_digest_preserves_order_when_requested_and_row_multiplicity() {
@@ -2639,7 +2710,7 @@ mod tests {
                 samples: vec![10.0, 12.0, 14.0],
                 num_results: 1,
                 timed_out: false,
-                answer: None,
+                evidence: SegmentEvidence::default(),
             },
         });
 
@@ -2663,7 +2734,7 @@ mod tests {
                 samples: vec![5000.0, 60000.0],
                 num_results: 0,
                 timed_out: true,
-                answer: None,
+                evidence: SegmentEvidence::default(),
             },
         });
 

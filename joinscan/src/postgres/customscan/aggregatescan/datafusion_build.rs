@@ -35,7 +35,7 @@
 //! planner estimates smallest first. DataFusion keeps that order.
 
 use super::join_targetlist::ExtractedDataFusionTarget;
-use super::pdb_agg::{PdbAggField, PdbAggFieldRef};
+use super::pdb_agg::{PdbAggFieldRef, PdbAggRequest};
 use super::privdat::{ColumnRef as FilterColumnRef, CompareOp, FilterExpr};
 use crate::api::FieldName;
 use crate::api::operator::{SearchPredicate, expr_contains_search_predicate};
@@ -67,12 +67,13 @@ use crate::postgres::customscan::qual_inspect::{
 use crate::postgres::customscan::range_table::bms_iter;
 use crate::postgres::deparse::node_to_string_owned;
 use crate::postgres::node::NodeExt;
+use crate::postgres::planner_warnings::report_warning_text;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::missing_partial_index_predicate;
 use crate::query::SearchQueryInput;
 use bigdecimal::BigDecimal;
 use datafusion::common::tree_node::{Transformed, TreeNode, TreeNodeRecursion};
-use pgrx::{PgList, pg_sys};
+use pgrx::{PgList, PgLogLevel, pg_sys};
 
 /// Result type for `extract_join_tree_from_parse`: the plan tree and raw PG Expr clause pointers.
 type JoinTreeResult = (RelNode, Vec<*mut pg_sys::Expr>);
@@ -92,20 +93,14 @@ use std::sync::Arc;
 pub fn resolve_source_field(
     sources: &[SourceContext],
     field: &str,
-) -> Result<PdbAggField, CustomScanBuildError> {
-    let (mut candidates, mut reasons) = source_field_candidates(sources, field);
+) -> Result<PdbAggFieldRef, CustomScanBuildError> {
+    let (mut candidates, mut reasons) = source_field_candidates(sources, None, field);
     let mut field_name = field.to_string();
     if candidates.is_empty()
         && let Some((prefix, rest)) = field.split_once('.')
     {
-        let (qualified, qualified_reasons) = source_field_candidates(sources, rest);
-        candidates = qualified
-            .into_iter()
-            .filter(|(source, _)| {
-                RelationAlias::new(source.alias.as_deref()).display(source.heap_rti as usize)
-                    == prefix
-            })
-            .collect();
+        let (qualified, qualified_reasons) = source_field_candidates(sources, Some(prefix), rest);
+        candidates = qualified;
         reasons.extend(qualified_reasons);
         field_name = rest.to_string();
     }
@@ -130,35 +125,68 @@ pub fn resolve_source_field(
             }),
         });
     }
-    let deferred = FieldName::from(field_name.as_str()).root() != field_name
-        && candidates.iter().any(|(source, _)| {
-            source
-                .indexrel
-                .as_ref()
-                .is_some_and(|index| index.uses_s3())
-        });
-    if !deferred && candidates.len() > 1 {
-        return Err(CustomScanBuildError::Fixable(PdbAggField::ambiguous(field)));
+    if candidates.len() > 1 {
+        return Err(CustomScanBuildError::Fixable(format!(
+            "Aggregation field '{field}' exists in more than one table. Qualify it with the \
+             table alias, as in 'alias.{field}'."
+        )));
     }
-    let mut fields = candidates
+    let (source, resolved) = candidates.pop().unwrap();
+    Ok(PdbAggFieldRef {
+        rti: source.heap_rti,
+        plan_position: 0,
+        attno: resolved
+            .attno
+            .expect("source fields should always have an attno"),
+        field_name,
+        field_type: *resolved
+            .field
+            .field_type()
+            .expect("source fields should always have a field type"),
+        is_array: resolved.field.is_array(),
+    })
+}
+
+/// A cached plan may see a different set of JSON column types. Recheck the
+/// original names (including ambiguous bare names) against the scan's pinned views.
+pub fn validate_json_bindings<'a>(
+    plan: &RelNode,
+    manifests: &[SearchIndexManifest],
+    requests: impl Iterator<Item = &'a PdbAggRequest>,
+) {
+    let mut fields = requests.flat_map(PdbAggRequest::json_fields).peekable();
+    let Some((_, first)) = fields.peek() else {
+        return;
+    };
+    let sources = plan.sources();
+    // Lifted subplans have their own namespace and may reuse an outer RTI.
+    let root = sources[first.plan_position].root_id();
+    let sources: Vec<_> = sources
         .into_iter()
-        .map(|(source, resolved)| PdbAggFieldRef {
-            rti: source.heap_rti,
-            plan_position: 0,
-            attno: resolved
-                .attno
-                .expect("source fields should always have an attno"),
-            field_name: field_name.clone(),
-            field_type: *resolved
-                .field
-                .field_type()
-                .expect("source fields should always have a field type"),
-            is_array: resolved.field.is_array(),
-        });
-    if deferred {
-        Ok(PdbAggField::DeferredJson(fields.collect()))
-    } else {
-        Ok(PdbAggField::Resolved(fields.next().expect("one candidate")))
+        .filter(|source| source.root_id() == root)
+        .map(|source| {
+            let context = source.to_source_context();
+            context
+                .json_manifest
+                .set(manifests[source.plan_position].clone())
+                .unwrap();
+            context
+        })
+        .collect();
+    for (name, planned) in fields {
+        match resolve_source_field(&sources, name) {
+            Ok(current)
+                if plan.plan_position(root, current.rti, current.attno)
+                    == Some(planned.plan_position)
+                    && current.field_name == planned.field_name => {}
+            Ok(_) => pgrx::error!(
+                "Cannot execute pdb.agg: field '{name}' now resolves to another source"
+            ),
+            Err(error) => {
+                let text = error.text(|reason| format!("Cannot execute pdb.agg: {reason}"));
+                report_warning_text(&text, PgLogLevel::ERROR);
+            }
+        }
     }
 }
 
@@ -189,6 +217,7 @@ fn not_columnar_field(sources: &[SourceContext], field: &str) -> Option<Unreadab
 /// The sources that carry `field`, and the reasons the others turned it down.
 fn source_field_candidates<'a>(
     sources: &'a [SourceContext],
+    alias: Option<&str>,
     field: &str,
 ) -> (
     Vec<(&'a SourceContext, ResolvedFastField)>,
@@ -197,6 +226,12 @@ fn source_field_candidates<'a>(
     let mut matches = Vec::new();
     let mut reasons = Vec::new();
     for source in sources {
+        if let Some(alias) = alias
+            && RelationAlias::new(source.alias.as_deref()).display(source.heap_rti as usize)
+                != alias
+        {
+            continue;
+        }
         let resolved = source.resolve_fast_field(ResTarget::Field(field), Access::Any);
         match validate_source_field_candidate(source, resolved, field) {
             Ok(Some(r)) => matches.push((source, r)),
@@ -244,14 +279,19 @@ fn validate_source_field_candidate(
         let Some(index) = context.indexrel.as_ref() else {
             return Ok(None);
         };
-        if !index.uses_s3()
-            && let Some(ty) = SearchIndexManifest::capture(index, MvccSatisfies::Snapshot)
-                .map_err(|e| {
-                    format!("could not open index to inspect field '{candidate_name}': {e}")
-                })?
-                .non_text_json_type(candidate_name)?
+        let manifest = context.json_manifest.get_or_init(|| {
+            SearchIndexManifest::capture(index, MvccSatisfies::Snapshot).unwrap_or_else(|e| {
+                pgrx::error!("could not open index to inspect field '{candidate_name}': {e}")
+            })
+        });
+        if let Some(ty) = manifest
+            .non_text_json_type(candidate_name)
+            .unwrap_or_else(|e| pgrx::error!("{e}"))
         {
-            return Err(PdbAggField::non_text(candidate_name, ty).into());
+            return Err(format!(
+                "Field '{candidate_name}' is a JSON sub-field holding {ty} values; only a text sub-field \
+                 can be read as a column"
+            ).into());
         }
     }
     Ok(Some(resolved))
@@ -287,12 +327,12 @@ pub unsafe fn collect_join_agg_sources(
             continue;
         };
 
-        sources.push(SourceContext {
-            heap_rti: rti,
-            heaprel: PgSearchRelation::open(relid),
-            indexrel: paradedb_index,
-            alias: alias.clone(),
-        });
+        sources.push(SourceContext::new(
+            rti,
+            PgSearchRelation::open(relid),
+            paradedb_index,
+            alias.clone(),
+        ));
     }
 
     sources

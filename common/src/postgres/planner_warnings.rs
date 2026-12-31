@@ -18,12 +18,15 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
+#[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+use std::ptr::null_mut;
 use std::thread::LocalKey;
 
 use pgrx::pg_sys;
 use pgrx::spi::quote_identifier;
 
 use crate::api::HashMap;
+use crate::index::reader::io_stats::ExplainIo;
 
 pub const JOIN_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Join Scan";
 pub const AGGREGATE_SCAN_NAME: &std::ffi::CStr = c"ParadeDB Aggregate Scan";
@@ -297,19 +300,32 @@ pub enum ExplainMode {
 
 thread_local! {
     static EXPLAIN_MODE: Cell<ExplainMode> = const { Cell::new(ExplainMode::None) };
+    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+    static EXPLAIN_STATE: Cell<*mut pg_sys::ExplainState> = const { Cell::new(null_mut()) };
+}
+
+#[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+pub fn explain_state() -> *mut pg_sys::ExplainState {
+    EXPLAIN_STATE.get()
 }
 
 /// An RAII guard that sets `EXPLAIN_MODE` to `mode`, and restores
 /// the previous state when dropped (supporting nested utility statements and clean unwinds).
 pub struct ExplainGuard {
     prev: ExplainMode,
+    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+    prev_state: *mut pg_sys::ExplainState,
 }
 
 impl ExplainGuard {
     /// Creates a new `ExplainGuard` that sets the thread-local `ExplainMode`.
     pub fn new(mode: ExplainMode) -> Self {
         let prev = EXPLAIN_MODE.with(|cell| cell.replace(mode));
-        Self { prev }
+        Self {
+            prev,
+            #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+            prev_state: EXPLAIN_STATE.replace(null_mut()),
+        }
     }
 }
 
@@ -318,6 +334,8 @@ impl ExplainGuard {
 impl Drop for ExplainGuard {
     fn drop(&mut self) {
         EXPLAIN_MODE.with(|cell| cell.set(self.prev));
+        #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+        EXPLAIN_STATE.set(self.prev_state);
     }
 }
 
@@ -332,6 +350,7 @@ static mut PREV_PROCESS_UTILITY_HOOK: pg_sys::ProcessUtility_hook_type = None;
 
 struct ExplainUtilityGuard {
     _explain: ExplainGuard,
+    _io: ExplainIo,
     invalidate: bool,
 }
 
@@ -370,13 +389,16 @@ unsafe extern "C-unwind" fn explain_process_utility_hook(
         };
         Some(ExplainUtilityGuard {
             _explain: ExplainGuard::new(mode),
+            _io: ExplainIo::begin(analyze),
             invalidate: !analyze && crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Error,
         })
     } else {
         None
     };
     if let Some(prev_hook) = PREV_PROCESS_UTILITY_HOOK {
-        prev_hook(pstmt, query_string, read_only_tree, context, params, query_env, dest, qc);
+        pg_sys::ffi::pg_guard_ffi_boundary(|| {
+            prev_hook(pstmt, query_string, read_only_tree, context, params, query_env, dest, qc)
+        });
     } else {
         pg_sys::standard_ProcessUtility(pstmt, query_string, read_only_tree, context, params, query_env, dest, qc);
     }
@@ -403,9 +425,13 @@ unsafe extern "C-unwind" fn paradedb_explain_one_query_hook(
         ExplainMode::PlanOnly
     };
     let _explain_guard = ExplainGuard::new(mode);
+    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+    EXPLAIN_STATE.set(es);
 
     if let Some(prev_hook) = PREV_EXPLAIN_ONE_QUERY_HOOK {
-        prev_hook(query, cursor_options, into, es, query_string, params, query_env);
+        pg_sys::ffi::pg_guard_ffi_boundary(|| {
+            prev_hook(query, cursor_options, into, es, query_string, params, query_env)
+        });
     } else {
         #[cfg(any(feature = "pg15", feature = "pg16"))]
         {
@@ -441,6 +467,7 @@ unsafe extern "C-unwind" fn paradedb_explain_one_query_hook(
 /// This allows `emit_planner_warnings()` to downgrade `paradedb.planner_warnings = 'error'`
 /// to warnings during `EXPLAIN` without `ANALYZE`, allowing users to inspect the query plan.
 pub unsafe fn register_explain_hook() {
+    ExplainIo::register_scope();
     PREV_PROCESS_UTILITY_HOOK = pg_sys::ProcessUtility_hook;
     pg_sys::ProcessUtility_hook = Some(explain_process_utility_hook);
     PREV_EXPLAIN_ONE_QUERY_HOOK = pg_sys::ExplainOneQuery_hook;

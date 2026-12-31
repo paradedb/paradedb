@@ -19,6 +19,10 @@
 use crate::api::operator::anyelement_search_opoids;
 use crate::api::window_aggregate::window_agg_oid;
 use crate::gucs;
+use crate::index::directory::remote::PlanningReads;
+use crate::index::reader::io_stats::PlanningIo;
+use crate::postgres::access::{record_planner_query, with_planner_permissions};
+use crate::postgres::cost::planning_index_pages;
 use crate::postgres::customscan::aggregatescan::targetlist::TargetList;
 use crate::postgres::customscan::basescan::projections::window_agg;
 use crate::postgres::customscan::builders::custom_path::{
@@ -28,12 +32,15 @@ use crate::postgres::customscan::orderby::validate_topk_compatibility;
 use crate::postgres::customscan::qual_inspect::{PlannerContext, QualExtractState, extract_quals};
 use crate::postgres::customscan::{CreateUpperPathsHookArgs, CustomScan, RelPathlistHookArgs};
 use crate::postgres::node::{MutateControl, NodeExt, WalkControl};
+#[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+use crate::postgres::planner_warnings::explain_state;
 use crate::postgres::planner_warnings::{clear_planner_warnings, emit_planner_warnings};
 use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::search_operator_relations;
 use crate::postgres::utils::pg_search_extension_installed;
 use once_cell::sync::Lazy;
 use pgrx::{PgList, PgMemoryContexts, pg_guard, pg_sys};
+use planner::postgres::customscan::explainer::Explainer;
 use planner::postgres::customscan::range_table;
 use planner::postgres::customscan::{QueryWalk, walk_query_levels};
 use std::collections::{HashMap, hash_map::Entry};
@@ -242,6 +249,39 @@ pub extern "C-unwind" fn paradedb_upper_paths_callback<CS>(
 /// so they both reference the same variable for proper hook chaining.
 static mut PREV_PLANNER_HOOK: pg_sys::planner_hook_type = None;
 
+#[cfg(feature = "pg19")]
+static mut PREV_SIMPLE_REL: pg_sys::build_simple_rel_hook_type = None;
+
+#[cfg(feature = "pg19")]
+#[pg_guard]
+unsafe extern "C-unwind" fn simple_rel(
+    root: *mut pg_sys::PlannerInfo,
+    rel: *mut pg_sys::RelOptInfo,
+    rte: *mut pg_sys::RangeTblEntry,
+) {
+    record_planner_query(root);
+    if let Some(previous) = PREV_SIMPLE_REL {
+        previous(root, rel, rte);
+    }
+}
+
+#[cfg(not(feature = "pg19"))]
+static mut PREV_RELATION_INFO: pg_sys::get_relation_info_hook_type = None;
+
+#[cfg(not(feature = "pg19"))]
+#[pg_guard]
+unsafe extern "C-unwind" fn relation_info(
+    root: *mut pg_sys::PlannerInfo,
+    oid: pg_sys::Oid,
+    inhparent: bool,
+    rel: *mut pg_sys::RelOptInfo,
+) {
+    record_planner_query(root);
+    if let Some(previous) = PREV_RELATION_INFO {
+        previous(root, oid, inhparent, rel);
+    }
+}
+
 /// Register a global planner hook to intercept and modify queries before planning.
 /// This is called once during extension initialization and affects all queries.
 ///
@@ -267,8 +307,71 @@ static mut PREV_PLANNER_HOOK: pg_sys::planner_hook_type = None;
 ///    of the planning process sees our placeholder functions as regular function
 ///    calls that get projected through the plan tree.
 pub unsafe fn register_planner_hook() {
+    #[cfg(feature = "pg19")]
+    {
+        PREV_SIMPLE_REL = pg_sys::build_simple_rel_hook;
+        pg_sys::build_simple_rel_hook = Some(simple_rel);
+    }
+    #[cfg(not(feature = "pg19"))]
+    {
+        PREV_RELATION_INFO = pg_sys::get_relation_info_hook;
+        pg_sys::get_relation_info_hook = Some(relation_info);
+    }
     PREV_PLANNER_HOOK = pg_sys::planner_hook;
     pg_sys::planner_hook = Some(paradedb_planner_hook);
+    #[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
+    {
+        PREV_EXPLAIN_PER_PLAN = pg_sys::explain_per_plan_hook;
+        pg_sys::explain_per_plan_hook = Some(explain_per_plan);
+    }
+    #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+    {
+        PREV_EXECUTOR_END = pg_sys::ExecutorEnd_hook;
+        pg_sys::ExecutorEnd_hook = Some(explain_executor_end);
+    }
+}
+
+#[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+static mut PREV_EXECUTOR_END: pg_sys::ExecutorEnd_hook_type = None;
+
+// Before PG18, ExplainPrintPlan sets pstmt and the Query group remains open
+// until after ExecutorEnd. Ignore any other executions nested in the statement.
+#[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+#[pg_guard]
+unsafe extern "C-unwind" fn explain_executor_end(query: *mut pg_sys::QueryDesc) {
+    let es = explain_state();
+    if !es.is_null()
+        && (*es).pstmt == (*query).plannedstmt
+        && let Some(mut explainer) = Explainer::new(es)
+    {
+        explainer.add_statement_io();
+    }
+    if let Some(prev) = PREV_EXECUTOR_END {
+        pg_sys::ffi::pg_guard_ffi_boundary(|| prev(query));
+    } else {
+        pg_sys::standard_ExecutorEnd(query);
+    }
+}
+
+#[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
+static mut PREV_EXPLAIN_PER_PLAN: pg_sys::explain_per_plan_hook_type = None;
+
+#[cfg(not(any(feature = "pg15", feature = "pg16", feature = "pg17")))]
+#[pg_guard]
+unsafe extern "C-unwind" fn explain_per_plan(
+    plan: *mut pg_sys::PlannedStmt,
+    into: *mut pg_sys::IntoClause,
+    es: *mut pg_sys::ExplainState,
+    query: *const ::core::ffi::c_char,
+    params: pg_sys::ParamListInfo,
+    env: *mut pg_sys::QueryEnvironment,
+) {
+    if let Some(prev) = PREV_EXPLAIN_PER_PLAN {
+        prev(plan, into, es, query, params, env);
+    }
+    if let Some(mut explainer) = Explainer::new(es) {
+        explainer.add_statement_io();
+    }
 }
 
 unsafe fn can_handle_where_clause(parse: *mut pg_sys::Query) -> bool {
@@ -446,6 +549,8 @@ unsafe fn paradedb_planner_hook_impl(
     parse: *mut pg_sys::Query,
     plan: impl FnOnce() -> *mut pg_sys::PlannedStmt,
 ) -> *mut pg_sys::PlannedStmt {
+    let _planning = PlanningIo::enter();
+    let _reads = PlanningReads::enter();
     clear_planner_warnings();
     let extension = pg_sys::get_extension_oid(c"pg_search".as_ptr(), true);
     if extension == pg_sys::InvalidOid {
@@ -453,8 +558,11 @@ unsafe fn paradedb_planner_hook_impl(
     }
 
     crate::api::v1::warn_query(parse, extension);
-    replace_window_functions(parse);
-    let result = search_operator_relations::record_during(parse, plan);
+    let _pages = planning_index_pages();
+    let result = with_planner_permissions(parse, || {
+        replace_window_functions(parse);
+        search_operator_relations::record_during(parse, plan)
+    });
     if !result.is_null() {
         crate::postgres::customscan::aggregatescan::clean_explain_filters(result);
     }

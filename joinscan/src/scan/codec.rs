@@ -220,22 +220,22 @@ impl LogicalExtensionCodec for PgSearchExtensionCodec {
             DataFusionError::Internal(format!("Failed to deserialize PgSearchTableProvider: {e}"))
         })?;
         if provider.source_idx().is_some() {
-            // MPP sources also call `checkout_segment_for_source` against
-            // `parallel_state`, so inject the pointer for them too.
             provider.set_parallel_state(self.parallel_state);
         }
-        if let Some(plan_position) = provider.source_idx().or(provider.serial_manifest_position) {
-            // An empty list means this decode has no manifests to offer (plain EXPLAIN), but
-            // a short list is a bug, and falling back to a snapshot open would silently break
-            // the address exchange with the workers.
-            if !self.source_manifests.is_empty() {
-                let manifest = self.source_manifests.get(plan_position).ok_or_else(|| {
-                    DataFusionError::Internal(format!(
-                        "missing captured manifest for plan_position {plan_position}"
-                    ))
+        // Plain EXPLAIN decodes without manifests.
+        if !self.source_manifests.is_empty() {
+            let position = provider
+                .configured_deferred_ctid_plan_position()
+                .or_else(|| provider.source_idx())
+                .ok_or_else(|| {
+                    DataFusionError::Internal("missing JoinScan source position".into())
                 })?;
-                provider.set_manifest(manifest.clone());
-            }
+            let manifest = self.source_manifests.get(position).ok_or_else(|| {
+                DataFusionError::Internal(format!(
+                    "missing captured manifest for plan_position {position}"
+                ))
+            })?;
+            provider.set_manifest(manifest.clone());
         }
         provider.set_expr_context(self.expr_context);
         provider.set_explain_only(self.explain_only);

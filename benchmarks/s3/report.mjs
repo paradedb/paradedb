@@ -101,6 +101,10 @@ export function queryMetrics(rows) {
       samples: Number(extra.match(/\bn=(\d+)/)?.[1] ?? 1),
       errors: /timed_out=true/.test(extra) || row.range === "timed out" ? 1 : 0,
     };
+    if (row.unstable_rows) {
+      fields.errors = 1;
+      fields.reason = "Row count changed";
+    }
     if (row.unit === "mean ms" && !target) {
       fields.query = row.extra?.match(/\bquery=(.+)$/s)?.[1];
       fields.answer = row.answer;
@@ -116,7 +120,26 @@ export function queryMetrics(rows) {
       fields.recall = Number(row.range?.match(/([\d.]+)% recall/)?.[1]) / 100;
       fields.probe = row.range?.match(/max_probe=(\S+)/)?.[1];
     }
-    const values = [metric(row.name + " " + row.unit, row.value, fields)];
+    const values = [
+      metric(row.name + " " + row.unit, row.value, {
+        ...fields,
+        replay: row.replay,
+        unstable_rows: row.unstable_rows,
+      }),
+    ];
+    if (row.query_id_explain) {
+      const { client_ms, timed_out, planning, execution } =
+        row.query_id_explain;
+      values.push(
+        metric(row.name + " query_id_explain_ms", client_ms, {
+          ...fields,
+          samples: 1,
+          errors: timed_out ? 1 : fields.errors,
+          planning,
+          execution,
+        }),
+      );
+    }
     for (const [, key, value] of extra.matchAll(
       /\b(cold_query_ms|p50|p95|p99)=([\d.]+)/g,
     ))
@@ -272,11 +295,30 @@ export function load(root) {
       assert(scan.ids?.trim(), "Missing probe IDs");
       const key = dataset + " " + scan.name;
       run.ids.push([key, scan.ids]);
-      for (const phase of ["cold", "warm"])
-        for (const field of ["ms", "hits", "requests", "bytes"])
-          run.metrics.push(
-            metric(key + " " + phase + " " + field, scan[phase][field]),
-          );
+      for (const phase of ["cold", "warm"]) {
+        const data = scan[phase];
+        const fields = [
+          "ms",
+          "client_ms",
+          "hits",
+          "requests",
+          "bytes",
+          "verified",
+          "footer_decodes",
+        ];
+        for (const [suffix, stats] of [
+          ["", data],
+          [" planning", data.planning],
+          [" execution", data.execution],
+        ]) {
+          if (!stats) continue;
+          for (const field of fields)
+            if (stats[field] !== undefined)
+              run.metrics.push(
+                metric(key + " " + phase + suffix + " " + field, stats[field]),
+              );
+        }
+      }
     }
   }
   if (stress) {

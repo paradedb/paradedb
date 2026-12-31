@@ -15,20 +15,106 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-//! Authorization for SQL APIs that access an index outside a policy-aware scan.
+//! Authorization for remote planning and direct index APIs.
 //!
-//! Do not use these guards for normal SQL scans: PostgreSQL owns their RTE
+//! Do not use direct-read guards for normal SQL scans: PostgreSQL owns their RTE
 //! permission identity and row-policy evaluation. Low-level readers also serve
 //! build, vacuum and recovery, so authorization belongs at the public boundary.
 
+use crate::index::directory::remote;
 use crate::postgres::catalog::OidExt;
 use crate::postgres::rel::PgSearchRelation;
 use pgrx::callconv::{Arg, ArgAbi};
+use pgrx::pg_sys::CTEMaterialize;
 use pgrx::pgrx_sql_entity_graph::metadata::{
     ArgumentError, ReturnsError, ReturnsRef, SqlMappingRef, SqlTranslatable, TypeOrigin,
 };
-use pgrx::{PgSqlErrorCode, pg_sys};
+use pgrx::{PgList, PgSqlErrorCode, pg_sys};
+use std::cell::RefCell;
 use std::ffi::CStr;
+use std::mem::DropGuard;
+
+thread_local! {
+    static PLANNER_QUERIES: RefCell<Option<Vec<*mut pg_sys::Query>>> = const { RefCell::new(None) };
+}
+
+/// # Safety
+/// `parse` and all planner subqueries must remain live for the duration of `plan`.
+pub unsafe fn with_planner_permissions<T>(
+    parse: *mut pg_sys::Query,
+    plan: impl FnOnce() -> T,
+) -> T {
+    if !remote::configured() {
+        return plan();
+    }
+    // Estimates can run before materialized siblings are planned. Sublinks
+    // and inlinable SELECTs can disappear, so check them upon actual planning.
+    let mut queries = vec![parse];
+    let mut next = 0;
+    while let Some(&query) = queries.get(next) {
+        next += 1;
+        unsafe {
+            let ctes = PgList::<pg_sys::CommonTableExpr>::from_pg((*query).cteList);
+            for cte in ctes.iter_ptr() {
+                let subquery = (*cte).ctequery.cast::<pg_sys::Query>();
+                let materialized = match (*cte).ctematerialized {
+                    CTEMaterialize::CTEMaterializeAlways => (*cte).cterefcount > 0,
+                    CTEMaterialize::CTEMaterializeDefault => (*cte).cterefcount > 1,
+                    _ => false,
+                };
+                if (*subquery).commandType != pg_sys::CmdType::CMD_SELECT || materialized {
+                    queries.push(subquery);
+                }
+            }
+            let tables = PgList::<pg_sys::RangeTblEntry>::from_pg((*query).rtable);
+            queries.extend(
+                tables
+                    .iter_ptr()
+                    .map(|rte| (*rte).subquery)
+                    .filter(|q| !q.is_null()),
+            );
+        }
+    }
+    let previous = PLANNER_QUERIES.replace(Some(queries));
+    // Do not use impl_safe_drop here. Nested planning must restore the outer permissions on error.
+    let _scope = DropGuard::new(previous, |previous| PLANNER_QUERIES.set(previous));
+    plan()
+}
+
+/// Track the planner's actual queries after SQL inlining and subquery pull-up.
+///
+/// # Safety
+/// The queries in `root` and its parents must remain live during planning.
+pub unsafe fn record_planner_query(mut root: *mut pg_sys::PlannerInfo) {
+    PLANNER_QUERIES.with_borrow_mut(|pending| {
+        let Some(pending) = pending else { return };
+        while let Some(level) = unsafe { root.as_ref() } {
+            if !level.parse.is_null() && !pending.contains(&level.parse) {
+                pending.push(level.parse);
+            }
+            root = level.parent_root;
+        }
+    });
+}
+
+pub(crate) fn check_planner_permissions() {
+    while let Some(query) = PLANNER_QUERIES.with_borrow_mut(|pending| pending.as_mut()?.pop()) {
+        unsafe {
+            #[cfg(feature = "pg15")]
+            let allowed = pg_sys::ExecCheckRTPerms((*query).rtable, true);
+            #[cfg(not(feature = "pg15"))]
+            let allowed =
+                pg_sys::ExecCheckPermissions((*query).rtable, (*query).rteperminfos, true);
+            if !allowed {
+                pgrx::ereport!(
+                    ERROR,
+                    PgSqlErrorCode::ERRCODE_INSUFFICIENT_PRIVILEGE,
+                    "access denied by permission hook"
+                );
+            }
+        }
+    }
+}
 
 /// A `regclass` argument without pgrx's implicit index lock.
 ///

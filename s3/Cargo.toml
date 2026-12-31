@@ -7,6 +7,9 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+pg_test = []
+
 [dependencies]
 anyhow.workspace = true
 aws-config = { version = "1.15", default-features = false, features = [

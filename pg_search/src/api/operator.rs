@@ -34,6 +34,7 @@ use crate::api::operator::slop::{SlopType, slop_to_slop};
 use crate::api::tokenizers::{type_can_be_tokenized, type_is_alias, type_is_tokenizer};
 use crate::gucs::per_tuple_cost;
 use crate::nodecast;
+use crate::postgres::access::record_planner_query;
 use crate::postgres::catalog::{is_citext_oid, lookup_internal_function, lookup_type_name};
 use crate::postgres::customscan::opexpr::expr_matches_node;
 use crate::postgres::index::is_partitioned_index;
@@ -118,6 +119,7 @@ impl ReturnedNodePointerSupport for ReturnedNodePointer {
             return Self::unsupported();
         }
 
+        record_planner_query((*request).root);
         let input_args = PgList::<pg_sys::Node>::from_pg((*(*request).fcall).args);
         // A malformed search call has no predicate to simplify.
         let (Some(lhs), Some(rhs)) = (input_args.get_ptr(0), input_args.get_ptr(1)) else {

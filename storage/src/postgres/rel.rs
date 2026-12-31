@@ -702,10 +702,6 @@ impl PgSearchRelation {
     /// The cost of a scan of an index that no scan can read, or `None` for any other index. The
     /// rule field of a synonym index holds the keys of rules, so it can't answer a query on its
     /// own table, and hot-standby or post-promotion blocked indexes cannot serve queries either.
-    pub fn full_scan_cost(&self) -> Option<f64> {
-        self.uses_s3().then_some(DISCOURAGED_SCAN_COST)
-    }
-
     pub fn unusable_scan_cost(&self) -> Option<f64> {
         if crate::postgres::utils::in_hot_standby() || self.blocked_after_promotion() {
             return Some(DISCOURAGED_SCAN_COST);

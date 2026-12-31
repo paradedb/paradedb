@@ -1280,7 +1280,6 @@ impl AggregateUDFImpl for PdbCombineAgg {
 mod tests {
     use super::*;
     use crate::api::AggVisibility;
-    use crate::postgres::customscan::aggregatescan::pdb_agg::PdbAggField;
     use crate::schema::SearchFieldType;
     use arrow_array::{Float64Array, Int64Array, StringViewArray};
     use datafusion::datasource::MemTable;
@@ -1327,14 +1326,14 @@ mod tests {
                 "qty" => SearchFieldType::I64(pg_sys::INT8OID),
                 other => return Err(format!("no field '{other}'")),
             };
-            Ok(PdbAggField::Resolved(PdbAggFieldRef {
+            Ok(PdbAggFieldRef {
                 rti: 1,
                 attno: 1,
                 field_name: name.to_string(),
                 field_type,
                 plan_position: 0,
                 is_array: false,
-            }))
+            })
         })
         .expect("a spec this backend runs")
     }

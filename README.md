@@ -120,7 +120,9 @@ USING paradedb (id, description, (category::pdb.literal), embedding vector_cosin
 WITH (s3_profile = 'archive');
 ```
 
-We've checked representative text searches, exact filters, BM25 ranking, highlighting, grouped counts, joins, parallel scans, nearest neighbors, filtered vector search and hybrid ranking. We haven't verified every query or plan. Plans can change because the planner skips estimates that would require reading S3.
+We've checked representative text searches, exact filters, BM25 ranking, highlighting, grouped counts, joins, parallel scans, nearest neighbors, filtered vector search and hybrid ranking. We haven't verified every query or plan.
+
+Postgres uses the same row estimates and rules for choosing joins and parallel workers regardless of where the index files live. **Even plain `EXPLAIN` can read from S3** if the planner needs index data that isn't cached. The first plan can take longer and incur S3 request charges.
 
 For single-table queries on local or S3 indexes, run `SUM(bigint)` and `pdb.agg` separately if your terms aggregation uses a numeric JSON field, a numeric `missing` value for a text array, or the same array twice in nested terms. ParadeDB rejects these combinations to keep sums exact and groups distinct.
 
@@ -134,7 +136,7 @@ When a join groups a text array, `pdb.agg` puts a numeric `missing` value of `7`
 - **Reads** fetch the parts of each file the query needs. An optional shared disk cache lets later queries reuse those bytes. A query fails if required data is missing from the cache and S3 is unavailable.
 - **Deletes** take effect through Postgres. VACUUM writes a separate delete mask wherever the segment lives.
 
-Use `EXPLAIN ANALYZE` to see S3 reads and cache hits on base scans. A superuser can run `SELECT * FROM pdb.s3_storage('archive');` to inspect storage usage.
+Use `EXPLAIN ANALYZE` to see S3 reads and cache hits. Check `S3 Planning` for work done before execution, `S3` on each base scan and `S3 Execution` for other reads. A superuser can run `SELECT * FROM pdb.s3_storage('archive');` to inspect storage usage.
 
 To move back to local storage, run `ALTER INDEX products_search RESET (s3_profile);` followed by `REINDEX INDEX products_search;`. **Keep all completed S3 object versions**, even after a rebuild or drop. Backups and older snapshots can still need them.
 

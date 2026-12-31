@@ -20,6 +20,7 @@ use crate::api::operator::{
     ReturnedNodePointer, ReturnedNodePointerSupport, estimate_selectivity, find_var_relation,
     record_field,
 };
+use crate::postgres::access::record_planner_query;
 use crate::postgres::rel_get_paradedb_index;
 use crate::query::SearchQueryInput;
 use crate::{PARAMETERIZED_SELECTIVITY, UNKNOWN_SELECTIVITY, nodecast};
@@ -139,6 +140,7 @@ pub(super) fn query_input_selectivity(
             else {
                 return UNKNOWN_SELECTIVITY;
             };
+            unsafe { record_planner_query(planner_info) };
             estimate_selectivity(&indexrel, Arc::new(search_query_input))
                 .unwrap_or(UNKNOWN_SELECTIVITY)
         }

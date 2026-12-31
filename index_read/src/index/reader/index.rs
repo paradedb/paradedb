@@ -15,7 +15,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::cmp::Ordering;
 use std::fmt::{Debug, Display};
 use std::ops::RangeInclusive;
@@ -795,6 +795,7 @@ pub struct SearchIndexManifest(Rc<SearchIndexManifestInner>);
 
 struct SearchIndexManifestInner {
     components: IndexComponents,
+    json_types: RefCell<HashMap<String, Option<ColumnType>>>,
 }
 
 impl std::fmt::Debug for SearchIndexManifest {
@@ -1844,7 +1845,6 @@ impl SearchIndexReader {
     ) -> usize {
         if let Some(query) = search_query_input
             && SegmentPruner::has_prunable_predicate(schema, &query)
-            && !index_relation.uses_s3()
         {
             let index_created_by_version = index_relation.created_by_version();
             let components =
@@ -4065,11 +4065,18 @@ impl SearchIndexManifest {
     pub fn capture(index_relation: &PgSearchRelation, mvcc_style: MvccSatisfies) -> Result<Self> {
         let components =
             SearchIndexReader::open_index_components(index_relation, mvcc_style, false, None)?;
-        Ok(Self(Rc::new(SearchIndexManifestInner { components })))
+        Ok(Self(Rc::new(SearchIndexManifestInner {
+            components,
+            json_types: RefCell::default(),
+        })))
     }
 
     /// A columnar aggregate can only read a JSON path with text values in every segment.
     pub fn non_text_json_type(&self, field: &str) -> Result<Option<ColumnType>, String> {
+        if let Some(&ty) = self.0.json_types.borrow().get(field) {
+            return Ok(ty);
+        }
+        let mut ty = None;
         for segment in self.components().searcher.segment_readers() {
             let handles = segment
                 .fast_fields()
@@ -4079,10 +4086,12 @@ impl SearchIndexManifest {
                 .iter()
                 .find(|handle| handle.column_type() != ColumnType::Str)
             {
-                return Ok(Some(handle.column_type()));
+                ty = Some(handle.column_type());
+                break;
             }
         }
-        Ok(None)
+        self.0.json_types.borrow_mut().insert(field.to_owned(), ty);
+        Ok(ty)
     }
 
     /// This manifest's segment metadata, without selecting a mutable representation.

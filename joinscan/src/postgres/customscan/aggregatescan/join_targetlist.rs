@@ -480,24 +480,6 @@ impl JoinAggregateTargetList {
     pub fn pdb_agg_field_refs(&self) -> impl Iterator<Item = &PdbAggFieldRef> {
         self.pdb_agg_requests().flat_map(PdbAggRequest::fields)
     }
-
-    pub fn pdb_agg_requests_mut(&mut self) -> impl Iterator<Item = &mut PdbAggRequest> {
-        let per_group = self
-            .aggregates
-            .iter_mut()
-            .filter_map(|agg| match &mut agg.agg_kind {
-                AggKind::PdbAgg(request) => Some(request.as_mut()),
-                _ => None,
-            });
-        let across_groups =
-            self.window_aggregates
-                .iter_mut()
-                .filter_map(|win| match &mut win.kind {
-                    WindowAggKind::CombinePdbAgg(request) => Some(request.as_mut()),
-                    WindowAggKind::SqlAgg { .. } => None,
-                });
-        per_group.chain(across_groups)
-    }
 }
 
 /// Classify an aggregate function OID into an [`AggKind`].
@@ -1501,12 +1483,6 @@ pub struct PdbAggRoute {
 }
 
 impl PdbAggRoute {
-    pub fn has_deferred_json(&self) -> bool {
-        self.requests
-            .iter()
-            .any(|(_, request)| request.has_deferred_json())
-    }
-
     /// A spec reads a NUMERIC field, which only the DataFusion backend can
     /// aggregate.
     pub fn references_numeric(&self) -> bool {

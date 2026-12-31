@@ -25,14 +25,11 @@
 //! order, `size`, `min_doc_count`, `sum_other_doc_count`, and the result shape are its
 //! own, so a query reads the same on either backend.
 
-use super::CustomScanBuildError;
 use crate::aggregate::{NULL_SENTINEL_MAX, scrub_missing_sentinel_value};
-use crate::api::{AggVisibility, HashMap, HashSet};
-use crate::index::reader::index::SearchIndexManifest;
+use crate::api::{AggVisibility, FieldName, HashMap, HashSet};
 use crate::postgres::customscan::aggregatescan::json_rewrite::rewrite_aggregate_result_json_timestamps_with;
 use crate::postgres::customscan::datafusion::cardinality_agg::decode_sketch;
 use crate::postgres::pdb_owned_value::{PdbOwnedValue, PdbOwnedValueScalarExt};
-use crate::postgres::planner_warnings::report_warning_text;
 use crate::postgres::types::is_pgoid_datetime_type;
 use crate::schema::SearchFieldType;
 use arrow_array::cast::AsArray;
@@ -42,10 +39,9 @@ use arrow_array::{
 use arrow_schema::{DataType, Schema, SchemaRef};
 use datafusion::common::{DataFusionError, Result};
 use decimal_bytes::Decimal;
-use pgrx::{PgLogLevel, pg_sys};
+use pgrx::pg_sys;
 use serde::{Deserialize, Serialize};
 use std::hash::Hash;
-use std::slice::{from_mut, from_ref};
 use std::sync::Arc;
 use tantivy::aggregation::AggregationLimitsGuard;
 use tantivy::aggregation::Key;
@@ -101,55 +97,7 @@ impl PdbAggFieldRef {
     }
 }
 
-/// A remote JSON path may match several sources until their column types are known.
-/// The first candidate supplies the display plan and is replaced before execution.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum PdbAggField {
-    Resolved(PdbAggFieldRef),
-    DeferredJson(Vec<PdbAggFieldRef>),
-}
-
-impl PdbAggField {
-    fn candidates(&self) -> &[PdbAggFieldRef] {
-        match self {
-            Self::Resolved(field) => from_ref(field),
-            Self::DeferredJson(fields) => fields,
-        }
-    }
-
-    pub fn ambiguous(name: &str) -> String {
-        format!(
-            "Aggregation field '{name}' exists in more than one table. Qualify it with the \
-             table alias, as in 'alias.{name}'."
-        )
-    }
-
-    pub fn non_text(name: &str, ty: ColumnType) -> String {
-        format!(
-            "Field '{name}' is a JSON sub-field holding {ty} values; only a text sub-field \
-             can be read as a column"
-        )
-    }
-}
-
-pub type PdbAggFieldResolver<'a> = dyn Fn(&str) -> Result<PdbAggField, String> + 'a;
-
-pub enum JsonFieldError {
-    NonText(String),
-    Invalid(CustomScanBuildError),
-}
-
-impl JsonFieldError {
-    pub fn report(self) -> ! {
-        let error = match self {
-            Self::NonText(reason) => reason.into(),
-            Self::Invalid(error) => error,
-        };
-        let text = error.text(|reason| format!("Cannot execute pdb.agg: {reason}"));
-        report_warning_text(&text, PgLogLevel::ERROR);
-        unreachable!("PostgreSQL ERROR does not return")
-    }
-}
+pub type PdbAggFieldResolver<'a> = dyn Fn(&str) -> Result<PdbAggFieldRef, String> + 'a;
 
 /// The types DataFusion's grouping or metric accumulators cannot take. NUMERIC
 /// passes; its storage is grouped as-is and summed through the decimal
@@ -253,7 +201,7 @@ fn metric_of(agg: &AggregationVariants) -> Option<(PdbMetricKind, &str, Option<K
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PdbAggRequest {
     pub agg: Aggregation,
-    fields: HashMap<String, PdbAggField>,
+    fields: HashMap<String, PdbAggFieldRef>,
     pub visibility: AggVisibility,
     /// The spec as written, beside its parsed form: EXPLAIN prints it, and the
     /// result rewrites look their fields up by path in it.
@@ -297,20 +245,14 @@ impl PdbAggRequest {
         &mut self,
         position: impl Fn(&PdbAggFieldRef) -> Option<usize>,
     ) -> Result<(), String> {
-        for (name, binding) in &mut self.fields {
-            let candidates = match binding {
-                PdbAggField::Resolved(field) => from_mut(field),
-                PdbAggField::DeferredJson(fields) => fields.as_mut_slice(),
-            };
-            for field in candidates {
-                field.plan_position = position(field).ok_or_else(|| {
-                    format!(
-                        "pdb.agg field '{name}' (RTI={}, attno={}) does not resolve to a unique \
-                         output-visible source in the plan tree",
-                        field.rti, field.attno
-                    )
-                })?;
-            }
+        for (name, field) in &mut self.fields {
+            field.plan_position = position(field).ok_or_else(|| {
+                format!(
+                    "pdb.agg field '{name}' (RTI={}, attno={}) does not resolve to a unique \
+                     output-visible source in the plan tree",
+                    field.rti, field.attno
+                )
+            })?;
         }
         Ok(())
     }
@@ -321,85 +263,20 @@ impl PdbAggRequest {
     }
 
     pub fn fields(&self) -> impl Iterator<Item = &PdbAggFieldRef> {
-        self.fields.values().flat_map(PdbAggField::candidates)
+        self.fields.values()
     }
 
-    pub fn has_deferred_json(&self) -> bool {
-        self.fields
-            .values()
-            .any(|field| matches!(field, PdbAggField::DeferredJson(_)))
-    }
-
-    /// Check each path once against the exact segments the providers will scan.
-    /// Returns whether a different source must replace the display plan's choice.
-    pub fn resolve_json_fields<'a>(
-        requests: impl Iterator<Item = &'a mut Self>,
-        manifests: &[SearchIndexManifest],
-    ) -> Result<bool, JsonFieldError> {
-        let mut types = HashMap::default();
-        let mut changed = false;
-        for request in requests {
-            let mut provisional = false;
-            for (name, binding) in &mut request.fields {
-                let PdbAggField::DeferredJson(candidates) = binding else {
-                    continue;
-                };
-                provisional |= candidates.len() > 1;
-                let mut selected = None;
-                let mut rejected = None;
-                for (index, field) in candidates.iter().enumerate() {
-                    let key = (field.plan_position, field.field_name.clone());
-                    let ty = match types.get(&key) {
-                        Some(ty) => *ty,
-                        None => {
-                            let ty = manifests[field.plan_position]
-                                .non_text_json_type(&field.field_name)
-                                .map_err(|e| {
-                                    JsonFieldError::Invalid(CustomScanBuildError::Fixable(e))
-                                })?;
-                            types.insert(key, ty);
-                            ty
-                        }
-                    };
-                    if let Some(ty) = ty {
-                        rejected.get_or_insert(ty);
-                    } else if selected.replace(index).is_some() {
-                        return Err(JsonFieldError::Invalid(CustomScanBuildError::Fixable(
-                            PdbAggField::ambiguous(name),
-                        )));
-                    }
-                }
-                let index = selected.ok_or_else(|| {
-                    JsonFieldError::NonText(PdbAggField::non_text(
-                        &candidates[0].field_name,
-                        rejected.expect("no text candidate"),
-                    ))
-                })?;
-                changed |= index != 0;
-                candidates.swap(0, index);
-            }
-            if provisional {
-                // Two names can refer to the same grouping key only after source selection.
-                check_node(
-                    &request.agg,
-                    &|name| Ok(PdbAggField::Resolved(request.field(name).clone())),
-                    &mut HashMap::default(),
-                    &mut Vec::new(),
-                    false,
-                )
-                .map_err(|e| JsonFieldError::Invalid(e.into()))?;
-            }
-        }
-        Ok(changed)
+    pub fn json_fields(&self) -> impl Iterator<Item = (&str, &PdbAggFieldRef)> {
+        self.fields.iter().filter_map(|(name, field)| {
+            (FieldName::from(field.field_name.as_str()).root() != field.field_name)
+                .then_some((name.as_str(), field))
+        })
     }
 
     fn field(&self, name: &str) -> &PdbAggFieldRef {
         self.fields
             .get(name)
             .unwrap_or_else(|| panic!("BUG: pdb.agg field '{name}' was not resolved"))
-            .candidates()
-            .first()
-            .expect("field with no candidate")
     }
 }
 
@@ -455,14 +332,14 @@ fn check_missing(field: &PdbAggFieldRef, missing: Option<&Key>) -> Result<(), St
 
 fn resolve_field<'a>(
     resolve: &PdbAggFieldResolver,
-    fields: &'a mut HashMap<String, PdbAggField>,
+    fields: &'a mut HashMap<String, PdbAggFieldRef>,
     name: &str,
     numeric_metric: bool,
 ) -> Result<&'a PdbAggFieldRef, String> {
     if !fields.contains_key(name) {
         fields.insert(name.to_string(), resolve(name)?);
     }
-    let field = &fields[name].candidates()[0];
+    let field = &fields[name];
     check_field_type(name, &field.field_type, numeric_metric)?;
     Ok(field)
 }
@@ -472,7 +349,7 @@ fn resolve_field<'a>(
 fn check_node<'a>(
     agg: &'a Aggregation,
     resolve: &PdbAggFieldResolver,
-    fields: &mut HashMap<String, PdbAggField>,
+    fields: &mut HashMap<String, PdbAggFieldRef>,
     path: &mut Vec<(&'a str, Option<&'a Key>)>,
     exact_sum: bool,
 ) -> Result<(), String> {
@@ -503,10 +380,9 @@ fn check_node<'a>(
             // gives two levels the same set, so the same grouping id, and the
             // assembler reads both from one of them. Until the plan interns a
             // repeated key per depth, turn the spec down.
-            let candidates = fields[&terms.field].candidates();
             if path.iter().any(|(name, missing)| {
                 (exact_sum_array || *missing == terms.missing.as_ref())
-                    && fields[*name].candidates() == candidates
+                    && fields[*name] == fields[&terms.field]
             }) {
                 if exact_sum_array {
                     return Err(format!(
@@ -821,7 +697,7 @@ impl PdbAggPlan {
                 datetime_fields: request
                     .fields
                     .iter()
-                    .filter(|(_, field)| field.candidates()[0].is_datetime())
+                    .filter(|(_, field)| field.is_datetime())
                     .map(|(name, _)| name.clone())
                     .collect(),
             });
@@ -1450,7 +1326,7 @@ mod tests {
             agg: serde_json::from_value(spec.clone()).expect("a valid spec"),
             fields: fields
                 .iter()
-                .map(|name| (name.to_string(), PdbAggField::Resolved(field(name))))
+                .map(|name| (name.to_string(), field(name)))
                 .collect(),
             visibility: AggVisibility::Static(Default::default()),
             agg_json: spec,

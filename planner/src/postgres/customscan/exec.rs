@@ -15,8 +15,11 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+use crate::index::reader::io_stats::PlanningIo;
 use crate::postgres::customscan::explainer::Explainer;
 use crate::postgres::customscan::{CustomScan, MarkRestoreCapable, wrap_custom_scan_state};
+#[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+use crate::postgres::planner_warnings::explain_state;
 use crate::postgres::utils::ActiveSnapshotGuard;
 use pgrx::{pg_guard, pg_sys};
 
@@ -144,10 +147,13 @@ pub extern "C-unwind" fn explain_custom_scan<CS: CustomScan>(
         if !es.is_null() && !(*es).deparse_cxt.is_null() && !plan.is_null() {
             pg_sys::set_deparse_context_plan((*es).deparse_cxt, plan, ancestors);
         }
-        CS::explain_custom_scan(
-            custom_state.as_ref(),
-            ancestors,
-            &mut Explainer::new(es).expect("`ExplainState` should not be null"),
-        )
+        let _planning = PlanningIo::enter();
+        let mut explainer = Explainer::new(es).expect("ExplainState should not be null");
+        CS::explain_custom_scan(custom_state.as_ref(), ancestors, &mut explainer);
+        #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
+        if explain_state().is_null() {
+            // EXPLAIN EXECUTE bypasses ExplainOneQuery on these versions.
+            explainer.add_statement_io();
+        }
     }
 }

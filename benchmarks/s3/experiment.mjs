@@ -141,12 +141,26 @@ export function workloadTargets(workload) {
   );
 }
 
+const statementGroup = (phase) => `coalesce(plan->0->'${phase}', (
+  SELECT jsonb_object_agg(key, total) FROM (
+    SELECT key, sum(value::numeric) AS total
+    FROM jsonb_path_query(plan->0->'Plan', 'strict $.**') AS nodes(node),
+         jsonb_each(node->'${phase}')
+    GROUP BY key
+  ) totals))`;
+
 const stressProbe = `CREATE FUNCTION pg_temp.check_index(tbl regclass, col name, idx name)
 RETURNS jsonb LANGUAGE plpgsql SET enable_seqscan = off SET max_parallel_workers_per_gather = 0 AS $probe$
 DECLARE plan jsonb;
 BEGIN
   EXECUTE format('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) SELECT %1$I FROM %2$s WHERE %1$I @@@ pdb.all() ORDER BY %1$I LIMIT 10', col, tbl) INTO plan;
-  RETURN jsonb_path_query_first(plan, '$.** ? (@.Index == $idx && @."Actual Rows" > 0).S3', jsonb_build_object('idx',idx));
+  IF NOT jsonb_path_exists(plan, '$.** ? (@.Index == $idx && @."Actual Rows" > 0)', jsonb_build_object('idx',idx)) THEN
+    RAISE EXCEPTION 'No executed scan on index %', idx;
+  END IF;
+  RETURN jsonb_build_object(
+    'planning', ${statementGroup("S3 Planning")},
+    'other', ${statementGroup("S3 Execution")},
+    'execution', jsonb_path_query_first(plan, '$.** ? (@.Index == $idx && @."Actual Rows" > 0).S3', jsonb_build_object('idx',idx)));
 END $probe$;`;
 
 function metadata(mode, { synonyms = false, stress = false } = {}) {
@@ -178,14 +192,14 @@ function metadata(mode, { synonyms = false, stress = false } = {}) {
   ) FROM physical`;
 }
 
-export function suite(input, mode, prefix, dir) {
+export function suite(input, mode, prefix, dir, { allSegments = true } = {}) {
   const sections = serverSections(input);
   const expected = serverTargets(sections);
   assert(/^[\w./-]+$/.test(dir) && dir.startsWith("/"));
   const text = sections
     .map(({ section, name }) => {
       if (!name) return section;
-      let sql = indexes(section, mode, { allSegments: true });
+      let sql = indexes(section, mode, { allSegments });
       if (remote(mode)) {
         const role = section.match(/^postgresql_conf = "(\w+)"$/m)?.[1];
         assert(!role || role === "Subscriber");
@@ -242,8 +256,11 @@ export function placement(mode, meta, expected, stress = false) {
       assert(meta.synonym_bytes > 0, "Missing remote synonym index");
     if (stress && s3) {
       assert(
-        i.io?.["Cache Hits"] > 0 ||
-          (i.io?.["Range Requests"] > 0 && i.io?.["Bytes Downloaded"] > 0),
+        [i.io?.planning, i.io?.execution, i.io?.other, i.io].some(
+          (io) =>
+            io?.["Cache Hits"] > 0 ||
+            (io?.["Range Requests"] > 0 && io?.["Bytes Downloaded"] > 0),
+        ),
         "No S3 reads on index " + i.name,
       );
     }
@@ -291,7 +308,66 @@ export function compare(local, s3) {
     local,
     s3,
     delta: valid ? ((s3.value - local.value) * 100) / local.value : null,
+    difference:
+      local?.answer && s3?.answer && local.answer !== s3.answer
+        ? difference(local.replay, s3.replay)
+        : undefined,
   };
+}
+
+function difference(a, b) {
+  if (!a || !b) return undefined;
+  const changed = (key) =>
+    a[key] == null || b[key] == null ? null : a[key] !== b[key];
+  const idsChanged = changed("ids");
+  const projectionChanged = (key) =>
+    idsChanged === false && changed("id_" + key) ? true : changed(key);
+  const controlA = a.supplemental?.sequence;
+  const controlB = b.supplemental?.sequence;
+  return {
+    order_only: a.multiset === b.multiset && a.sequence !== b.sequence,
+    duplicates_only: a.distinct === b.distinct && a.multiset !== b.multiset,
+    ids_changed: idsChanged,
+    id_sequence_changed: changed("id_sequence"),
+    scores_changed: projectionChanged("scores"),
+    values_changed: projectionChanged("values"),
+    associations_changed:
+      changed("multiset") === true &&
+      ["ids", "scores", "values", "id_scores", "id_values"].every(
+        (key) => changed(key) === false,
+      ),
+    supplemental_match: controlA && controlB ? controlA === controlB : null,
+  };
+}
+
+export function probeEvidence(name, plan) {
+  const nodes = [plan.Plan];
+  for (const node of nodes) nodes.push(...(node.Plans ?? []));
+  const scan = nodes.find((n) => n.Index === name && n["Actual Rows"] > 0);
+  assert(scan, "No executed scan on " + name);
+  const phase = (ms, sources) => {
+    const sum = (key) =>
+      sources.reduce((total, io) => total + (io?.[key] ?? 0), 0);
+    return {
+      ms,
+      requests: sum("Range Requests"),
+      bytes: sum("Bytes Downloaded"),
+      hits: sum("Cache Hits"),
+      verified: sum("Bytes Verified"),
+      footer_decodes: sum("Footer Decodes"),
+    };
+  };
+  const groups = (key) =>
+    plan[key] ? [plan[key]] : nodes.map((node) => node[key]);
+  const planning = phase(plan["Planning Time"], groups("S3 Planning"));
+  const execution = phase(plan["Execution Time"], [
+    scan.S3,
+    ...groups("S3 Execution"),
+  ]);
+  const totals = {};
+  for (const key of Object.keys(planning))
+    totals[key] = planning[key] + execution[key];
+  return { ...totals, planning, execution, plan };
 }
 
 function query(sql) {
@@ -334,29 +410,21 @@ function probe(mode, meta, expected) {
       ` WHERE ${field} @@@ pdb.all() ORDER BY `,
     );
     const execute = () => {
-      const [plan] = JSON.parse(
-        query(
-          "SET enable_seqscan=off; SET max_parallel_workers_per_gather=0; EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) " +
-            sql,
-        ),
+      const start = performance.now();
+      const output = query(
+        "SET enable_seqscan=off; SET max_parallel_workers_per_gather=0; EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON) " +
+          sql,
       );
-      const nodes = [plan.Plan];
-      for (const node of nodes) nodes.push(...(node.Plans ?? []));
-      const scan = nodes.find((n) => n.Index === name);
-      assert(scan && scan["Actual Rows"] > 0, "No executed scan on " + name);
-      const io = scan.S3 ?? {};
-      return {
-        ms: plan["Execution Time"],
-        requests: io["Range Requests"] ?? 0,
-        bytes: io["Bytes Downloaded"] ?? 0,
-        hits: io["Cache Hits"] ?? 0,
-        plan,
-      };
+      const client_ms = performance.now() - start;
+      return { ...probeEvidence(name, JSON.parse(output)[0]), client_ms };
     };
     const cold = execute(),
       warm = execute();
     validate(mode, meta, cold, warm);
-    const ids = query(sql);
+    const ids = query(
+      "SET enable_seqscan=off; SET max_parallel_workers_per_gather=0; " + sql,
+    );
+    assert(ids, "Missing probe IDs on " + name);
     assert.equal(ids, query(reference));
     results.push({ name, cold, warm, ids });
   }
@@ -460,12 +528,16 @@ function main([command, file, dir]) {
         JSON.stringify({ meta, scans }, null, 2),
       );
     }
+    case "suite-default":
     case "suite": {
+      if (command === "suite-default")
+        assert(mode === "s3" && basename(file) === "background-merge.toml");
       const { text, servers, expected } = suite(
         readFileSync(file, "utf8"),
         mode,
         prefix,
         dir,
+        { allSegments: command === "suite" },
       );
       if (remote(mode))
         for (const server of servers)

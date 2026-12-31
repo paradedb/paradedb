@@ -61,7 +61,7 @@ fn operator_guide() {
 
 #[test]
 fn profile_transitions_in_one_backend() {
-    let db = Cluster::new();
+    let db = Cluster::with_cache(BUDGET);
     db.create(ROWS, false, 0);
     let mut client = db.client();
     writeln!(
@@ -178,10 +178,14 @@ fn profile_permissions() {
 }
 
 #[test]
-fn offline_planning_and_visibility() {
+fn planning_outage_and_visibility() {
     let db = Cluster::new();
     db.create(ROWS, true, 0);
     db.offline();
+    db.error(COUNT);
+    assert!(!db.gets().is_empty());
+    db.bucket().offline = false;
+    db.bucket().clear();
     let group = "SELECT category,count(*) FROM docs WHERE body === 'match' GROUP BY category";
     for q in [
         QUERY,
@@ -190,9 +194,7 @@ fn offline_planning_and_visibility() {
     ] {
         assert!(db.sql(&format!("EXPLAIN (VERBOSE) {q}")).contains("Scan"));
     }
-    assert!(db.bucket().requests.is_empty());
-    db.error(COUNT);
-    db.bucket().offline = false;
+    assert!(!db.gets().is_empty());
     db.sql("VACUUM docs");
     db.sql("UPDATE docs SET note='hot' WHERE id=6");
     db.sql("BEGIN; DELETE FROM docs; ROLLBACK");
@@ -466,12 +468,12 @@ fn rollback_opt_in_with_insert() {
 }
 
 #[test]
-fn synonym_offline_planning() {
+fn synonym_planning_and_recursive_estimates() {
     let db = Cluster::new();
     db.sql(
         "CREATE TABLE synonyms(rule pdb.synonym_rule NOT NULL);
         INSERT INTO synonyms VALUES ('sofa, couch, divan');
-        CREATE INDEX synonym_idx ON synonyms USING paradedb(rule) WITH(s3_profile='test',s3_min_segment_size=0);
+        CREATE INDEX synonym_idx ON synonyms USING paradedb(rule) WITH(mutable_segment_rows=0);
         CREATE TABLE items(id bigint PRIMARY KEY, body text);
         INSERT INTO items VALUES (1,'red couch'),(2,'green sofa');
         CREATE INDEX item_idx ON items USING paradedb(id,body)",
@@ -479,13 +481,17 @@ fn synonym_offline_planning() {
     let query = "SELECT id FROM items WHERE body |||
                    (SELECT pdb.expand('sofa',rule) FROM synonyms)
                    ORDER BY pdb.score(id) DESC,id LIMIT 2";
-    db.offline();
-    assert!(
-        db.sql(&format!("EXPLAIN (VERBOSE) {query}"))
-            .contains("Scan")
+    let explain = format!(
+        "SET paradedb.explain_recursive_estimates=on; EXPLAIN (VERBOSE,FORMAT JSON) {query}"
     );
-    assert!(db.bucket().requests.is_empty());
-    db.bucket().offline = false;
+    let local = db.json(&explain);
+    db.sql("ALTER INDEX synonym_idx SET(s3_profile='test',s3_min_segment_size=0); REINDEX INDEX synonym_idx");
+    db.bucket().clear();
+    let remote = db.json(&explain);
+    assert_eq!(remote[0]["Plan"], local[0]["Plan"]);
+    assert!(!db.gets().is_empty());
+    db.assert_downloads(&[remote]);
+    db.bucket().clear();
     let result = db.sql(query);
     let mut ids: Vec<_> = result.lines().collect();
     ids.sort_unstable();
@@ -515,8 +521,15 @@ fn cold_warm_counters() {
             .into_iter()
             .find_map(|node| node.get("S3"))
             .unwrap();
-        assert_eq!(stats["Range Requests"], db.gets().len());
-        assert_eq!(stats["Bytes Downloaded"], db.bucket().downloaded);
+        db.assert_downloads(std::slice::from_ref(&plan));
+        if buffers == "OFF" {
+            assert!(
+                plan[0]["S3 Planning"]["Range Requests"]
+                    .as_u64()
+                    .unwrap_or(0)
+                    > 0
+            );
+        }
         if buffers == "ON" {
             assert!(stats["Cache Hits"].as_u64().unwrap() > 0);
             assert!(db.gets().is_empty());
@@ -528,19 +541,33 @@ fn cold_warm_counters() {
 
 #[test]
 fn crash_recovery() {
-    let db = Cluster::new();
-    db.create(ROWS, true, 0);
-    db.sql("CHECKPOINT");
-    db.sql("DELETE FROM docs WHERE id=2");
-    db.sql(VACUUM);
-    db.sql("INSERT INTO docs VALUES (0,'match','shoe')");
-    db.ctl("crash");
-    db.offline();
-    db.ctl("start");
-    assert_eq!(db.number("SELECT count(*) FROM docs"), ROWS);
-    assert!(db.bucket().requests.is_empty());
-    db.bucket().offline = false;
-    assert_eq!(db.sql(QUERY), "0\n1\n3\n4");
-    db.sql("DROP TABLE docs");
-    assert!(!db.bucket().requests.iter().any(|r| r.method == "DELETE"));
+    const ALL_ROWS: &str = "SELECT count(*) FROM docs";
+    const HEAP: &str = "SET enable_indexscan=off; SET enable_indexonlyscan=off;
+        SET enable_bitmapscan=off; SET paradedb.enable_custom_scan=off;";
+    let recover = |remote| {
+        let db = Cluster::new();
+        db.create(ROWS, remote, 0);
+        db.sql("CHECKPOINT");
+        db.sql("DELETE FROM docs WHERE id=2");
+        db.sql(VACUUM);
+        db.sql("INSERT INTO docs VALUES (0,'match','shoe')");
+        db.ctl("crash");
+        db.offline();
+        db.ctl("start");
+
+        let heap = db.json(&format!("{HEAP} EXPLAIN (FORMAT JSON) {ALL_ROWS}"));
+        assert!(nodes(&heap).iter().any(|n| n["Node Type"] == "Seq Scan"));
+        assert_eq!(db.number(&format!("{HEAP} {ALL_ROWS}")), ROWS);
+        assert!(db.bucket().requests.is_empty());
+
+        db.bucket().offline = false;
+        let plan = db.json(&format!("EXPLAIN (COSTS OFF, FORMAT JSON) {ALL_ROWS}"));
+        assert_eq!(db.number(ALL_ROWS), ROWS);
+        assert_eq!(db.sql(QUERY), "0\n1\n3\n4");
+        db.sql("DROP TABLE docs");
+        assert!(!db.bucket().requests.iter().any(|r| r.method == "DELETE"));
+        plan[0]["Plan"].clone()
+    };
+    let local = recover(false);
+    assert_eq!(recover(true), local);
 }

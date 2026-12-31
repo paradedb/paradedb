@@ -31,6 +31,7 @@ use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 use std::future::Future;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, mpsc};
 use std::time::{Duration, Instant};
 use tokio::runtime::{Builder, Runtime};
@@ -71,6 +72,7 @@ impl Profile {
 
 #[derive(Debug)]
 pub enum MalformedGet {
+    Checksum,
     Headers,
     Body { received: usize },
 }
@@ -78,6 +80,7 @@ pub enum MalformedGet {
 impl Display for MalformedGet {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Checksum => write!(f, "S3 checksum mismatch"),
             Self::Headers => f.write_str("S3 response has wrong version, length or range"),
             Self::Body { received } => write!(f, "invalid S3 response body after {received} bytes"),
         }
@@ -104,12 +107,37 @@ pub struct Object {
     pub length: usize,
 }
 
+#[derive(Clone, Default)]
+pub struct GetObserver(Arc<[AtomicU64; 2]>);
+
+impl GetObserver {
+    fn publish(&self, index: usize, received: usize) -> bool {
+        // Zero means unissued. A sealed slot stays at MAX even if an aborted task resumes.
+        self.0[index].fetch_max(received as u64 + 1, Ordering::Relaxed) != u64::MAX
+    }
+
+    pub fn finish(self) -> (u64, u64) {
+        let mut requests = 0;
+        let mut bytes = 0;
+        for slot in self.0.iter() {
+            let value = slot.swap(u64::MAX, Ordering::Relaxed);
+            if value != 0 && value != u64::MAX {
+                requests += 1;
+                bytes += value - 1;
+            }
+        }
+        (requests, bytes)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Store {
     profile: Profile,
     client: Arc<OnceCell<Client>>,
     cancelled: fn() -> bool,
     stalled: fn(),
+    #[cfg(feature = "pg_test")]
+    pub test_request_timeout: Option<Duration>,
 }
 
 type CachedClient = (Profile, Arc<OnceCell<Client>>);
@@ -134,6 +162,11 @@ pub fn part_bytes(length: usize) -> Result<usize> {
     Ok(required.max(MIN_PART_BYTES).next_multiple_of(BLOCK_BYTES))
 }
 
+enum Event<T> {
+    Complete(Result<T>),
+    Range(usize, Result<Vec<u8>>),
+}
+
 impl Store {
     pub fn new(profile: Profile, cancelled: fn() -> bool, stalled: fn()) -> Self {
         let client = LAST_CLIENT.with_borrow_mut(|last| {
@@ -151,6 +184,8 @@ impl Store {
             client,
             cancelled,
             stalled,
+            #[cfg(feature = "pg_test")]
+            test_request_timeout: None,
         }
     }
 
@@ -160,8 +195,27 @@ impl Store {
         F: FnOnce(Client, String) -> Fut + Send + 'static,
         Fut: Future<Output = Result<T>> + Send + 'static,
     {
+        self.run_with_ranges(
+            move |client, bucket, _| call(client, bucket),
+            |_, _| unreachable!(),
+        )
+    }
+
+    fn run_with_ranges<T, F, Fut>(
+        &self,
+        call: F,
+        mut receive: impl FnMut(usize, Result<Vec<u8>>),
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(Client, String, mpsc::Sender<Event<T>>) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T>> + Send + 'static,
+    {
         let store = self.clone();
-        let (tx, rx) = mpsc::sync_channel(1);
+        let timeout = REQUEST_TIMEOUT;
+        #[cfg(feature = "pg_test")]
+        let timeout = self.test_request_timeout.unwrap_or(timeout).min(timeout);
+        let (tx, rx) = mpsc::channel();
         let task = RUNTIME.spawn(async move {
             let client = store
                 .client
@@ -185,26 +239,32 @@ impl Store {
                 .await
                 .clone();
             let result =
-                tokio::time::timeout(REQUEST_TIMEOUT, call(client, store.profile.bucket)).await;
-            let _ = tx.send(result.unwrap_or_else(|_| Err(anyhow!("S3 operation timed out"))));
+                tokio::time::timeout(timeout, call(client, store.profile.bucket, tx.clone())).await;
+            let _ = tx.send(Event::Complete(
+                result.unwrap_or_else(|_| Err(anyhow!("S3 operation timed out"))),
+            ));
         });
         let start = Instant::now();
         let mut warned = false;
         loop {
             match rx.recv_timeout(POLL) {
-                Ok(result) => return result,
+                Ok(Event::Complete(result)) => return result,
+                Ok(Event::Range(index, result)) => receive(index, result),
                 Err(mpsc::RecvTimeoutError::Disconnected) => bail!("S3 task stopped"),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     if !warned && start.elapsed() >= STALL_WARNING {
                         (self.stalled)();
                         warned = true;
                     }
-                    if start.elapsed() >= REQUEST_TIMEOUT {
+                    let timed_out = start.elapsed() >= timeout;
+                    if timed_out || (self.cancelled)() {
                         task.abort();
-                        bail!("S3 operation timed out");
-                    }
-                    if (self.cancelled)() {
-                        task.abort();
+                        // The last sender drops with the task. Bound the wait for its current poll.
+                        let stop = Instant::now();
+                        while rx.recv_timeout(POLL.saturating_sub(stop.elapsed())).is_ok() {}
+                        if timed_out {
+                            bail!("S3 operation timed out");
+                        }
                         bail!(RequestCancelled);
                     }
                 }
@@ -296,6 +356,15 @@ impl Store {
     }
 
     pub fn read(&self, object: &Object, range: Range<usize>) -> Result<Vec<u8>> {
+        self.read_with_progress(object, range, None)
+    }
+
+    pub fn read_with_progress(
+        &self,
+        object: &Object,
+        range: Range<usize>,
+        observer: Option<GetObserver>,
+    ) -> Result<Vec<u8>> {
         ensure!(
             range.start <= range.end && range.end <= object.length,
             "invalid S3 range"
@@ -305,38 +374,81 @@ impl Store {
         }
         let object = object.clone();
         self.run(move |client, bucket| async move {
-            let span = format!("{}-{}", range.start, range.end - 1);
-            let response = client
-                .get_object()
-                .bucket(bucket)
-                .key(object.key)
-                .version_id(&object.version)
-                .range(format!("bytes={span}"))
-                .send()
-                .await
-                .context("S3 range GET failed")?;
-            let expected = format!("bytes {span}/{}", object.length);
-            ensure!(
-                response.version_id() == Some(&object.version)
-                    && response.content_range() == Some(&expected)
-                    && response.content_length() == Some(range.len() as i64),
-                MalformedGet::Headers
-            );
-            let mut body = response.body;
-            let mut data = Vec::with_capacity(range.len());
-            let mut received = 0;
-            while let Some(chunk) = body
-                .try_next()
-                .await
-                .context(MalformedGet::Body { received })?
-            {
-                received += chunk.len();
-                ensure!(received <= range.len(), MalformedGet::Body { received });
-                data.extend_from_slice(&chunk);
-            }
-            ensure!(received == range.len(), MalformedGet::Body { received });
-            Ok(data)
+            Self::get(&client, &bucket, &object, range, observer.as_ref(), 0).await
         })
+    }
+
+    pub fn read_pair(
+        &self,
+        object: &Object,
+        first: Range<usize>,
+        second: Range<usize>,
+        observer: Option<GetObserver>,
+        receive: impl FnMut(usize, Result<Vec<u8>>),
+    ) -> Result<()> {
+        for range in [&first, &second] {
+            ensure!(
+                !range.is_empty() && range.end <= object.length,
+                "invalid S3 range"
+            );
+        }
+        let object = object.clone();
+        self.run_with_ranges(
+            move |client, bucket, tx| async move {
+                let fetch = async |index, range| {
+                    let result =
+                        Self::get(&client, &bucket, &object, range, observer.as_ref(), index).await;
+                    let _ = tx.send(Event::Range(index, result));
+                };
+                tokio::join!(fetch(0, first), fetch(1, second));
+                Ok(())
+            },
+            receive,
+        )
+    }
+
+    async fn get(
+        client: &Client,
+        bucket: &str,
+        object: &Object,
+        range: Range<usize>,
+        observer: Option<&GetObserver>,
+        index: usize,
+    ) -> Result<Vec<u8>> {
+        let span = format!("{}-{}", range.start, range.end - 1);
+        let publish = |received| observer.is_none_or(|o| o.publish(index, received));
+        ensure!(publish(0), RequestCancelled);
+        let response = client
+            .get_object()
+            .bucket(bucket)
+            .key(&object.key)
+            .version_id(&object.version)
+            .range(format!("bytes={span}"))
+            .send()
+            .await
+            .context("S3 range GET failed")?;
+        let expected = format!("bytes {span}/{}", object.length);
+        ensure!(
+            response.version_id() == Some(&object.version)
+                && response.content_range() == Some(&expected)
+                && response.content_length() == Some(range.len() as i64),
+            MalformedGet::Headers
+        );
+        let mut body = response.body;
+        let mut data = Vec::with_capacity(range.len());
+        let mut received = 0;
+        while let Some(chunk) = body
+            .try_next()
+            .await
+            .context(MalformedGet::Body { received })?
+        {
+            received += chunk.len();
+            ensure!(publish(received), RequestCancelled);
+            ensure!(received <= range.len(), MalformedGet::Body { received });
+            data.extend_from_slice(&chunk);
+        }
+        ensure!(received == range.len(), MalformedGet::Body { received });
+        Ok(data)
     }
 
     pub fn upload(
@@ -491,6 +603,121 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::pending;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+    use std::thread;
+
+    fn test_store() -> Store {
+        Store::new(
+            Profile {
+                bucket: "test".into(),
+                region: "us-east-1".into(),
+                prefix: String::new(),
+                endpoint: Some("http://127.0.0.1:9".into()),
+            },
+            || false,
+            || {},
+        )
+    }
+
+    static RUNTIME_TEST: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn cancellation_samples_partial_progress_while_worker_is_blocked() {
+        static STARTED: AtomicBool = AtomicBool::new(false);
+        const PARTIAL: usize = 17;
+        let _runtime = RUNTIME_TEST.lock().unwrap();
+        let mut store = test_store();
+        store.run(|_, _| async { Ok(()) }).unwrap();
+        store.cancelled = || STARTED.load(Ordering::Acquire);
+        let (release, gate) = mpsc::channel();
+        let (finished, worker) = mpsc::channel();
+        let observer = GetObserver::default();
+        let progress = observer.clone();
+        let result = store.run(move |_, _| async move {
+            progress.publish(0, 0);
+            progress.publish(0, PARTIAL);
+            STARTED.store(true, Ordering::Release);
+            let released = gate.recv_timeout(STALL_WARNING).is_ok();
+            progress.publish(0, PARTIAL + 1);
+            progress.publish(1, 0);
+            let _ = finished.send(released);
+            Ok(())
+        });
+        let at_return = observer.clone().finish();
+        release.send(()).unwrap();
+        assert!(worker.recv_timeout(STALL_WARNING).unwrap());
+        assert!(result.unwrap_err().is::<RequestCancelled>());
+        assert_eq!(at_return, (1, PARTIAL as u64));
+        assert_eq!(observer.finish(), (0, 0));
+    }
+
+    #[test]
+    fn sealed_transfer_cancels_late_gets_before_dispatch() {
+        let _runtime = RUNTIME_TEST.lock().unwrap();
+        let object = Object {
+            key: "late".into(),
+            version: "v0".into(),
+            length: 2,
+        };
+        let observer = GetObserver::default();
+        assert_eq!(observer.clone().finish(), (0, 0));
+        let mut cancelled = [false; 2];
+        test_store()
+            .read_pair(
+                &object,
+                0..1,
+                1..2,
+                Some(observer.clone()),
+                |index, result| {
+                    let error = result.unwrap_err();
+                    assert!(error.is::<RequestCancelled>(), "{error:#}");
+                    cancelled[index] = true;
+                },
+            )
+            .unwrap();
+        assert_eq!(cancelled, [true, true]);
+        assert_eq!(observer.finish(), (0, 0));
+    }
+
+    #[test]
+    fn cancellation_waits_for_in_flight_accounting() {
+        let _runtime = RUNTIME_TEST.lock().unwrap();
+        struct LastChunk(mpsc::Sender<()>);
+
+        impl Drop for LastChunk {
+            fn drop(&mut self) {
+                thread::sleep(POLL / 4);
+                let _ = self.0.send(());
+            }
+        }
+
+        let mut store = test_store();
+        store.run(|_, _| async { Ok(()) }).unwrap();
+        store.cancelled = || true;
+        let (tx, rx) = mpsc::channel();
+        let chunk = LastChunk(tx);
+        let result = store.run(move |_, _| async move {
+            let _chunk = chunk;
+            pending::<Result<()>>().await
+        });
+        assert!(result.unwrap_err().is::<RequestCancelled>());
+        rx.try_recv().expect("accounting still in flight");
+    }
+
+    #[test]
+    fn invalid_and_empty_ranges_do_not_initialize_a_client() {
+        let store = test_store();
+        let object = Object {
+            key: "empty".into(),
+            version: "v0".into(),
+            length: 0,
+        };
+        assert_eq!(store.read(&object, 0..0).unwrap(), Vec::<u8>::new());
+        assert!(store.read(&object, 0..1).is_err());
+        assert!(store.client.get().is_none());
+    }
 
     #[test]
     fn large_object_parts() {

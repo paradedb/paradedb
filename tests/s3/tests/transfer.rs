@@ -73,8 +73,14 @@ fn truncated_get_counts_partial_body_and_retry() {
         gets.iter().filter(|&r| r == &gets[0]).count(),
         VERIFY_ATTEMPTS
     );
-    assert_eq!(stats["Range Requests"], gets.len());
-    assert_eq!(stats["Bytes Downloaded"], db.bucket().downloaded);
+    assert!(
+        plan[0]["S3 Planning"]["Range Requests"]
+            .as_u64()
+            .unwrap_or(0)
+            >= VERIFY_ATTEMPTS as u64
+    );
+    assert!(stats["Cache Hits"].as_u64().unwrap() > 0);
+    db.assert_downloads(&[plan]);
 }
 
 #[test]

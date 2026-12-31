@@ -27,6 +27,7 @@ duckdb = { version = "1.20001.0", features = ["bundled"] }
 distrs = "0.2.3"
 regex = "1.13.1"
 sha2 = "0.11.0"
+sqlparser = { version = "0.63.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 approx = "0.5.1"

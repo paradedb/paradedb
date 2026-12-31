@@ -2109,6 +2109,9 @@ fn tokenized_phrase(
         }
     }
     if tokens.is_empty() {
+        if let Some(pdb::SynonymRules::Index(index)) = synonyms {
+            open_synonym_index(index)?;
+        }
         return Ok(Box::new(EmptyQuery));
     }
 
@@ -2996,10 +2999,10 @@ fn expand_match(
     query_tokenizer: Option<SearchTokenizer>,
     token_lists: &[&[String]],
 ) -> anyhow::Result<Vec<Vec<Expansion>>> {
+    let index = open_synonym_index(index)?;
     if token_lists.iter().all(|tokens| tokens.is_empty()) {
         return Ok(vec![Vec::new(); token_lists.len()]);
     }
-    let index = open_synonym_index(index)?;
     let rule_tokenizer = rule_tokenizer(&index);
     let same_tokens = match (&query_tokenizer, &rule_tokenizer) {
         (Some(query), Some(rule)) => query.produces_same_tokens_as(rule),

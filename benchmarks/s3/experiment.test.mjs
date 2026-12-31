@@ -546,6 +546,27 @@ test("HN timed hits must be possible for the replayed query", async (t) => {
     return load(root);
   };
   assert.equal(read([3, 1]).answers.length, 2);
+  const first = { ...io, client_ms: 11, ms: 3 };
+  const repeat = { ...io, client_ms: 8, ms: 1 };
+  write("placement.json", {
+    meta: {
+      indexes: [{ name, root: name, tbl: "hn_items", profile: null }],
+      active_bytes: 0,
+    },
+    scans: [{ name, ids: "1", cold: first, warm: repeat }],
+  });
+  const { metrics } = read([3, 1]);
+  for (const [phase, data] of [
+    ["cold", first],
+    ["warm", repeat],
+  ]) {
+    for (const field of ["ms", "client_ms"]) {
+      const metric = metrics.find((m) =>
+        m.key.endsWith(name + " " + phase + " " + field),
+      );
+      assert.equal(metric?.value, data[field]);
+    }
+  }
   for (const hits of [0, 2, 4])
     assert.throws(() => read([1, hits]), /hit count/i);
 });
@@ -614,4 +635,232 @@ test("expected placements include all search indexes and partition leaves", asyn
     assert(expected.includes("bench_synonyms_idx/bench_synonyms"));
     assert.equal(expected.length, layout === "bm25" ? 5 : 4);
   }
+});
+
+test("probe counts first-access planning with a real executed index", async () => {
+  const { probeEvidence, validate } = await api();
+  const meta = {
+    indexes: [{ name: "idx", profile: "bench" }],
+    active_bytes: 10,
+  };
+  const scan = { Index: "idx", "Actual Rows": 10, S3: { "Cache Hits": 1 } };
+  const plan = {
+    "S3 Planning": {
+      "Range Requests": 2,
+      "Bytes Downloaded": 40,
+      "Cache Hits": 3,
+    },
+    "Planning Time": 8,
+    "Execution Time": 2,
+    Plan: { Plans: [scan] },
+  };
+  const cold = probeEvidence("idx", plan);
+  assert.equal(cold.ms, 10);
+  assert.equal(cold.requests, 2);
+  assert.equal(cold.bytes, 40);
+  assert.equal(cold.hits, 4);
+  assert.equal(cold.planning.ms, 8);
+  assert.equal(cold.execution.requests, 0);
+  const extra = probeEvidence("idx", {
+    ...plan,
+    "S3 Execution": { "Range Requests": 1, "Bytes Downloaded": 5 },
+  });
+  assert.equal(extra.requests, 3);
+  assert.equal(extra.bytes, 45);
+  assert.equal(extra.execution.ms, 2);
+  const warm = probeEvidence("idx", { ...plan, "S3 Planning": undefined });
+  validate("s3", meta, cold, warm);
+  assert.throws(() => validate("s3", meta, warm, warm));
+  assert.throws(() => probeEvidence("other", plan));
+  assert.throws(() =>
+    probeEvidence("idx", { ...plan, Plan: { ...scan, "Actual Rows": 0 } }),
+  );
+  assert.throws(() =>
+    validate(
+      "local",
+      { indexes: [{ name: "idx", profile: null }], active_bytes: 0 },
+      cold,
+      warm,
+    ),
+  );
+});
+
+test("probe counts each statement group once at the root or inside a scan", async () => {
+  const { probeEvidence } = await api();
+  const groups = {
+    "S3 Planning": { "Range Requests": 1, "Bytes Downloaded": 10 },
+    "S3 Execution": { "Range Requests": 2, "Bytes Downloaded": 20 },
+  };
+  const scan = { Index: "idx", "Actual Rows": 1, S3: { "Cache Hits": 1 } };
+  for (const plan of [
+    { ...groups, Plan: scan },
+    { Plan: { Plans: [{ ...groups, Plans: [scan] }] } },
+    { ...groups, Plan: { ...scan, ...groups } },
+  ]) {
+    const evidence = probeEvidence("idx", plan);
+    assert.equal(evidence.planning.requests, 1);
+    assert.equal(evidence.execution.requests, 2);
+    assert.equal(evidence.execution.hits, 1);
+    assert.equal(evidence.bytes, 30);
+  }
+  const multiple = { ...groups, Plans: [{ ...scan, ...groups }, groups] };
+  const nested = probeEvidence("idx", { Plan: multiple });
+  assert.equal(nested.planning.requests, 3);
+  assert.equal(nested.execution.requests, 6);
+  assert.equal(nested.execution.hits, 1);
+  assert.equal(nested.bytes, 90);
+  const mixed = probeEvidence("idx", {
+    Plan: multiple,
+    "S3 Planning": groups["S3 Planning"],
+  });
+  assert.equal(mixed.planning.requests, 1);
+  assert.equal(mixed.execution.requests, 6);
+  assert.equal(mixed.bytes, 70);
+});
+
+test("all metrics with unstable row counts are excluded even if replay digests match", async () => {
+  const { queryMetrics } = await import("./report.mjs");
+  const { compare } = await api();
+  const row = {
+    name: "changes",
+    unit: "mean ms",
+    value: 2,
+    extra: "cold_query_ms=3; n=1; p50=2; p95=2; p99=2; query=SELECT 1",
+    query_id_explain: { client_ms: 5, execution: { "Cache Hits": 4 } },
+    answer: "a".repeat(64),
+    replay: { rows: 1 },
+  };
+  const stable = queryMetrics([row]);
+  assert.equal(stable.length, 6);
+  assert.deepEqual(stable[1].execution, row.query_id_explain.execution);
+  for (const runs of [
+    [1, 2, 1],
+    [2, 2, 2],
+  ]) {
+    const unstable_rows = { runs, replay: 1 };
+    const changed = queryMetrics([{ ...row, unstable_rows }]);
+    for (const [i, metric] of changed.entries()) {
+      assert.equal(metric.errors, 1);
+      assert.equal(metric.reason, "Row count changed");
+      assert.equal(compare(metric, stable[i]).delta, null);
+      assert.equal(compare(stable[i], metric).delta, null);
+      assert.equal(compare(metric, metric).delta, null);
+      assert.equal(compare(stable[i], stable[i]).delta, 0);
+    }
+    assert.deepEqual(changed[0].unstable_rows, unstable_rows);
+    assert.deepEqual(changed[0].replay, row.replay);
+  }
+});
+
+test("an initial EXPLAIN timeout never produces a ratio", async () => {
+  const { queryMetrics } = await import("./report.mjs");
+  const { compare } = await api();
+  const rows = queryMetrics([
+    {
+      name: "lookup",
+      unit: "mean ms",
+      value: 60000,
+      range: "timed out",
+      extra: "n=1; timed_out=true; query=SELECT 1",
+      query_id_explain: { client_ms: 60001, timed_out: true },
+    },
+  ]);
+  const first = rows.find((r) => r.key === "lookup query_id_explain_ms");
+  assert.equal(first?.value, 60001);
+  assert.equal(compare(first, first).delta, null);
+});
+
+test("replay diagnostics separate order, duplicates, IDs, scores and values without restoring ratios", async () => {
+  const { queryMetrics } = await import("./report.mjs");
+  const { compare } = await api();
+  const row = (answer, replay) =>
+    queryMetrics([
+      {
+        name: "control",
+        unit: "mean ms",
+        value: 2,
+        extra: "n=10; query=SELECT 1",
+        answer,
+        replay,
+      },
+    ])[0];
+  const first = "a".repeat(64),
+    second = "b".repeat(64);
+  const replay = {
+    ordered: true,
+    sequence: first,
+    multiset: first,
+    distinct: first,
+    ids: first,
+    id_sequence: first,
+    scores: first,
+    values: first,
+    id_scores: first,
+    id_values: first,
+    supplemental: { sequence: first },
+  };
+  const difference = (changes) => {
+    const comparison = compare(
+      row(first, replay),
+      row(second, { ...replay, sequence: second, ...changes }),
+    );
+    assert.equal(comparison.delta, null);
+    assert.equal(comparison.difference.supplemental_match, true);
+    return comparison.difference;
+  };
+  assert.equal(difference({ id_sequence: second }).order_only, true);
+  assert.equal(difference({ multiset: second }).duplicates_only, true);
+  const changed = { distinct: second, multiset: second };
+  assert.equal(difference({ ...changed, ids: second }).ids_changed, true);
+  assert.equal(difference({ ...changed, scores: second }).scores_changed, true);
+  assert.equal(difference({ ...changed, values: second }).values_changed, true);
+  const reordered = difference({ id_sequence: second });
+  assert.equal(reordered.scores_changed, false);
+  assert.equal(reordered.values_changed, false);
+  const newIds = difference({
+    ...changed,
+    ids: second,
+    id_scores: second,
+    id_values: second,
+  });
+  assert.equal(newIds.scores_changed, false);
+  assert.equal(newIds.values_changed, false);
+  const scoreSwap = difference({ ...changed, id_scores: second });
+  assert.equal(scoreSwap.scores_changed, true);
+  assert.equal(scoreSwap.values_changed, false);
+  const valueSwap = difference({ ...changed, id_values: second });
+  assert.equal(valueSwap.scores_changed, false);
+  assert.equal(valueSwap.values_changed, true);
+  const reassigned = difference(changed);
+  assert.equal(reassigned.associations_changed, true);
+  assert.equal(reassigned.scores_changed, false);
+  assert.equal(reassigned.values_changed, false);
+  for (const other of [
+    reordered,
+    newIds,
+    scoreSwap,
+    valueSwap,
+    difference({ ...changed, scores: second }),
+    difference({ ...changed, values: second }),
+  ])
+    assert.equal(other.associations_changed, false);
+  assert.equal(
+    compare(row(undefined, replay), row(undefined, replay)).delta,
+    null,
+  );
+});
+
+test("default cutoff control keeps all background-merge SQL and the forced run intact", async () => {
+  const { suite } = await api();
+  const input = source("stressgres/suites/background-merge.toml");
+  const args = [input, "s3", "experiment/writes", "/tmp/bench"];
+  const forced = suite(...args).text;
+  const control = suite(...args, { allSegments: false }).text;
+  assert.match(forced, /s3_min_segment_size=0/);
+  assert.equal(control, forced.replace(", s3_min_segment_size=0", ""));
+  assert.match(control, /s3_profile='bench'/);
+  assert.equal(
+    control.slice(control.indexOf("[[jobs]]")),
+    input.slice(input.indexOf("[[jobs]]")),
+  );
 });

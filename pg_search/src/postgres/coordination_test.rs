@@ -33,6 +33,7 @@ use tantivy::index::SegmentId;
 #[cfg(feature = "pg_test")]
 use {
     crate::index::reader::index::SearchIndexReader,
+    crate::index::stats::persisted_split_points,
     common::postgres::customscan::mpp::interrupt::{
         HeldInterrupts, PgTokioRuntime, cancel_pending, check_for_interrupts, is_main_thread,
         try_run_on_main_thread_with,
@@ -41,6 +42,26 @@ use {
     std::io::{Write, stderr},
     std::mem::DropGuard,
 };
+
+#[cfg(feature = "pg_test")]
+#[pg_extern(sql = false)]
+unsafe fn test_s3_split_points(index: PgRelation, field: &str) -> String {
+    let index = PgSearchRelation::with_lock(index.oid(), pg_sys::AccessShareLock as _);
+    serde_json::to_string(&persisted_split_points(&index, field).unwrap()).unwrap()
+}
+
+#[cfg(feature = "pg_test")]
+#[pg_extern(sql = false)]
+unsafe fn test_s3_deny() {
+    unsafe extern "C-unwind" fn deny(
+        _: *mut pg_sys::List,
+        #[cfg(not(feature = "pg15"))] _: *mut pg_sys::List,
+        _: bool,
+    ) -> bool {
+        false
+    }
+    pg_sys::ExecutorCheckPerms_hook = Some(deny);
+}
 
 #[cfg(feature = "pg_test")]
 #[pg_extern(sql = false)]

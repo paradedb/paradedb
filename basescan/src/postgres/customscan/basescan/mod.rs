@@ -51,7 +51,7 @@ use crate::gucs;
 use crate::index::fast_fields_helper::{FFHelper, WhichFastField};
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::{MAX_TOPK_FEATURES, SearchIndexReader};
-use crate::index::reader::io_stats::Trace;
+use crate::index::reader::io_stats::{PlanningIo, Trace};
 use crate::postgres::customscan::basescan::exec_methods::{
     ExecState, fast_fields, normal::NormalScanExecState,
 };
@@ -210,7 +210,13 @@ impl BaseScan {
             std::ptr::NonNull::new(expr_context),
             std::ptr::NonNull::new(planstate),
             needs_tokenizer_manager,
-            state.custom_state().io_trace.clone(),
+            // A worker-private scan has no DSM for publishing its trace. Let
+            // remote readers use the worker's statement trace instead.
+            if unsafe { pg_sys::ParallelWorkerNumber } >= 0 && !shares_leaders_scan {
+                None
+            } else {
+                state.custom_state().io_trace.clone()
+            },
         )
         .expect("should be able to open the search index reader");
         search_reader.vector_routing_plan = state.custom_state().vector_routing_plan.clone();
@@ -2024,22 +2030,6 @@ impl CustomScan for BaseScan {
                     }
                 }
             }
-            if let Some(trace) = &state.custom_state().io_trace {
-                let stats = trace.s3();
-                if stats.hits + stats.requests > 0 {
-                    explainer.add_group("S3", |explainer| {
-                        explainer.add_unsigned_integer("Cache Hits", stats.hits, None);
-                        explainer.add_unsigned_integer("Range Requests", stats.requests, None);
-                        explainer.add_unsigned_integer("Bytes Downloaded", stats.bytes, None);
-                        explainer.add_unsigned_integer(
-                            "Download Time (us)",
-                            stats.download_us,
-                            None,
-                        );
-                        explainer.add_unsigned_integer("Cache Wait (us)", stats.wait_us, None);
-                    });
-                }
-            }
             if explainer.is_buffers() {
                 explainer.add_group("Buffer Hits", |explainer| {
                     for (component, hits) in state
@@ -2111,16 +2101,7 @@ impl CustomScan for BaseScan {
             }
 
             // Show query with integrated estimates if GUC is enabled and verbose
-            if gucs::explain_recursive_estimates()
-                && explainer.is_verbose()
-                && !base_query.has_remote_synonyms()
-                && (state.custom_state().search_reader.is_some()
-                    || !state
-                        .custom_state()
-                        .indexrel
-                        .as_ref()
-                        .is_some_and(|index| index.uses_s3()))
-            {
+            if gucs::explain_recursive_estimates() && explainer.is_verbose() {
                 // Get or create a search reader for estimates.
                 // - EXPLAIN ANALYZE: search_reader is already initialized by begin_custom_scan
                 // - EXPLAIN (without ANALYZE): search_reader is None, so we create a temporary
@@ -2128,9 +2109,11 @@ impl CustomScan for BaseScan {
                 let query_tree =
                     if let Some(search_reader) = state.custom_state().search_reader.as_ref() {
                         // EXPLAIN ANALYZE: use the existing search reader
-                        search_reader
-                            .build_query_tree_with_estimates(base_query.without_heap_filters())
-                            .expect("building query tree with estimates should not fail")
+                        PlanningIo::with_scan(state.custom_state().io_trace.as_ref(), || {
+                            search_reader
+                                .build_query_tree_with_estimates(base_query.without_heap_filters())
+                        })
+                        .expect("building query tree with estimates should not fail")
                     } else {
                         // EXPLAIN (without ANALYZE): create a temporary reader for estimates
                         let indexrel = state
@@ -2166,6 +2149,12 @@ impl CustomScan for BaseScan {
             }
         } else {
             explainer.add_text("Tantivy Query", "(query not yet initialized)");
+        }
+
+        if explainer.is_analyze()
+            && let Some(trace) = &state.custom_state().io_trace
+        {
+            explainer.add_s3("S3", trace.s3());
         }
     }
 

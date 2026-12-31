@@ -449,18 +449,6 @@ impl JoinSourceCandidate {
             .unwrap_or(Arc::new(SearchQueryInput::All));
         let row_estimate = RowEstimate::from_reltuples(heap_rel.reltuples().map(|r| r as f64));
 
-        if index_rel.uses_s3() || query.has_remote_synonyms() {
-            let count = SearchIndexReader::estimate_segment_count(
-                &index_rel,
-                &index_rel.schema().expect("valid index schema"),
-                None,
-            );
-            self.segment_count = Some(count);
-            self.estimate = Some(row_estimate);
-            self.estimate_from_total_docs = true;
-            return;
-        }
-
         if query.has_postgres_expressions() || query.has_heap_filters() {
             let reader = SearchIndexReader::empty(&index_rel, MvccSatisfies::LargestSegment)
                 .expect("Failed to open index reader for estimation");
@@ -551,12 +539,12 @@ pub struct JoinSource {
 impl JoinSource {
     pub fn to_source_context(&self) -> SourceContext {
         let indexrel = PgSearchRelation::open(self.scan_info.indexrelid);
-        SourceContext {
-            heap_rti: self.scan_info.heap_rti,
-            heaprel: PgSearchRelation::open(self.scan_info.heaprelid),
-            indexrel: Some(indexrel),
-            alias: self.scan_info.alias.clone(),
-        }
+        SourceContext::new(
+            self.scan_info.heap_rti,
+            PgSearchRelation::open(self.scan_info.heaprelid),
+            Some(indexrel),
+            self.scan_info.alias.clone(),
+        )
     }
 
     pub fn root_id(&self) -> PlannerRootId {

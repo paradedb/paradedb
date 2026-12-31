@@ -318,10 +318,7 @@ fn recall_and_reranking() {
         );
         let explain =
             format!("{SETTINGS} EXPLAIN (ANALYZE,VERBOSE,BUFFERS OFF,FORMAT JSON) {query}");
-        db.offline();
-        db.sql(&format!("{SETTINGS} EXPLAIN (VERBOSE) {query}"));
-        assert!(db.bucket().requests.is_empty());
-        db.bucket().offline = false;
+        db.bucket().clear();
         let start = Instant::now();
         let plan = db.json(&explain);
         let cold = start.elapsed();
@@ -344,8 +341,7 @@ fn recall_and_reranking() {
         let bytes = db.bucket().downloaded;
         let gets = db.gets();
         if extra == REMOTE {
-            assert_eq!(node["S3"]["Range Requests"], gets.len());
-            assert_eq!(node["S3"]["Bytes Downloaded"], bytes);
+            db.assert_downloads(std::slice::from_ref(&plan));
             assert!(bytes > 0);
             let objects = db.objects();
             let (footer, _) = objects[0].footer();
@@ -374,6 +370,7 @@ fn recall_and_reranking() {
         let start = Instant::now();
         let warm = db.json(&explain);
         let elapsed = start.elapsed();
+        db.sql(&format!("{SETTINGS} EXPLAIN (VERBOSE) {query}"));
         let actual = ids(&db.sql(&format!("{SETTINGS} {query}")));
         assert_eq!(actual.len(), TOP_K);
         let hits = actual.iter().filter(|id| exact.contains(id)).count();

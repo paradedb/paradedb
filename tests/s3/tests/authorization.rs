@@ -133,17 +133,59 @@ fn planning_validates_synonym_indexes_before_opening_storage() {
         ("idx", "is not a synonym index"),
         ("rules_idx", "permission denied for table rules"),
     ] {
-        let error = db.error(&format!(
-            "SET ROLE app; EXPLAIN SELECT id FROM docs WHERE body ||| pdb.expand_with_index('match', '{relation}')"
-        ));
-        assert!(error.contains(expected), "{error}");
+        for (operator, term) in [("|||", "match"), ("|||", "  "), ("###", "  ")] {
+            let error = db.error(&format!(
+                "SET ROLE app; EXPLAIN SELECT id FROM docs WHERE body {operator} pdb.expand_with_index('{term}', '{relation}')"
+            ));
+            assert!(error.contains(expected), "{error}");
+        }
     }
     assert_eq!(db.number("SELECT pg_relation_size('empty_heap')"), 0);
     assert!(db.bucket().requests.is_empty());
 }
 
 #[test]
-fn offline_aggregate_join_defers_json_subfield_checks() {
+fn denied_synonym_rules_never_read_cold_or_cached_objects() {
+    let db = Cluster::with_cache(BUDGET);
+    db.create(1, true, 0);
+    db.sql(
+        "CREATE TABLE rules(rule pdb.synonym_rule NOT NULL);
+        INSERT INTO rules VALUES ('find, match');
+        CREATE INDEX rules_idx ON rules USING paradedb(rule)
+            WITH(s3_profile='test',s3_min_segment_size=0);
+        CREATE ROLE app; GRANT SELECT ON docs TO app",
+    );
+    let objects = db.objects();
+    assert_eq!(objects.len(), 2);
+    for warm in [false, true] {
+        db.bucket().clear();
+        for (operator, term) in [("|||", "find"), ("|||", "  "), ("###", "  ")] {
+            for action in ["EXPLAIN", ""] {
+                let err = db.error(&format!(
+                    "SET ROLE app; {action} SELECT id FROM docs
+                     WHERE body {operator} pdb.expand_with_index('{term}', 'rules_idx')"
+                ));
+                assert!(err.contains("permission denied for table rules"), "{err}");
+                assert!(db.bucket().requests.is_empty());
+            }
+        }
+        db.sql("GRANT SELECT ON rules TO app");
+        assert_eq!(
+            db.sql(
+                "SET ROLE app; SELECT id FROM docs
+            WHERE body ||| pdb.expand_with_index('find','rules_idx')"
+            ),
+            "1"
+        );
+        for object in &objects {
+            assert_eq!(object.requested(&db, 0), !warm, "{}", object.key);
+        }
+        db.sql("REVOKE SELECT ON rules FROM app");
+    }
+}
+
+#[test]
+fn aggregate_join_checks_json_subfields_during_planning() {
     let db = Cluster::new();
     db.sql(r#"CREATE TABLE products(id int PRIMARY KEY, body text, metadata jsonb);
         INSERT INTO products VALUES (1,'laptop','{"color":"black","qty":1}');
@@ -160,13 +202,16 @@ fn offline_aggregate_join_defers_json_subfield_checks() {
          FROM products p JOIN tags t ON p.id=t.product_id WHERE p.body ||| 'laptop'"#
         )
     };
-    db.offline();
-    for key in ["color", "qty"] {
-        let plan = db.sql(&format!("{SETTINGS}; EXPLAIN (VERBOSE) {}", query(key)));
-        assert!(plan.contains("ParadeDB Aggregate Scan"), "{plan}");
-        assert!(db.bucket().requests.is_empty());
-    }
-    db.bucket().offline = false;
+    db.bucket().clear();
+    let plan = db.sql(&format!("{SETTINGS}; EXPLAIN (VERBOSE) {}", query("color")));
+    assert!(plan.contains("ParadeDB Aggregate Scan"), "{plan}");
+    assert!(!db.gets().is_empty());
+    let error = db.error(&format!("{SETTINGS}; EXPLAIN (VERBOSE) {}", query("qty")));
+    assert!(
+        error.contains("only a text sub-field can be read as a column"),
+        "{error}"
+    );
+    db.bucket().clear();
     let result = db.json(&format!("{SETTINGS}; {}", query("color")));
     assert_eq!(result["buckets"][0]["key"], "black");
     assert_eq!(result["buckets"][0]["doc_count"], 2);
@@ -207,7 +252,7 @@ fn aggregate_tables(db: &Cluster, remote_products: bool) {
 }
 
 #[test]
-fn aggregate_display_skips_remote_pruning_and_synonyms() {
+fn aggregate_display_reads_remote_pruning_and_synonyms() {
     let db = Cluster::new();
     for remote_products in [true, false] {
         aggregate_tables(&db, remote_products);
@@ -222,7 +267,7 @@ fn aggregate_display_skips_remote_pruning_and_synonyms() {
         let query = format!(
             r#"SELECT pdb.agg('{{"terms":{{"field":"metadata.key"}}}}') {JOIN} WHERE {predicate}"#
         );
-        db.offline();
+        db.bucket().clear();
         let plan = db.sql(&format!("{AGG_SETTINGS}; EXPLAIN (VERBOSE) {query}"));
         assert!(
             plan.contains("ParadeDB Aggregate Scan")
@@ -230,8 +275,8 @@ fn aggregate_display_skips_remote_pruning_and_synonyms() {
                 && !plan.contains("rebuild failed"),
             "{plan}"
         );
-        assert!(db.bucket().requests.is_empty(), "{plan}");
-        db.bucket().offline = false;
+        assert!(!db.gets().is_empty(), "{plan}");
+        db.bucket().clear();
         let result = db.json(&format!("{AGG_SETTINGS}; {query}"));
         assert_eq!(
             result["buckets"][0]["doc_count"],
@@ -296,19 +341,22 @@ fn check_profiled_grouping(
     datafusion: bool,
 ) {
     let sql = format!("{settings}; {query}");
+    let explain = format!("{settings}; EXPLAIN (VERBOSE) {query}");
+    let local = db.sql(&explain);
+    assert_eq!(local.contains("DataFusion"), datafusion, "{local}");
     db.sql("ALTER INDEX products_idx SET(s3_profile='test',s3_min_segment_size='10MB')");
     assert_eq!(db.sql(&sql), expected);
     assert!(db.objects().is_empty());
     db.sql("ALTER INDEX products_idx SET(s3_min_segment_size=0); REINDEX INDEX products_idx");
-    db.offline();
-    let plan = db.sql(&format!("{settings}; EXPLAIN (VERBOSE) {query}"));
+    db.bucket().clear();
+    let plan = db.sql(&explain);
     assert!(
         plan.contains("ParadeDB Aggregate Scan") && !plan.contains("rebuild failed"),
         "{plan}"
     );
     assert_eq!(plan.contains("DataFusion"), datafusion, "{plan}");
-    assert!(db.bucket().requests.is_empty(), "{plan}");
-    db.bucket().offline = false;
+    assert!(!db.gets().is_empty(), "{plan}");
+    db.bucket().clear();
     assert_eq!(db.sql(&sql), expected);
     assert!(!db.gets().is_empty());
 }
@@ -386,7 +434,7 @@ fn coalesced_bigint_sum_is_exact_at_both_bucket_caps() {
 }
 
 #[test]
-fn s3_fallback_preserves_plain_group_count() {
+fn s3_preserves_plain_group_count() {
     let db = Cluster::new();
     let settings = selective_products(&db);
     db.sql(REMOTE_PRODUCTS);
@@ -399,7 +447,7 @@ fn s3_fallback_preserves_plain_group_count() {
 }
 
 #[test]
-fn s3_fallback_exact_sum_and_array_buckets() {
+fn s3_exact_sum_and_array_buckets() {
     let db = Cluster::new();
     db.sql(&format!("CREATE TABLE products(id int PRIMARY KEY, body text, n bigint, tags text[]);
         INSERT INTO products VALUES (1,'laptop',{LARGE_BIGINT},ARRAY['blue','green']);
@@ -492,7 +540,7 @@ fn skewed_categories(db: &Cluster) -> String {
 const LONGEST_CATEGORY: &str = "FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY length(category) DESC LIMIT 1";
 
 #[test]
-fn s3_fallback_plain_limit_preserves_expression_order() {
+fn s3_plain_limit_preserves_expression_order() {
     let db = Cluster::new();
     let settings = skewed_categories(&db);
     let query = format!("{settings}; SELECT category,min(coalesce(k,0)) {LONGEST_CATEGORY}");
@@ -503,13 +551,19 @@ fn s3_fallback_plain_limit_preserves_expression_order() {
 }
 
 #[test]
-fn s3_fallback_checks_truncation_after_planner_decline() {
+fn s3_checks_truncation_after_planner_decline() {
     let db = Cluster::new();
     let settings = skewed_categories(&db);
-    db.sql(REMOTE_PRODUCTS);
     let target = r#"SELECT category,min(coalesce(k,0)),pdb.agg('{"sum":{"field":"k"}}')"#;
+    let explain = format!("{settings}; EXPLAIN (VERBOSE,FORMAT JSON) {target} {LONGEST_CATEGORY}");
     let query = format!("{settings}; {target} {LONGEST_CATEGORY}");
+    let local = db.json(&explain);
+    let expected = db.error(&query);
+    db.sql(REMOTE_PRODUCTS);
+    let plan = db.json(&explain);
+    assert_eq!(plan[0]["Plan"], local[0]["Plan"]);
     let error = db.error(&query);
+    assert_eq!(error, expected);
     assert!(error.contains("max_term_agg_buckets"), "{error}");
     let key_order = query.replace("length(category)", "category");
     let ordered = db.sql(&key_order);
@@ -518,17 +572,20 @@ fn s3_fallback_checks_truncation_after_planner_decline() {
 }
 
 #[test]
-fn s3_fallback_checks_truncation_after_json_resolution() {
+fn s3_checks_truncation_after_json_resolution() {
     let db = Cluster::new();
     let settings = skewed_categories(&db);
-    db.sql(REMOTE_PRODUCTS);
     let target = r#"SELECT category,count(*),pdb.agg('{"value_count":{"field":"metadata.qty"}}')"#;
     let query = format!("{target} {LONGEST_CATEGORY}");
-    db.offline();
+    let local = db.sql(&format!("{settings}; EXPLAIN (VERBOSE) {query}"));
+    db.sql(REMOTE_PRODUCTS);
     let plan = db.sql(&format!("{settings}; EXPLAIN (VERBOSE) {query}"));
-    assert!(plan.contains("DataFusion"), "{plan}");
-    assert!(db.bucket().requests.is_empty());
-    db.bucket().offline = false;
+    assert_eq!(
+        plan.contains("DataFusion"),
+        local.contains("DataFusion"),
+        "{plan}"
+    );
+    assert!(!db.gets().is_empty());
     let error = db.error(&format!("{settings}; {query}"));
     assert!(error.contains("max_term_agg_buckets"), "{error}");
 }
@@ -715,14 +772,17 @@ fn grouped_limits_wait_for_offset_and_project_set() {
         [run(&offset), run(&series)]
     };
     let local = results();
+    let plans = || {
+        [&offset, &series, &plain_offset, &plain_series].map(|query| {
+            let plan = run(&format!("EXPLAIN (VERBOSE) {query}"));
+            assert!(plan.contains("ParadeDB Aggregate Scan"), "{plan}");
+            plan.contains("DataFusion")
+        })
+    };
+    let local_plans = plans();
     db.sql(REMOTE_PRODUCTS);
-    db.offline();
-    for query in [&offset, &series, &plain_offset, &plain_series] {
-        let plan = run(&format!("EXPLAIN (VERBOSE) {query}"));
-        assert!(plan.contains("DataFusion"), "{plan}");
-    }
-    assert!(db.bucket().requests.is_empty());
-    db.bucket().offline = false;
+    assert_eq!(plans(), local_plans);
+    assert!(!db.gets().is_empty());
     let remote = results();
     let expected = [second, expanded];
     assert_eq!([local, remote], [expected.clone(), expected]);
@@ -745,7 +805,10 @@ fn grouped_limits_check_merged_bucket_boundary() {
     assert_eq!(db.number(SEGMENTS), 2);
     let query = LOWEST_COUNT.replace("ASC", "DESC");
     let plan = db.sql(&format!("{settings}; EXPLAIN (VERBOSE) {query}"));
-    assert!(plan.contains("DataFusion"), "{plan}");
+    assert!(
+        plan.contains("ParadeDB Aggregate Scan") && !plan.contains("DataFusion"),
+        "{plan}"
+    );
     let sql = format!("{settings}; {query}");
     let winner = db.sql(&sql);
     assert!(winner.starts_with("group1|2|"), "{winner}");
@@ -763,7 +826,7 @@ fn grouped_limits_check_merged_bucket_boundary() {
 }
 
 #[test]
-fn s3_fallback_keeps_topk_when_all_groups_fit() {
+fn s3_keeps_topk_when_all_groups_fit() {
     const MATCHING_GROUPS: usize = BUCKET_CAP / 2 + 1;
     let db = Cluster::new();
     let settings = selective_products(&db);
@@ -788,12 +851,12 @@ fn s3_fallback_keeps_topk_when_all_groups_fit() {
          FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY count(*) ASC LIMIT {wide_limit}"#
     );
     assert_eq!(db.sql(&all).lines().count(), MATCHING_GROUPS);
-    check_profiled_grouping(&db, &settings, query, &expected, true);
+    check_profiled_grouping(&db, &settings, query, &expected, false);
     assert_eq!(db.sql(&all).lines().count(), MATCHING_GROUPS);
 }
 
 #[test]
-fn s3_fallback_counts_all_buckets_before_taking_topk() {
+fn s3_counts_all_buckets_before_taking_topk() {
     let db = Cluster::new();
     let settings = skewed_categories(&db);
     db.sql(REMOTE_PRODUCTS);
@@ -805,7 +868,7 @@ fn s3_fallback_counts_all_buckets_before_taking_topk() {
 }
 
 #[test]
-fn s3_fallback_cursor_releases_cleanup_admission_after_collection() {
+fn s3_cursor_releases_cleanup_admission_after_collection() {
     let db = Cluster::new();
     let settings = selective_products(&db);
     db.sql("UPDATE products SET body='laptop' WHERE id=2");
@@ -814,7 +877,10 @@ fn s3_fallback_cursor_releases_cleanup_admission_after_collection() {
     let query = r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.qty"}}')
         FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY category"#;
     let plan = db.sql(&format!("{settings}; EXPLAIN (VERBOSE) {query}"));
-    assert!(plan.contains("DataFusion"), "{plan}");
+    assert!(
+        plan.contains("ParadeDB Aggregate Scan") && !plan.contains("DataFusion"),
+        "{plan}"
+    );
     let mut client = db.client();
     writeln!(client.stdin.as_mut().unwrap(),
         "{settings}; BEGIN; DECLARE c CURSOR FOR {query}; FETCH 1 FROM c; SET LOCAL application_name='paused_aggregate';").unwrap();
@@ -835,22 +901,27 @@ fn s3_fallback_cursor_releases_cleanup_admission_after_collection() {
 }
 
 #[test]
-fn selective_json_terms_choose_backend_at_execution() {
+fn selective_json_terms_choose_backend_at_planning() {
     let db = Cluster::new();
     let settings = selective_products(&db);
     let query = r#"SELECT category,count(*),pdb.agg('{"terms":{"field":"metadata.qty"}}')
         FROM products WHERE body ||| 'laptop' GROUP BY category ORDER BY category"#;
     let expected = db.sql(&format!("{settings}; {query}"));
     assert!(expected.contains("group1|1|"), "{expected}");
-    check_profiled_grouping(&db, &settings, query, &expected, true);
+    check_profiled_grouping(&db, &settings, query, &expected, false);
+    db.bucket().clear();
+    let plan = db.json(&format!(
+        "{settings}; EXPLAIN (ANALYZE, VERBOSE, FORMAT JSON) {query}"
+    ));
+    db.assert_downloads(std::slice::from_ref(&plan));
     let gets = db.gets();
     assert!(gets.iter().all(|get| get.version.is_some()), "{gets:?}");
+    let execution = &plan[0]["S3 Execution"];
     assert_eq!(
-        gets.len(),
-        gets.iter().collect::<HashSet<_>>().len(),
-        "{gets:?}"
+        execution["Range Requests"],
+        gets.iter().collect::<HashSet<_>>().len()
     );
-    let plan = db.sql(&format!("{settings}; EXPLAIN (ANALYZE, VERBOSE) {query}"));
+    let plan = plan.to_string();
     assert!(
         plan.contains("ParadeDB Aggregate Scan") && !plan.contains("DataFusion"),
         "{plan}"
@@ -967,24 +1038,35 @@ fn add_tag_metadata(db: &Cluster, value: &str) {
         CREATE INDEX tags_idx ON tags USING paradedb(id,product_id,(metadata::pdb.simple('columnar=true')))"));
 }
 
-fn check_nested_terms(query: &str, tag_value: &str, scan: &str, reason: &str) {
+fn check_nested_terms(query: &str, tag_value: &str, reason: &str, window: bool) {
     let db = Cluster::new();
     aggregate_tables(&db, false);
     add_tag_metadata(&db, tag_value);
     let sql = format!("{AGG_SETTINGS}; {query}");
     let local = db.error(&sql);
     assert!(local.contains(reason), "{local}");
+    let check_plan = || {
+        let explain = format!("{AGG_SETTINGS}; EXPLAIN (VERBOSE,FORMAT JSON) {query}");
+        if window {
+            let plan = db.json(&explain);
+            assert!(
+                nodes(&plan).iter().any(|n| n["Node Type"] == "WindowAgg"),
+                "{plan}"
+            );
+            plan[0]["Plan"].clone()
+        } else {
+            let error = db.error(&explain);
+            assert!(error.contains(reason), "{error}");
+            Value::String(error)
+        }
+    };
+    let local_plan = check_plan();
     db.sql(
         "ALTER INDEX tags_idx SET(s3_profile='test',s3_min_segment_size=0); REINDEX INDEX tags_idx",
     );
-    db.offline();
-    let plan = db.sql(&format!("{AGG_SETTINGS}; EXPLAIN (VERBOSE) {query}"));
-    assert!(
-        plan.contains(scan) && !plan.contains("rebuild failed"),
-        "{plan}"
-    );
-    assert!(db.bucket().requests.is_empty(), "{plan}");
-    db.bucket().offline = false;
+    let remote_plan = check_plan();
+    assert_eq!(local_plan, remote_plan);
+    assert!(!db.gets().is_empty());
     let error = db.error(&sql);
     assert!(error.contains(reason), "{error}");
     assert_eq!(
@@ -999,8 +1081,8 @@ fn grouped_rebound_json_path_rejects_repeated_key() {
     check_nested_terms(
         &format!("SELECT {NESTED_TERMS} {TAGS_FIRST}"),
         "id",
-        "ParadeDB Aggregate Scan",
         "repeats on one path",
+        false,
     );
 }
 
@@ -1009,8 +1091,8 @@ fn window_rebound_json_path_rejects_repeated_key() {
     check_nested_terms(
         &format!("SELECT {NESTED_TERMS} OVER () {TAGS_FIRST} ORDER BY p.id LIMIT 2"),
         "id",
-        "ParadeDB Join Scan",
         "repeats on one path",
+        true,
     );
 }
 
@@ -1019,8 +1101,8 @@ fn provisional_json_binding_does_not_hide_ambiguity() {
     check_nested_terms(
         &format!("SELECT {NESTED_TERMS} {JOIN} WHERE p.body ||| 'laptop'"),
         "'blue'::text",
-        "ParadeDB Aggregate Scan",
         "exists in more than one table",
+        false,
     );
 }
 
@@ -1041,16 +1123,28 @@ fn join_window_rejects_mixed_json_types() {
         r#"INSERT INTO products VALUES (4,'laptop','electronics','{"key":true}');
         INSERT INTO tags VALUES (4,4); REINDEX INDEX products_idx"#,
     );
-    db.offline();
-    let plan = db.sql(&format!("{AGG_SETTINGS}; EXPLAIN (VERBOSE) {query}"));
-    assert!(plan.contains("ParadeDB Join Scan"), "{plan}");
-    assert!(db.bucket().requests.is_empty());
-    db.bucket().offline = false;
-    let err = db.error(&format!("{AGG_SETTINGS}; {query}"));
-    assert!(
-        err.contains("only a text sub-field can be read as a column"),
-        "{err}"
-    );
+    db.bucket().clear();
+    let check = || {
+        let plan = db.json(&format!(
+            "{AGG_SETTINGS}; EXPLAIN (VERBOSE,FORMAT JSON) {query}"
+        ));
+        assert!(
+            nodes(&plan).iter().any(|n| n["Node Type"] == "WindowAgg"),
+            "{plan}"
+        );
+        for action in ["", "EXPLAIN ANALYZE"] {
+            let err = db.error(&format!("{AGG_SETTINGS}; {action} {query}"));
+            assert!(
+                err.contains("only a text sub-field can be read as a column"),
+                "{err}"
+            );
+        }
+        plan[0]["Plan"].clone()
+    };
+    let remote = check();
+    assert!(!db.gets().is_empty());
+    db.sql("ALTER INDEX products_idx RESET(s3_profile); REINDEX INDEX products_idx");
+    assert_eq!(check(), remote);
 }
 
 #[test]
@@ -1076,13 +1170,13 @@ fn json_join_resolves_only_the_text_source() {
     assert!(window_expected.contains("black") && repeated_expected.contains("black"));
     for index in ["tags_idx", "products_idx"] {
         db.sql(&format!("ALTER INDEX {index} SET(s3_profile='test',s3_min_segment_size=0); REINDEX INDEX {index}"));
-        db.offline();
+        db.bucket().clear();
         let plan = db.sql(&format!("{AGG_SETTINGS}; EXPLAIN (VERBOSE) {query}"));
         assert!(plan.contains("ParadeDB Aggregate Scan"), "{plan}");
         let plan = db.sql(&format!("{AGG_SETTINGS}; EXPLAIN (VERBOSE) {window}"));
         assert!(plan.contains("ParadeDB Join Scan"), "{plan}");
-        assert!(db.bucket().requests.is_empty());
-        db.bucket().offline = false;
+        assert!(!db.gets().is_empty());
+        db.bucket().clear();
         assert_eq!(db.json(&format!("{AGG_SETTINGS}; {query}")), expected);
         assert_eq!(
             db.sql(&format!("{AGG_SETTINGS}; {window}")),
@@ -1105,4 +1199,157 @@ fn json_join_resolves_only_the_text_source() {
     assert!(err.contains("exists in more than one table"), "{err}");
     let qualified = query.replace("metadata.key", "p.metadata.key");
     assert_eq!(db.json(&format!("{AGG_SETTINGS}; {qualified}")), expected);
+}
+
+#[test]
+fn unreadable_json_candidate_cannot_disambiguate_a_field() {
+    let db = Cluster::new();
+    aggregate_tables(&db, false);
+    add_tag_metadata(&db, "'blue'::text");
+    db.sql(
+        "ALTER INDEX tags_idx SET(s3_profile='test',s3_min_segment_size=0); REINDEX INDEX tags_idx",
+    );
+    let query = format!(
+        r#"{AGG_SETTINGS}; EXPLAIN SELECT pdb.agg('{{"terms":{{"field":"metadata.key"}}}}') {JOIN} WHERE p.body ||| 'laptop'"#
+    );
+    let ambiguous = db.error(&query);
+    assert!(
+        ambiguous.contains("exists in more than one table"),
+        "{ambiguous}"
+    );
+    db.bucket().objects.clear();
+    let unavailable = db.error(&query);
+    assert!(unavailable.contains("S3"), "{unavailable}");
+}
+
+#[test]
+fn prepared_json_aggregate_rechecks_new_segments() {
+    check_prepared_json(false);
+}
+
+#[test]
+fn prepared_json_window_rechecks_new_segments() {
+    check_prepared_json(true);
+}
+
+fn check_prepared_json(window: bool) {
+    let db = Cluster::new();
+    aggregate_tables(&db, true);
+    let agg = r#"pdb.agg('{"terms":{"field":"metadata.key"}}')"#;
+    let query = if window {
+        format!("SELECT p.id,{agg} OVER () {JOIN} WHERE p.body ||| 'laptop' ORDER BY p.id LIMIT 2")
+    } else {
+        format!("SELECT {agg} {JOIN} WHERE p.body ||| 'laptop'")
+    };
+    let output = db.finish(
+        db.client(),
+        &format!(
+            r#"{AGG_SETTINGS};
+        SET plan_cache_mode=force_generic_plan;
+        PREPARE grouped AS {query};
+        EXECUTE grouped;
+        INSERT INTO products VALUES(4,'laptop','electronics','{{"key":true}}');
+        INSERT INTO tags VALUES (4,4);
+        \set ON_ERROR_STOP off
+        EXECUTE grouped;
+        \echo cached :SQLSTATE :LAST_ERROR_MESSAGE"#
+        ),
+    );
+    assert!(
+        output.contains("black") && output.contains("silver"),
+        "{output}"
+    );
+    let fresh = db.error(&format!("{AGG_SETTINGS}; {query}"));
+    let reason = "Field 'metadata.key' is a JSON sub-field holding bool values; only a text sub-field can be read as a column";
+    assert!(fresh.contains(reason), "{fresh}");
+    assert!(
+        output.contains(&format!("cached XX000 Cannot execute pdb.agg: {reason}")),
+        "{output}"
+    );
+}
+
+#[test]
+fn serial_json_window_scans_the_validated_manifest() {
+    let db = Cluster::new();
+    aggregate_tables(&db, true);
+    let query = format!(
+        r#"SELECT p.id,pdb.agg('{{"terms":{{"field":"metadata.key"}}}}') OVER ()
+        {JOIN} WHERE p.body ||| 'laptop' ORDER BY p.id LIMIT 2"#
+    );
+    let mut client = db.client();
+    writeln!(client.stdin.as_mut().unwrap(), "{AGG_SETTINGS}; SET max_parallel_workers_per_gather=0;
+        SET plan_cache_mode=force_generic_plan;
+        PREPARE windows AS {query}; EXPLAIN EXECUTE windows; SET application_name='prepared_window';").unwrap();
+    wait_until(TIMEOUT, || {
+        db.number("SELECT count(*) FROM pg_stat_activity WHERE application_name='prepared_window' AND state='idle'")==1
+    });
+    db.bucket().clear();
+    let result = db.finish(client, "EXECUTE windows;");
+    assert!(
+        result.contains("ParadeDB Join Scan")
+            && result.contains("black")
+            && result.contains("silver"),
+        "{result}"
+    );
+    let object = db.objects().pop().unwrap();
+    let end = format!("-{}", object.data.len() - 1);
+    let gets = db.gets();
+    assert_eq!(
+        gets.iter()
+            .filter(|get| get.key == object.key
+                && get
+                    .range
+                    .as_ref()
+                    .is_some_and(|range| range.ends_with(&end)))
+            .count(),
+        1,
+        "{gets:?}"
+    );
+}
+
+#[test]
+fn lifted_subplan_json_fields_stay_out_of_outer_scope() {
+    let db = Cluster::new();
+    aggregate_tables(&db, true);
+    db.sql(r#"CREATE TABLE excluded(id int PRIMARY KEY,other_id int, metadata jsonb);
+        INSERT INTO excluded VALUES (1,3,'{"key":"secret"}');
+        CREATE INDEX excluded_idx ON excluded USING paradedb(id,other_id,(metadata::pdb.simple('columnar=true')));
+        ANALYZE excluded"#);
+    let agg = r#"pdb.agg('{"terms":{"field":"metadata.key"}}')"#;
+    let from =
+        format!("{JOIN} WHERE p.body ||| 'laptop' AND p.id NOT IN (SELECT other_id FROM excluded)");
+    for (query, ids) in [
+        (
+            format!("SELECT p.id,{agg} OVER () {from} ORDER BY p.id LIMIT 2"),
+            vec!["1", "2"],
+        ),
+        (format!("SELECT {agg} {from}"), vec![""]),
+    ] {
+        let plan = db.sql(&format!("{AGG_SETTINGS}; EXPLAIN (VERBOSE) {query}"));
+        assert!(plan.contains("ANTI") || plan.contains("Anti"), "{plan}");
+        let output = db.sql(&format!("{AGG_SETTINGS}; {query}"));
+        assert!(
+            output.contains("black") && output.contains("silver") && !output.contains("secret"),
+            "{output}"
+        );
+        assert_eq!(output.lines().count(), ids.len(), "{output}");
+        for (row, expected) in output.lines().zip(ids) {
+            let (id, json) = row.split_once('|').unwrap_or(("", row));
+            assert_eq!(id, expected);
+            let result: Value = serde_json::from_str(json).unwrap();
+            let mut terms: Vec<_> = result["buckets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|bucket| {
+                    (
+                        bucket["key"].as_str().unwrap(),
+                        bucket["doc_count"].as_u64().unwrap(),
+                    )
+                })
+                .collect();
+            terms.sort_unstable();
+            assert_eq!(terms, [("black", 1), ("silver", 1)]);
+        }
+    }
 }

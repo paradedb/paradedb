@@ -22,6 +22,7 @@ use pgrx::pg_sys;
 use pgrx::pg_sys::AsPgCStr;
 
 use crate::index::reader::index::SegmentPruningEstimate;
+use crate::index::reader::io_stats::{ExplainIo, S3Stats};
 use crate::index::reader::vector_scan_stats::VectorScanSummary;
 use crate::postgres::customscan::explain;
 use crate::postgres::customscan::explain::ExplainFormat;
@@ -49,6 +50,28 @@ pub struct Explainer {
 impl Explainer {
     pub fn new(state: *mut pg_sys::ExplainState) -> Option<Self> {
         NonNull::new(state).map(|state| Self { state })
+    }
+
+    pub fn add_s3(&mut self, key: &str, stats: S3Stats) {
+        if stats.hits + stats.requests == 0 {
+            return;
+        }
+        self.add_group(key, |explainer| {
+            explainer.add_unsigned_integer("Cache Hits", stats.hits, None);
+            explainer.add_unsigned_integer("Range Requests", stats.requests, None);
+            explainer.add_unsigned_integer("Bytes Downloaded", stats.bytes, None);
+            explainer.add_unsigned_integer("Bytes Verified", stats.verified_bytes, None);
+            explainer.add_unsigned_integer("Footer Decodes", stats.footer_decodes, None);
+            explainer.add_unsigned_integer("Download Time (us)", stats.download_us, None);
+            explainer.add_unsigned_integer("Cache Wait (us)", stats.wait_us, None);
+        });
+    }
+
+    pub fn add_statement_io(&mut self) {
+        if let Some((planning, execution)) = ExplainIo::take() {
+            self.add_s3("S3 Planning", planning);
+            self.add_s3("S3 Execution", execution);
+        }
     }
 
     pub fn is_verbose(&self) -> bool {

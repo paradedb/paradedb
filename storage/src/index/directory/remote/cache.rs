@@ -16,6 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 use super::read_cancel_pending;
+use crate::index::reader::io_stats::ExplainIo;
 use crate::postgres::customscan::mpp::run_on_main_thread;
 use anyhow::{Context, Result, ensure};
 use paradedb_s3::{BLOCK_BYTES, DigestBytes, RequestCancelled};
@@ -25,6 +26,7 @@ use std::cell::UnsafeCell;
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{File, OpenOptions, read_dir};
 use std::io;
+use std::ops::Range;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
@@ -102,6 +104,7 @@ unsafe extern "C-unwind" fn request() {
             prev()
         }
         pg_sys::RequestAddinShmemSpace(bytes());
+        ExplainIo::request_shmem();
     }
 }
 
@@ -152,6 +155,7 @@ unsafe extern "C-unwind" fn startup() {
         if let Some(prev) = PREV_STARTUP {
             prev()
         }
+        ExplainIo::init_shmem();
         let mut found = false;
         let header =
             pg_sys::ShmemInitStruct(LOCK_NAME.as_ptr(), bytes(), &mut found).cast::<Header>();
@@ -294,11 +298,11 @@ pub(super) struct Pin {
 }
 
 impl Pin {
-    pub fn read(&self, len: usize) -> io::Result<Vec<u8>> {
-        let mut bytes = vec![0; len];
+    pub fn read(&self, range: Range<usize>) -> io::Result<Vec<u8>> {
+        let mut bytes = vec![0; range.len()];
         FILE.get()
             .unwrap()
-            .read_exact_at(&mut bytes, (self.index * BLOCK_BYTES) as u64)?;
+            .read_exact_at(&mut bytes, (self.index * BLOCK_BYTES + range.start) as u64)?;
         Ok(bytes)
     }
 

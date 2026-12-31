@@ -11,10 +11,12 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Runtime};
 use tokio::sync::watch;
 use tokio::task::yield_now;
+use tokio::time::sleep;
 use tokio_stream::{StreamExt, once};
 use url::form_urlencoded;
 
@@ -63,6 +65,9 @@ pub struct Bucket {
     pub objects: Vec<Object>,
     parts: HashMap<String, BTreeMap<usize, Bytes>>,
     pub downloaded: usize,
+    pub upload_time: Duration,
+    pub head_time: Duration,
+    pub get_delay: Duration,
     pub offline: bool,
     pub suspended: bool,
     pub reject: bool,
@@ -76,6 +81,7 @@ pub struct Bucket {
     pub malformed: VecDeque<GetFault>,
     pub pause_key: Option<String>,
     pub pause_read_at: Option<usize>,
+    pub stall_body_at: Option<usize>,
     pub pause_read_covering: Option<usize>,
 }
 
@@ -83,6 +89,8 @@ impl Bucket {
     pub fn clear(&mut self) {
         self.requests.clear();
         self.downloaded = 0;
+        self.upload_time = Duration::ZERO;
+        self.head_time = Duration::ZERO;
     }
 
     pub fn gets(&self) -> Vec<Request> {
@@ -302,7 +310,7 @@ async fn handle(
         version: params.get("versionId").cloned(),
         range: headers.get("range").map(|v| v.to_str().unwrap().to_owned()),
     };
-    let (object, pause, pause_read_at, covering) = {
+    let (object, pause, pause_read_at, covering, get_delay) = {
         let mut bucket = store.lock();
         bucket.requests.push(req.clone());
         if bucket.offline
@@ -316,7 +324,10 @@ async fn handle(
             return Response::new(Body::from(metadata));
         }
         if matches!(req.method, Method::PUT | Method::POST | Method::DELETE) {
-            return bucket.upload(req, headers, params, body);
+            let start = Instant::now();
+            let response = bucket.upload(req, headers, params, body);
+            bucket.upload_time += start.elapsed();
+            return response;
         }
         let Some(o) = bucket
             .objects
@@ -330,12 +341,14 @@ async fn handle(
             bucket.pause_key.as_ref().is_none_or(|key| key == &o.key),
             bucket.pause_read_at,
             bucket.pause_read_covering,
+            bucket.get_delay,
         )
     };
     let len = object.data.len();
     if req.method == Method::HEAD {
+        let start = Instant::now();
         store.verify.arrive().await;
-        return Response::builder()
+        let response = Response::builder()
             .header("x-amz-version-id", object.version)
             .header(
                 "x-amz-checksum-sha256",
@@ -348,12 +361,17 @@ async fn handle(
             .header("content-length", len)
             .body(Body::empty())
             .unwrap();
+        store.lock().head_time += start.elapsed();
+        return response;
     }
     let Some((first, last)) = req.byte_range() else {
         return empty(400);
     };
     if first > last || last >= len {
         return empty(416);
+    }
+    if !get_delay.is_zero() {
+        sleep(get_delay).await;
     }
     if pause
         && pause_read_at.is_none_or(|offset| offset == first)
@@ -365,7 +383,12 @@ async fn handle(
     let mut bucket = store.lock();
     let mut version = object.version;
     let mut range = format!("bytes {first}-{last}/{len}");
-    let fault = bucket.malformed.pop_front();
+    let stall_body = bucket.stall_body_at == Some(first);
+    let fault = if stall_body {
+        Some(GetFault::TruncatedBody)
+    } else {
+        bucket.malformed.pop_front()
+    };
     let corrupt_at = match bucket.corrupt_offset {
         Some(offset) if (first..=last).contains(&offset) => Some(offset),
         None if bucket.transient => Some(first),
@@ -391,7 +414,10 @@ async fn handle(
     let mut response = Response::builder().status(206);
     let body = if matches!(fault, Some(GetFault::TruncatedBody)) {
         response = response.header("content-length", last - first + 1);
-        let close = once(()).then(|_| async {
+        let close = once(()).then(move |_| async move {
+            if stall_body {
+                sleep(TIMEOUT).await;
+            }
             yield_now().await;
             Err(io::Error::from(io::ErrorKind::UnexpectedEof))
         });

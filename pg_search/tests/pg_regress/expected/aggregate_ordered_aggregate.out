@@ -152,7 +152,7 @@ FROM ordered_agg_items
 WHERE id @@@ pdb.all()
 GROUP BY account_id
 ORDER BY account_id;
-WARNING:  Aggregate Scan not used: DISTINCT is not supported (see https://github.com/paradedb/paradedb/issues/new/choose). To disable this warning: SET paradedb.planner_warnings = 'off' (table: ordered_agg_items)
+WARNING:  Aggregate Scan not used: DISTINCT is not supported. To disable this warning: SET paradedb.planner_warnings = 'off' (table: ordered_agg_items)
                                   QUERY PLAN                                  
 ------------------------------------------------------------------------------
  GroupAggregate
@@ -174,7 +174,7 @@ FROM ordered_agg_items
 WHERE id @@@ pdb.all()
 GROUP BY account_id
 ORDER BY account_id;
-WARNING:  Aggregate Scan not used: DISTINCT is not supported (see https://github.com/paradedb/paradedb/issues/new/choose). To disable this warning: SET paradedb.planner_warnings = 'off' (table: ordered_agg_items)
+WARNING:  Aggregate Scan not used: DISTINCT is not supported. To disable this warning: SET paradedb.planner_warnings = 'off' (table: ordered_agg_items)
  account_id | count 
 ------------+-------
           1 |     4

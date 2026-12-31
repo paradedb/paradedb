@@ -82,6 +82,8 @@ impl From<&crate::postgres::rel::PgSearchRelation> for AggIndexInfo {
 pub enum CustomScanBuildError {
     NotInteresting,
     Incompatible(String),
+    /// The reason tells the user what to change or links to an issue, so there is no HINT.
+    Fixable(String),
     NotColumnar(UnreadableField),
     /// The query does not imply the WHERE clause of this partial index.
     PartialIndex(PgSearchRelation),
@@ -92,7 +94,8 @@ impl CustomScanBuildError {
     pub fn text(&self, wrap: impl Fn(&str) -> String) -> WarningText {
         match self {
             Self::NotInteresting => wrap("the query has no ParadeDB operator").into(),
-            Self::Incompatible(reason) => wrap(reason).into(),
+            Self::Incompatible(reason) => WarningText::from(wrap(reason)).or_feature_request(),
+            Self::Fixable(reason) => wrap(reason).into(),
             Self::NotColumnar(field) => field.text(wrap),
             Self::PartialIndex(index) => {
                 let name = root_index_name(index);

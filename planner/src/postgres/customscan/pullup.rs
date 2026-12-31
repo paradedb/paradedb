@@ -24,8 +24,9 @@
 use crate::api::operator::row_expr_from_indexed_expr;
 use crate::api::{CTID_FIELD_NAME, FieldName};
 use crate::index::fast_fields_helper::{FieldCardinality, FieldDelivery, WhichFastField};
-use crate::postgres::columnar_remedy::UnreadableField;
+use crate::postgres::columnar_remedy::{UnreadableField, sorts_as_text};
 use crate::postgres::composite::get_composite_type_fields;
+use crate::postgres::customscan::aggregatescan::CustomScanBuildError;
 use crate::postgres::node::NodeExt;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::utils::{heap_attno_read_by, strip_tokenizer_cast};
@@ -249,6 +250,42 @@ impl SourceContext {
         let readable = is_subfield || field_type_supported_for_pullup(Some(&hf.field.field_type()));
         (readable && hf.attno.is_some() && !hf.field.is_fast())
             .then(|| self.not_columnar(what, hf.field.field_name()))
+    }
+
+    /// Whether a scan can read `target`, a column or a JSON sub-field, once the user adds it to the
+    /// index or makes it columnar.
+    pub fn can_index(&self, target: ResTarget) -> bool {
+        let (attno, is_subfield) = match target {
+            ResTarget::Attno(attno) => (Some(attno), false),
+            ResTarget::Field(name) => {
+                let column = FieldName::from(name).root();
+                (self.get_attno_by_name(&column), column != name)
+            }
+            _ => (None, false),
+        };
+        // An index can't have a system column or a whole row.
+        let Some(attno) = attno.filter(|&attno| attno > 0) else {
+            return false;
+        };
+        let is_columnar = self
+            .resolve_heap_field(ResTarget::Attno(attno))
+            .is_some_and(|hf| hf.field.is_fast());
+        let is_readable_type = is_subfield
+            || self
+                .tupdesc()
+                .get(attno as usize - 1)
+                .is_some_and(|column| sorts_as_text(column.atttypid).is_some());
+        !is_columnar && is_readable_type
+    }
+
+    /// The error for a `target` that a scan can't read. It asks for a feature request only when an
+    /// index change doesn't help.
+    pub fn unreadable(&self, target: ResTarget, reason: String) -> CustomScanBuildError {
+        if self.can_index(target) {
+            CustomScanBuildError::Fixable(reason)
+        } else {
+            reason.into()
+        }
     }
 
     /// Look up a 1-based attribute number by column name in a tuple descriptor.

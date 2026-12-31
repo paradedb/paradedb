@@ -54,7 +54,9 @@ use crate::postgres::customscan::joinscan::planning::{
     ClassifiedBaseRestrictInfo, classify_base_restrictinfo, transparent_path_subpath,
     wrap_with_semi_anti,
 };
-use crate::postgres::customscan::joinscan::predicate::extract_single_table_predicate;
+use crate::postgres::customscan::joinscan::predicate::{
+    extract_single_table_predicate, unreadable_expr,
+};
 use crate::postgres::customscan::node::CustomScanNodeExt;
 use crate::postgres::customscan::pullup::{Access, ResTarget, ResolvedFastField, SourceContext};
 use crate::postgres::customscan::qual_inspect::{
@@ -101,7 +103,7 @@ pub struct ResolvedSourceField {
 pub fn resolve_source_field(
     sources: &[SourceContext],
     field: &str,
-) -> Result<ResolvedSourceField, String> {
+) -> Result<ResolvedSourceField, CustomScanBuildError> {
     let (mut candidates, mut reasons) = source_field_candidates(sources, field);
     let mut field_name = field.to_string();
     if candidates.is_empty()
@@ -119,12 +121,25 @@ pub fn resolve_source_field(
         field_name = rest.to_string();
     }
     match candidates.len() {
-        0 => Err(reasons.into_iter().next().unwrap_or_else(|| {
-            format!(
-                "Aggregation references invalid field '{field}'. The field must be a fast \
-                 field of an indexed table in the query."
-            )
-        })),
+        0 => Err(match not_columnar_field(sources, field) {
+            Some(field) => CustomScanBuildError::NotColumnar(field),
+            None => reasons.into_iter().next().unwrap_or_else(|| {
+                let reason = format!(
+                    "Aggregation references invalid field '{field}'. The field must be a fast \
+                     field of an indexed table in the query."
+                );
+                // The scan can't read some types, such as ranges, even if they are in the index.
+                let is_unsupported = sources.iter().any(|source| {
+                    let target = || ResTarget::Field(&field_name);
+                    source.resolve_heap_field(target()).is_some() && !source.can_index(target())
+                });
+                if is_unsupported {
+                    reason.into()
+                } else {
+                    CustomScanBuildError::Fixable(reason)
+                }
+            }),
+        }),
         1 => {
             let (source, resolved) = candidates.remove(0);
             Ok(ResolvedSourceField {
@@ -140,16 +155,16 @@ pub fn resolve_source_field(
                 is_array: resolved.field.is_array(),
             })
         }
-        _ => Err(format!(
+        _ => Err(CustomScanBuildError::Fixable(format!(
             "Aggregation field '{field}' exists in more than one table. Qualify it with the \
              table alias, as in 'alias.{field}'."
-        )),
+        ))),
     }
 }
 
 /// The field that [`resolve_source_field`] turns down as `field`, when columnar storage is all
 /// that it lacks. `None` when several tables have one, because the query needs an alias first.
-pub fn not_columnar_field(sources: &[SourceContext], field: &str) -> Option<UnreadableField> {
+fn not_columnar_field(sources: &[SourceContext], field: &str) -> Option<UnreadableField> {
     let find = |alias: Option<&str>, name: &str| -> Vec<UnreadableField> {
         sources
             .iter()
@@ -175,7 +190,10 @@ pub fn not_columnar_field(sources: &[SourceContext], field: &str) -> Option<Unre
 fn source_field_candidates<'a>(
     sources: &'a [SourceContext],
     field: &str,
-) -> (Vec<(&'a SourceContext, ResolvedFastField)>, Vec<String>) {
+) -> (
+    Vec<(&'a SourceContext, ResolvedFastField)>,
+    Vec<CustomScanBuildError>,
+) {
     let mut matches = Vec::new();
     let mut reasons = Vec::new();
     for source in sources {
@@ -201,7 +219,7 @@ fn validate_source_field_candidate(
     context: &SourceContext,
     resolved: Option<ResolvedFastField>,
     candidate_name: &str,
-) -> Result<Option<ResolvedFastField>, String> {
+) -> Result<Option<ResolvedFastField>, CustomScanBuildError> {
     let is_subfield = FieldName::from(candidate_name).root() != candidate_name;
     let Some(resolved) = resolved else {
         // determine if this was a root json column
@@ -209,16 +227,17 @@ fn validate_source_field_candidate(
             && let Some(hf) = context.resolve_heap_field(ResTarget::Field(candidate_name))
             && hf.data.is_json
         {
-            return Err(format!(
+            return Err(CustomScanBuildError::Fixable(format!(
                 "Field '{candidate_name}' is a JSON column; name a sub-field, as in '{candidate_name}.key'"
-            ));
+            )));
         }
         return Ok(None);
     };
     if resolved.attno.is_none() {
         return Err(format!(
             "Field '{candidate_name}' is an expression index, which cannot be read back as a column"
-        ));
+        )
+        .into());
     };
 
     if is_subfield {
@@ -432,7 +451,7 @@ unsafe fn apply_search_filter_or_decline(
     err_msg: &str,
     plan: &mut RelNode,
     multi_table_clauses: &mut Vec<*mut pg_sys::Expr>,
-) -> Result<(), String> {
+) -> Result<(), CustomScanBuildError> {
     if clauses.is_empty() {
         return Ok(());
     }
@@ -453,6 +472,13 @@ unsafe fn apply_search_filter_or_decline(
             clauses.len(),
             source_label
         );
+        // The user can index such a column, so give this reason before the general one.
+        for &clause in clauses {
+            let error = unreadable_expr(clause, sources, NON_COLUMNAR_PREDICATE);
+            if matches!(error, CustomScanBuildError::Fixable(_)) {
+                return Err(error);
+            }
+        }
         return Err(err_msg.into());
     };
     *multi_table_clauses = mt_clauses;
@@ -860,7 +886,7 @@ unsafe fn extract_non_equi_filter_from_quals(
     left: &RelNode,
     right: &RelNode,
     sources: &[SourceContext],
-) -> Result<Option<JoinLevelExpr>, String> {
+) -> Result<Option<JoinLevelExpr>, CustomScanBuildError> {
     if quals.is_null() {
         return Ok(None);
     }
@@ -943,7 +969,8 @@ unsafe fn extract_non_equi_filter_from_quals(
                     "join conditions on a nondeterministic collation are not supported".into(),
                 );
             }
-            return Err("join conditions must reference columnar indexed fields".into());
+            let reason = "join conditions must reference columnar indexed fields";
+            return Err(unreadable_expr(node, sources, reason));
         }
     }
 
@@ -1371,7 +1398,7 @@ pub struct PathRestrictInfo {
     search_clauses: Vec<PathSearchClause>,
     /// First reason the selected path cannot be reconstructed safely. `None`
     /// means every inspected predicate has been accounted for.
-    decline_reason: Option<PathPredicateDeclineReason>,
+    decline_reason: Option<CustomScanBuildError>,
     /// Whether every join-level path node was either inspected directly or
     /// traversed through a known transparent wrapper.
     coverage: PathPredicateCoverage,
@@ -1458,7 +1485,7 @@ impl PathSearchClause {
 }
 
 impl PathRestrictInfo {
-    fn decline(&mut self, reason: PathPredicateDeclineReason) {
+    fn decline(&mut self, reason: CustomScanBuildError) {
         self.decline_reason.get_or_insert(reason);
     }
 
@@ -1475,38 +1502,11 @@ pub enum JoinPathPredicateCheck {
     /// consumes it rather than re-walking, so the classification the decision
     /// was made on is the one the plan is built from.
     Complete(PathRestrictInfo),
-    Unsupported(PathPredicateDeclineReason),
+    Unsupported(CustomScanBuildError),
     IncompletePath(pg_sys::NodeTag),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PathPredicateDeclineReason {
-    ExternParam,
-    #[cfg(feature = "pg15")]
-    AmbiguousVolatileOverlap,
-    OuterJoinOnResidual,
-    UnclassifiedClause,
-    NonFastField,
-}
-
-impl PathPredicateDeclineReason {
-    pub fn detail(&self) -> &'static str {
-        match self {
-            Self::ExternParam => {
-                "generic prepared-plan parameters in join predicates are not supported"
-            }
-            #[cfg(feature = "pg15")]
-            Self::AmbiguousVolatileOverlap => {
-                "a volatile join predicate cannot be reconstructed safely on PostgreSQL 15"
-            }
-            Self::OuterJoinOnResidual => "outer-join ON residual predicates are not supported",
-            Self::UnclassifiedClause => {
-                "the selected lower join path contains a predicate that cannot be classified"
-            }
-            Self::NonFastField => "join predicates must reference columnar indexed fields",
-        }
-    }
-}
+const NON_COLUMNAR_PREDICATE: &str = "join predicates must reference columnar indexed fields";
 
 /// Walk `input_rel.cheapest_total_path` once, traversing transparent wrappers
 /// and classifying every `joinrestrictinfo` and `ppi_clauses` entry as an
@@ -1573,7 +1573,9 @@ unsafe fn classify_path_restrictinfo(
         // No ParamListInfo binding for DataFusion join predicates; see
         // apply_search_filter_or_decline.
         if clause.contains_extern_param() {
-            info.decline(PathPredicateDeclineReason::ExternParam);
+            info.decline(
+                "generic prepared-plan parameters in join predicates are not supported".into(),
+            );
             continue;
         }
 
@@ -1628,7 +1630,7 @@ unsafe fn classify_path_restrictinfo(
             // ON-clause predicate (for inner or outer join) - handled in JoinNode.filter during
             // join execution. Decline only if columns are not columnar fields.
             if !all_vars_are_fast_fields_for_agg(cx.root, clause, cx.sources) {
-                info.decline(PathPredicateDeclineReason::OuterJoinOnResidual);
+                info.decline(unreadable_expr(clause, cx.sources, NON_COLUMNAR_PREDICATE));
             }
             continue;
         }
@@ -1657,7 +1659,10 @@ unsafe fn classify_path_restrictinfo(
                     Some(PathSearchClauseOverlap::Duplicate) => continue,
                     #[cfg(feature = "pg15")]
                     Some(PathSearchClauseOverlap::Ambiguous) => {
-                        info.decline(PathPredicateDeclineReason::AmbiguousVolatileOverlap);
+                        info.decline(
+                            "a volatile join predicate cannot be reconstructed safely on PostgreSQL 15"
+                                .into(),
+                        );
                         continue;
                     }
                     None => {}
@@ -1666,13 +1671,15 @@ unsafe fn classify_path_restrictinfo(
                 info.search_clauses.push(candidate);
                 continue;
             } else {
-                info.decline(PathPredicateDeclineReason::NonFastField);
+                info.decline(unreadable_expr(clause, cx.sources, NON_COLUMNAR_PREDICATE));
                 continue;
             }
         }
 
         // 3. Unhandled
-        info.decline(PathPredicateDeclineReason::UnclassifiedClause);
+        info.decline(
+            "the selected lower join path contains a predicate that cannot be classified".into(),
+        );
     }
 }
 
@@ -2146,13 +2153,16 @@ unsafe fn require_fast_field(
     context: &SourceContext,
     attno: pg_sys::AttrNumber,
     describe: impl FnOnce() -> String,
-) -> Result<(), String> {
+) -> Result<(), CustomScanBuildError> {
     match context.resolve_fast_field(ResTarget::Attno(attno), Access::Scalar) {
         Some(resolved) => {
             source.scan_info.add_field(attno, resolved.field);
             Ok(())
         }
-        None => Err(format!("{} is not columnar", describe())),
+        None => {
+            let reason = format!("{} is not columnar", describe());
+            Err(context.unreadable(ResTarget::Attno(attno), reason))
+        }
     }
 }
 
@@ -2168,7 +2178,7 @@ unsafe fn require_named_fast_field(
     attno: pg_sys::AttrNumber,
     field_name: &str,
     describe: impl FnOnce() -> String,
-) -> Result<(), String> {
+) -> Result<(), CustomScanBuildError> {
     if field_name.contains('.')
         && let Some(resolved) =
             context.resolve_fast_field(ResTarget::Field(field_name), Access::Any)
@@ -2187,7 +2197,8 @@ unsafe fn require_named_fast_field(
         source.scan_info.add_field_by_name(attno, resolved.field);
         return Ok(());
     }
-    Err(format!("{} is not columnar", describe()))
+    let reason = format!("{} is not columnar", describe());
+    Err(context.unreadable(ResTarget::Field(field_name), reason))
 }
 
 /// Populate the `fields` on each `JoinSource` in the `RelNode` tree based on
@@ -2198,7 +2209,7 @@ pub unsafe fn populate_required_fields(
     plan: &mut RelNode,
     targetlist: &super::join_targetlist::JoinAggregateTargetList,
     multi_table_clauses: &[*mut pg_sys::Expr],
-) -> Result<(), String> {
+) -> Result<(), CustomScanBuildError> {
     // `(plan_position, attno)` rather than `(rti, attno)`: rti is only
     // unique within a single PlannerInfo, and SubPlan-derived sources
     // run under their own sub-PlannerInfo. They can share an rti with

@@ -192,8 +192,8 @@ await dbContext
 </CodeGroup>
 
 <Note>
-  ParadeDB is currently able to handle 3 `ORDER BY` columns. If there are more
-  than 3 columns, the `ORDER BY` will not be efficiently executed by ParadeDB.
+  ParadeDB is currently able to handle 5 `ORDER BY` columns. If there are more
+  than 5 columns, the `ORDER BY` will not be efficiently executed by ParadeDB.
 </Note>
 
 ## Sorting by Text
@@ -381,7 +381,8 @@ LIMIT 5;
 
 <Accordion title = "Expected Response">
 ```csv
-WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index. This may cause poor performance on large datasets. (table: mock_items)
+WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index. This may cause poor performance on large datasets. Change the collation as shown in the HINT. (table: mock_items)
+HINT:  Use COLLATE "C" for the text columns in the ORDER BY. The sort order can change, because "C" sorts text by its bytes.
                                                                                                       QUERY PLAN
 -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Limit
@@ -404,7 +405,7 @@ WARNING:  Query has LIMIT 5 but is not using Top K scan (using Normal instead). 
 
 ## Sorting by Computed Values
 
-Because ordering by expressions is not supported, `ORDER BY` clauses built on `CASE` do not receive the Top K optimization. For example, this query lists in-stock items first:
+An `ORDER BY` clause that uses `CASE` does not receive the Top K optimization, even if the expression is in the index. For example, this query lists in-stock items first:
 
 ```sql
 SELECT id, description, rating, in_stock

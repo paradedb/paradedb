@@ -1,0 +1,622 @@
+-- The warning for a query that a scan can't run has a HINT. It shows how to change the index. When
+-- there is no such change, it asks for a feature request.
+\set VERBOSITY default
+SET max_parallel_workers_per_gather = 0;
+SET paradedb.enable_aggregate_custom_scan = on;
+SET paradedb.enable_join_custom_scan = on;
+CREATE TABLE frh_items (id int PRIMARY KEY, name text COLLATE "C", price int, tags jsonb,
+                        seller_id int);
+CREATE TABLE frh_sellers (id int PRIMARY KEY, name text COLLATE "C");
+INSERT INTO frh_items VALUES
+    (1, 'Red shoes', 30, '{"size": "M"}', 1),
+    (2, 'blue shoes', 10, '{"size": "S"}', 2),
+    (3, 'Green shoes', 20, '{"size": "L"}', 1);
+INSERT INTO frh_sellers VALUES (1, 'b'), (2, 'A');
+CREATE INDEX frh_items_idx ON frh_items USING paradedb (id, name, price, tags, seller_id);
+CREATE INDEX frh_sellers_idx ON frh_sellers USING paradedb (id, name);
+-- Top K and Join Scan can sort by these expressions once they are in the index.
+EXPLAIN (COSTS OFF)
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY upper(name) LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY expression upper(name) is not a sortable field of index "frh_items_idx". This may cause poor performance on large datasets. Add the expression to the index as shown in the HINT. (table: frh_items)
+HINT:  Recreate index "frh_items_idx" and add (upper(name)::pdb.literal('alias=sort_key')) to its columns.
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: (upper(name)) COLLATE "C"
+         ->  Custom Scan (ParadeDB Base Scan) on frh_items
+               Table: frh_items
+               Index: frh_items_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY price % 20, id LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY expression (price % 20) is not a sortable field of index "frh_items_idx". This may cause poor performance on large datasets. Add the expression to the index as shown in the HINT. (table: frh_items)
+HINT:  Recreate index "frh_items_idx" and add ((price % 20)::pdb.alias('sort_key')) to its columns.
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: ((price % 20)), id
+         ->  Custom Scan (ParadeDB Base Scan) on frh_items
+               Table: frh_items
+               Index: frh_items_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY tags->>'size' LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY expression (tags ->> 'size'::text) is not a sortable field of index "frh_items_idx". This may cause poor performance on large datasets. Add the expression to the index as shown in the HINT. (table: frh_items)
+HINT:  Recreate index "frh_items_idx" and add ((tags ->> 'size'::text)::pdb.literal('alias=sort_key')) to its columns.
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: ((tags ->> 'size'::text))
+         ->  Custom Scan (ParadeDB Base Scan) on frh_items
+               Table: frh_items
+               Index: frh_items_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT i.id FROM frh_items i JOIN frh_sellers s ON i.seller_id = s.id
+WHERE i.name ||| 'shoes' ORDER BY lower(s.name), i.id LIMIT 2;
+WARNING:  JoinScan not used: ORDER BY expression lower(name) is not a sortable field of index "frh_sellers_idx". Add the expression to the index as shown in the HINT. (tables: i, s)
+HINT:  Recreate index "frh_sellers_idx" and add (lower(name)::pdb.literal('alias=sort_key')) to its columns.
+                                                                                                  QUERY PLAN                                                                                                  
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: (lower(s.name)) COLLATE "C", i.id
+         ->  Nested Loop
+               Join Filter: (i.seller_id = s.id)
+               ->  Custom Scan (ParadeDB Base Scan) on frh_items i
+                     Table: frh_items
+                     Index: frh_items_idx
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Materialize
+                     ->  Seq Scan on frh_sellers s
+(13 rows)
+
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY upper(name) LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY expression upper(name) is not a sortable field of index "frh_items_idx". This may cause poor performance on large datasets. Add the expression to the index as shown in the HINT. (table: frh_items)
+HINT:  Recreate index "frh_items_idx" and add (upper(name)::pdb.literal('alias=sort_key')) to its columns.
+ id 
+----
+  2
+  3
+(2 rows)
+
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY price % 20, id LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY expression (price % 20) is not a sortable field of index "frh_items_idx". This may cause poor performance on large datasets. Add the expression to the index as shown in the HINT. (table: frh_items)
+HINT:  Recreate index "frh_items_idx" and add ((price % 20)::pdb.alias('sort_key')) to its columns.
+ id 
+----
+  3
+  1
+(2 rows)
+
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY tags->>'size' LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY expression (tags ->> 'size'::text) is not a sortable field of index "frh_items_idx". This may cause poor performance on large datasets. Add the expression to the index as shown in the HINT. (table: frh_items)
+HINT:  Recreate index "frh_items_idx" and add ((tags ->> 'size'::text)::pdb.literal('alias=sort_key')) to its columns.
+ id 
+----
+  3
+  1
+(2 rows)
+
+SELECT i.id FROM frh_items i JOIN frh_sellers s ON i.seller_id = s.id
+WHERE i.name ||| 'shoes' ORDER BY lower(s.name), i.id LIMIT 2;
+WARNING:  JoinScan not used: ORDER BY expression lower(name) is not a sortable field of index "frh_sellers_idx". Add the expression to the index as shown in the HINT. (tables: i, s)
+HINT:  Recreate index "frh_sellers_idx" and add (lower(name)::pdb.literal('alias=sort_key')) to its columns.
+ id 
+----
+  2
+  1
+(2 rows)
+
+-- Recreate the indexes as the HINTs show. The scans then sort by the expressions, and the results
+-- stay the same. Each expression has a different alias, because field names are unique.
+DROP INDEX frh_items_idx, frh_sellers_idx;
+CREATE INDEX frh_items_idx ON frh_items
+USING paradedb (id, name, price, tags, seller_id, (upper(name)::pdb.literal('alias=sort_key')),
+                ((price % 20)::pdb.alias('sort_key2')),
+                ((tags ->> 'size'::text)::pdb.literal('alias=sort_key3')));
+CREATE INDEX frh_sellers_idx ON frh_sellers
+USING paradedb (id, name, (lower(name)::pdb.literal('alias=sort_key')));
+EXPLAIN (COSTS OFF)
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY upper(name) LIMIT 2;
+                                                                                            QUERY PLAN                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on frh_items
+         Table: frh_items
+         Index: frh_items_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: sort_key asc
+            TopK Limit: 2
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY price % 20, id LIMIT 2;
+                                                                                            QUERY PLAN                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on frh_items
+         Table: frh_items
+         Index: frh_items_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: sort_key2 asc, id asc
+            TopK Limit: 2
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY tags->>'size' LIMIT 2;
+                                                                                            QUERY PLAN                                                                                            
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Base Scan) on frh_items
+         Table: frh_items
+         Index: frh_items_idx
+         Exec Method: TopKScanExecState
+         Scores: false
+            TopK Order By: sort_key3 asc
+            TopK Limit: 2
+         Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT i.id FROM frh_items i JOIN frh_sellers s ON i.seller_id = s.id
+WHERE i.name ||| 'shoes' ORDER BY lower(s.name), i.id LIMIT 2;
+                                                                                                                       QUERY PLAN                                                                                                                        
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Join Scan)
+   Relation Tree: i INNER s
+   Join Cond: i.seller_id = s.id
+   Limit: 2
+   Order By: sort_key asc, i.id asc
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[id@1 as col_1, sort_key@2 as col_2, ctid_0@0 as ctid_0]
+     :   TantivyDecodeExec: decode=[sort_key]
+     :     SegmentedTopKExec: expr=[sort_key@2 ASC NULLS LAST, id@1 ASC NULLS LAST], k=2
+     :       VisibilityFilterExec: tables=[i, s], pruned=[s]
+     :         HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(id@0, seller_id@1)], projection=[ctid_0@3, id@5, sort_key@1, ctid_1@2]
+     :           CooperativeExec
+     :             PgSearchScan: table=s, segments=1, fetch=[sort_key], query="all"
+     :           CooperativeExec
+     :             PgSearchScan: table=i, segments=1, dynamic_filters=1, query={"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(15 rows)
+
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY upper(name) LIMIT 2;
+ id 
+----
+  2
+  3
+(2 rows)
+
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY price % 20, id LIMIT 2;
+ id 
+----
+  3
+  1
+(2 rows)
+
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY tags->>'size' LIMIT 2;
+ id 
+----
+  3
+  1
+(2 rows)
+
+SELECT i.id FROM frh_items i JOIN frh_sellers s ON i.seller_id = s.id
+WHERE i.name ||| 'shoes' ORDER BY lower(s.name), i.id LIMIT 2;
+ id 
+----
+  2
+  1
+(2 rows)
+
+-- "sort_key" to "sort_key3" are in the index, so the HINT gives the next alias.
+EXPLAIN (COSTS OFF)
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY price + 1 LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY expression (price + 1) is not a sortable field of index "frh_items_idx". This may cause poor performance on large datasets. Add the expression to the index as shown in the HINT. (table: frh_items)
+HINT:  Recreate index "frh_items_idx" and add ((price + 1)::pdb.alias('sort_key4')) to its columns.
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: ((price + 1))
+         ->  Custom Scan (ParadeDB Base Scan) on frh_items
+               Table: frh_items
+               Index: frh_items_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+-- Top K can't sort by these keys, even if they are in the index.
+EXPLAIN (COSTS OFF)
+SELECT id FROM frh_items WHERE name ||| 'shoes'
+ORDER BY CASE WHEN price > 10 THEN 0 ELSE 1 END LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: cannot sort by expression CASE WHEN (price > 10) THEN 0 ELSE 1 END. This may cause poor performance on large datasets. (table: frh_items)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: (CASE WHEN (price > 10) THEN 0 ELSE 1 END)
+         ->  Custom Scan (ParadeDB Base Scan) on frh_items
+               Table: frh_items
+               Index: frh_items_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY tags->'size' LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: cannot sort by expression (tags -> 'size'::text). This may cause poor performance on large datasets. (table: frh_items)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: ((tags -> 'size'::text))
+         ->  Custom Scan (ParadeDB Base Scan) on frh_items
+               Table: frh_items
+               Index: frh_items_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM frh_items WHERE name ||| 'shoes'
+ORDER BY price, seller_id, price % 20, upper(name), tags->>'size', id LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY has 6 columns but Top K supports maximum 5. This may cause poor performance on large datasets. (table: frh_items)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: price, seller_id, ((price % 20)), (upper(name)) COLLATE "C", ((tags ->> 'size'::text)), id
+         ->  Custom Scan (ParadeDB Base Scan) on frh_items
+               Table: frh_items
+               Index: frh_items_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+-- An index can't have a volatile expression, and the HINT can't show the inner COLLATE.
+EXPLAIN (COSTS OFF)
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY price * random() LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: cannot sort by expression ((price)::double precision * random()). This may cause poor performance on large datasets. (table: frh_items)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: (((price)::double precision * random()))
+         ->  Custom Scan (ParadeDB Base Scan) on frh_items
+               Table: frh_items
+               Index: frh_items_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY lower(name COLLATE "POSIX") LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: cannot sort by expression lower((name)::text). This may cause poor performance on large datasets. (table: frh_items)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: (lower((name)::text)) COLLATE "POSIX"
+         ->  Custom Scan (ParadeDB Base Scan) on frh_items
+               Table: frh_items
+               Index: frh_items_idx
+               Exec Method: NormalScanExecState
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(9 rows)
+
+-- The filter and the ORDER BY expression refer to an aliased join.
+EXPLAIN (COSTS OFF)
+SELECT j.name FROM (frh_items JOIN frh_sellers s (sid, sname) ON seller_id = sid) AS j
+WHERE j.name ||| 'shoes' AND j.price % 7 = 3 ORDER BY j.price + 2 LIMIT 2;
+WARNING:  JoinScan not used: ORDER BY expression (price + 2) is not a sortable field of index "frh_items_idx". Add the expression to the index as shown in the HINT. (tables: frh_items, s)
+HINT:  Recreate index "frh_items_idx" and add ((price + 2)::pdb.alias('sort_key4')) to its columns.
+WARNING:  Query on table "frh_items" has predicate not covered by the index: ((price % 7) = 3). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+                                                                                                                                                                     QUERY PLAN                                                                                                                                                                      
+-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: ((frh_items.price + 2))
+         ->  Nested Loop
+               Join Filter: (frh_items.seller_id = s.sid)
+               ->  Custom Scan (ParadeDB Base Scan) on frh_items
+                     Table: frh_items
+                     Index: frh_items_idx
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Tantivy Query: {"boolean":{"must":[{"heap_filter":{"indexed_query":{"boolean":{"must":[{"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}},"always_filters":[{"heap_filter":"((price % 7) = 3)"}]}}]}}
+               ->  Seq Scan on frh_sellers s
+(12 rows)
+
+SELECT j.name FROM (frh_items JOIN frh_sellers s (sid, sname) ON seller_id = sid) AS j
+WHERE j.name ||| 'shoes' AND j.price % 7 = 3 ORDER BY j.price + 2 LIMIT 2;
+WARNING:  JoinScan not used: ORDER BY expression (price + 2) is not a sortable field of index "frh_items_idx". Add the expression to the index as shown in the HINT. (tables: frh_items, s)
+HINT:  Recreate index "frh_items_idx" and add ((price + 2)::pdb.alias('sort_key4')) to its columns.
+WARNING:  Query on table "frh_items" has predicate not covered by the index: ((price % 7) = 3). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
+    name    
+------------
+ blue shoes
+(1 row)
+
+-- Queries that Join Scan and Aggregate Scan don't support.
+EXPLAIN (COSTS OFF)
+SELECT DISTINCT ON (i.id) i.id FROM frh_items i JOIN frh_sellers s ON i.seller_id = s.id
+WHERE i.name ||| 'shoes' ORDER BY i.id LIMIT 2;
+WARNING:  JoinScan not used: DISTINCT ON is not supported (tables: i, s)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+                                                                                                     QUERY PLAN                                                                                                     
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Unique
+         ->  Sort
+               Sort Key: i.id
+               ->  Nested Loop
+                     Join Filter: (i.seller_id = s.id)
+                     ->  Custom Scan (ParadeDB Base Scan) on frh_items i
+                           Table: frh_items
+                           Index: frh_items_idx
+                           Exec Method: ColumnarExecState
+                           Columnar: id, seller_id
+                           Scores: false
+                           Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+                     ->  Materialize
+                           ->  Seq Scan on frh_sellers s
+(15 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT price, COUNT(*) FROM frh_items WHERE name ||| 'shoes' GROUP BY ROLLUP (price);
+WARNING:  Aggregate Scan not used: GROUPING SETS are not supported. To disable this warning: SET paradedb.planner_warnings = 'off' (table: frh_items)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate
+   Group Key: price
+   Group Key: ()
+   ->  Sort
+         Sort Key: price
+         ->  Custom Scan (ParadeDB Base Scan) on frh_items
+               Table: frh_items
+               Index: frh_items_idx
+               Exec Method: ColumnarExecState
+               Columnar: price
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(12 rows)
+
+SELECT pdb.agg('{"terms": {"field": "price"}}') FROM frh_items
+WHERE name ||| 'shoes' GROUP BY ROLLUP (seller_id);
+ERROR:  Cannot execute pdb.agg: GROUPING SETS are not supported
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+-- The message gives the fix or links to an issue, so there is no HINT.
+EXPLAIN (COSTS OFF)
+SELECT i.id FROM frh_items i JOIN frh_sellers s ON i.seller_id = s.id WHERE i.name ||| 'shoes';
+WARNING:  JoinScan not used: LIMIT is required for top-level queries (tables: i, s)
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Hash Join
+   Hash Cond: (s.id = i.seller_id)
+   ->  Seq Scan on frh_sellers s
+   ->  Hash
+         ->  Custom Scan (ParadeDB Base Scan) on frh_items i
+               Table: frh_items
+               Index: frh_items_idx
+               Exec Method: ColumnarExecState
+               Columnar: id, seller_id
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(11 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT price, COUNT(*) FROM frh_items WHERE name ||| 'shoes' GROUP BY price HAVING COUNT(*) > 1;
+WARNING:  Aggregate Scan not used: HAVING clause is not supported (see https://github.com/paradedb/paradedb/issues/4206). To disable this warning: SET paradedb.planner_warnings = 'off' (table: frh_items)
+                                                                                               QUERY PLAN                                                                                               
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ GroupAggregate
+   Group Key: price
+   Filter: (count(*) > 1)
+   ->  Sort
+         Sort Key: price
+         ->  Custom Scan (ParadeDB Base Scan) on frh_items
+               Table: frh_items
+               Index: frh_items_idx
+               Exec Method: ColumnarExecState
+               Columnar: price
+               Scores: false
+               Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(12 rows)
+
+-- The scans sort text by its bytes, so the HINT gives a COLLATE that they support.
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY name COLLATE "und-x-icu" LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index. This may cause poor performance on large datasets. Change the collation as shown in the HINT. (table: frh_items)
+HINT:  Use COLLATE "C" for the text columns in the ORDER BY. The sort order can change, because "C" sorts text by its bytes.
+ id 
+----
+  2
+  3
+(2 rows)
+
+SELECT id FROM frh_items WHERE name ||| 'shoes' ORDER BY price, name COLLATE "und-x-icu" LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY columns whose collation is not byte-ordered (C-like) cannot be pushed down to the index. This may cause poor performance on large datasets. Change the collation as shown in the HINT. (table: frh_items)
+HINT:  Use COLLATE "C" for the text columns in the ORDER BY. The sort order can change, because "C" sorts text by its bytes.
+ id 
+----
+  2
+  3
+(2 rows)
+
+SELECT i.id FROM frh_items i JOIN frh_sellers s ON i.seller_id = s.id
+WHERE i.name ||| 'shoes' ORDER BY s.name COLLATE "und-x-icu" LIMIT 2;
+WARNING:  JoinScan not used: ORDER BY columns must have a byte-ordered (C-like) collation. Change the collation as shown in the HINT. (tables: i, s)
+HINT:  Use COLLATE "C" for the text columns in the ORDER BY. The sort order can change, because "C" sorts text by its bytes.
+ id 
+----
+  2
+  1
+(2 rows)
+
+SELECT DISTINCT lower(s.name) COLLATE "und-x-icu" FROM frh_items i
+JOIN frh_sellers s ON i.seller_id = s.id WHERE i.name ||| 'shoes' ORDER BY 1 LIMIT 2;
+WARNING:  JoinScan not used: ORDER BY columns must have a byte-ordered (C-like) collation. Change the collation as shown in the HINT. (tables: i, s)
+HINT:  Use COLLATE "C" for the text columns in the ORDER BY and the SELECT DISTINCT list. The sort order can change, because "C" sorts text by its bytes.
+ lower 
+-------
+ a
+ b
+(2 rows)
+
+-- The user can add "rating" to the index, so there is no feature request.
+CREATE TABLE frh_shops (id int PRIMARY KEY, seller_id int, area numeric, rating int, codes int[],
+                        hours int4range);
+INSERT INTO frh_shops VALUES (1, 1, 1.5, 30, '{1}', '[8,17)'), (2, 2, 2.5, 20, '{2}', '[9,18)');
+CREATE INDEX frh_shops_idx ON frh_shops USING paradedb (id, seller_id, area, hours);
+SELECT rating, COUNT(*) FROM frh_shops WHERE id @@@ pdb.all() GROUP BY rating ORDER BY rating;
+WARNING:  Aggregate Scan not used: grouping column rating is missing from index. To disable this warning: SET paradedb.planner_warnings = 'off' (table: frh_shops)
+ rating | count 
+--------+-------
+     20 |     1
+     30 |     1
+(2 rows)
+
+SELECT SUM(rating) FROM frh_shops WHERE id @@@ pdb.all();
+WARNING:  Aggregate Scan not used: field 'rating' is not part of the pg_search index. To disable this warning: SET paradedb.planner_warnings = 'off' (table: frh_shops)
+ sum 
+-----
+  50
+(1 row)
+
+SELECT SUM(s.rating) FROM frh_items i JOIN frh_shops s USING (seller_id) WHERE i.name ||| 'shoes';
+WARNING:  Aggregate Scan (DataFusion) not used: aggregate argument s.rating is not columnar indexed (tables: i, s)
+ sum 
+-----
+  80
+(1 row)
+
+SELECT COUNT(*) FROM frh_items i JOIN frh_shops s ON i.price = s.rating WHERE i.name ||| 'shoes';
+WARNING:  Aggregate Scan (DataFusion) not used: join conditions must reference columnar indexed fields (tables: i, s)
+ count 
+-------
+     2
+(1 row)
+
+SELECT DISTINCT s.rating FROM frh_items i JOIN frh_shops s USING (seller_id)
+WHERE i.name ||| 'shoes' ORDER BY s.rating LIMIT 2;
+WARNING:  JoinScan not used: DISTINCT columns must be columnar indexed (tables: i, s)
+ rating 
+--------
+     20
+     30
+(2 rows)
+
+SELECT i.id FROM frh_items i LEFT JOIN frh_shops s
+ON i.seller_id = s.seller_id AND i.price > s.rating
+WHERE i.name ||| 'shoes' ORDER BY i.id LIMIT 2;
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (tables: i, s)
+ id 
+----
+  1
+  2
+(2 rows)
+
+SELECT i.id, SUM(s.rating) OVER () FROM frh_items i JOIN frh_shops s USING (seller_id)
+WHERE i.name ||| 'shoes' ORDER BY i.id LIMIT 2;
+WARNING:  JoinScan not used: arguments to window aggregates must be columnar fields (tables: i, s)
+ id | sum 
+----+-----
+  1 |  80
+  2 |  80
+(2 rows)
+
+-- These messages also tell the user what to change.
+SELECT i.id, SUM(s.area) OVER () FROM frh_items i JOIN frh_shops s USING (seller_id)
+WHERE i.name ||| 'shoes' ORDER BY i.id LIMIT 2;
+WARNING:  JoinScan not used: window aggregates on an unbounded NUMERIC column are not supported; declare a precision and scale (tables: i, s)
+ id | sum 
+----+-----
+  1 | 5.5
+  2 | 5.5
+(2 rows)
+
+SELECT pdb.agg('{"avg": {"field": "ratng"}}') FROM frh_items i JOIN frh_shops s USING (seller_id)
+WHERE i.name ||| 'shoes';
+ERROR:  Cannot execute pdb.agg: Aggregation references invalid field 'ratng'. The field must be a fast field of an indexed table in the query.
+-- Aggregate Scan can't group by an array or read a range, even if they are in the index.
+SELECT codes, COUNT(*) FROM frh_shops WHERE id @@@ pdb.all() GROUP BY codes ORDER BY codes;
+WARNING:  Aggregate Scan not used: grouping column codes is missing from index. To disable this warning: SET paradedb.planner_warnings = 'off' (table: frh_shops)
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+ codes | count 
+-------+-------
+ {1}   |     1
+ {2}   |     1
+(2 rows)
+
+SELECT pdb.agg('{"value_count": {"field": "hours"}}')
+FROM frh_items i JOIN frh_shops s USING (seller_id) WHERE i.name ||| 'shoes';
+ERROR:  Cannot execute pdb.agg: Aggregation references invalid field 'hours'. The field must be a fast field of an indexed table in the query.
+HINT:  To request support for this query, open a GitHub issue with your SQL and index definition at https://github.com/paradedb/paradedb/issues/new?template=feature_request.yml
+-- The partitions of a table share one warning.
+CREATE TABLE frh_part (id int, name text COLLATE "C") PARTITION BY RANGE (id);
+CREATE TABLE frh_part_1 PARTITION OF frh_part FOR VALUES FROM (0) TO (10);
+CREATE TABLE frh_part_2 (name text COLLATE "C", id int);
+ALTER TABLE frh_part ATTACH PARTITION frh_part_2 FOR VALUES FROM (10) TO (20);
+INSERT INTO frh_part VALUES (1, 'shoes'), (11, 'Shoes');
+CREATE INDEX frh_part_idx ON frh_part USING paradedb (id, name);
+EXPLAIN (COSTS OFF)
+SELECT id FROM frh_part WHERE name ||| 'shoes' ORDER BY upper(name) LIMIT 2;
+WARNING:  Query has LIMIT 2 but is not using Top K scan (using Normal instead). Reason: ORDER BY expression upper(name) is not a sortable field of index "frh_part_idx". This may cause poor performance on large datasets. Add the expression to the index as shown in the HINT. (tables: frh_part_1, frh_part_2)
+HINT:  Recreate index "frh_part_idx" and add (upper(name)::pdb.literal('alias=sort_key')) to its columns.
+                                                                                                  QUERY PLAN                                                                                                  
+--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Sort
+         Sort Key: (upper(frh_part.name)) COLLATE "C"
+         ->  Append
+               ->  Custom Scan (ParadeDB Base Scan) on frh_part_1
+                     Table: frh_part_1
+                     Index: frh_part_1_id_name_idx
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+               ->  Custom Scan (ParadeDB Base Scan) on frh_part_2
+                     Table: frh_part_2
+                     Index: frh_part_2_id_name_idx
+                     Exec Method: NormalScanExecState
+                     Scores: false
+                     Tantivy Query: {"with_index":{"query":{"match":{"field":"name","value":"shoes","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}
+(16 rows)
+
+DROP TABLE frh_items, frh_sellers, frh_shops, frh_part;
+RESET paradedb.enable_join_custom_scan;
+RESET paradedb.enable_aggregate_custom_scan;
+RESET max_parallel_workers_per_gather;

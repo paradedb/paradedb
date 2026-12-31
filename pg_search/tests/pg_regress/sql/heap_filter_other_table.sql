@@ -14,6 +14,10 @@ SELECT a.id, b.id FROM heap_filter_a a JOIN heap_filter_b b ON COALESCE(a.n, 0) 
 WHERE a.body ||| 'apple' OR b.body ||| 'pear' ORDER BY 1, 2;
 SELECT a.id, b.id FROM heap_filter_a a JOIN heap_filter_b b ON a.id = b.id
 WHERE a.body ||| 'apple' OR starts_with(b.body || a.body, 'figplum') ORDER BY 1, 2;
+SELECT a.id, b.id FROM heap_filter_a a JOIN heap_filter_b b ON a.id = b.id
+WHERE a.body ||| 'apple' OR (a.n > b.k) IS TRUE ORDER BY 1, 2;
+SELECT a.id, b.id FROM heap_filter_a a JOIN heap_filter_b b ON a.id = b.id
+WHERE a.body ||| 'apple' OR NULLIF(a.n, b.k + (SELECT 0)) IS NOT NULL ORDER BY 1, 2;
 
 -- The filter reads only the other table, and its value is a parameter.
 SELECT a.id, b.id FROM heap_filter_a a JOIN heap_filter_b b ON a.id = b.id

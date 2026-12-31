@@ -15,7 +15,7 @@ CREATE INDEX heap_filter_b_idx ON heap_filter_b USING paradedb (id, body);
 -- The filter reads both tables.
 SELECT a.id, b.id FROM heap_filter_a a JOIN heap_filter_b b ON COALESCE(a.n, 0) > b.k
 WHERE a.body ||| 'apple' OR b.body ||| 'pear' ORDER BY 1, 2;
-WARNING:  JoinScan not used: outer-join ON residual predicates are not supported (tables: a, b)
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (tables: a, b)
  id | id 
 ----+----
   1 |  1
@@ -27,7 +27,27 @@ WARNING:  JoinScan not used: outer-join ON residual predicates are not supported
 
 SELECT a.id, b.id FROM heap_filter_a a JOIN heap_filter_b b ON a.id = b.id
 WHERE a.body ||| 'apple' OR starts_with(b.body || a.body, 'figplum') ORDER BY 1, 2;
-WARNING:  JoinScan not used: predicate cannot be pushed into the scan (tables: a, b)
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (tables: a, b)
+ id | id 
+----+----
+  1 |  1
+  2 |  2
+  3 |  3
+(3 rows)
+
+SELECT a.id, b.id FROM heap_filter_a a JOIN heap_filter_b b ON a.id = b.id
+WHERE a.body ||| 'apple' OR (a.n > b.k) IS TRUE ORDER BY 1, 2;
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (tables: a, b)
+ id | id 
+----+----
+  1 |  1
+  2 |  2
+  3 |  3
+(3 rows)
+
+SELECT a.id, b.id FROM heap_filter_a a JOIN heap_filter_b b ON a.id = b.id
+WHERE a.body ||| 'apple' OR NULLIF(a.n, b.k + (SELECT 0)) IS NOT NULL ORDER BY 1, 2;
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (tables: a, b)
  id | id 
 ----+----
   1 |  1
@@ -38,7 +58,7 @@ WARNING:  JoinScan not used: predicate cannot be pushed into the scan (tables: a
 -- The filter reads only the other table, and its value is a parameter.
 SELECT a.id, b.id FROM heap_filter_a a JOIN heap_filter_b b ON a.id = b.id
 WHERE a.body ||| 'apple' OR b.k % 10 = (SELECT 6) ORDER BY 1, 2;
-WARNING:  JoinScan not used: predicate cannot be pushed into the scan (tables: a, b)
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (tables: a, b)
 WARNING:  Query on table "heap_filter_b" has predicate not covered by the index: ((k % 10) = $1). Rows are read from the table rather than the index, which can degrade performance; add the filtered columns to the ParadeDB index. To disable this warning: SET paradedb.planner_warnings = 'off'
  id | id 
 ----+----
@@ -73,7 +93,7 @@ WARNING:  Query on table "heap_filter_a" has predicate not covered by the index:
 
 SELECT a.id, b.id FROM heap_filter_a a JOIN heap_filter_b b ON GREATEST(a.n, 10) > b.k
 WHERE a.body ||| 'apple' OR b.body ||| 'pear' ORDER BY 1, 2;
-WARNING:  JoinScan not used: outer-join ON residual predicates are not supported (tables: a, b)
+WARNING:  JoinScan not used: join predicates must reference columnar indexed fields (tables: a, b)
  id | id 
 ----+----
   1 |  1

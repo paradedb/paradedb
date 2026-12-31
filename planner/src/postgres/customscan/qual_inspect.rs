@@ -1718,33 +1718,12 @@ unsafe fn try_pushdown(
 
     if pushdown_result.is_none() {
         let references_relation = opexpr_node.contains_relation_reference(rti);
-        let has_param = opexpr_node.contains_param();
-        // DECISION POINT: Predicate cannot be pushed down to index
-        // Check if this expression references our relation
-        if references_relation {
-            // Check if custom scan for non-indexed fields is enabled
-            if !gucs::enable_filter_pushdown() {
-                return None;
-            }
+        if references_relation && !gucs::enable_filter_pushdown() {
+            return None;
+        }
 
-            // Create HeapExpr: predicate will be evaluated via heap access
-            // This is slower but necessary for non-indexed fields
-            heap_expr(
-                context,
-                rti,
-                opexpr_node,
-                indexrel,
-                convert_external_to_special_qual,
-                state,
-            )
-        } else if has_param {
-            // Predicate doesn't reference our relation (e.g., $2 = 0 in prepared statements)
-            // Check if it contains PARAM nodes - if so, create a HeapExpr that will be evaluated at execution
-            // This prevents qual extraction from failing entirely when we have
-            // expressions like: description @@@ $1 AND $2 = 0
-
-            // Create HeapExpr for parameter expressions
-            // These will be evaluated by PostgreSQL's executor at runtime
+        // A filter like `$2 = 0` reads no column, but the value of `$2` isn't known at planning.
+        if references_relation || opexpr_node.contains_param() {
             heap_expr(
                 context,
                 rti,

@@ -87,6 +87,7 @@ struct PlannerWarningState {
     successful_contexts: BTreeSet<WarningContext>,
     /// Texts built by [`shared_warning_text`].
     texts: HashMap<(pg_sys::Oid, String), WarningText>,
+    emitted_at: Option<StatementId>,
 }
 
 thread_local! {
@@ -278,6 +279,7 @@ pub fn clear_planner_warnings() {
         state.warnings.clear();
         state.successful_contexts.clear();
         state.texts.clear();
+        state.emitted_at = None;
     });
 }
 
@@ -456,7 +458,7 @@ pub fn emit_planner_warnings() {
     let in_plan_only_explain = explain_mode() == ExplainMode::PlanOnly;
 
     PLANNER_STATE.with(|state| {
-        let state = state.borrow();
+        let mut state = state.borrow_mut();
         let mut messages = Vec::new();
 
         // Flatten the map to iterate over all messages regardless of category
@@ -501,6 +503,8 @@ pub fn emit_planner_warnings() {
             return;
         }
 
+        state.emitted_at = Some(current_statement_id());
+        drop(state);
         messages.sort();
 
         if mode == crate::gucs::PlannerWarnings::Error && !in_plan_only_explain {
@@ -606,6 +610,16 @@ fn superseded_by_scan_warning() -> bool {
     ];
     PLANNER_STATE.with(|state| {
         let state = state.borrow();
+        let Some(emitted_at) = state.emitted_at else {
+            return false;
+        };
+        if emitted_at != current_statement_id() {
+            // `Bind` and `Execute` have different timestamps. The portal records the time of `Bind`.
+            let portal = unsafe { pg_sys::ActivePortal };
+            if portal.is_null() || unsafe { (*portal).creation_time } != emitted_at {
+                return false;
+            }
+        }
         categories.iter().any(|cat| {
             state
                 .warnings
@@ -656,7 +670,7 @@ pub fn warn_search_filter(filter: Option<SearchFilter<'_>>) {
         }
     });
 
-    // Each set has its own work_mem budget.
+    // Each set has its own `work_mem` budget.
     let (rows, bytes) = match (filter.spilled_matches, filter.spilled_missing_values) {
         (None, None) => return,
         (Some(bytes), None) => ("matching rows", bytes),

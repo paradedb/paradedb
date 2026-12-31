@@ -166,6 +166,18 @@ pub trait NodeExt: Copy {
         self.contains_type(pg_sys::NodeTag::T_Var)
     }
 
+    /// Returns true if the expression contains a base-relation system column (`varattno < 0`)
+    /// or whole-row reference (`varattno == 0`).
+    fn contains_system_or_whole_row_var(self) -> bool {
+        self.any(|node| {
+            unsafe { nodecast!(Var, node) }.is_some_and(|var| {
+                let var = unsafe { &*var };
+                let varno = var.varno as pg_sys::Index;
+                var.varattno <= 0 && varno > 0 && varno < pg_sys::INNER_VAR as pg_sys::Index
+            })
+        })
+    }
+
     fn contains_param(self) -> bool {
         self.contains_type(pg_sys::NodeTag::T_Param)
     }
@@ -660,6 +672,7 @@ mod tests {
             let (tree, vars) = expression_tree();
             (*vars[1]).varno = pg_sys::INNER_VAR;
             (*vars[2]).varattno = pg_sys::SelfItemPointerAttributeNumber as pg_sys::AttrNumber;
+            assert!(tree.contains_system_or_whole_row_var());
             assert!(tree.contains_relation_reference(1));
             assert!(!tree.contains_relation_reference(2));
             assert_eq!(tree.collect_rtis(), HashSet::from([1]));

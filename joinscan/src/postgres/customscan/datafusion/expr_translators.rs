@@ -597,14 +597,19 @@ impl<'a> PredicateTranslator<'a> {
             let varno = (*var_ptr).varno as pg_sys::Index;
             let varattno = (*var_ptr).varattno;
 
-            // varattno <= 0 (whole-row / system columns) are never UDF
-            // inputs. varno == 0 with a positive attno is the joinscan
-            // window-aggregate input sentinel (window_func::
-            // rewrite_window_funcs_to_sentinels) — kept, and resolved by the
-            // mapper below like any other column; other varno == 0 Vars do
-            // not occur in planner expression trees.
+            // varattno <= 0 (whole-row / system columns) are never UDF inputs:
+            // skipping them would leave unrewritten Vars in pg_expr_string
+            // (possibly producing a 0-arg UDF evaluated at plan time) and crash
+            // ExecEvalExpr.
             if varattno <= 0 {
-                continue;
+                pgrx::debug1!(
+                    "PredicateTranslator: declining UDF wrap for whole-row or system column [{}] varno={}, varattno={} | {}",
+                    node_tag_debug(node),
+                    varno,
+                    varattno,
+                    self.deparse_for_debug(node)
+                );
+                return None;
             }
             // Skip internal join sentinels (INNER_VAR, OUTER_VAR) but allow
             // INDEX_VAR — it references the custom scan's own output tlist

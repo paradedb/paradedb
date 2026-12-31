@@ -838,10 +838,9 @@ impl CustomScan for AggregateScan {
                         // Tantivy would otherwise silently truncate the GROUP BY at the
                         // cap. A single-column GROUP BY that is key-ordered and bounded
                         // by a LIMIT within the cap is exempt — Tantivy answers it
-                        // correctly and faster via its bounded top-N pushdown. The
-                        // ORDER BY on the grouping key is required: only a key-ordered
-                        // prefix has exact counts past the cap; an unordered or
-                        // count-ordered LIMIT would silently return approximate counts.
+                        // correctly and faster via its bounded top-N pushdown.
+                        // Keep unordered high-cardinality queries on DataFusion even
+                        // when Tantivy can recover from an underestimated group count.
                         let max_buckets = gucs::max_term_agg_buckets() as f64;
                         let bounded_on_tantivy = builder.args().is_single_grouping_column()
                             && builder.args().orders_by_grouping_key()
@@ -1735,14 +1734,8 @@ impl AggregateScan {
             Some(index),
             None,
         );
-        match AggregateCSClause::build_with_scan_tlist(builder, &source_context) {
+        match AggregateCSClause::build_with_scan_tlist(builder, &source_context, has_paradedb_agg) {
             Ok((builder, mut aggregate_clause, raw_scan_tlist)) => {
-                if has_paradedb_agg
-                    || unsafe { builder.args().root().parse.as_ref() }
-                        .is_some_and(|query| query.hasTargetSRFs)
-                {
-                    aggregate_clause.guard_grouping_limit();
-                }
                 Self::mark_contexts_successful(unsafe { rte_alias_or_unknown(heap_rte) });
 
                 let builder = unsafe {
@@ -2880,7 +2873,11 @@ unsafe fn aggregate_value_to_datum(
             AggregateType::Count {
                 group_key: Some(idx),
                 ..
-            } if is_string_null_sentinel(&row.group_keys[*idx]) => {
+            } if is_text_null_sentinel(
+                &row.group_keys[*idx],
+                aggregate_clause.uses_text_key_prefix(),
+            ) =>
+            {
                 TantivyValue(PdbOwnedValue::U64(0))
             }
             _ => row.doc_count(),
@@ -2937,6 +2934,7 @@ unsafe fn fill_slot_from_row(
                 row.group_keys[gc_idx].clone(),
                 expected_typoid,
                 gc.original_type_oid,
+                aggregate_clause.uses_text_key_prefix(),
             )
         };
         write(slot_idx, datum);
@@ -3021,9 +3019,9 @@ fn decode_safe_cast(
 /// U64 uses string sentinel for MIN (since 0 is valid); u64::MAX for MAX.
 /// Bool uses string sentinels for both MIN and MAX.
 /// DateTime columns don't have a missing sentinel (NULLs are excluded).
-fn is_null_group_key(key: &TantivyValue) -> bool {
+fn is_null_group_key(key: &TantivyValue, text_key_prefix: bool) -> bool {
     match &key.0 {
-        PdbOwnedValue::Str(_) => is_string_null_sentinel(key),
+        PdbOwnedValue::Str(_) => is_text_null_sentinel(key, text_key_prefix),
         PdbOwnedValue::I64(v) => *v == i64::MAX || *v == i64::MIN,
         PdbOwnedValue::U64(v) => *v == u64::MAX,
         PdbOwnedValue::F64(v) => *v == f64::MAX || *v == f64::MIN,
@@ -3031,10 +3029,12 @@ fn is_null_group_key(key: &TantivyValue) -> bool {
     }
 }
 
-/// The NULL bucket of a key with a string sentinel. A real key of another type, such as a JSON
-/// number equal to `i64::MIN`, must not read as NULL here.
-fn is_string_null_sentinel(key: &TantivyValue) -> bool {
-    matches!(&key.0, PdbOwnedValue::Str(s) if s == NULL_SENTINEL_MIN || s == NULL_SENTINEL_MAX)
+fn is_text_null_sentinel(key: &TantivyValue, text_key_prefix: bool) -> bool {
+    if text_key_prefix {
+        matches!(&key.0, PdbOwnedValue::U64(u64::MAX))
+    } else {
+        matches!(&key.0, PdbOwnedValue::Str(s) if s == NULL_SENTINEL_MIN || s == NULL_SENTINEL_MAX)
+    }
 }
 
 /// Convert a Tantivy group key to a Postgres datum, handling NULL sentinels
@@ -3048,9 +3048,10 @@ unsafe fn group_key_to_datum(
     key: TantivyValue,
     expected_typoid: pg_sys::Oid,
     original_typoid: pg_sys::Oid,
+    text_key_prefix: bool,
 ) -> Option<pg_sys::Datum> {
     // Check if this is a NULL sentinel (handles both MIN and MAX sentinels).
-    if is_null_group_key(&key) {
+    if is_null_group_key(&key, text_key_prefix) {
         return None;
     }
 

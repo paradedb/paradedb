@@ -19,6 +19,7 @@ mod count_all_collector;
 pub mod exec;
 
 use std::error::Error;
+use std::mem;
 use std::ptr::NonNull;
 use std::sync::Arc;
 
@@ -64,10 +65,13 @@ use pgrx::{check_for_interrupts, pg_sys};
 use tantivy::aggregation::Key;
 use tantivy::aggregation::agg_req::Aggregations;
 use tantivy::aggregation::agg_req::{Aggregation, AggregationVariants};
-use tantivy::aggregation::agg_result::AggregationResults;
+use tantivy::aggregation::agg_result::{
+    AggregationResult, AggregationResults, BucketEntry, BucketResult, MetricResult,
+};
 use tantivy::aggregation::intermediate_agg_result::{
     IntermediateAggregationResult, IntermediateAggregationResults, IntermediateBucketResult,
 };
+use tantivy::aggregation::metric::{Stats, StatsAggregation};
 use tantivy::aggregation::{
     AggContextParams, AggregationLimitsGuard, DistributedAggregationCollector,
 };
@@ -81,7 +85,108 @@ pub enum AggregateRequest {
     Json(Aggregations),
 }
 
+struct CheckedSum {
+    key: String,
+    native: bool,
+}
+
+fn collect_group_sum_stats(aggs: &mut Aggregations) -> Vec<CheckedSum> {
+    // SUM already collects these stats. Request them at execution to see each
+    // bucket's non-NULL count and extrema without reading the fields again.
+    let groups = aggs
+        .get_mut(GroupedKey::NAME)
+        .expect("single grouping column");
+    let mut sums = Vec::new();
+    for (key, metric) in &mut groups.sub_aggregation {
+        if let AggregationVariants::Sum(sum) = &mut metric.agg {
+            // Native SQL SUM sets none_if_no_match. Eligible pdb.agg sums specify only a field.
+            sums.push(CheckedSum {
+                key: key.clone(),
+                native: sum.none_if_no_match == Some(true),
+            });
+            metric.agg = AggregationVariants::Stats(StatsAggregation::from_field_name(mem::take(
+                &mut sum.field,
+            )));
+        }
+    }
+    sums
+}
+
+const EXACT_INTEGER_LIMIT: u64 = 1_u64 << f64::MANTISSA_DIGITS;
+
+fn sum_is_exact(rows: u64, max_magnitude: u64) -> bool {
+    // Bound every partial sum, including values that cancel in the final total.
+    rows.saturating_mul(max_magnitude) <= EXACT_INTEGER_LIMIT
+}
+
+fn integer_sum_is_exact(stats: &Stats, native: bool) -> bool {
+    if stats.count == 0 {
+        return true;
+    }
+    let (Some(min), Some(max)) = (stats.min, stats.max) else {
+        return false;
+    };
+    if sum_is_exact(stats.count, min.abs().max(max.abs()) as u64) {
+        return true;
+    }
+    // Same-sign partial sums cannot exceed the final magnitude. At the boundary
+    // an unrepresentable total could have rounded down to the limit.
+    if (min >= 0.0 || max <= 0.0) && stats.sum.abs() < EXACT_INTEGER_LIMIT as f64 {
+        return true;
+    }
+    // Beyond this range JSONB can read a different integer from the shortest decimal spelling.
+    native
+        && min == max
+        && i128::from(stats.count)
+            .checked_mul(min as i128)
+            .is_some_and(|product| {
+                i64::try_from(product).is_ok()
+                    && product == stats.sum as i128
+                    && product as f64 == stats.sum
+            })
+}
+
+fn restore_group_sums(
+    buckets: &mut [BucketEntry],
+    sums: &[CheckedSum],
+    overflow: bool,
+) -> Result<(), Box<dyn Error>> {
+    // ExecProject can evaluate even buckets later discarded by OFFSET.
+    for bucket in buckets {
+        #[cfg(not(test))]
+        check_for_interrupts();
+        for sum in sums {
+            let metric = bucket
+                .sub_aggregation
+                .0
+                .get_mut(&sum.key)
+                .ok_or("Missing grouped SUM")?;
+            let AggregationResult::MetricResult(MetricResult::Stats(stats)) = metric else {
+                return Err("Missing stats for grouped integer sum.".into());
+            };
+            if overflow && !integer_sum_is_exact(stats, sum.native) {
+                return Err("Cannot guarantee an exact integer sum for this group.".into());
+            }
+            let value = (stats.count != 0 || !sum.native).then_some(stats.sum);
+            *metric = AggregationResult::MetricResult(MetricResult::Sum(value.into()));
+        }
+    }
+    Ok(())
+}
+
 impl AggregateRequest {
+    fn into_execution_aggs(self) -> anyhow::Result<(Aggregations, Vec<CheckedSum>)> {
+        let check_sums = matches!(&self, Self::Sql(clause)
+            if clause.text_key_prefix.is_some_and(|prefix| prefix.has_sums));
+        let mut aggs: Aggregations = self.try_into()?;
+        let sums = if check_sums {
+            collect_group_sum_stats(&mut aggs)
+        } else {
+            Vec::new()
+        };
+        Ok((aggs, sums))
+    }
+
     /// Estimates the number of logical operations needed to aggregate each matching document.
     /// Each collector update counts as one operation; string cardinality also includes
     /// sorting its distinct values. The caller multiplies this count by estimated matching
@@ -506,7 +611,7 @@ impl<'a> ParallelAggregationWorker<'a> {
         let all_capped = matches!(self.aggregation.as_ref(), Some(AggregateRequest::Sql(clause))
                 if clause.aggregates().next().is_some()
                     && clause.aggregates().all(|aggregate| aggregate.count_limit().is_some()));
-        let mut aggregations: Aggregations = self.aggregation.take().unwrap().try_into()?;
+        let (mut aggregations, _) = self.aggregation.take().unwrap().into_execution_aggs()?;
         let include_doc_count = aggregations.contains_key(DocCountKey::NAME);
         let schema = indexrel.schema()?;
         if from_sql {
@@ -659,6 +764,55 @@ impl ParallelWorker for ParallelAggregationWorker<'_> {
     }
 }
 
+fn finalize_guarded_groups(
+    merged: IntermediateAggregationResults,
+    mut aggregations: Aggregations,
+    sums: &[CheckedSum],
+    limits: AggregationLimitsGuard,
+    bucket_limit: u32,
+    can_truncate: bool,
+) -> Result<AggregationResults, Box<dyn Error>> {
+    // After finalization, sum_other_doc_count also includes groups omitted by LIMIT.
+    let groups = match merged.get(FilterSentinelKey::NAME) {
+        Some(IntermediateAggregationResult::Bucket(IntermediateBucketResult::Filter {
+            sub_aggregations,
+            ..
+        })) => sub_aggregations,
+        _ => &merged,
+    };
+    let mut overflow = false;
+    if let Some(IntermediateAggregationResult::Bucket(IntermediateBucketResult::Terms {
+        buckets,
+    })) = groups.get(GroupedKey::NAME)
+    {
+        overflow =
+            buckets.entries().len() > bucket_limit as usize || buckets.sum_other_doc_count() != 0;
+        if overflow && !can_truncate {
+            return Err(format!(
+                "GROUP BY produced more than paradedb.max_term_agg_buckets ({bucket_limit}) groups. Raise paradedb.max_term_agg_buckets to cover the group cardinality."
+            ).into());
+        }
+        // Preserve count order when every segment returned all its groups.
+        if can_truncate
+            && buckets.sum_other_doc_count() == 0
+            && let Some(Aggregation {
+                agg: AggregationVariants::Terms(terms),
+                ..
+            }) = aggregations.get_mut(GroupedKey::NAME)
+        {
+            terms.order = None;
+        }
+    }
+    let mut result = merged.into_final_result(aggregations, limits)?;
+    if !sums.is_empty()
+        && let Some(AggregationResult::BucketResult(BucketResult::Terms { buckets, .. })) =
+            result.0.get_mut(GroupedKey::NAME)
+    {
+        restore_group_sums(buckets, sums, overflow)?;
+    }
+    Ok(result)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn execute_aggregate(
     index: &PgSearchRelation,
@@ -708,37 +862,28 @@ pub fn execute_aggregate(
     unsafe {
         // Determine once whether this aggregation request originated from SQL
         let agg_from_sql = matches!(&agg_req, AggregateRequest::Sql(_));
+        // A cached plan may execute under a different bucket cap.
+        let can_truncate = matches!(&agg_req, AggregateRequest::Sql(clause)
+            if clause.uses_text_key_prefix()
+                && clause.static_fetch().is_some_and(|n| n <= bucket_limit as usize));
         let check_group_count =
             matches!(&agg_req, AggregateRequest::Sql(clause) if clause.check_group_count);
         let finalize = |merged: IntermediateAggregationResults,
-                        aggregations: Aggregations|
+                        aggregations: Aggregations,
+                        sums: Vec<CheckedSum>|
          -> Result<AggregationResults, Box<dyn Error>> {
-            // After finalization, sum_other_doc_count also includes groups
-            // intentionally omitted by LIMIT.
-            if check_group_count {
-                let groups = match merged.get(FilterSentinelKey::NAME) {
-                    Some(IntermediateAggregationResult::Bucket(
-                        IntermediateBucketResult::Filter {
-                            sub_aggregations, ..
-                        },
-                    )) => sub_aggregations,
-                    _ => &merged,
-                };
-                if let Some(IntermediateAggregationResult::Bucket(
-                    IntermediateBucketResult::Terms { buckets },
-                )) = groups.get(GroupedKey::NAME)
-                    && (buckets.entries().len() > bucket_limit as usize
-                        || buckets.sum_other_doc_count() != 0)
-                {
-                    return Err(format!(
-                        "GROUP BY produced more than paradedb.max_term_agg_buckets ({bucket_limit}) groups. Raise paradedb.max_term_agg_buckets to cover the group cardinality."
-                    ).into());
-                }
+            let limits = AggregationLimitsGuard::new(Some(memory_limit), Some(bucket_limit));
+            if !check_group_count {
+                return Ok(merged.into_final_result(aggregations, limits)?);
             }
-            Ok(merged.into_final_result(
+            finalize_guarded_groups(
+                merged,
                 aggregations,
-                AggregationLimitsGuard::new(Some(memory_limit), Some(bucket_limit)),
-            )?)
+                &sums,
+                limits,
+                bucket_limit,
+                can_truncate,
+            )
         };
         // Extract fields needing min sentinel before agg_req is moved
         let use_min_sentinel_fields = match &agg_req {
@@ -927,7 +1072,7 @@ pub fn execute_aggregate(
             }
 
             // have tantivy finalize the intermediate results from each worker
-            let mut aggregations: Aggregations = agg_req.try_into()?;
+            let (mut aggregations, sums) = agg_req.into_execution_aggs()?;
             // normalize missing on terms here too before merge, but only for SQL-originated requests
             if agg_from_sql {
                 let schema = index.schema()?;
@@ -942,7 +1087,7 @@ pub fn execute_aggregate(
                     tokenizer_manager,
                 ),
             );
-            finalize(collector.merge_fruits(agg_results)?, aggregations)
+            finalize(collector.merge_fruits(agg_results)?, aggregations, sums)
         } else {
             // couldn't launch any workers, so we just execute the aggregate right here in this backend
             let segment_ids = reader
@@ -974,7 +1119,7 @@ pub fn execute_aggregate(
                 return Ok(AggregationResults::default());
             }
 
-            let mut aggregations: Aggregations = agg_req.try_into()?;
+            let (mut aggregations, sums) = agg_req.into_execution_aggs()?;
             if agg_from_sql {
                 let schema = index.schema()?;
                 set_missing_on_terms(&mut aggregations, &schema, &use_min_sentinel_fields);
@@ -995,7 +1140,7 @@ pub fn execute_aggregate(
                 )
                 .merge_fruits(Vec::new())?
             };
-            finalize(agg_results, aggregations)
+            finalize(agg_results, aggregations, sums)
         }
     }
 }
@@ -1281,6 +1426,225 @@ pub use index_read::aggregate::{COLLECTOR_BATCH_SIZE, interrupt_collector, mvcc_
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::{from_value, json};
+    use tantivy::aggregation::intermediate_agg_result::{
+        IntermediateKey, IntermediateMetricResult, IntermediateTermBucketEntry,
+        IntermediateTermBucketResult,
+    };
+    use tantivy::aggregation::metric::IntermediateStats;
+
+    fn max_exact_sum_rows(input_bits: u32) -> u64 {
+        1_u64 << (f64::MANTISSA_DIGITS - (input_bits - 1))
+    }
+
+    #[test]
+    fn large_integer_sums_use_the_observed_input_bound() {
+        let rows = max_exact_sum_rows(i32::BITS);
+        let magnitude = u64::from(i32::MIN.unsigned_abs());
+        assert!(sum_is_exact(rows, magnitude));
+        assert!(sum_is_exact(rows + 2, 1));
+        assert!(!sum_is_exact(rows + 2, magnitude));
+        assert!(!sum_is_exact(u64::MAX, magnitude));
+    }
+
+    #[test]
+    fn integer_sum_row_limit_includes_the_last_exact_total() {
+        let exact_limit = 1_u64 << f64::MANTISSA_DIGITS;
+        for (bits, magnitude) in [
+            (i16::BITS, u64::from(i16::MIN.unsigned_abs())),
+            (i32::BITS, u64::from(i32::MIN.unsigned_abs())),
+        ] {
+            let rows = max_exact_sum_rows(bits);
+            assert!(sum_is_exact(rows, magnitude));
+            assert!(!sum_is_exact(rows + 1, magnitude));
+            assert_eq!(rows * magnitude, exact_limit);
+            let one_more = rows * magnitude + 1;
+            assert_ne!(one_more as f64 as u64, one_more);
+        }
+    }
+
+    fn checked_sum_request(native: bool) -> (Aggregations, CheckedSum) {
+        let mut sum = json!({"field":"score"});
+        if native {
+            sum["none_if_no_match"] = true.into();
+        }
+        let mut request = from_value(json!({
+            "grouped": {"terms":{"field":"tags","size":1},"aggs":{"0":{"sum":sum}}}
+        }))
+        .unwrap();
+        let mut sums = collect_group_sum_stats(&mut request);
+        assert_eq!(sums.len(), 1);
+        let checked = sums.pop().unwrap();
+        assert_eq!(checked.key, "0");
+        assert_eq!(checked.native, native);
+        let metric = &request[GroupedKey::NAME].sub_aggregation["0"].agg;
+        assert!(matches!(metric, AggregationVariants::Stats(stats) if stats.field == "score"));
+        (request, checked)
+    }
+
+    #[test]
+    fn grouped_sums_check_every_finalized_bucket_only_on_overflow() {
+        let exact = 1_u64 << f64::MANTISSA_DIGITS;
+        let minimum = f64::from(i32::MIN);
+        let rows = exact / u64::from(i32::MIN.unsigned_abs()) + 2;
+        let (_, sum) = checked_sum_request(true);
+        let bucket = |stats: IntermediateStats| {
+            let mut sub_aggregation = AggregationResults::default();
+            sub_aggregation.0.insert(
+                sum.key.clone(),
+                AggregationResult::MetricResult(MetricResult::Stats(stats.finalize())),
+            );
+            BucketEntry {
+                key: Key::Str("a".into()),
+                key_as_string: None,
+                doc_count: rows.max(stats.count()),
+                sub_aggregation,
+            }
+        };
+        let ones = bucket(IntermediateStats::from_parts(rows, rows as f64, 1.0, 1.0));
+        let sparse = bucket(IntermediateStats::from_parts(1, minimum, minimum, minimum));
+        let rounded = bucket(IntermediateStats::from_parts(
+            rows,
+            -(exact as f64),
+            minimum,
+            0.0,
+        ));
+        let mut in_cap = [bucket(IntermediateStats::from_parts(
+            rows, minimum, minimum, 0.0,
+        ))];
+        let maximum = f64::from(i32::MAX);
+        let count = rows - 1;
+        let same_sign = maximum + (count - 1) as f64;
+        let constant = minimum * count as f64;
+        let mut large = [
+            bucket(IntermediateStats::from_parts(
+                count, same_sign, 1.0, maximum,
+            )),
+            bucket(IntermediateStats::from_parts(
+                count, constant, minimum, minimum,
+            )),
+        ];
+        let mixed = IntermediateStats::from_parts(rows, minimum + maximum, minimum, maximum);
+        let rounded_constant =
+            IntermediateStats::from_parts(count, maximum * count as f64, maximum, maximum);
+        let too_many = (1_u64 << i32::BITS) + 1;
+        let out_of_range =
+            IntermediateStats::from_parts(too_many, minimum * too_many as f64, minimum, minimum);
+        let rejected = [
+            bucket(mixed),
+            bucket(rounded_constant),
+            bucket(out_of_range),
+        ];
+        let json_rows = 2 * (count - 1) + 1;
+        let json_total = minimum * json_rows as f64;
+        let native_only = bucket(IntermediateStats::from_parts(
+            json_rows, json_total, minimum, minimum,
+        ));
+        let (_, custom) = checked_sum_request(false);
+        let sums = [sum];
+        let mut safe = [ones.clone(), sparse];
+        restore_group_sums(&mut safe, &sums, true).unwrap();
+        assert_eq!(
+            safe[0].sub_aggregation.0["0"],
+            AggregationResult::MetricResult(MetricResult::Sum((rows as f64).into()))
+        );
+        let mut rounded_second = [ones.clone(), rounded.clone()];
+        let error = restore_group_sums(&mut rounded_second, &sums, true).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Cannot guarantee an exact integer sum")
+        );
+        let mut with_offset = [rounded, ones];
+        let error = restore_group_sums(&mut with_offset, &sums, true).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Cannot guarantee an exact integer sum")
+        );
+        restore_group_sums(&mut in_cap, &sums, false).unwrap();
+        assert_eq!(
+            in_cap[0].sub_aggregation.0["0"],
+            AggregationResult::MetricResult(MetricResult::Sum(minimum.into()))
+        );
+        for entry in rejected {
+            assert!(restore_group_sums(&mut [entry], &sums, true).is_err());
+        }
+        restore_group_sums(&mut large, &sums, true).unwrap();
+        for (entry, expected) in large.iter().zip([same_sign, constant]) {
+            assert_eq!(
+                entry.sub_aggregation.0["0"],
+                AggregationResult::MetricResult(MetricResult::Sum(expected.into()))
+            );
+        }
+        let mut native = [native_only.clone()];
+        restore_group_sums(&mut native, &sums, true).unwrap();
+        assert_eq!(
+            native[0].sub_aggregation.0["0"],
+            AggregationResult::MetricResult(MetricResult::Sum(json_total.into()))
+        );
+        let error = restore_group_sums(&mut [native_only], &[custom], true).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Cannot guarantee an exact integer sum")
+        );
+    }
+
+    #[test]
+    fn grouped_sums_distinguish_limit_from_segment_and_merged_overflow() {
+        const CAP: u32 = 2;
+        let rows = (1_u64 << (f64::MANTISSA_DIGITS - (i32::BITS - 1))) + 2;
+        let stats =
+            IntermediateStats::from_parts(rows, -1.0, f64::from(i32::MIN), f64::from(i32::MAX));
+        let (request, sum) = checked_sum_request(true);
+        let mut sub_aggregation = IntermediateAggregationResults::default();
+        sub_aggregation
+            .push(
+                sum.key.clone(),
+                IntermediateAggregationResult::Metric(IntermediateMetricResult::Stats(stats)),
+            )
+            .unwrap();
+        let sums = [sum];
+        let run = |groups: u32, omitted: u64| {
+            let entries = (0..groups).map(|idx| {
+                (
+                    IntermediateKey::Str(idx.to_string()),
+                    IntermediateTermBucketEntry {
+                        doc_count: rows,
+                        sub_aggregation: sub_aggregation.clone(),
+                    },
+                )
+            });
+            let mut merged = IntermediateAggregationResults::default();
+            let buckets = IntermediateTermBucketResult::new(entries, omitted, 0);
+            merged
+                .push(
+                    GroupedKey::NAME.into(),
+                    IntermediateAggregationResult::Bucket(IntermediateBucketResult::Terms {
+                        buckets,
+                    }),
+                )
+                .unwrap();
+            finalize_guarded_groups(
+                merged,
+                request.clone(),
+                &sums,
+                AggregationLimitsGuard::new(None, Some(CAP)),
+                CAP,
+                true,
+            )
+        };
+        run(CAP, 0).unwrap();
+        for (groups, omitted) in [(CAP + 1, 0), (CAP, 1)] {
+            let error = run(groups, omitted).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("Cannot guarantee an exact integer sum")
+            );
+        }
+    }
 
     #[test]
     fn segment_deleted_docs_round_trips() {

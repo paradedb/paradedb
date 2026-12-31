@@ -20,6 +20,7 @@ use crate::api::SortDirection;
 use crate::api::version::Version;
 use crate::api::{AggVisibility, CTID_FIELD_NAME, CountLimit, HashSet, MvccVisibility};
 use crate::gucs;
+use crate::nodecast;
 use crate::postgres::PgSearchRelation;
 use crate::postgres::customscan::CreateUpperPathsHookArgs;
 use crate::postgres::customscan::CustomScan;
@@ -45,6 +46,7 @@ use anyhow::Result;
 use pgrx::PgList;
 use pgrx::pg_sys;
 use std::sync::Arc;
+use tantivy::aggregation::Key;
 use tantivy::aggregation::agg_req::Aggregations;
 use tantivy::aggregation::agg_req::{Aggregation, AggregationVariants};
 use tantivy::aggregation::bucket::{CustomOrder, Order, OrderTarget, TermsAggregation};
@@ -101,6 +103,13 @@ pub struct AggregateCSClause {
     aggregate_orderby: Option<AggregateOrderBy>,
     #[serde(default)]
     pub(crate) check_group_count: bool,
+    #[serde(default)]
+    pub(crate) text_key_prefix: Option<TextKeyPrefix>,
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub(crate) struct TextKeyPrefix {
+    pub has_sums: bool,
 }
 
 fn nest_groups(
@@ -304,15 +313,127 @@ impl AggregateCSClause {
         }
     }
 
-    pub fn guard_grouping_limit(&mut self) {
+    pub fn uses_text_key_prefix(&self) -> bool {
+        self.text_key_prefix.is_some()
+    }
+
+    fn guard_grouping_limit(
+        &mut self,
+        context: &SourceContext,
+        has_paradedb_agg: bool,
+        args: &CreateUpperPathsHookArgs,
+        raw_scan_tlist: &PgList<pg_sys::TargetEntry>,
+    ) {
         if self.orderby.has_pushed_orders() || self.limit_offset.is_none() {
             return;
         }
-        if self.bucket_fetch(self.grouping_columns().len()).is_some() {
-            self.check_group_count = true;
-        } else {
-            self.limit_offset = None;
+        let columns = self.grouping_columns();
+        let has_target_srfs =
+            unsafe { args.root().parse.as_ref() }.is_some_and(|query| query.hasTargetSRFs);
+        let needs_guard = has_paradedb_agg || has_target_srfs;
+        if self.bucket_fetch(columns.len()).is_none() {
+            if needs_guard {
+                self.limit_offset = None;
+            }
+            return;
         }
+        self.check_group_count = needs_guard;
+        if !has_target_srfs
+            && !self.has_orderby()
+            && !self.has_filter()
+            && let Some(schema) = context.schema()
+            && let Some((field, data)) = schema.search_field_with_data(&columns[0].field_name)
+            && field.is_text()
+            && !data.is_array
+        {
+            self.check_group_count = true;
+            if field.is_raw_sortable() && unsafe { groups_by_text_column(args) } {
+                self.text_key_prefix =
+                    self.prefix_metrics(&schema, &columns[0].field_name, raw_scan_tlist);
+            }
+        }
+    }
+
+    fn prefix_metrics(
+        &self,
+        schema: &SearchIndexSchema,
+        key: &str,
+        raw_scan_tlist: &PgList<pg_sys::TargetEntry>,
+    ) -> Option<TextKeyPrefix> {
+        let mut has_sums = false;
+        let group = raw_scan_tlist.get_ptr(0)?;
+        for (idx, agg) in self.aggregates().enumerate() {
+            let entry = raw_scan_tlist.get_ptr(idx + 1)?;
+            let aggref = unsafe { &*nodecast!(Aggref, (*entry).expr)? };
+            if !aggref.aggorder.is_null() || !aggref.aggdirectargs.is_null() || aggref.aggvariadic {
+                return None;
+            }
+            // AggregateType retains the resolved field, not casts on its original argument.
+            let input = if matches!(agg, AggregateType::Custom { .. }) {
+                None
+            } else {
+                unsafe {
+                    if aggref.aggstar && agg.can_use_doc_count() {
+                        continue;
+                    }
+                    let args = PgList::<pg_sys::TargetEntry>::from_pg(aggref.args);
+                    let expr = (*args.get_ptr(0)?).expr;
+                    if agg.can_use_doc_count() && pg_sys::equal(expr.cast(), (*group).expr.cast()) {
+                        continue;
+                    }
+                    Some(&*nodecast!(Var, expr)?)
+                }
+            };
+            let (field, sum) = match agg {
+                AggregateType::Count {
+                    field,
+                    missing: None,
+                    group_key: None,
+                    ..
+                }
+                | AggregateType::Min {
+                    field,
+                    missing: None,
+                    ..
+                }
+                | AggregateType::Max {
+                    field,
+                    missing: None,
+                    ..
+                } => (field.as_str(), false),
+                AggregateType::Sum {
+                    field,
+                    missing: None,
+                    ..
+                } => (field.as_str(), true),
+                AggregateType::Custom { agg_json, .. } => {
+                    let spec = agg_json.as_object().filter(|spec| spec.len() == 1)?;
+                    let (metric, args) = spec.iter().next()?;
+                    let args = args.as_object().filter(|args| args.len() == 1)?;
+                    let field = args.get("field")?.as_str()?;
+                    match metric.as_str() {
+                        "value_count" if field == key => continue,
+                        "min" | "max" => (field, false),
+                        "sum" => (field, true),
+                        _ => return None,
+                    }
+                }
+                _ => return None,
+            };
+            let (column, data) = schema.search_field_with_data(field)?;
+            let attno = data.source.heap_attno()? + 1;
+            let oid = column.field_type().typeoid().value();
+            if data.is_array
+                || !matches!(oid, pg_sys::INT2OID | pg_sys::INT4OID)
+                || input.is_some_and(|var| {
+                    var.vartype != oid || usize::try_from(var.varattno).ok() != Some(attno)
+                })
+            {
+                return None;
+            }
+            has_sums |= sum;
+        }
+        Some(TextKeyPrefix { has_sums })
     }
 
     pub fn index_created_by_version(&self) -> Option<Version> {
@@ -431,9 +552,11 @@ impl AggregateCSClause {
     pub fn build_with_scan_tlist<CS: CustomScan<Args = CreateUpperPathsHookArgs>>(
         builder: CustomPathBuilder<CS>,
         context: &SourceContext,
+        has_paradedb_agg: bool,
     ) -> Result<(CustomPathBuilder<CS>, Self, PgList<pg_sys::TargetEntry>), CustomScanBuildError>
     {
-        let (clause, raw_scan_tlist) = Self::from_pg_with_scan_tlist(builder.args(), context)?;
+        let (mut clause, raw_scan_tlist) = Self::from_pg_with_scan_tlist(builder.args(), context)?;
+        clause.guard_grouping_limit(context, has_paradedb_agg, builder.args(), &raw_scan_tlist);
         let builder = clause.add_to_custom_path(builder);
         Ok((builder, clause, raw_scan_tlist))
     }
@@ -507,6 +630,7 @@ impl AggregateCSClause {
                 is_execution_time: false,
                 aggregate_orderby,
                 check_group_count: false,
+                text_key_prefix: None,
             },
             raw_scan_tlist,
         ))
@@ -669,6 +793,19 @@ unsafe fn detect_aggregate_orderby(
     None
 }
 
+unsafe fn groups_by_text_column(args: &CreateUpperPathsHookArgs) -> bool {
+    if !args.is_single_grouping_column() {
+        return false;
+    }
+    let query = &*args.root().parse;
+    let groups = PgList::<pg_sys::SortGroupClause>::from_pg(query.groupClause);
+    let group = groups.get_ptr(0).expect("single grouping column");
+    let expr = pg_sys::get_sortgroupclause_expr(group, query.targetList);
+    (*group).eqop.to_u32() == pg_sys::TextEqualOperator
+        && nodecast!(Var, expr)
+            .is_some_and(|var| matches!((*var).vartype, pg_sys::TEXTOID | pg_sys::VARCHAROID))
+}
+
 impl AggregateCSClause {
     fn grouping_terms(&self, has_filter: bool) -> Vec<TermsAggregation> {
         let pushed_orders = self.orderby.pushed_orders();
@@ -676,20 +813,17 @@ impl AggregateCSClause {
 
         let max_buckets = gucs::max_term_agg_buckets() as u32;
 
-        // `size` controls how many buckets the final merge returns.
-        // `segment_size` controls per-segment collection. We always keep
-        // segment_size = max_buckets so every segment contributes accurate
-        // counts — setting segment_size = K causes per-segment approximation
-        // errors where groups distributed across segments get undercounted.
-        //
-        // With segment_size = max_buckets, correctness is the same as the
-        // non-TopK path: exact counts as long as distinct groups ≤ max_buckets.
-        // The only optimization is `size = K` limiting the merged output.
-        // Postgres still adds Sort + Limit above us for final ordering.
+        // A global first-K key ranks no later in any contributing segment.
+        // SUM needs the full cap to distinguish overflow from LIMIT truncation.
         let size = self
             .bucket_fetch(grouping_columns.len())
             .map_or(max_buckets, |fetch| fetch.min(max_buckets as usize) as u32);
         let align_filtered_groups = self.check_group_count && has_filter;
+        let text_key_prefix = self.uses_text_key_prefix();
+        let segment_size = match self.text_key_prefix {
+            Some(prefix) if !prefix.has_sums => size,
+            _ => max_buckets,
+        };
 
         // Only apply aggregate ordering for single grouping column
         let aggregate_orderby = if grouping_columns.len() == 1 {
@@ -710,9 +844,7 @@ impl AggregateCSClause {
                 let mut terms_agg = TermsAggregation {
                     field: column.field_name,
                     size: Some(size),
-                    // Always collect all buckets per segment for accurate counts.
-                    // Only the final merge output is limited to `size`.
-                    segment_size: Some(max_buckets),
+                    segment_size: Some(segment_size),
                     ..Default::default()
                 };
 
@@ -728,12 +860,16 @@ impl AggregateCSClause {
                         target: OrderTarget::Key,
                         order: order.direction.into(),
                     });
-                } else if align_filtered_groups {
+                } else if align_filtered_groups || text_key_prefix {
                     // A key in the sentinel's first K ranks no later in any filtered subset.
                     terms_agg.order = Some(CustomOrder {
                         target: OrderTarget::Key,
                         order: Order::Asc,
                     });
+                    if text_key_prefix {
+                        // Missing has the last ordinal. A numeric key sorts after every string.
+                        terms_agg.missing = Some(Key::U64(u64::MAX));
+                    }
                 }
 
                 terms_agg

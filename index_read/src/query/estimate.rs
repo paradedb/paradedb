@@ -64,8 +64,7 @@ use tantivy::query::{
 };
 use tantivy::schema::Field;
 
-/// Wraps a Tantivy query for one or more ranges with its logical field metadata and canonicalized
-/// bounds for [`QueryEstimate`]. The ranges must not overlap.
+/// `QueryEstimate` needs disjoint ranges to avoid counting the same value twice.
 #[derive(Clone, Debug)]
 pub(super) struct RangeQueryWithEstimate {
     query: Box<dyn Query>,
@@ -685,7 +684,6 @@ fn estimate_uniform_from_empirical(
     }
 }
 
-/// The ranges must not overlap.
 fn estimate_range_docs(
     field: &SearchField,
     field_path: Option<&str>,
@@ -1100,12 +1098,13 @@ impl QueryEstimate for EmptyQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::query::range_set::RangeSetQuery;
     use crate::schema::SearchFieldConfig;
     use proptest::prelude::*;
     use std::collections::BTreeMap;
     use std::sync::LazyLock;
     use tantivy::Directory;
-    use tantivy::query::{RangeQuery, RegexQuery};
+    use tantivy::query::{AllScorer, CandidateHint, EmptyScorer, RangeQuery, RegexQuery};
     use tantivy::schema::{FAST, Field, INDEXED, IndexRecordOption, Schema, TEXT};
     use tantivy::{Index, Searcher, TantivyDocument, Term, doc};
 
@@ -1239,6 +1238,32 @@ mod tests {
             PdbOwnedValue::I64(x) => *x,
             _ => unreachable!(),
         })
+    }
+
+    #[test]
+    fn range_set_uses_the_segment_bounds_without_statistics() {
+        let fixture = &*RANGE_FIXTURE;
+        let segment = fixture.searcher.segment_reader(0);
+        let weights = |ranges: &[(i64, i64)]| {
+            let bounds = ranges
+                .iter()
+                .map(|&(lo, hi)| (Bound::Included(lo), Bound::Included(hi)));
+            RangeSetQuery::new(fixture.id_search.field(), bounds)
+                .weight(EnableScoring::disabled_from_searcher(&fixture.searcher))
+                .unwrap()
+        };
+        let scan = |ranges: &[(i64, i64)]| weights(ranges).scorer(segment, 1.0).unwrap();
+        assert!(scan(&[(-10, 0), (101, 110)]).is::<EmptyScorer>());
+        assert!(scan(&[(-10, 100), (102, 110)]).is::<AllScorer>());
+
+        let partial = weights(&[(-10, 10), (91, 120)]);
+        let mut scorer = partial.scorer(segment, 1.0).unwrap();
+        assert_eq!(scorer.size_hint(), 20);
+        assert_eq!(scorer.count_including_deleted(), 20);
+        let probes = partial
+            .scorer_for_candidates_unpositioned(segment, 1.0, CandidateHint::Estimated(1))
+            .unwrap();
+        assert_eq!(probes.size_hint(), 20);
     }
 
     #[test]

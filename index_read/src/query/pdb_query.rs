@@ -40,7 +40,7 @@ use crate::query::pdb_query::pdb::{FuzzyData, ScoreAdjustStyle, SlopData};
 use crate::query::proximity::ProximityClause;
 use crate::query::proximity::query::ProximityQuery;
 use crate::query::range::{Comparison, RangeField};
-use crate::query::range_set::RangeSetPredicate;
+use crate::query::range_set::RangeSetQuery;
 use crate::query::{
     QueryError, SearchQueryInput, check_range_bounds, coerce_bound_to_field_type, value_to_term,
 };
@@ -58,12 +58,11 @@ use pgrx::{InOutFuncs, StringInfo, pg_schema};
 use serde_json::Value;
 use std::collections::Bound;
 use std::ffi::CStr;
-use std::sync::Arc;
 use tantivy::query::{
     AllQuery, BooleanQuery, BoostQuery, BoundsRange, ConstScoreQuery, DisjunctionMaxQuery,
     EmptyQuery, ExistsQuery, FastFieldRangeQuery, FuzzyTermQuery, Occur, PhrasePrefixQuery,
     PhraseQuery, Query as TantivyQuery, Query, QueryParser, QueryParserError, RangeQuery,
-    RegexPhraseQuery, RegexQuery, SynonymQuery, TermPredicateQuery, TermQuery, TermSetQuery,
+    RegexPhraseQuery, RegexQuery, SynonymQuery, TermQuery, TermSetQuery,
 };
 use tantivy::query_grammar::{self, UserInputAst, UserInputBound, UserInputLeaf, UserInputLiteral};
 use tantivy::schema::{Field, FieldType, Type};
@@ -378,8 +377,6 @@ pub mod pdb {
             )]
             upper_bound: Bound<PdbOwnedValue>,
         },
-        /// Matches a value in any of the ranges. The ranges are sorted and don't overlap, as in a
-        /// multirange. An empty list matches nothing.
         RangeSet {
             ranges: Vec<ValueRange>,
         },
@@ -799,7 +796,7 @@ impl pdb::Query {
                 upper_bound,
             )?,
             pdb::Query::RangeSet { ranges } => {
-                range_set(&field, schema, index_created_by_version, searcher, ranges)?
+                range_set(&field, schema, index_created_by_version, ranges)?
             }
             pdb::Query::StoredRange {
                 lower_bound,
@@ -1935,38 +1932,6 @@ fn lift_datetime_bound_for_estimate(
     })
 }
 
-/// Returns `None` if no value of the field can equal one of the bounds.
-///
-/// The bounds must already be in the field's stored form.
-fn range_term_bounds(
-    search_field: &SearchField,
-    field: &FieldName,
-    index_created_by_version: Option<Version>,
-    lower_bound: Bound<PdbOwnedValue>,
-    upper_bound: Bound<PdbOwnedValue>,
-) -> anyhow::Result<Option<(Bound<Term>, Bound<Term>)>> {
-    let field_path = field.path();
-    let json_leaf = search_field.json_path_leaf(field_path.as_deref());
-    let to_term = |value| {
-        value_to_term(
-            search_field.field(),
-            &value,
-            search_field.field_entry().field_type(),
-            field_path.as_deref(),
-            json_leaf,
-            index_created_by_version,
-        )
-    };
-    let to_term_bound = |bound: Bound<PdbOwnedValue>| -> anyhow::Result<Option<Bound<Term>>> {
-        Ok(match bound.map(to_term) {
-            Bound::Included(term) => term?.map(Bound::Included),
-            Bound::Excluded(term) => term?.map(Bound::Excluded),
-            Bound::Unbounded => Some(Bound::Unbounded),
-        })
-    };
-    Ok(to_term_bound(lower_bound)?.zip(to_term_bound(upper_bound)?))
-}
-
 /// The bounds must already be in the field's stored form.
 fn range_query_from_bounds(
     search_field: &SearchField,
@@ -1986,13 +1951,26 @@ fn range_query_from_bounds(
     {
         anyhow::bail!("Range queries require a columnar JSON path: '{field}'");
     }
-    let Some((lower_bound, upper_bound)) = range_term_bounds(
-        search_field,
-        field,
-        index_created_by_version,
-        lower_bound,
-        upper_bound,
-    )?
+    let json_leaf = search_field.json_path_leaf(field_path.as_deref());
+    let to_term = |value| {
+        value_to_term(
+            search_field.field(),
+            &value,
+            field_type,
+            field_path.as_deref(),
+            json_leaf,
+            index_created_by_version,
+        )
+    };
+    let to_term_bound = |bound: Bound<PdbOwnedValue>| -> anyhow::Result<Option<Bound<Term>>> {
+        Ok(match bound.map(to_term) {
+            Bound::Included(term) => term?.map(Bound::Included),
+            Bound::Excluded(term) => term?.map(Bound::Excluded),
+            Bound::Unbounded => Some(Bound::Unbounded),
+        })
+    };
+    let (Some(lower_bound), Some(upper_bound)) =
+        (to_term_bound(lower_bound)?, to_term_bound(upper_bound)?)
     else {
         return Ok(Box::new(EmptyQuery));
     };
@@ -2013,7 +1991,6 @@ fn range_set(
     field: &FieldName,
     schema: &SearchIndexSchema,
     index_created_by_version: Option<Version>,
-    searcher: &Searcher,
     ranges: Vec<pdb::ValueRange>,
 ) -> anyhow::Result<Box<dyn TantivyQuery>> {
     let search_field = schema
@@ -2022,51 +1999,57 @@ fn range_set(
     if !search_field.supports_range_set() {
         return Err(QueryError::WrongFieldType(field.clone()).into());
     }
-    let mut term_ranges = Vec::with_capacity(ranges.len());
-    let mut estimate_ranges = Vec::with_capacity(ranges.len());
+    let mut bounds = Vec::with_capacity(ranges.len());
     for range in ranges {
-        let (lower_bound, upper_bound) = canonicalize_range_bounds_for_field(
+        let (lower, upper) = canonicalize_range_bounds_for_field(
             &search_field,
             index_created_by_version,
             range.lower_bound,
             range.upper_bound,
         )?;
-        estimate_ranges.push((
-            lift_datetime_bound_for_estimate(&search_field, lower_bound.clone()),
-            lift_datetime_bound_for_estimate(&search_field, upper_bound.clone()),
-        ));
-        term_ranges.extend(range_term_bounds(
-            &search_field,
-            field,
-            index_created_by_version,
-            lower_bound,
-            upper_bound,
-        )?);
+        let range = BoundsRange::new(lower, upper).map_bound_res(|v| -> anyhow::Result<i64> {
+            match v {
+                PdbOwnedValue::I64(n) => Ok(*n),
+                PdbOwnedValue::U64(n) => Ok(i64::try_from(*n)?),
+                PdbOwnedValue::Date(date) => Ok(date.into_inner()),
+                _ => anyhow::bail!("invalid range bound for `{field}`"),
+            }
+        })?;
+        bounds.push((range.lower_bound, range.upper_bound));
     }
-    let (Some((first, _)), Some((_, last))) = (term_ranges.first(), term_ranges.last()) else {
-        return Ok(Box::new(EmptyQuery));
+    let query = RangeSetQuery::new(search_field.field(), bounds);
+    // PostgreSQL can't represent a timestamp one microsecond from either infinity.
+    let bound = |n: i64, infinity| {
+        if n.abs_diff(infinity) == 1 {
+            Bound::Excluded(PdbOwnedValue::I64(infinity))
+        } else {
+            Bound::Included(PdbOwnedValue::I64(n))
+        }
     };
+    match query.ranges() {
+        [] => return Ok(Box::new(EmptyQuery)),
+        [(i64::MIN, i64::MAX)] => return Ok(Box::new(ExistsQuery::new(field.to_string(), false))),
+        &[(lo, hi)] => {
+            return range_query_from_bounds(
+                &search_field,
+                field,
+                index_created_by_version,
+                bound(lo, i64::MIN),
+                bound(hi, i64::MAX),
+            );
+        }
+        _ => {}
+    }
 
-    let sort_by_field = searcher.index().settings().sort_by_field.as_ref();
-    let is_sorted = sort_by_field
-        .is_some_and(|sort| sort.field == searcher.schema().get_field_name(search_field.field()));
-    let query: Box<dyn TantivyQuery> = if is_sorted {
-        // `RangeQuery` uses a binary search on the sort column.
-        let ranges = term_ranges
-            .into_iter()
-            .map(|(lower, upper)| Box::new(RangeQuery::new(lower, upper)) as Box<dyn TantivyQuery>);
-        Box::new(BooleanQuery::union(ranges.collect()))
-    } else {
-        Box::new(
-            TermPredicateQuery::new(
-                search_field.field(),
-                Arc::new(RangeSetPredicate::new(&term_ranges)),
-            )
-            .with_bounds(BoundsRange::new(first.clone(), last.clone())),
-        )
-    };
+    let estimate =
+        |n, infinity| lift_datetime_bound_for_estimate(&search_field, bound(n, infinity));
+    let estimate_ranges = query
+        .ranges()
+        .iter()
+        .map(|&(lo, hi)| (estimate(lo, i64::MIN), estimate(hi, i64::MAX)))
+        .collect();
     Ok(Box::new(RangeQueryWithEstimate::new(
-        query,
+        Box::new(query),
         search_field,
         None,
         estimate_ranges,

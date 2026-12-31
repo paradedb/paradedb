@@ -155,7 +155,7 @@ unsafe fn try_pushdown_ltree_descendant(
     })
 }
 
-/// Rewrites `range @> column` to `column <@ range`. Our pushdown expects the column on the left.
+/// The pushdown expects the indexed column on the left.
 pub unsafe fn commute_range_contains(opexpr: OpExpr) -> OpExpr {
     let OpExpr::Single(expr) = opexpr else {
         return opexpr;
@@ -183,7 +183,7 @@ fn is_range_contained_operator(opexpr: &OpExpr) -> bool {
         )
 }
 
-/// The element type of the range and multirange types that `paradedb.term_with_operator` accepts.
+/// A user-defined range can have the same subtype as a built-in range.
 fn range_element_type(range_type: pg_sys::Oid) -> Option<pg_sys::Oid> {
     match range_type {
         pg_sys::INT4RANGEOID | pg_sys::INT4MULTIRANGEOID => Some(pg_sys::INT4OID),
@@ -236,7 +236,6 @@ unsafe fn try_pushdown_range_containment(
     })
 }
 
-/// Uses the value of `funcexpr` now if it is constant, or else at the start of the scan.
 unsafe fn pushed_down_qual(
     context: &PlannerContext,
     indexrel: &PgSearchRelation,

@@ -37,6 +37,25 @@ WHERE body @@@ 'apple' AND big <@ '{[1,7),[20,25)}'::int8multirange ORDER BY id;
 SELECT id FROM range_containment
 WHERE body @@@ 'apple' AND big <@ '{[1,7),[20,25)}'::int8multirange ORDER BY id;
 
+-- Overlapping ranges must score once. An unbounded range must exclude NULLs.
+EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
+SELECT id, pdb.score(id) FROM range_containment
+WHERE small @@@ '{"range_set":{"ranges":[
+    {"lower_bound":{"included":9},"upper_bound":{"included":10}},
+    {"lower_bound":{"included":4},"upper_bound":{"included":6}},
+    {"lower_bound":{"included":3},"upper_bound":{"included":4}}
+]}}'::pdb.query
+AND big @@@ '{"range_set":{"ranges":[{"lower_bound":null,"upper_bound":null}]}}'::pdb.query
+ORDER BY id;
+SELECT id, pdb.score(id) FROM range_containment
+WHERE small @@@ '{"range_set":{"ranges":[
+    {"lower_bound":{"included":9},"upper_bound":{"included":10}},
+    {"lower_bound":{"included":4},"upper_bound":{"included":6}},
+    {"lower_bound":{"included":3},"upper_bound":{"included":4}}
+]}}'::pdb.query
+AND big @@@ '{"range_set":{"ranges":[{"lower_bound":null,"upper_bound":null}]}}'::pdb.query
+ORDER BY id;
+
 -- NOT leaves out the rows where the column is NULL
 EXPLAIN (COSTS OFF, VERBOSE, TIMING OFF)
 SELECT id FROM range_containment

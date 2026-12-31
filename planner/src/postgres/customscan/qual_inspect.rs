@@ -151,9 +151,7 @@ pub enum Qual {
         field: PushdownField,
         ancestor: String,
     },
-    /// Represents `column <@ range` or `column <@ multirange`. `predicate` makes the query.
-    ///
-    /// These operators have no negator, so `NOT` needs `field` to exclude NULLs.
+    /// `<@` and `@>` have no negator, so `NOT` needs `field` to exclude NULLs.
     PushdownRangeContainment {
         field: PushdownField,
         predicate: Box<Qual>,

@@ -15,7 +15,7 @@ on:
       - ".cargo/config.toml"
       - ".github/actions/setup-pg-search-toolchain/**"
       - ".github/actions/setup-postgres/**"
-      - ".github/scripts/build_script_cache.py"
+      - ".github/scripts/pgrx_bindings_cache.py"
       - ".github/scripts/setup_crashdumps.sh"
       - ".github/workflows/test-pg_search.yml"
       - "basescan/**"
@@ -118,6 +118,7 @@ jobs:
         uses: ./.github/actions/setup-pg-search-toolchain
         with:
           pg_version: ${{ matrix.pg_version }}
+          pg_impl: ${{ matrix.pg_impl }}
           cache_save: ${{ env.SAVE_RUST_CACHE }}
 
       - name: Install required system tools
@@ -218,13 +219,12 @@ jobs:
           sed -i "s/^max_connections = .*/max_connections = 300/" postgresql.conf
           echo "max_worker_processes = 32" >> postgresql.conf
 
-      # The build scripts watch system directories, so this step runs after the last install.
-      # The job that saves the cache skips it, so that `rust-cache` still removes old entries by age.
-      - name: Reuse Cached Build Script Outputs
-        if: env.SAVE_RUST_CACHE != 'true'
+      # Package installs can change the headers that `pgrx-pg-sys` watches.
+      - name: Reuse cached pgrx-pg-sys bindings
+        if: env.SAVE_RUST_CACHE != 'true' || steps.toolchain.outputs.cache_hit == 'true'
         continue-on-error: true
         timeout-minutes: 5
-        run: python3 .github/scripts/build_script_cache.py restore
+        run: python3 .github/scripts/pgrx_bindings_cache.py restore
 
       - name: Compile & install pg_search extension (system)
         if: matrix.pg_impl == 'system'
@@ -333,11 +333,12 @@ jobs:
             exit 1
           }
 
-      - name: Record Build Script Inputs
-        if: env.SAVE_RUST_CACHE == 'true'
+      # `rust-cache` skips the save if the key matches exactly.
+      - name: Record pgrx-pg-sys inputs
+        if: env.SAVE_RUST_CACHE == 'true' && steps.toolchain.outputs.cache_hit != 'true'
         continue-on-error: true
         timeout-minutes: 5
-        run: python3 .github/scripts/build_script_cache.py record
+        run: python3 .github/scripts/pgrx_bindings_cache.py record
 
       - name: Stop PostgreSQL to flush coverage data (pgrx)
         if: matrix.pg_impl == 'pgrx' && always()

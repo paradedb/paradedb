@@ -9,6 +9,10 @@ inputs:
   pg_version:
     description: "PostgreSQL major version used to partition the Rust cache."
     required: true
+  pg_impl:
+    description: "System and `pgrx` installations use different PostgreSQL headers."
+    required: false
+    default: "system"
   rust_components:
     description: "Optional comma-separated rustup components."
     required: false
@@ -31,6 +35,9 @@ inputs:
     default: "true"
 
 outputs:
+  cache_hit:
+    description: "Whether the Rust cache key matched exactly."
+    value: ${{ steps.rust_cache.outputs.cache-hit }}
   pgrx_version:
     description: "The pgrx version pinned in Cargo.toml."
     value: ${{ steps.versions.outputs.pgrx }}
@@ -67,10 +74,11 @@ runs:
 
     # Native artifacts must not cross distribution versions (libc, ICU, etc.).
     - name: Install Rust Cache
+      id: rust_cache
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       with:
         prefix-key: ${{ inputs.cache_prefix_key }}-${{ steps.build_os.outputs.id }}
-        shared-key: pg${{ inputs.pg_version }}
+        shared-key: pg${{ inputs.pg_version }}${{ inputs.pg_impl == 'pgrx' && '-pgrx' || '' }}
         workspaces: ${{ inputs.source_directory }} -> target
         cache-targets: true
         cache-all-crates: true

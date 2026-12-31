@@ -54,9 +54,7 @@ use crate::postgres::customscan::mpp::dsm_stream::{
 use crate::postgres::customscan::mpp::glue::{
     BgWorkerCount, MppBudget, MppLeaderState, WorkerSession, register_worker_streams_on_dsm_detach,
 };
-use crate::postgres::customscan::mpp::interrupt::{
-    HeldInterrupts, PgTokioRuntime, check_for_interrupts,
-};
+use crate::postgres::customscan::mpp::interrupt::{HeldInterrupts, PgTokioRuntime};
 use crate::postgres::customscan::mpp::launch::SCAN_IDX;
 use crate::postgres::customscan::mpp::wakeup::WakeupDispatcher;
 use crate::postgres::utils::ExprContextGuard;
@@ -672,9 +670,7 @@ pub(crate) fn run_mpp_worker(inputs: MppWorkerInputs, runtime: &PgTokioRuntime) 
     detach_handle.close_worker_rings();
     peer_resolver.close_all();
     runtime.shutdown_workers();
-    drop(mpp_worker_guard);
-    drop(held);
-    check_for_interrupts();
+    mpp_worker_guard.finish(held);
 
     match serve_res {
         Ok(Ok(())) => {}

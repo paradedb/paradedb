@@ -30,6 +30,17 @@ pub struct Request {
     pub range: Option<String>,
 }
 
+impl Request {
+    pub(crate) fn byte_range(&self) -> Option<(usize, usize)> {
+        let (first, last) = self
+            .range
+            .as_deref()?
+            .strip_prefix("bytes=")?
+            .split_once('-')?;
+        Some((first.parse().ok()?, last.parse().ok()?))
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Object {
     pub key: String,
@@ -65,6 +76,7 @@ pub struct Bucket {
     pub malformed: VecDeque<GetFault>,
     pub pause_key: Option<String>,
     pub pause_read_at: Option<usize>,
+    pub pause_read_covering: Option<usize>,
 }
 
 impl Bucket {
@@ -290,7 +302,7 @@ async fn handle(
         version: params.get("versionId").cloned(),
         range: headers.get("range").map(|v| v.to_str().unwrap().to_owned()),
     };
-    let (object, pause, pause_read_at) = {
+    let (object, pause, pause_read_at, covering) = {
         let mut bucket = store.lock();
         bucket.requests.push(req.clone());
         if bucket.offline
@@ -317,6 +329,7 @@ async fn handle(
             o.clone(),
             bucket.pause_key.as_ref().is_none_or(|key| key == &o.key),
             bucket.pause_read_at,
+            bucket.pause_read_covering,
         )
     };
     let len = object.data.len();
@@ -336,22 +349,16 @@ async fn handle(
             .body(Body::empty())
             .unwrap();
     }
-    let Some((first, last)) = req
-        .range
-        .as_deref()
-        .and_then(|v| v.strip_prefix("bytes="))
-        .and_then(|v| v.split_once('-'))
-    else {
+    let Some((first, last)) = req.byte_range() else {
         return empty(400);
     };
-    let (first, last) = (
-        first.parse::<usize>().unwrap(),
-        last.parse::<usize>().unwrap(),
-    );
     if first > last || last >= len {
         return empty(416);
     }
-    if pause && pause_read_at.is_none_or(|offset| offset == first) {
+    if pause
+        && pause_read_at.is_none_or(|offset| offset == first)
+        && covering.is_none_or(|byte| (first..=last).contains(&byte))
+    {
         store.read.arrive().await
     }
     let mut data = object.data.slice(first..=last);

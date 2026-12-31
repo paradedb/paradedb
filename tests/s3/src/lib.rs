@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
+use std::ops::Range;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -420,5 +421,118 @@ impl Object {
         let len = u64::from_le_bytes(trailer.try_into().unwrap()) as usize;
         let (payload, footer) = content.split_at(content.len() - len);
         (serde_json::from_slice(footer).unwrap(), payload)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Cancel {
+    User,
+    Timeout,
+    CatchUser,
+    CatchTimeout,
+    BeforeFetch,
+    CacheWait,
+}
+
+impl Cluster {
+    pub fn cancel_read(
+        &self,
+        object: &Object,
+        offset: usize,
+        query: &str,
+        cause: Cancel,
+        inspect: impl FnOnce(usize),
+    ) -> (Child, usize) {
+        let timed = matches!(cause, Cancel::Timeout | Cancel::CatchTimeout);
+        let timeout = if timed { SHORT_WAIT.as_millis() / 2 } else { 0 };
+        let mut client = self.client();
+        let input = client.stdin.as_mut().unwrap();
+        writeln!(
+            input,
+            "SET statement_timeout={timeout}; SET application_name='cancel_read';"
+        )
+        .unwrap();
+        let reader = "SELECT pid FROM pg_stat_activity WHERE application_name='cancel_read' AND backend_type='client backend'";
+        wait_until(SHORT_WAIT, || !self.sql(reader).is_empty());
+        let pid = self.number(reader);
+        if cause != Cancel::CacheWait {
+            self.bucket().clear();
+        }
+        let hook = match cause {
+            Cancel::BeforeFetch => Some("pg_search.test_cancel_s3_offset"),
+            Cancel::CacheWait => Some("pg_search.test_cancel_s3_wait_offset"),
+            _ => None,
+        };
+        if let Some(setting) = hook {
+            writeln!(input, "SET {setting}='{offset}';").unwrap();
+        } else {
+            self.bucket().pause_key = Some(object.key.clone());
+            self.bucket().pause_read_covering = Some(offset);
+            self.store.read.pause();
+        }
+        let result = self.root().join("diagnostics");
+        writeln!(input,
+            "\\o {}\n\\set ON_ERROR_STOP off\n{query};\n\\set ON_ERROR_STOP on\nSELECT pg_backend_pid(), :'SQLSTATE', :'LAST_ERROR_MESSAGE';\n\\o",
+            result.display()).unwrap();
+        if hook.is_none() {
+            self.store.read.wait();
+            assert!(object.requested(self, offset), "{:?}", self.gets());
+            inspect(pid);
+            if !timed {
+                assert_eq!(self.sql(&format!("SELECT pg_cancel_backend({pid})")), "t");
+            }
+        }
+        wait_until(SHORT_WAIT, || {
+            fs::read_to_string(&result)
+                .is_ok_and(|s| s.ends_with('\n') && s.contains(&format!("{pid}|")))
+        });
+        let reason = if timed {
+            "statement timeout"
+        } else {
+            "user request"
+        };
+        let diagnostic = match cause {
+            Cancel::CatchUser | Cancel::CatchTimeout => "P0001|caught ",
+            _ => "57014|",
+        };
+        assert_eq!(
+            fs::read_to_string(result).unwrap(),
+            format!("{pid}|{diagnostic}canceling statement due to {reason}\n")
+        );
+        if cause == Cancel::BeforeFetch {
+            assert!(!object.requested(self, offset));
+        }
+        self.store.read.release();
+        writeln!(input, "RESET statement_timeout;").unwrap();
+        if let Some(setting) = hook {
+            writeln!(input, "RESET {setting};").unwrap();
+        }
+        (client, pid)
+    }
+}
+
+impl Object {
+    pub fn requested(&self, db: &Cluster, offset: usize) -> bool {
+        let payload_len = self.footer().1.len();
+        let end = (offset + BLOCK).min(payload_len);
+        db.gets().iter().any(|r| {
+            let (first, last) = r.byte_range().unwrap();
+            r.key == self.key
+                && r.version.as_ref() == Some(&self.version)
+                && first <= offset
+                && last < payload_len
+                && last + 1 >= end
+        })
+    }
+
+    pub fn interior_blocks(&self, name: &str) -> Option<Range<usize>> {
+        let (footer, _) = self.footer();
+        let file = footer["files"]
+            .as_array()?
+            .iter()
+            .find(|f| f["name"] == name)?;
+        let start = file["offset"].as_u64()? as usize;
+        let end = start + file["length"].as_u64()? as usize;
+        Some(start.div_ceil(BLOCK)..end / BLOCK)
     }
 }

@@ -638,6 +638,36 @@ fn bad_vector_digest() {
     assert_eq!(db.sql(NEAREST).lines().next(), Some("1"));
 }
 
+fn cached_vector_block(db: &Cluster, object: &Object) -> usize {
+    let cache = fs::read(db.cache_file()).unwrap();
+    let slots = cache.as_chunks::<BLOCK>().0;
+    let blocks = object.footer().1.as_chunks::<BLOCK>().0;
+    object
+        .interior_blocks("vec")
+        .unwrap()
+        .find(|&n| slots.contains(&blocks[n]))
+        .expect("cached vector block")
+}
+
+fn corrupt_cached_block(db: &Cluster, object: &Object, block: usize) {
+    let (_, payload) = object.footer();
+    let bytes = fs::read(db.cache_file()).unwrap();
+    let slot = bytes
+        .as_chunks::<BLOCK>()
+        .0
+        .iter()
+        .position(|data| data == &payload[block * BLOCK..(block + 1) * BLOCK])
+        .expect("current cache slot for vector block");
+    let cache = OpenOptions::new()
+        .write(true)
+        .open(db.cache_file())
+        .unwrap();
+    cache
+        .write_all_at(&[bytes[slot * BLOCK] ^ 1], (slot * BLOCK) as u64)
+        .unwrap();
+    db.bucket().clear();
+}
+
 #[test]
 fn vector_cache_refetch() {
     let db = Cluster::with_cache(BUDGET);
@@ -645,51 +675,9 @@ fn vector_cache_refetch() {
     db.sql(&build("l2", "[1,4]", REMOTE));
     let query = format!("{SETTINGS} {NEAREST}");
     let expected = db.sql(&query);
-    let objects = db.objects();
-    let (footer, payload) = objects[0].footer();
-    let vec = footer["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["name"] == "vec")
-        .unwrap();
-    let start = vec["offset"].as_u64().unwrap() as usize;
-    let end = start + vec["length"].as_u64().unwrap() as usize;
-    let bytes = fs::read(db.cache_file()).unwrap();
-    let (_, block) = bytes
-        .as_chunks::<BLOCK>()
-        .0
-        .iter()
-        .enumerate()
-        .find_map(|(slot, cached)| {
-            payload
-                .as_chunks::<BLOCK>()
-                .0
-                .iter()
-                .enumerate()
-                .find_map(|(n, data)| {
-                    (n * BLOCK >= start && (n + 1) * BLOCK <= end && cached == data)
-                        .then_some((slot, n))
-                })
-        })
-        .expect("cached vector block");
-    let corrupt = || {
-        let bytes = fs::read(db.cache_file()).unwrap();
-        let slot = bytes
-            .as_chunks::<BLOCK>()
-            .0
-            .iter()
-            .position(|data| data == &payload[block * BLOCK..(block + 1) * BLOCK])
-            .expect("current cache slot for vector block");
-        let cache = OpenOptions::new()
-            .write(true)
-            .open(db.cache_file())
-            .unwrap();
-        cache
-            .write_all_at(&[bytes[slot * BLOCK] ^ 1], (slot * BLOCK) as u64)
-            .unwrap();
-        db.bucket().clear();
-    };
+    let object = db.objects().pop().unwrap();
+    let block = cached_vector_block(&db, &object);
+    let corrupt = || corrupt_cached_block(&db, &object, block);
     corrupt();
     assert_eq!(db.sql(&query), expected);
     assert!(db.gets().iter().any(|r| {
@@ -829,4 +817,131 @@ fn vector_placement_includes_vector_files() {
         .sum();
     assert!(payload.len() >= DEFAULT_BYTES && payload.len() - vector_bytes < DEFAULT_BYTES);
     assert_eq!(db.sql(NEAREST).lines().next(), Some("1"));
+}
+
+const GROUPED: &str = "SELECT c.post_id
+    FROM docs c JOIN posts p ON c.post_id = p.id
+    WHERE p.id @@@ pdb.all() AND p.score >= 10 AND c.v IS NOT NULL
+    GROUP BY c.post_id ORDER BY MIN(c.v <-> embedding(1)), c.post_id LIMIT 4";
+
+fn vector_payload(statement: &str, expected: &str) -> (Cluster, Object, usize, String) {
+    let db = Cluster::with_cache(BUDGET);
+    setup(&db, 0);
+    db.sql(&format!(
+        "ALTER TABLE docs ADD COLUMN post_id bigint;
+        INSERT INTO docs(id,post_id,v)
+        SELECT i,(i+1)/2, embedding(1) + array_fill(i::real, ARRAY[{DIM}])::vector
+        FROM generate_series(1,{ROWS}) i;
+        INSERT INTO docs(id,post_id,v)
+        VALUES(0,0,embedding(1) + array_fill(({ROWS}+1)::real, ARRAY[{DIM}])::vector);
+        CREATE TABLE posts(id bigint PRIMARY KEY, score int);
+        INSERT INTO posts SELECT i,i*5 FROM generate_series(1,{ROWS}/2) i;
+        INSERT INTO posts VALUES(0,10);
+        CREATE INDEX posts_idx ON posts USING paradedb(id,score) WITH (mutable_segment_rows=0)"
+    ));
+    db.sql(&build("l2", "0", REMOTE).replace("id,body", "id,post_id,body"));
+    db.sql("ANALYZE posts,docs");
+    db.bucket().clear();
+    let settings = format!("{SETTINGS} SET paradedb.enable_join_custom_scan=on;");
+    let query = format!("{settings} {statement}");
+    let explain = db.sql(&format!(
+        "{settings} EXPLAIN (ANALYZE,VERBOSE,FORMAT JSON) {statement}"
+    ));
+    let plan: Value = serde_json::from_str(&explain).unwrap();
+    if statement == GROUPED {
+        let node = nodes(&plan)
+            .into_iter()
+            .find(|n| n["Custom Plan Provider"] == "ParadeDB Aggregate Scan")
+            .unwrap();
+        assert_eq!(node["Backend"], "DataFusion");
+        assert_eq!(node["Group By"], "post_id");
+        assert_eq!(node["Vector Search"]["Table"], "c");
+        assert!(
+            node["Vector Search"]["Rows Scored Full Precision"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert!(
+            explain
+                .lines()
+                .any(|line| line.contains("PgSearchScan: table=p")
+                    && line.contains(r#"\"field\":\"score\",\"lower_bound\":{\"included\":10}"#)),
+            "{explain}"
+        );
+    } else {
+        assert!(scan(&plan)["Actual Rows"].as_f64().unwrap() > 0.0);
+    }
+    assert_eq!(db.sql(&query), expected);
+    let object = db.objects().pop().unwrap();
+    let block = cached_vector_block(&db, &object);
+    assert!(object.requested(&db, block * BLOCK), "{:?}", db.gets());
+    corrupt_cached_block(&db, &object, block);
+    (db, object, block * BLOCK, query)
+}
+
+fn vector_read_cancel(statement: &str, expected: &str, cause: Cancel) {
+    let (db, object, offset, query) = vector_payload(statement, expected);
+    let peer = db.client();
+    let (reader, _) = db.cancel_read(&object, offset, &query, cause, |_| {});
+    assert_eq!(db.finish(reader, &query), expected);
+    assert_eq!(db.finish(peer, &query), expected);
+    db.offline();
+    assert_eq!(db.sql(&query), expected);
+    assert!(db.bucket().requests.is_empty());
+}
+
+const GROUPED_IDS: &str = "2\n3\n4\n5";
+
+#[test]
+fn grouped_read_cancel() {
+    vector_read_cancel(GROUPED, GROUPED_IDS, Cancel::User);
+}
+
+#[test]
+fn grouped_read_timeout() {
+    vector_read_cancel(GROUPED, GROUPED_IDS, Cancel::Timeout);
+}
+
+#[test]
+fn standalone_read_cancel() {
+    vector_read_cancel(NEAREST, EXPECTED, Cancel::User);
+}
+
+#[test]
+fn before_vector_read_cancel() {
+    vector_read_cancel(GROUPED, GROUPED_IDS, Cancel::BeforeFetch);
+}
+
+#[test]
+fn cache_wait_read_cancel() {
+    let (db, object, offset, query) = vector_payload(GROUPED, GROUPED_IDS);
+    db.bucket().pause_key = Some(object.key.clone());
+    db.bucket().pause_read_covering = Some(offset);
+    db.store.read.pause();
+    let mut owner = db.client();
+    writeln!(owner.stdin.as_mut().unwrap(), "{query};").unwrap();
+    db.store.read.wait();
+    assert!(object.requested(&db, offset));
+    let (waiter, _) = db.cancel_read(&object, offset, &query, Cancel::CacheWait, |_| {});
+    assert_eq!(db.finish(owner, ""), GROUPED_IDS);
+    assert_eq!(db.finish(waiter, &query), GROUPED_IDS);
+    assert_eq!(db.gets().len(), 1);
+}
+
+#[test]
+fn grouped_read_checksum_failure() {
+    let (db, object, offset, query) = vector_payload(GROUPED, GROUPED_IDS);
+    db.bucket().corrupt_offset = Some(offset);
+    let diagnostics = db.finish(
+        db.client(),
+        &format!("\\set ON_ERROR_STOP off\n{query};\n\\echo :SQLSTATE :LAST_ERROR_MESSAGE"),
+    );
+    assert!(object.requested(&db, offset));
+    assert!(
+        diagnostics.starts_with("XX000 ") && diagnostics.contains("checksum"),
+        "{diagnostics}"
+    );
+    db.bucket().corrupt_offset = None;
+    assert_eq!(db.sql(&query), GROUPED_IDS);
 }

@@ -15,10 +15,10 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
-use super::interrupted;
+use super::read_cancel_pending;
 use crate::postgres::customscan::mpp::run_on_main_thread;
 use anyhow::{Context, Result, ensure};
-use paradedb_s3::{BLOCK_BYTES, DigestBytes};
+use paradedb_s3::{BLOCK_BYTES, DigestBytes, RequestCancelled};
 use pgrx::{GucContext, GucFlags, GucRegistry, GucSetting, pg_guard, pg_sys};
 use rustix::fs::OFlags;
 use std::cell::UnsafeCell;
@@ -418,7 +418,7 @@ pub(super) fn probe(key: DigestBytes, admit: bool) -> Probe {
 }
 
 pub(super) fn wait() -> Result<()> {
-    ensure!(!interrupted(), "S3 cache wait cancelled");
+    ensure!(!read_cancel_pending(), RequestCancelled);
     thread::sleep(RECHECK);
     Ok(())
 }

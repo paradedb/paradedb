@@ -86,6 +86,17 @@ impl Display for MalformedGet {
 
 impl Error for MalformedGet {}
 
+#[derive(Debug)]
+pub struct RequestCancelled;
+
+impl Display for RequestCancelled {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("S3 request cancelled")
+    }
+}
+
+impl Error for RequestCancelled {}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Object {
     pub key: String,
@@ -194,7 +205,7 @@ impl Store {
                     }
                     if (self.cancelled)() {
                         task.abort();
-                        bail!("S3 request cancelled");
+                        bail!(RequestCancelled);
                     }
                 }
             }

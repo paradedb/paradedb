@@ -241,6 +241,7 @@ test("compare wall-clock rates regardless of completed samples but require match
       value: 2,
       unit: "mean ms",
       extra: "n=10; p50=1.25; timed_out=true; query=foo",
+      answer: "a".repeat(64),
     },
   ]);
   assert.equal(rows[0].errors, 1);

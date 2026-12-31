@@ -31,9 +31,9 @@
 //!    routes every Postgres FFI call, Tantivy segment/reader operation, and non-`Send` destructor
 //!    from background worker threads to the main thread over its job and drop queues drained inside
 //!    [`PgTokioRuntime::block_on`].
-//! 3. [`HeldInterrupts`] wraps `block_on` in Postgres's `HOLD_INTERRUPTS()` /
-//!    `RESUME_INTERRUPTS()` (`InterruptHoldoffCount`), so `ProcessInterrupts()` cannot `proc_exit`
-//!    or `siglongjmp` across live Rust frames while `block_on` is on the stack.
+//! 3. [`HeldInterrupts`] defers interrupts during `block_on`. In a nested PostgreSQL callback,
+//!    [`handle_read_cancel`] can resume them under a separate exception frame. On FATAL,
+//!    `before_shmem_exit` releases blocked submitters and shuts down workers.
 //! 4. When the main thread is idle inside [`PgTokioRuntime::block_on`], it calls
 //!    [`super::wakeup::PgReactorState::on_thread_park`] and [`super::wakeup::PgReactorState::on_thread_unpark`]
 //!    to arm a signal-safe wakeup descriptor ([`super::wakeup`]), call `ResetLatch(MyLatch)` when
@@ -86,10 +86,16 @@
 //!   can unconditionally `ereport(ERROR)` (e.g. `palloc` OOM) must still run on the main thread
 //!   under a `pg_guard` / `PgTryBuilder` boundary without crossing an `.await` point.
 
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::future::Future;
 use std::io;
+use std::mem::DropGuard;
+#[cfg(not(test))]
+use std::panic::resume_unwind;
+#[cfg(not(test))]
+use std::ptr::null_mut;
 #[cfg(not(test))]
 use std::sync::atomic::AtomicI32;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
@@ -97,6 +103,12 @@ use std::sync::{Arc, Weak};
 use std::task::Poll;
 
 use futures::task::AtomicWaker;
+#[cfg(not(test))]
+use pgrx::PgSqlErrorCode::{ERRCODE_LOCK_NOT_AVAILABLE, ERRCODE_QUERY_CANCELED};
+#[cfg(not(test))]
+use pgrx::pg_sys;
+#[cfg(not(test))]
+use pgrx::pg_sys::panic::CaughtError;
 
 use crate::postgres::customscan::mpp::wakeup::{
     PgReactorState, disarm_thread_park_state, ensure_signal_wakeup_hooks_installed,
@@ -138,6 +150,11 @@ struct JobSlot {
 /// teardown ([`PgTokioRuntime::quiesce_tasks`]), or is shutting down the runtime.
 pub struct MainThreadAbort;
 
+struct DeferredReadInterrupt;
+
+#[cfg(not(test))]
+static WORKER_READ_CANCEL_PENDING: AtomicBool = AtomicBool::new(false);
+
 /// Queue and synchronization state allowing background Tokio worker threads to execute Postgres
 /// and Tantivy operations synchronously on the Postgres main thread inside
 /// [`PgTokioRuntime::block_on`].
@@ -168,7 +185,12 @@ thread_local! {
     /// Tracked independently of `pg_sys::InterruptHoldoffCount` so [`HeldInterrupts::reassert`]
     /// can restore the exact active guard depth after a caught Postgres `ERROR` (`errfinish`
     /// unconditionally zeroes `InterruptHoldoffCount`).
-    static HELD_INTERRUPTS_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static HELD_INTERRUPTS_DEPTH: Cell<u32> = const { Cell::new(0) };
+    #[cfg(not(test))]
+    static HELD_EXCEPTION_STACK: Cell<*mut pg_sys::sigjmp_buf> = const { Cell::new(null_mut()) };
+    static RUNNING_JOBS: RefCell<Vec<Arc<JobSlot>>> = const { RefCell::new(Vec::new()) };
+    #[cfg(not(test))]
+    static WORKER_READ_ERROR: Cell<Option<Box<CaughtError>>> = const { Cell::new(None) };
 }
 
 /// Returns `true` when called on the Postgres main thread, or `false` when called on a background
@@ -304,6 +326,11 @@ where
     F: FnOnce() -> Result<R, E>,
 {
     if is_parallel_worker() {
+        const INTERRUPTED: &str = "mpp: query interrupted";
+        #[cfg(not(test))]
+        if WORKER_READ_CANCEL_PENDING.load(Ordering::Acquire) {
+            return Err(on_panic(INTERRUPTED.to_owned()));
+        }
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
             Ok(res) => res,
             Err(payload) => {
@@ -311,7 +338,26 @@ where
                 if payload.is::<MainThreadAbort>() {
                     std::panic::resume_unwind(payload);
                 }
+                if payload.is::<DeferredReadInterrupt>() {
+                    return Err(on_panic(INTERRUPTED.to_owned()));
+                }
                 let msg = crate::postgres::customscan::mpp::panic_payload_message(payload.as_ref());
+                // Keep the original interrupt report through worker shutdown. SQL
+                // can independently raise the same SQLSTATE from a different source.
+                #[cfg(not(test))]
+                if is_main_thread()
+                    && !WORKER_READ_CANCEL_PENDING.load(Ordering::Acquire)
+                    && let Ok(error) = payload.downcast::<CaughtError>()
+                    && let CaughtError::PostgresError(report) = &*error
+                    && report.function_name() == Some("ProcessInterrupts")
+                    && matches!(
+                        report.sql_error_code(),
+                        ERRCODE_QUERY_CANCELED | ERRCODE_LOCK_NOT_AVAILABLE
+                    )
+                {
+                    WORKER_READ_ERROR.set(Some(error));
+                    WORKER_READ_CANCEL_PENDING.store(true, Ordering::Release);
+                }
                 Err(on_panic(msg))
             }
         }
@@ -586,10 +632,16 @@ impl MainThreadExecutor {
                 }
             };
             did_work = true;
-            // SAFETY: While `*state` is `JobState::Running`, the submitting background thread is
-            // guaranteed to remain blocked inside `slot.cvar.wait`, keeping `task_ptr`'s stack
-            // frame alive and exclusively borrowed by the main thread.
-            unsafe { (*task_ptr)() };
+            {
+                RUNNING_JOBS.with_borrow_mut(|jobs| jobs.push(Arc::clone(&slot)));
+                // We intentionally do NOT use `impl_safe_drop!` because this TLS entry must pop on unwind.
+                let _running = DropGuard::new((), |_| {
+                    RUNNING_JOBS.with_borrow_mut(|jobs| jobs.pop());
+                });
+                // SAFETY: The submitter stays blocked until the call returns or
+                // proc_exit irrevocably abandons this frame.
+                unsafe { (*task_ptr)() };
+            }
 
             let panicked_on_leader = !is_worker && self.has_captured_panic();
             {
@@ -807,9 +859,8 @@ fn mask_async_signals_current_thread() {
 }
 
 /// RAII holdoff for cancel/die, mirroring PG's `HOLD_INTERRUPTS()` / `RESUME_INTERRUPTS()`.
-/// While one of these is alive, `ProcessInterrupts` returns without acting, so a backend-die
-/// can't `proc_exit` out of the live tokio runtime even if a subroutine runs
-/// `CHECK_FOR_INTERRUPTS()`. `Drop` resumes, including when a panic unwinds through `block_on`.
+/// [`handle_read_cancel`] can temporarily release runtime-owned holds in a nested PostgreSQL
+/// callback. It restores them on return or unwind. FATAL runs `before_shmem_exit` instead.
 pub struct HeldInterrupts {
     _not_send: std::marker::PhantomData<*const ()>,
 }
@@ -825,7 +876,10 @@ impl HeldInterrupts {
         // decrement in `Drop`. Matches the `HOLD_INTERRUPTS()` macro.
         #[cfg(not(test))]
         unsafe {
-            pgrx::pg_sys::InterruptHoldoffCount += 1;
+            if HELD_INTERRUPTS_DEPTH.get() == 1 {
+                HELD_EXCEPTION_STACK.set(pg_sys::PG_exception_stack);
+            }
+            pg_sys::InterruptHoldoffCount += 1;
         }
         Self {
             _not_send: std::marker::PhantomData,
@@ -839,12 +893,15 @@ impl HeldInterrupts {
     /// to [`HELD_INTERRUPTS_DEPTH`] so each active guard's `Drop` decrements back to zero.
     pub fn reassert() {
         #[cfg(not(test))]
-        if is_main_thread() {
-            let depth = HELD_INTERRUPTS_DEPTH.with(|d| d.get());
+        Self::reassert_with_pg_holds(0);
+    }
+
+    #[cfg(not(test))]
+    fn reassert_with_pg_holds(pg_holds: u32) {
+        let depth = HELD_INTERRUPTS_DEPTH.get();
+        if depth > 0 && is_main_thread() {
             unsafe {
-                if pgrx::pg_sys::InterruptHoldoffCount < depth {
-                    pgrx::pg_sys::InterruptHoldoffCount = depth;
-                }
+                pg_sys::InterruptHoldoffCount = pg_sys::InterruptHoldoffCount.max(depth + pg_holds);
             }
         }
     }
@@ -875,7 +932,8 @@ impl Drop for HeldInterrupts {
 #[cfg(not(test))]
 pub fn cancel_pending() -> bool {
     // SAFETY: plain reads of the backend's interrupt flags.
-    unsafe { pgrx::pg_sys::QueryCancelPending != 0 || pgrx::pg_sys::ProcDiePending != 0 }
+    WORKER_READ_CANCEL_PENDING.load(Ordering::Acquire)
+        || unsafe { pg_sys::QueryCancelPending != 0 || pg_sys::ProcDiePending != 0 }
 }
 
 /// The lib-test binary doesn't link the PG globals; nothing in tests drives a real backend
@@ -949,11 +1007,8 @@ pub fn check_for_interrupts_or_cancel() -> bool {
     false
 }
 
-/// Act on the cancel/die that [`HeldInterrupts`] held off and the drain loops bailed on
-/// cooperatively, now that `block_on` has returned and the runtime is idle. Acting mid-`block_on`
-/// would `proc_exit` out of the live runtime; this is the safe point. Cancel `longjmp`s into PG
-/// error handling (caught and unwound by pgrx); die `proc_exit`s. Either way the runtime is off
-/// the stack, so the later customscan-state drop tears down cleanly.
+/// Service deferred interrupts after `block_on` returns or from [`handle_read_cancel`] in a
+/// nested PostgreSQL callback. pgrx catches ERROR. FATAL triggers `before_shmem_exit` cleanup.
 #[cfg(not(test))]
 pub fn check_for_interrupts() {
     unsafe {
@@ -966,6 +1021,41 @@ pub fn check_for_interrupts() {
 
 #[cfg(test)]
 pub fn check_for_interrupts() {}
+
+/// Stop a read only when the runtime owns every active interrupt hold.
+#[cfg(not(test))]
+pub fn read_cancel_pending() -> bool {
+    is_main_thread()
+        && unsafe {
+            (pg_sys::ProcDiePending != 0
+                || (pg_sys::QueryCancelPending != 0 && pg_sys::QueryCancelHoldoffCount == 0))
+                && pg_sys::CritSectionCount == 0
+                && pg_sys::InterruptHoldoffCount == HELD_INTERRUPTS_DEPTH.get()
+        }
+}
+
+/// Direct reads unwind to the runtime boundary. Reentrant SQL has its own
+/// exception frame, so PostgreSQL can deliver the interrupt to its handler.
+#[cfg(not(test))]
+pub fn handle_read_cancel() {
+    if !read_cancel_pending() {
+        return;
+    }
+    if HELD_INTERRUPTS_DEPTH.get() == 0 {
+        return check_for_interrupts();
+    }
+    unsafe {
+        if HELD_EXCEPTION_STACK.get() == pg_sys::PG_exception_stack {
+            resume_unwind(Box::new(DeferredReadInterrupt));
+        }
+        // pgrx catches ERROR in its FFI guard. FATAL releases dispatched
+        // submitters at before_shmem_exit and never returns to this frame.
+        pg_sys::InterruptHoldoffCount = 0;
+    }
+    // We intentionally do NOT use `impl_safe_drop!` because ERROR must restore the holds.
+    let _restore = DropGuard::new((), |_| HeldInterrupts::reassert());
+    check_for_interrupts();
+}
 
 struct PgTokioRuntimeInner {
     runtime: parking_lot::Mutex<Option<tokio::runtime::Runtime>>,
@@ -1083,6 +1173,14 @@ unsafe extern "C-unwind" fn pg_tokio_before_shmem_exit(
     _code: std::ffi::c_int,
     _arg: pgrx::pg_sys::Datum,
 ) {
+    // proc_exit never returns to the borrowed stack closures. Release all
+    // nested submitters before joining any of their runtimes.
+    if crate::postgres::utils::proc_exit_in_progress() {
+        for slot in RUNNING_JOBS.take().into_iter().rev() {
+            *slot.state.lock() = JobState::Aborted;
+            slot.cvar.notify_one();
+        }
+    }
     shutdown_all_backend_runtimes();
 }
 
@@ -1108,6 +1206,8 @@ unsafe extern "C-unwind" fn pg_tokio_subxact_callback(
     _arg: *mut c_void,
 ) {
     if event == pgrx::pg_sys::SubXactEvent::SUBXACT_EVENT_ABORT_SUB {
+        // AbortSubTransaction holds one extra interrupt until it returns to the SQL handler.
+        HeldInterrupts::reassert_with_pg_holds(1);
         let subxact_owner = unsafe { pgrx::pg_sys::CurTransactionResourceOwner }.cast::<c_void>();
         shutdown_runtimes_for_owner(subxact_owner);
     }
@@ -1192,11 +1292,29 @@ pub struct MppWorkerRuntimeGuard<'a> {
     executor: &'a MainThreadExecutor,
 }
 
-// NOTE: We intentionally do NOT use `impl_safe_drop!` here because this guard only clears an
-// `AtomicBool` flag when `run_mpp_worker` exits.
+impl MppWorkerRuntimeGuard<'_> {
+    pub fn finish(self, held: HeldInterrupts) {
+        #[cfg(not(test))]
+        let error = WORKER_READ_ERROR.take();
+        drop(self);
+        drop(held);
+        check_for_interrupts();
+        #[cfg(not(test))]
+        if let Some(error) = error {
+            error.rethrow();
+        }
+    }
+}
+
+// We intentionally do NOT use `impl_safe_drop!` because worker state must clear on unwind.
 impl Drop for MppWorkerRuntimeGuard<'_> {
     fn drop(&mut self) {
         self.executor.in_mpp_worker.store(false, Ordering::Release);
+        #[cfg(not(test))]
+        {
+            WORKER_READ_ERROR.set(None);
+            WORKER_READ_CANCEL_PENDING.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -1570,6 +1688,9 @@ impl PgTokioRuntime {
                 future.set(None);
             }));
             self.shutdown_workers();
+            if payload.is::<DeferredReadInterrupt>() && can_service_cancel_now() {
+                check_for_interrupts();
+            }
             std::panic::resume_unwind(payload);
         };
         let check_interrupts_with_cleanup = |future: &mut std::pin::Pin<&mut Option<F>>| {

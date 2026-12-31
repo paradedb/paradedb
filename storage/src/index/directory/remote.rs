@@ -22,7 +22,9 @@ use crate::api::{HashMap, HashSet};
 use crate::index::open_index;
 use crate::index::reader::io_stats::{S3Stats, Trace};
 use crate::postgres::catalog::paradedb_index_oids;
-use crate::postgres::customscan::mpp::interrupt::{cancel_pending, is_main_thread};
+use crate::postgres::customscan::mpp::interrupt::{
+    cancel_pending, handle_read_cancel, is_main_thread, read_cancel_pending,
+};
 use crate::postgres::customscan::mpp::run_on_main_thread;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::LinkedBytesList;
@@ -35,7 +37,8 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use cache::Probe;
 pub use cache::Scratch;
 use paradedb_s3::{
-    BLOCK_BYTES, DigestBytes, MalformedGet, Object, Profile, Store, digest, part_bytes,
+    BLOCK_BYTES, DigestBytes, MalformedGet, Object, Profile, RequestCancelled, Store, digest,
+    part_bytes,
 };
 use parking_lot::Mutex;
 use pgrx::{GucContext, GucFlags, GucRegistry, GucSetting, pg_sys};
@@ -43,19 +46,20 @@ use pgrx::{
     PgSubXactCallbackEvent, PgXactCallbackEvent, register_subxact_callback, register_xact_callback,
 };
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 use std::ffi::{CString, c_char};
 use std::io::{self, Write};
 use std::ops::Range;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use tantivy::directory::{FileHandle, FileSlice, OwnedBytes};
 use tantivy::index::{SegmentComponent, SegmentId, SegmentMetaInventory};
-use tantivy::{Directory, HasLen, IndexMeta};
+use tantivy::{Directory, HasLen, IndexMeta, Result as TantivyResult, TantivyError};
 
 const FORMAT: u8 = 1;
 const RANGE_BLOCKS: usize = 32;
@@ -119,6 +123,22 @@ fn stalled() {
 
 fn interrupted() -> bool {
     is_main_thread() && cancel_pending()
+}
+
+thread_local! {
+    static MERGE_READS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The merger releases its input reservations before processing interrupts.
+pub(crate) fn with_merge_reads<T>(f: impl FnOnce() -> TantivyResult<T>) -> TantivyResult<T> {
+    let previous = MERGE_READS.replace(true);
+    let result = catch_unwind(AssertUnwindSafe(f));
+    MERGE_READS.set(previous);
+    match result {
+        Ok(value) => value,
+        Err(payload) if payload.is::<RequestCancelled>() => Err(TantivyError::Cancelled),
+        Err(payload) => resume_unwind(payload),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -596,7 +616,7 @@ impl Readers {
                         && current.endpoint == descriptor.location.endpoint,
                     "S3 profile no longer matches stored location"
                 );
-                let store = Store::new(current, interrupted, stalled);
+                let store = Store::new(current, read_cancel_pending, stalled);
                 Ok((digest(&bytes), descriptor, store))
             })?;
             let admit = matches!(
@@ -640,8 +660,10 @@ impl Reader {
         mut expected: &[DigestBytes],
         required_end: usize,
     ) -> Result<Vec<u8>> {
+        #[cfg(feature = "pg_test")]
+        tests::cancel_at(c"pg_search.test_cancel_s3_offset", range.start);
         for attempt in 1..=VERIFY_ATTEMPTS {
-            ensure!(!interrupted(), "S3 request cancelled");
+            ensure!(!read_cancel_pending(), RequestCancelled);
             let start = Instant::now();
             let result = self.store.read(&self.descriptor.object, range.clone());
             let received = match &result {
@@ -667,6 +689,7 @@ impl Reader {
                     return Ok(data);
                 }
                 Ok(_) => anyhow!("S3 checksum mismatch"),
+                Err(error) if error.is::<RequestCancelled>() => return Err(error),
                 Err(error) if range.end > required_end || error.is::<MalformedGet>() => error,
                 Err(error) => return Err(error),
             };
@@ -699,7 +722,7 @@ impl Reader {
         let mut cacheable = self.admit;
         let mut i = 0;
         while i < required {
-            ensure!(!interrupted(), "S3 read cancelled");
+            ensure!(!read_cancel_pending(), RequestCancelled);
             let offset = start + i * BLOCK_BYTES;
             let mut pins = Vec::new();
             for (j, hash) in hashes.iter().enumerate().skip(i).take(RANGE_BLOCKS) {
@@ -714,6 +737,8 @@ impl Reader {
                     }
                     Probe::Fill(pin) => pins.push(Some(pin)),
                     Probe::Busy if pins.is_empty() => {
+                        #[cfg(feature = "pg_test")]
+                        tests::cancel_at(c"pg_search.test_cancel_s3_wait_offset", pos);
                         let begin = Instant::now();
                         cache::wait()?;
                         self.record(S3Stats {
@@ -849,7 +874,7 @@ impl Handle {
             && self.positions_end.swap(range.end, Ordering::Relaxed) == range.start
             && range.start != 0
             && range.len() == BLOCK_BYTES;
-        ensure!(!interrupted(), "S3 read cancelled");
+        ensure!(!read_cancel_pending(), RequestCancelled);
         // A logical file block can straddle two packed blocks. Reuse the preceding read's tail.
         let read_ahead = {
             let mut window = self.reader.window.lock();
@@ -903,8 +928,15 @@ impl FileHandle for Handle {
     }
 
     fn read_bytes(&self, range: Range<usize>) -> io::Result<OwnedBytes> {
-        self.bytes(range)
-            .map_err(|e| io::Error::other(format!("S3 component {}: {e:#}", self.file)))
+        self.bytes(range).map_err(|e| {
+            if e.is::<RequestCancelled>() {
+                if MERGE_READS.get() {
+                    resume_unwind(Box::new(RequestCancelled));
+                }
+                handle_read_cancel();
+            }
+            io::Error::other(format!("S3 component {}: {e:#}", self.file))
+        })
     }
 }
 
@@ -1029,6 +1061,22 @@ pub fn migrate(index: &PgSearchRelation, source: SegmentMetaEntry) -> Result<()>
 mod tests {
     use super::*;
     use pgrx::prelude::*;
+
+    use std::ffi::CStr;
+    use std::ptr;
+
+    pub(super) fn cancel_at(setting: &CStr, offset: usize) {
+        if is_main_thread() {
+            unsafe {
+                let value = pg_sys::GetConfigOptionByName(setting.as_ptr(), ptr::null_mut(), true);
+                if !value.is_null() && CStr::from_ptr(value).to_str().unwrap().parse() == Ok(offset)
+                {
+                    pg_sys::QueryCancelPending = 1;
+                    pg_sys::InterruptPending = 1;
+                }
+            }
+        }
+    }
 
     #[pg_test]
     fn test_s3_read_window_limits() {

@@ -16,7 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
 use crate::api::{HashMap, HashSet};
-use crate::index::remote::upload_profile;
+use crate::index::remote::{upload_profile, with_merge_reads};
 use anyhow::Result;
 use common::dst;
 use pgrx::pg_sys;
@@ -1072,7 +1072,9 @@ impl Mergeable for SearchIndexMerger {
         // The block writers underneath do check for interrupts; an entry orphaned by such an
         // ERROR is retired by `MergeEntry::is_live` once its xmin is no longer in progress.
         self.directory.prepare_merge_reads(segment_ids);
-        let new_segment = writer.merge_foreground_with_progress(segment_ids, true, progress)?;
+        let new_segment = with_merge_reads(|| {
+            writer.merge_foreground_with_progress(segment_ids, true, progress)
+        })?;
 
         if let Some(new_segment) = new_segment.as_ref() {
             // Use the same cached Tantivy metas as the merger, including VACUUM's filtered counts.

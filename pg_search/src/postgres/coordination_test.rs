@@ -31,6 +31,85 @@ use pgrx::{PgRelation, pg_extern, pg_sys};
 use tantivy::index::SegmentId;
 
 #[cfg(feature = "pg_test")]
+use {
+    crate::index::reader::index::SearchIndexReader,
+    common::postgres::customscan::mpp::interrupt::{
+        HeldInterrupts, PgTokioRuntime, cancel_pending, check_for_interrupts, is_main_thread,
+        try_run_on_main_thread_with,
+    },
+    pgrx::{PgSqlErrorCode::ERRCODE_RAISE_EXCEPTION, Spi, ereport},
+    std::io::{Write, stderr},
+    std::mem::DropGuard,
+};
+
+#[cfg(feature = "pg_test")]
+#[pg_extern(sql = false)]
+unsafe fn test_s3_dispatched_read(
+    index: PgRelation,
+    worker: bool,
+    nested: bool,
+    expected_error: &str,
+) -> bool {
+    let oid = index.oid();
+    let expect_diagnostic = !expected_error.is_empty();
+    let runtime = PgTokioRuntime::new().unwrap();
+    let worker = worker.then(|| (HeldInterrupts::hold(), runtime.enter_mpp_worker()));
+    let read = runtime.spawn(async move {
+        assert!(!is_main_thread());
+        // We intentionally do NOT use `impl_safe_drop!` because this worker must signal even on unwind.
+        let _notify = DropGuard::new((), |_| {
+            let _ = writeln!(stderr(), "S3 read returned to submitter");
+        });
+        let result = try_run_on_main_thread_with(
+            |_| {
+                assert!(is_main_thread());
+                if nested {
+                    return Ok(Spi::get_one::<bool>("SELECT nested_scan(1)")
+                        .unwrap()
+                        .unwrap());
+                }
+                let index = PgSearchRelation::with_lock(oid, pg_sys::AccessShareLock as _);
+                let reader = SearchIndexReader::empty(&index, MvccSatisfies::Snapshot).unwrap();
+                Ok(reader
+                    .segment_readers()
+                    .iter()
+                    .any(|segment| segment.alive_bitset().is_some()))
+            },
+            |message| message,
+        );
+        if nested {
+            let cancelled = result.is_err() && !expect_diagnostic;
+            assert_eq!(cancel_pending(), cancelled);
+            let mut entered = false;
+            let probe = try_run_on_main_thread_with(
+                |_| {
+                    entered = true;
+                    Ok(())
+                },
+                |message| message,
+            );
+            assert_eq!(entered, !cancelled);
+            assert_eq!(probe.is_err(), cancelled);
+        }
+        result
+    });
+    let result = runtime.block_on(read);
+    runtime.shutdown_workers();
+    let result = result.unwrap();
+    if let Some((held, guard)) = worker {
+        guard.finish(held);
+    } else {
+        check_for_interrupts();
+    }
+    if expect_diagnostic {
+        assert_eq!(result.unwrap_err(), expected_error);
+        // Roll back the failed SPI call in the test's PL/pgSQL exception block.
+        ereport!(ERROR, ERRCODE_RAISE_EXCEPTION, "worker diagnostic verified");
+    }
+    result.unwrap()
+}
+
+#[cfg(feature = "pg_test")]
 #[pg_extern(sql = false)]
 unsafe fn test_s3_stale_mask_publication(index: PgRelation) {
     let index = PgSearchRelation::with_lock(index.oid(), pg_sys::AccessShareLock as _);

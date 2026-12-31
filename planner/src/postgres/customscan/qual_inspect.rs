@@ -1048,13 +1048,7 @@ pub fn extract_quals(
                     return None;
                 }
 
-                state.uses_heap_expr = true;
-                state.uses_tantivy_to_query = true;
-                Some(Qual::HeapExpr {
-                    expr_node: node,
-                    expr_desc: deparse_expr(Some(context), indexrel, node),
-                    search_query_input: Box::new(SearchQueryInput::All),
-                })
+                heap_expr(context, rti, node, indexrel, external_is_special, state)
             } else {
                 None
             }
@@ -1251,13 +1245,7 @@ pub fn extract_quals(
             // Generic plans keep optional-filter guards as parameter expressions,
             // which can include casts. Evaluate them at execution like OpExpr predicates.
             if state.ann_null_tests.contains(&node) || unsafe { (*nulltest).arg.contains_param() } {
-                state.uses_heap_expr = true;
-                state.uses_tantivy_to_query = true;
-                return Some(Qual::HeapExpr {
-                    expr_node: node,
-                    expr_desc: deparse_expr(Some(context), indexrel, node),
-                    search_query_input: Box::new(SearchQueryInput::All),
-                });
+                return heap_expr(context, rti, node, indexrel, external_is_special, state);
             }
             // Note: PushdownField::try_new requires PlannerInfo
             if let Some(root) = context.planner_info() {
@@ -1363,6 +1351,29 @@ pub fn extract_quals(
         // we don't understand this clause so we can't do anything
         _ => None,
     }
+}
+
+/// Create a HeapExpr for `node`, or an ExternalVar if `node` reads a column of another table
+fn heap_expr(
+    context: &PlannerContext,
+    rti: pg_sys::Index,
+    node: *mut pg_sys::Node,
+    indexrel: &PgSearchRelation,
+    external_is_special: bool,
+    state: &mut QualExtractState,
+) -> Option<Qual> {
+    // The scan has only the row of `rti`, so the join has to evaluate this filter.
+    if node.collect_rtis().iter().any(|&other| other != rti) {
+        return external_is_special.then_some(Qual::ExternalVar);
+    }
+
+    state.uses_heap_expr = true;
+    state.uses_tantivy_to_query = true;
+    Some(Qual::HeapExpr {
+        expr_node: node,
+        expr_desc: deparse_expr(Some(context), indexrel, node),
+        search_query_input: Box::new(SearchQueryInput::All),
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1715,41 +1726,20 @@ unsafe fn try_pushdown(
 
     if pushdown_result.is_none() {
         let references_relation = opexpr_node.contains_relation_reference(rti);
-        let has_param = opexpr_node.contains_param();
-        // DECISION POINT: Predicate cannot be pushed down to index
-        // Check if this expression references our relation
-        if references_relation {
-            // Check if custom scan for non-indexed fields is enabled
-            if !gucs::enable_filter_pushdown() {
-                return None;
-            }
+        if references_relation && !gucs::enable_filter_pushdown() {
+            return None;
+        }
 
-            // We do use search (with heap filtering)
-            state.uses_heap_expr = true;
-            state.uses_tantivy_to_query = true;
-
-            // Create HeapExpr: predicate will be evaluated via heap access
-            // This is slower but necessary for non-indexed fields
-            Some(Qual::HeapExpr {
-                expr_node: opexpr_node,
-                expr_desc: deparse_expr(Some(context), indexrel, opexpr_node),
-                search_query_input: Box::new(SearchQueryInput::All),
-            })
-        } else if has_param {
-            // Predicate doesn't reference our relation (e.g., $2 = 0 in prepared statements)
-            // Check if it contains PARAM nodes - if so, create a HeapExpr that will be evaluated at execution
-            // This prevents qual extraction from failing entirely when we have
-            // expressions like: description @@@ $1 AND $2 = 0
-
-            // Create HeapExpr for parameter expressions
-            // These will be evaluated by PostgreSQL's executor at runtime
-            state.uses_heap_expr = true;
-            state.uses_tantivy_to_query = true;
-            Some(Qual::HeapExpr {
-                expr_node: opexpr_node,
-                expr_desc: deparse_expr(Some(context), indexrel, opexpr_node),
-                search_query_input: Box::new(SearchQueryInput::All),
-            })
+        // A filter like `$2 = 0` reads no column, but the value of `$2` isn't known at planning.
+        if references_relation || opexpr_node.contains_param() {
+            heap_expr(
+                context,
+                rti,
+                opexpr_node,
+                indexrel,
+                convert_external_to_special_qual,
+                state,
+            )
         } else if convert_external_to_special_qual {
             Some(Qual::ExternalExpr)
         } else {
@@ -1886,13 +1876,7 @@ unsafe fn booltest(
     // evaluate the boolean test via heap access instead of abandoning the custom scan.
     if node.contains_relation_reference(rti) {
         if gucs::enable_filter_pushdown() {
-            state.uses_heap_expr = true;
-            state.uses_tantivy_to_query = true;
-            return Some(Qual::HeapExpr {
-                expr_node: node,
-                expr_desc: deparse_expr(Some(context), indexrel, node),
-                search_query_input: Box::new(SearchQueryInput::All),
-            });
+            return heap_expr(context, rti, node, indexrel, external_is_special, state);
         }
     } else if external_is_special {
         return Some(Qual::ExternalVar);

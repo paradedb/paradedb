@@ -1,0 +1,57 @@
+---
+title: "0.28.5"
+description: "ParadeDB release notes for 0.28.5"
+---
+
+See GitHub release: [v0.28.5](https://github.com/paradedb/paradedb/releases/tag/v0.28.5)
+
+## Breaking Changes 🚨 {#breaking-changes}
+
+- During index cleanup, `VACUUM` now waits for earlier searches and mergers to finish even when it removes no index entries. This protects readers that may still see entries removed by an interrupted `VACUUM`.
+
+## New Features ✨ {#new-features}
+
+### Capped counts
+
+`pdb.agg()` counts rows up to a limit with `{"count": {"up_to": N}}`: `pdb.agg('{"count": {"up_to": 1000}}')`. The count reports at most `N` with a `relation` of `"gte"` or `"eq"`. Eligible scans can stop early once `N + 1` matching rows have been counted. It works with an aggregate `FILTER` and as a window function.
+
+### Capped counts over joins
+
+`pdb.agg('{"count": {"up_to": N}}')` works over joins: it counts the joined rows up to `N`, and the join stops once `N + 1` rows are counted.
+
+### Other Changes
+
+- Join Scan and `GROUP BY ... ORDER BY MIN(distance) LIMIT k` vector searches can now use the vector index when an uncorrelated scalar subquery supplies the query vector (#8013).
+
+- [Disjunction Max](/reference/full-text/disjunction-max) scores a group of search predicates by its best match. Use `(title ||| 'fox' OR description ||| 'fox')::pdb.dismax(0.1)` to add 10% of the other matching score.
+
+## Stability Improvements 💪 {#stability-improvements}
+
+### Negated searches and self-join scoring
+
+- Negated searches on columnar scalar fields now exclude `NULL` values consistently in generic prepared plans and V1 `paradedb.disjunction_max` queries.
+- Fixed a crash when PostgreSQL eliminates a self-join in a query that selects `pdb.score` (#6687).
+
+### Other Changes
+
+- Fixed an internal planning error on multi-table vector distance joins (including grouped `MIN` vector distance pushdown) when a sibling join has no equi-join keys.
+
+- When a `GROUP BY`, a `DISTINCT`, an aggregate, a window function, a Top K `ORDER BY`, `pdb.agg()` or `pdb.exists()` needs a text or JSON field without columnar storage, the warning or error now shows the field and the index, also over a join. Its `HINT` shows how to add `'columnar=true'` and keep the tokenizer and its options. When a Top K `ORDER BY` column isn't in the index, the `HINT` shows how to add it. A Top K warning gives a remedy only when it keeps the query's results.
+
+- The Join Scan warning for an unsupported `ORDER BY` column now shows the column and the cause. If the column is missing from the index or isn't columnar, the `HINT` shows how to change the index definition. Join Scan and Top K warnings also show the column's type when it can't be sorted, such as `jsonb` or `char(n)`.
+
+- When a query does not imply the `WHERE` clause of a partial index, the Aggregate Scan and Join Scan warnings now show the index and its `WHERE` clause. The `HINT` shows how to recreate the index without the clause. When Aggregate Scan cannot read a table of a join, the warning now shows the table and its type, for example `orders AS o is a partitioned table`. It also lists the table aliases of the join.
+
+- `pdb.agg()` now reads a `visibility` passed as a query parameter. It was ignored once a prepared statement switched to a generic plan. For prepared statements, pass `visibility` as a literal or a bare parameter such as `$1`. An expression that works with a custom plan can fail when PostgreSQL switches to a generic plan.
+
+- Fixed partial BM25 index detection when the indexed table is not the first relation in a query by remapping `rd_indpred` `Var` nodes to the scanned relation's range-table index.
+
+- Join Scan no longer runs in a subquery, CTE or `UNION` branch that has no `LIMIT` of its own when the enclosing query can read all of its rows, such as a `UNION` under `COUNT(*)`, a `MATERIALIZED` CTE or a cursor over a `UNION`. PostgreSQL's own join runs instead. These joins could fail with `Resources exhausted`. This is not a memory limit: a Join Scan under a `LIMIT` can still exceed `work_mem`, because its hash join loads the build side first.
+
+- When a Join Scan or an Aggregate Scan needs more memory than `work_mem` allows, the error's `HINT` now gives the statement to run. It's `SET paradedb.spill_to_disk = on` when spilling makes room, plus a higher `work_mem` in case the query still fails. Otherwise, it's a higher `work_mem`. An error in an MPP worker always suggests a higher `work_mem`. Its error code is `insufficient_resources`.
+
+- New searches can proceed while `VACUUM` waits for earlier readers and mergers to finish.
+
+- Fixed `NOT (path <@ ...)` on an indexed `ltree` column returning rows where the column is `NULL`. A row-level security policy with this predicate also showed these rows.
+
+- A filter expression over an aliased join, such as `(a JOIN b ON ...) AS j`, no longer fails with `stack depth limit exceeded`. The warning for a filter over a whole row, such as `items::text LIKE '%red%'`, shows the table name instead of the index name.

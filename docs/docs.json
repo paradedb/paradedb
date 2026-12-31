@@ -16,7 +16,7 @@
   "navigation": {
     "versions": [
       {
-        "version": "v0.28.4",
+        "version": "v0.28.5",
         "tabs": [
           {
             "tab": "Start",
@@ -141,15 +141,16 @@
                       "reference/full-text/range-term",
                       "reference/full-text/more-like-this",
                       "reference/full-text/query-parser",
-                      "reference/full-text/all",
-                      "reference/full-text/query-builder"
+                      "reference/full-text/all"
                     ]
                   },
                   {
-                    "group": "Relevance Tuning",
+                    "group": "Relevance Scoring",
                     "pages": [
                       "reference/full-text/score",
-                      "reference/full-text/relevance-tuning"
+                      "reference/full-text/boosting",
+                      "reference/full-text/disjunction-max",
+                      "reference/full-text/constant-scoring"
                     ]
                   },
                   "reference/full-text/highlight",
@@ -338,6 +339,7 @@
                   {
                     "group": "v0.28",
                     "pages": [
+                      "project/changelog/0.28.5",
                       "project/changelog/0.28.4",
                       "project/changelog/0.28.3",
                       "project/changelog/0.28.2",

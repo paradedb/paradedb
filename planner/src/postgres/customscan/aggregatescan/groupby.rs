@@ -356,7 +356,8 @@ fn unresolved_reason(
     is_unnest: bool,
 ) -> Result<CustomScanBuildError, CustomScanBuildError> {
     let Some(hf) = source.resolve_heap_field(ResTarget::Field(name)) else {
-        return Ok(format!("grouping column {name} is missing from index").into());
+        let reason = format!("grouping column {name} is missing from index");
+        return Ok(source.unreadable(ResTarget::Field(name), reason));
     };
     if hf.field.field_type().is_numeric() {
         return Err(format!("grouping field {name} is numeric, which is not supported").into());
@@ -369,10 +370,9 @@ fn unresolved_reason(
         return Ok(CustomScanBuildError::NotColumnar(field));
     }
     if hf.data.is_array && !is_unnest {
-        return Err(format!(
+        return Err(CustomScanBuildError::Fixable(format!(
             "grouping field {name} is an array, which requires UNNEST() to be used in GROUP BY"
-        )
-        .into());
+        )));
     }
     if matches!(
         hf.data.source,

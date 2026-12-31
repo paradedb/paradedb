@@ -60,10 +60,9 @@ MODEL_GROUPS = {
         "DocumentChunk",
         "document_chunks",
     ),
-    "reference__full-text__score__group-003": ("Order", "orders"),
+    "snippets__orders-setup__group-001": ("Order", "orders"),
     EXTERNAL + "group-001": ("MockItemGeo", "mock_items_geo"),
     EXTERNAL + "group-003": ("MockItemPath", "mock_items_paths"),
-    "reference__indexing__field-types__arrays__group-001": ("ArrayDemo", "array_demo"),
 }
 MODEL_PAGES = {
     name.split("__group-")[0].replace("__", "/") + ".mdx" for name in MODEL_GROUPS
@@ -237,14 +236,6 @@ def sql_sources(outside, setups):
         )
         if not sources[page]:
             raise ValueError(f"Missing SQL setup in {page}")
-    if not any(
-        key.startswith("reference/joins/overview.mdx::")
-        and fence["body"].strip() == sources["orders"].strip()
-        for key, fence in outside.items()
-    ):
-        raise ValueError(
-            "The joins and joined scores examples must use the same orders setup"
-        )
     return sources
 
 
@@ -413,9 +404,7 @@ def setup_examples(groups):
                 raise ValueError(f"Duplicate {title} tab in {name}")
             (_, command), *mapping = FENCE_PATTERN.findall(content)
             commands[target] = command
-            if target == "sql" or (
-                model == "ArrayDemo" and target in {"rails", "prisma"}
-            ):
+            if target == "sql":
                 if mapping:
                     raise ValueError(f"Unexpected mapping in {name} ({title})")
                 continue
@@ -433,7 +422,6 @@ def setup_examples(groups):
 
 
 TYPESCRIPT_TABLES = {
-    "ArrayDemo": "arrayDemo",
     "Order": "orders",
     "MockItemGeo": "mockItemsGeo",
     "MockItemPath": "mockItemsPaths",
@@ -448,7 +436,11 @@ def with_models(target, body, models):
         variable = (
             TYPESCRIPT_TABLES.get(model) if target in {"prisma", "drizzle"} else model
         )
-        if target in definitions and variable and re.search(rf"\b{variable}\b", body):
+        # Django reverse lookups reference a related model by its lowercase name.
+        reverse = target == "django" and re.search(rf"\b{model.lower()}__", body)
+        if target in definitions and (
+            reverse or (variable and re.search(rf"\b{variable}\b", body))
+        ):
             body = definitions[target] + "\n" + body
     return body
 
@@ -474,6 +466,10 @@ def extract():
     setups, models = setup_examples(groups)
     sources = sql_sources(outside, setups)
     counts = Counter()
+    group_setup = exceptions["group_setup"]
+    for name in group_setup:
+        if name not in groups:
+            raise ValueError(f"Unknown setup target: {name}")
     for name, group in groups.items():
         if name in IGNORED_CODEGROUPS or not any(
             classify(info) for info, _ in FENCE_PATTERN.findall(group)
@@ -483,8 +479,13 @@ def extract():
             snippets = setups[name] if name in setups else extract_snippets(group)
         except ValueError as error:
             raise ValueError(f"{name}: {error}") from error
+        setup = "".join(
+            (extract_snippets(groups[key])["sql"] if key in groups else outside[key]["body"])
+            + "\n"
+            for key in group_setup.get(name, [])
+        )
         (OUTPUT_ROOT / "fixtures" / f"{name}.sql").write_text(
-            snippet_setup(snippets["sql"], sources)
+            snippet_setup(setup + snippets["sql"], sources) + setup
         )
         for target, body in snippets.items():
             if name.startswith(SYNONYMS):

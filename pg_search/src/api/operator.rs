@@ -66,6 +66,7 @@ mod andandand;
 mod atatat;
 pub(crate) mod boost;
 pub(crate) mod const_score;
+mod dismax;
 mod eqeqeq;
 mod expand;
 pub(crate) mod fuzzy;

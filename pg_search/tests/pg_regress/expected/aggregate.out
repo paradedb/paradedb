@@ -418,7 +418,7 @@ EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF, VERBOSE)
 SELECT COUNT(DISTINCT category), SUM(price)
 FROM products
 WHERE description ||| 'laptop';
-WARNING:  Aggregate Scan not used: DISTINCT is not supported (see https://github.com/paradedb/paradedb/issues/new/choose). To disable this warning: SET paradedb.planner_warnings = 'off' (table: products)
+WARNING:  Aggregate Scan not used: DISTINCT is not supported. To disable this warning: SET paradedb.planner_warnings = 'off' (table: products)
                                                                                                    QUERY PLAN                                                                                                   
 ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
  Aggregate
@@ -440,7 +440,7 @@ WARNING:  Aggregate Scan not used: DISTINCT is not supported (see https://github
 SELECT COUNT(DISTINCT category), SUM(price)
 FROM products
 WHERE description ||| 'laptop';
-WARNING:  Aggregate Scan not used: DISTINCT is not supported (see https://github.com/paradedb/paradedb/issues/new/choose). To disable this warning: SET paradedb.planner_warnings = 'off' (table: products)
+WARNING:  Aggregate Scan not used: DISTINCT is not supported. To disable this warning: SET paradedb.planner_warnings = 'off' (table: products)
  count |        sum         
 -------+--------------------
      2 | 2799.9700000000003

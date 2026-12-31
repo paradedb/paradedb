@@ -38,7 +38,7 @@ use crate::postgres::var::{VarContext, json_path_fieldname};
 use crate::query::SearchQueryInput;
 use crate::query::heap_field_filter::HeapFieldFilter;
 use crate::query::pdb_query::pdb;
-use crate::schema::SearchIndexSchemaQueryExt;
+use crate::schema::{SearchIndexSchemaQueryExt, unscored_guard};
 use pg_sys::BoolExprType;
 use pg_sys::NullTestType::IS_NOT_NULL;
 use pg_sys::{AttrNumber, Index, PlannerInfo, RestrictInfo};
@@ -431,11 +431,7 @@ impl NegationContext {
 /// Negate a search predicate that is NULL where `null_guard` doesn't match.
 fn guarded_negation(input: SearchQueryInput, null_guard: SearchQueryInput) -> SearchQueryInput {
     SearchQueryInput::Boolean {
-        // The guard filters NULLs without changing relevance scores.
-        must: vec![SearchQueryInput::ConstScore {
-            query: Box::new(null_guard),
-            score: 0.0,
-        }],
+        must: vec![unscored_guard(null_guard)],
         should: Default::default(),
         must_not: vec![input],
         minimum_should_match: None,
@@ -1540,7 +1536,7 @@ unsafe fn opexpr(
 
 /// A search operator works on a field of the index, so an expression that the index does not
 /// have can't be its left side.
-unsafe fn report_unindexed_lhs(
+pub unsafe fn report_unindexed_lhs(
     context: &PlannerContext,
     indexrel: &PgSearchRelation,
     opexpr: &OpExpr,

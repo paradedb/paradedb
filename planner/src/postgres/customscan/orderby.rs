@@ -39,7 +39,7 @@ use crate::postgres::customscan::collation_semantics::{CollationOperation, colla
 use crate::postgres::customscan::node::CustomScanNodeExt;
 use crate::postgres::customscan::score_funcoids;
 use crate::postgres::customscan::vector_sort::{VectorSortDecline, VectorSortReason};
-use crate::postgres::deparse::node_to_string_owned;
+use crate::postgres::deparse::{PlannerContext, deparse_expr, node_to_string_owned};
 use crate::postgres::index::is_partitioned_index;
 use crate::postgres::node::{NodeExt, WalkControl};
 use crate::postgres::rel::PgSearchRelation;
@@ -140,6 +140,30 @@ impl PathKeyInfo {
             }
             PathKeyInfo::None | PathKeyInfo::Unusable(_) => None,
         }
+    }
+
+    /// Finds the ORDER BY expression that Top K cannot sort by, for the planner warning.
+    pub unsafe fn with_unsorted_expression(
+        mut self,
+        root: *mut pg_sys::PlannerInfo,
+        context: &SourceContext,
+    ) -> Self {
+        let (position, fixable) = match &mut self {
+            PathKeyInfo::Unusable(UnusableReason::PrefixOnly { matched, fixable }) => {
+                (*matched, fixable)
+            }
+            PathKeyInfo::Unusable(UnusableReason::NotSortable { fixable }) => (0, fixable),
+            _ => return self,
+        };
+        let pathkeys = PgList::<pg_sys::PathKey>::from_pg((*root).query_pathkeys);
+        // Indexing the expression does not help a query with too many keys.
+        if fixable.is_none()
+            && pathkeys.len() <= MAX_TOPK_FEATURES
+            && let Some(pathkey) = pathkeys.get_ptr(position)
+        {
+            *fixable = unsorted_pathkey(root, context, (*pathkey).pk_eclass);
+        }
+        self
     }
 
     /// The ORDER BY field that Top K cannot sort by, when it is not indexed or not columnar.
@@ -475,11 +499,11 @@ where
         // If the collation for this pathkey isn't "safe" (C-like), then we can't pushdown as Tantivy uses byte ordering
         let collation = (*equivclass).ec_collation;
         if !collation_supports(collation, CollationOperation::Ordering) {
-            if pathkey_styles.is_empty() {
-                return PathKeyInfo::Unusable(UnusableReason::UnsafeCollation);
-            } else {
+            // The warning for a vector distance covers its tiebreakers.
+            if let Some(OrderByStyle::VectorDistance { .. }) = pathkey_styles.first() {
                 return PathKeyInfo::UsablePrefix(pathkey_styles, None);
             }
+            return PathKeyInfo::Unusable(UnusableReason::UnsafeCollation);
         }
 
         for member in members.iter_ptr() {
@@ -689,16 +713,98 @@ unsafe fn fixable_sort_field(
             UnreadableField::not_indexed(shown, index, name, (*column).vartype)
         }
     };
+    Some(shared_by_partitions(root, context.heap_rti, index, field))
+}
+
+/// The expression of an ORDER BY key, as an expression over the table in `context`.
+unsafe fn unsorted_pathkey(
+    root: *mut pg_sys::PlannerInfo,
+    context: &SourceContext,
+    class: *mut pg_sys::EquivalenceClass,
+) -> Option<UnreadableField> {
+    let index = context.indexrel()?;
+    let members = PgList::<pg_sys::EquivalenceMember>::from_pg((*class).ec_members);
+    members.iter_ptr().find_map(|member| {
+        let expr = strip_identity_wrappers(member_sort_expr(member));
+        let var = *expr.collect_nodes::<pg_sys::Var>().first()?;
+        let varno = (*var).varno as pg_sys::Index;
+        let expr = translate_ancestor_expression(root, expr, varno, context.heap_rti)?;
+        let sortable = extract_any_var_from_expr(expr).is_some();
+        let field = unsorted_expression(root, context, expr, sortable)?;
+        Some(shared_by_partitions(root, context.heap_rti, index, field))
+    })
+}
+
+/// The ORDER BY expression `expr`, which no index field sorts. `sortable` is whether the scan can
+/// sort by it once it's indexed. `None` for a plain column, a vector distance, a subquery, a
+/// parameter, or an expression that doesn't read only the columns of this table.
+pub unsafe fn unsorted_expression(
+    root: *mut pg_sys::PlannerInfo,
+    context: &SourceContext,
+    expr: *mut pg_sys::Node,
+    sortable: bool,
+) -> Option<UnreadableField> {
+    let vars = expr.collect_nodes::<pg_sys::Var>();
+    let one_table = vars
+        .iter()
+        .all(|var| (**var).varno as pg_sys::Index == context.heap_rti && (**var).varattno > 0);
+    let unsupported = expr.any(|node| match (*node).type_ {
+        pg_sys::NodeTag::T_SubPlan
+        | pg_sys::NodeTag::T_AlternativeSubPlan
+        | pg_sys::NodeTag::T_Param
+        | pg_sys::NodeTag::T_Aggref
+        | pg_sys::NodeTag::T_WindowFunc => true,
+        // The remedy for a vector distance is to index the vector column.
+        pg_sys::NodeTag::T_OpExpr => {
+            VectorMetric::from_opoid((*node.cast::<pg_sys::OpExpr>()).opno).is_some()
+        }
+        _ => false,
+    });
+    if vars.is_empty() || !one_table || unsupported || nodecast!(Var, expr).is_some() {
+        return None;
+    }
+    // The deparsed text has no COLLATE and no PlaceHolderVar, so an index on it does not match.
+    let deparses_fully = !expr.any(|node| match (*node).type_ {
+        pg_sys::NodeTag::T_PlaceHolderVar => true,
+        pg_sys::NodeTag::T_RelabelType => {
+            let cast = &*node.cast::<pg_sys::RelabelType>();
+            cast.resultcollid != pg_sys::exprCollation(cast.arg.cast())
+        }
+        _ => false,
+    });
+    let indexable = sortable
+        && deparses_fully
+        && !pg_sys::contain_mutable_functions(expr)
+        && !pg_sys::expression_returns_set(expr);
+    Some(UnreadableField::unsorted_expression(
+        deparse_expr(
+            Some(&PlannerContext::from_planner(root)),
+            &context.heaprel,
+            expr,
+        ),
+        context.indexrel()?,
+        pg_sys::exprType(expr),
+        indexable,
+    ))
+}
+
+/// The partitions of a table share one text when their indexes have one parent index.
+unsafe fn shared_by_partitions(
+    root: *mut pg_sys::PlannerInfo,
+    rti: pg_sys::Index,
+    index: &PgSearchRelation,
+    field: UnreadableField,
+) -> UnreadableField {
     // The planner gives the table of a partition, so finding it reads no catalog.
     let children = (*root).append_rel_array;
     if (*index.rd_rel).relispartition
         && !children.is_null()
-        && let Some(child) = (*children.add(context.heap_rti as usize)).as_ref()
+        && let Some(child) = (*children.add(rti as usize)).as_ref()
         && child.parent_reloid != pg_sys::InvalidOid
     {
-        return Some(field.shared_through(child.parent_reloid));
+        return field.shared_through(child.parent_reloid);
     }
-    Some(field)
+    field
 }
 
 /// Check if the query is a valid Top K query compatible with ParadeDB execution.

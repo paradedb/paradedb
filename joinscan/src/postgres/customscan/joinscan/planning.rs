@@ -30,7 +30,9 @@ use super::build::{
     JoinNode, JoinSource, JoinSourceCandidate, JoinType, PlannerRootId, RelNode, RelationAlias,
     UnnestNode,
 };
-use super::predicate::{all_vars_are_fast_fields_recursive, resolve_join_conditions};
+use super::predicate::{
+    all_vars_are_fast_fields_recursive, resolve_join_conditions, unreadable_expr,
+};
 use super::privdat::{OutputColumnInfo, PrivateData};
 use super::window_func::{WindowAggDef, WindowAggId, WindowAggList, extract_window_agg};
 use crate::postgres::customscan::datafusion::translator::PredicateTranslator;
@@ -47,9 +49,13 @@ use crate::nodecast;
 use crate::postgres::catalog::format_type_name;
 use crate::postgres::columnar_remedy::{UnreadableField, is_sortable_type};
 use crate::postgres::customscan::CustomScan;
+use crate::postgres::customscan::aggregatescan::CustomScanBuildError;
 use crate::postgres::customscan::basescan::projections::score::is_score_func;
-use crate::postgres::customscan::collation_semantics::{CollationOperation, collation_supports};
+use crate::postgres::customscan::collation_semantics::{
+    CollationOperation, collation_supports, order_by_collation_text,
+};
 use crate::postgres::customscan::opexpr::lookup_operator;
+use crate::postgres::customscan::orderby::unsorted_expression;
 use crate::postgres::customscan::pullup::{Access, ResTarget, SourceContext};
 use crate::postgres::customscan::qual_inspect::{
     PlannerContext, QualExtractState, extract_quals, has_leaky_heap_filter,
@@ -58,6 +64,7 @@ use crate::postgres::customscan::qual_inspect::{
 use crate::postgres::customscan::range_table::{bms_iter, get_rte};
 use crate::postgres::customscan::score_funcoids;
 use crate::postgres::customscan::vector_sort::{VectorSortDecline, VectorSortReason};
+use crate::postgres::planner_warnings::WarningText;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::rel_get_paradedb_index;
 use crate::postgres::utils::{missing_partial_index_predicate, strip_wrappers};
@@ -756,7 +763,7 @@ unsafe fn collect_join_sources_join_rel(
             Ok(v) => v,
             Err(e) => {
                 crate::postgres::customscan::joinscan::JoinScan::add_planner_warning(
-                    e.to_string(),
+                    WarningText::from(e.to_string()).or_feature_request(),
                     (),
                 );
                 return None;
@@ -822,7 +829,7 @@ unsafe fn collect_join_sources_join_rel(
         let mut plan = RelNode::Join(Box::new(join_node));
         if let Err(reason) = rewrite_and_validate_join_keys(&mut plan, root) {
             crate::postgres::customscan::joinscan::JoinScan::add_planner_warning(
-                format!("join cannot be pushed down: {reason}"),
+                reason.text(|reason| format!("join cannot be pushed down: {reason}")),
                 (),
             );
             return None;
@@ -1334,7 +1341,7 @@ fn confirm_numeric_pushdown_safe(
     outer_ir: &PgSearchRelation,
     inner_ff: &WhichFastField,
     inner_ir: &PgSearchRelation,
-) -> Result<(), String> {
+) -> Result<(), CustomScanBuildError> {
     match (outer_ff.field_type(), inner_ff.field_type()) {
         (
             Some(SearchFieldType::Numeric64(_, outer_scale)),
@@ -1343,21 +1350,21 @@ fn confirm_numeric_pushdown_safe(
             if outer_scale == inner_scale {
                 Ok(())
             } else {
-                Err("join key NUMERIC columns use incompatible scales".to_string())
+                Err("join key NUMERIC columns use incompatible scales".into())
             }
         }
         (Some(SearchFieldType::NumericBytes(..)), Some(SearchFieldType::NumericBytes(..))) => {
             if !numeric_bytes_layouts_differ(outer_ff, outer_ir, inner_ff, inner_ir) {
                 Ok(())
             } else {
-                Err(
+                Err(CustomScanBuildError::Fixable(
                     "join key NUMERIC columns are stored in different byte layouts; \
                              reindex the older index"
-                        .to_string(),
-                )
+                        .into(),
+                ))
             }
         }
-        _ => Err("join keys use incompatible representations".to_string()),
+        _ => Err("join keys use incompatible representations".into()),
     }
 }
 
@@ -1367,7 +1374,7 @@ fn confirm_numeric_pushdown_safe(
 pub(crate) fn rewrite_and_validate_join_keys(
     plan: &mut RelNode,
     root: *mut pg_sys::PlannerInfo,
-) -> Result<(), String> {
+) -> Result<(), CustomScanBuildError> {
     if !plan.rewrite_pruned_join_keys(root) {
         return Err("a semi/anti join prunes columns required by an outer join key and no equivalent output-visible column was found".into());
     }
@@ -1382,7 +1389,7 @@ pub(crate) fn rewrite_and_validate_join_keys(
             let Some(((left_source, left_attno), (right_source, right_attno))) =
                 key.resolve_against(&j.left, &j.right)
             else {
-                result = Err("failed to resolve join keys against base relations".to_string());
+                result = Err("failed to resolve join keys against base relations".into());
                 return Ok(TreeNodeRecursion::Stop);
             };
 
@@ -1395,12 +1402,17 @@ pub(crate) fn rewrite_and_validate_join_keys(
                 right.resolve_fast_field(ResTarget::Attno(right_attno), Access::Scalar);
 
             let (Some(left_resolved), Some(right_resolved), Some(left_ir), Some(right_ir)) = (
-                left_resolved,
-                right_resolved,
+                &left_resolved,
+                &right_resolved,
                 left.indexrel(),
                 right.indexrel(),
             ) else {
-                result = Err("join conditions must reference columnar indexed fields".to_string());
+                let (source, attno) = match left_resolved {
+                    None => (&left, left_attno),
+                    Some(_) => (&right, right_attno),
+                };
+                let reason = "join conditions must reference columnar indexed fields".to_string();
+                result = Err(source.unreadable(ResTarget::Attno(attno), reason));
                 return Ok(TreeNodeRecursion::Stop);
             };
 
@@ -2219,9 +2231,10 @@ pub(super) unsafe fn validate_order_by(
         // If a collation isn't "safe" (C-like), then we can't pushdown as Tantivy uses byte ordering
         let collation = equivclass.ec_collation;
         if !collation_supports(collation, CollationOperation::Ordering) {
-            return Err(JoinDeclineReason::new(
+            return Err(JoinDeclineReason::new(order_by_collation_text(
                 "JoinScan not used: ORDER BY columns must have a byte-ordered (C-like) collation",
-            ));
+                join_clause.has_distinct,
+            )));
         }
 
         let mut candidate_decline: Option<JoinDeclineReason> = None;
@@ -2334,7 +2347,7 @@ pub(super) unsafe fn validate_order_by(
                         }
                         // The vector warnings need a LIMIT at this query level, as in Base Scan.
                         let limit_decline = || {
-                            JoinDeclineReason::new(
+                            JoinDeclineReason::fixable(
                                 "JoinScan not used: vector distance ORDER BY requires a LIMIT clause",
                             )
                         };
@@ -2479,9 +2492,13 @@ pub(super) unsafe fn validate_order_by(
                         "JoinScan not used: unsupported ORDER BY expression shape containing pdb.score(); only standalone pdb.score() or sums of pdb.score() across tables ('pdb.score(a) + pdb.score(b)') are supported",
                     ));
                 } else if candidate_decline.is_none() {
-                    candidate_decline = Some(JoinDeclineReason::new(
-                        "JoinScan not used: unsupported ORDER BY expression shape; expressions must be columnar fields, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>)",
-                    ));
+                    let field = sources
+                        .iter()
+                        .find_map(|source| unsorted_expression(root, source, expr, true));
+                    candidate_decline = Some(JoinDeclineReason::new(match field {
+                        Some(field) => field.text(|reason| format!("JoinScan not used: {reason}")),
+                        None => "JoinScan not used: unsupported ORDER BY expression shape; expressions must be columnar fields, indexed expressions, pdb.score() / sums of pdb.score(), or vector distance expressions (<->, <=>, <#>)".into(),
+                    }));
                 }
             }
         }
@@ -2749,9 +2766,9 @@ pub(crate) unsafe fn resolve_target_entry_expr(
                 .is_some_and(|u| sources.iter().any(|s| s.heap_rti == u.source_rti.0))
             };
         if !is_fast {
-            return Err(JoinDeclineReason::new(
-                "JoinScan not used: target list column is not columnar",
-            ));
+            // Without DISTINCT, Postgres reads the column from the table.
+            let reason = "DISTINCT columns must be columnar indexed";
+            return Err(unreadable_expr(expr, &sources, reason).into());
         }
         return Ok(ResolvedExpr::Column {
             rti: varno,
@@ -2833,12 +2850,12 @@ pub(crate) unsafe fn resolve_target_entry_expr(
             match extract_window_agg(*wf, root, plan, WindowAggId::nested(0, ordinal)) {
                 Ok(wa) => window_deps.push(wa),
                 Err(e) => {
-                    return Err(JoinDeclineReason::new(e.text(|reason| {
+                    return Err(JoinDeclineReason::from_error(e, |reason| {
                         format!(
                             "JoinScan declined: window function in target list \
                              expression cannot be absorbed: {reason} (tables: {tables_str})"
                         )
-                    })));
+                    }));
                 }
             }
         }
@@ -2912,10 +2929,11 @@ pub(crate) unsafe fn resolve_target_entry_expr(
         }
     }
     if let Some((col, varno, varattno, heaprelid)) = non_fast_col_info {
+        let reason = format!("target list expression depends on '{col}' which is not columnar");
         return pg_project_or_decline(
             expr,
             plan_for_pg_project_fallback,
-            format!("target list expression depends on '{col}' which is not columnar"),
+            unreadable_expr(expr, &sources, &reason),
         )
         .inspect_err(|_| {
             pgrx::debug1!(
@@ -2998,29 +3016,32 @@ pub(crate) unsafe fn resolve_target_entry_expr(
 unsafe fn pg_project_or_decline(
     expr: *mut pg_sys::Node,
     plan: Option<&RelNode>,
-    why: String,
+    why: impl Into<CustomScanBuildError>,
 ) -> Result<ResolvedExpr, JoinDeclineReason> {
+    let why = why.into();
     let Some(plan) = plan else {
-        return Err(JoinDeclineReason::new(format!("JoinScan not used: {why}")));
+        return Err(why.into());
     };
     can_pg_project(expr, plan)
         .map(|()| ResolvedExpr::PgProjected)
         .map_err(|cause| {
-            JoinDeclineReason::new(format!(
-                "JoinScan not used: {why}, and Postgres can't compute it after the scan because it {cause}"
-            ))
+            JoinDeclineReason::from_error(why, |why| {
+                format!(
+                    "JoinScan not used: {why}, and Postgres can't compute it after the scan because it {cause}"
+                )
+            })
         })
 }
 
-/// Returns `Some(entries)` if all DISTINCT columns are fast fields, `None` otherwise.
-/// When there is no DISTINCT clause, returns `Some(vec![])`.
+/// Returns the entries if all DISTINCT columns are fast fields, or the reason why one is not.
+/// When there is no DISTINCT clause, returns `Ok(vec![])`.
 pub(super) unsafe fn distinct_columns_are_fast_fields(
     root: *mut pg_sys::PlannerInfo,
     plan: &RelNode,
-) -> Option<Vec<ResolvedExpr>> {
+) -> Result<Vec<ResolvedExpr>, JoinDeclineReason> {
     let parse = (*root).parse;
     if (*parse).distinctClause.is_null() {
-        return Some(vec![]);
+        return Ok(vec![]);
     }
 
     let distinct_list = PgList::<pg_sys::SortGroupClause>::from_pg((*parse).distinctClause);
@@ -3032,7 +3053,8 @@ pub(super) unsafe fn distinct_columns_are_fast_fields(
         let tle_ref = (*clause_ptr).tleSortGroupRef;
         let te = target_list
             .iter_ptr()
-            .find(|te| (**te).ressortgroupref == tle_ref)?;
+            .find(|te| (**te).ressortgroupref == tle_ref)
+            .expect("a DISTINCT clause should always have a target entry");
 
         let expr = strip_wrappers((*te).expr as *mut pg_sys::Node);
         let resolved = if expr_is_window_constant(expr) {
@@ -3040,7 +3062,7 @@ pub(super) unsafe fn distinct_columns_are_fast_fields(
             // on
             ResolvedExpr::WindowConstant
         } else {
-            resolve_target_entry_expr(expr, root, plan, false).ok()?
+            resolve_target_entry_expr(expr, root, plan, false)?
         };
         assert!(
             !matches!(resolved, ResolvedExpr::PgProjected),
@@ -3049,7 +3071,7 @@ pub(super) unsafe fn distinct_columns_are_fast_fields(
         entries.push(resolved);
     }
 
-    Some(entries)
+    Ok(entries)
 }
 
 /// Check if any pathkey (ORDER BY clause) uses paradedb.score() referencing a specific relation.

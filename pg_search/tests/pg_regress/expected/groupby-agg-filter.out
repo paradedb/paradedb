@@ -973,7 +973,7 @@ SELECT
     COUNT(DISTINCT category) AS unique_categories,
     COUNT(*) FILTER (WHERE brand ||| 'Apple') AS apple_count
 FROM filter_agg_test;
-WARNING:  Aggregate Scan not used: DISTINCT is not supported (see https://github.com/paradedb/paradedb/issues/new/choose). To disable this warning: SET paradedb.planner_warnings = 'off' (table: filter_agg_test)
+WARNING:  Aggregate Scan not used: DISTINCT is not supported. To disable this warning: SET paradedb.planner_warnings = 'off' (table: filter_agg_test)
  unique_categories | apple_count 
 -------------------+-------------
                  4 |           3

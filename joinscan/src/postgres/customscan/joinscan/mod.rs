@@ -3147,6 +3147,16 @@ fn bind_runtime_limit_offset(
     runtime_limit_offset: Option<(usize, usize)>,
 ) -> LogicalPlan {
     match runtime_limit_offset {
+        Some((_, 0)) => {
+            // `build_physical_plan` skips logical optimization (`EliminateLimit`),
+            // so `fetch == 0` must collapse to `EmptyRelation` here rather than
+            // setting `Sort.fetch = Some(0)` (which trips `TopKHeap::new`'s `k > 0`
+            // assertion) or sorting `skip` rows only to drop them.
+            LogicalPlan::EmptyRelation(datafusion::logical_expr::EmptyRelation {
+                produce_one_row: false,
+                schema: Arc::clone(logical_plan.schema()),
+            })
+        }
         Some((skip, fetch)) => {
             use datafusion::logical_expr::LogicalPlanBuilder;
             let k = skip.saturating_add(fetch);

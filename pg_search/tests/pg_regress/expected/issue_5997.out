@@ -66,8 +66,7 @@ SELECT n FROM issue_5997
 WHERE title @@@ 'doc'
 ORDER BY n::text COLLATE "C"
 LIMIT 4;
-WARNING:  the table is being sequentially scanned for this query, so performance may be slow
-if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose
+WARNING:  PostgreSQL checks each row against the search results, which can be slow. "paradedb.enable_custom_scan" is off.
   n  
 -----
    1

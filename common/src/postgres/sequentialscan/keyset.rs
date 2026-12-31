@@ -78,6 +78,13 @@ impl KeySet {
         }
     }
 
+    pub fn estimated_bytes_if_spilled(&self) -> Option<usize> {
+        match self {
+            Self::Spilled(spilled) => Some(spilled.resident_bytes),
+            _ => None,
+        }
+    }
+
     /// Does `value` belong to the set?
     pub fn contains(&self, value: &TantivyValue) -> bool {
         match self {
@@ -112,13 +119,14 @@ impl Default for KeySetBuilder {
 
 impl KeySetBuilder {
     fn push(&mut self, value: TantivyValue) {
+        let bytes = key_bytes(&value);
+        // The spill hint needs the estimated size of all keys, including hash set overhead.
+        self.resident_bytes += bytes.len() + 48;
         if let Some(sort) = self.sort.as_mut() {
-            sort.put(&key_bytes(&value));
+            sort.put(&bytes);
             return;
         }
 
-        // Rough resident-size estimate: the value plus hash-set slot overhead.
-        self.resident_bytes += key_bytes(&value).len() + 48;
         self.in_memory.insert(value);
 
         if self.resident_bytes > self.budget {
@@ -135,7 +143,7 @@ impl KeySetBuilder {
     fn finish(self) -> KeySet {
         match self.sort {
             None => KeySet::InMemory(self.in_memory),
-            Some(sort) => KeySet::Spilled(Spilled::from_sorter(sort)),
+            Some(sort) => KeySet::Spilled(Spilled::from_sorter(sort, self.resident_bytes)),
         }
     }
 }
@@ -150,6 +158,7 @@ pub struct Spilled {
     owner: ResourceOwnerStamp,
     index: Vec<IndexEntry>,
     count: usize,
+    resident_bytes: usize,
 }
 
 struct IndexEntry {
@@ -160,7 +169,7 @@ struct IndexEntry {
 
 impl Spilled {
     /// Drain the sorted keys into a `BufFile` + sparse index.
-    fn from_sorter(mut sorter: Sorter) -> Box<Self> {
+    fn from_sorter(mut sorter: Sorter, resident_bytes: usize) -> Box<Self> {
         unsafe {
             sorter.performsort();
 
@@ -192,6 +201,7 @@ impl Spilled {
                 owner,
                 index,
                 count,
+                resident_bytes,
             })
         }
     }

@@ -87,6 +87,7 @@ struct PlannerWarningState {
     successful_contexts: BTreeSet<WarningContext>,
     /// Texts built by [`shared_warning_text`].
     texts: HashMap<(pg_sys::Oid, String), WarningText>,
+    emitted_at: Option<StatementId>,
 }
 
 thread_local! {
@@ -278,6 +279,7 @@ pub fn clear_planner_warnings() {
         state.warnings.clear();
         state.successful_contexts.clear();
         state.texts.clear();
+        state.emitted_at = None;
     });
 }
 
@@ -456,7 +458,7 @@ pub fn emit_planner_warnings() {
     let in_plan_only_explain = explain_mode() == ExplainMode::PlanOnly;
 
     PLANNER_STATE.with(|state| {
-        let state = state.borrow();
+        let mut state = state.borrow_mut();
         let mut messages = Vec::new();
 
         // Flatten the map to iterate over all messages regardless of category
@@ -501,6 +503,8 @@ pub fn emit_planner_warnings() {
             return;
         }
 
+        state.emitted_at = Some(current_statement_id());
+        drop(state);
         messages.sort();
 
         if mode == crate::gucs::PlannerWarnings::Error && !in_plan_only_explain {
@@ -566,7 +570,7 @@ const NEVER: StatementId = pg_sys::TimestampTz::MIN;
 
 thread_local! {
     static PLANNING_CYCLE_ID: Cell<u64> = const { Cell::new(0) };
-    static WARNED_SEQ_SCAN_AT: Cell<StatementId> = const { Cell::new(NEVER) };
+    static WARNED_SEARCH_FILTER_AT: Cell<StatementId> = const { Cell::new(NEVER) };
     static WARNED_SPILLED_AT: Cell<StatementId> = const { Cell::new(NEVER) };
     static WARNED_STALE_VM_AT: Cell<StatementId> = const { Cell::new(NEVER) };
     static WARNED_LARGE_TERM_SET_AT: Cell<StatementId> = const { Cell::new(NEVER) };
@@ -577,24 +581,26 @@ fn current_statement_id() -> StatementId {
     unsafe { pg_sys::GetCurrentStatementStartTimestamp() }
 }
 
-fn warn_once_per_statement(warned_at: &'static LocalKey<Cell<StatementId>>, message: &str) {
-    match crate::gucs::planner_warnings() {
+fn warn_once_per_statement(
+    warned_at: &'static LocalKey<Cell<StatementId>>,
+    build: impl FnOnce() -> WarningText,
+) {
+    let level = match crate::gucs::planner_warnings() {
         crate::gucs::PlannerWarnings::Off => return,
-        // Do not deduplicate errors: catching one in a subtransaction must not allow a
-        // subsequent attempt in the same statement to bypass the diagnostic.
-        crate::gucs::PlannerWarnings::Error => pgrx::error!("{message}"),
-        crate::gucs::PlannerWarnings::Warning => {}
-    }
-    let stmt_id = current_statement_id();
-    if warned_at.with(|last| last.replace(stmt_id)) != stmt_id {
-        pgrx::warning!("{message}");
-    }
+        // A subtransaction can catch the error and retry in the same statement.
+        crate::gucs::PlannerWarnings::Error => pgrx::PgLogLevel::ERROR,
+        crate::gucs::PlannerWarnings::Warning => {
+            let stmt_id = current_statement_id();
+            if warned_at.with(|last| last.replace(stmt_id)) == stmt_id {
+                return;
+            }
+            pgrx::PgLogLevel::WARNING
+        }
+    };
+    report_warning_text(&build(), level);
 }
 
-/// Whether the planner already warned (this statement) that a join or aggregate scan wasn't used.
-/// Those warnings name a concrete alternative, so the sequential-scan/spill warnings below would
-/// just be noise next to them. The planner state is populated during planning and only cleared at
-/// the start of the next planning cycle, so it is still readable while the plan executes.
+// A join or aggregate scan warning gives a more specific reason for the fallback.
 fn superseded_by_scan_warning() -> bool {
     let categories = [
         JOIN_SCAN_NAME.to_str().expect("scan NAME is valid UTF-8"),
@@ -604,6 +610,16 @@ fn superseded_by_scan_warning() -> bool {
     ];
     PLANNER_STATE.with(|state| {
         let state = state.borrow();
+        let Some(emitted_at) = state.emitted_at else {
+            return false;
+        };
+        if emitted_at != current_statement_id() {
+            // `Bind` and `Execute` have different timestamps. The portal records the time of `Bind`.
+            let portal = unsafe { pg_sys::ActivePortal };
+            if portal.is_null() || unsafe { (*portal).creation_time } != emitted_at {
+                return false;
+            }
+        }
         categories.iter().any(|cat| {
             state
                 .warnings
@@ -613,33 +629,77 @@ fn superseded_by_scan_warning() -> bool {
     })
 }
 
-/// Warn (once per statement) that a search-operator predicate is being applied as a per-row filter
-/// over a sequential scan rather than via the index.
-pub fn warn_sequential_scan() {
-    if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Warning
-        && superseded_by_scan_warning()
-    {
-        return;
-    }
-    warn_once_per_statement(
-        &WARNED_SEQ_SCAN_AT,
-        "the table is being sequentially scanned for this query, so performance may be slow\n\
-         if you are not sure why, please file an issue: https://github.com/paradedb/paradedb/issues/new/choose",
-    );
+pub struct SearchFilter<'a> {
+    pub table: &'a str,
+    pub index: &'a str,
+    pub spilled_matches: Option<usize>,
+    pub spilled_missing_values: Option<usize>,
 }
 
-/// Warn (once per statement) that the materialized filter match set exceeded `work_mem` and
-/// spilled to a temporary file.
-pub fn warn_filter_spilled() {
+pub fn warn_search_filter(filter: Option<SearchFilter<'_>>) {
+    let Some(filter) = filter else {
+        // A constant result must not hide the warning for a later search in this statement.
+        if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Error {
+            pgrx::error!("paradedb.planner_warnings = 'error' rejects scalar search expressions");
+        }
+        return;
+    };
     if crate::gucs::planner_warnings() == crate::gucs::PlannerWarnings::Warning
         && superseded_by_scan_warning()
     {
         return;
     }
-    warn_once_per_statement(
-        &WARNED_SPILLED_AT,
-        "the query's filter match set exceeded work_mem and spilled to a temporary file; query performance may be degraded",
-    );
+    warn_once_per_statement(&WARNED_SEARCH_FILTER_AT, || {
+        let message = "PostgreSQL checks each row against the search results, which can be slow";
+        if !crate::gucs::enable_custom_scan() {
+            return WarningText {
+                message: format!("{message}. \"paradedb.enable_custom_scan\" is off."),
+                hint: Some(
+                    "Run SET paradedb.enable_custom_scan = on and replan the query.".to_string(),
+                ),
+            };
+        }
+        WarningText {
+            message: message.to_string(),
+            hint: Some(format!(
+                "Run EXPLAIN (VERBOSE) and look for search_with_query_input in the plan \
+                 for table {} (index {}).",
+                quote_identifier(filter.table),
+                quote_identifier(filter.index),
+            )),
+        }
+    });
+
+    // Each set has its own `work_mem` budget.
+    let (rows, bytes) = match (filter.spilled_matches, filter.spilled_missing_values) {
+        (None, None) => return,
+        (Some(bytes), None) => ("matching rows", bytes),
+        (None, Some(bytes)) => ("rows with missing values", bytes),
+        (Some(matches), Some(missing)) => (
+            "matching rows and rows with missing values",
+            matches.max(missing),
+        ),
+    };
+    warn_once_per_statement(&WARNED_SPILLED_AT, || WarningText {
+        message: format!(
+            "the search filter on table {} exceeded work_mem and spilled to a temporary file. \
+             It collects row IDs for all {rows} in the index, even if the query returns few rows.",
+            quote_identifier(filter.table),
+        ),
+        hint: work_mem_for(bytes).map(|work_mem| {
+            format!(
+                "If memory permits, try SET LOCAL work_mem = '{work_mem}' in a transaction. \
+                 This estimate applies only to this filter."
+            )
+        }),
+    });
+}
+
+fn work_mem_for(bytes: usize) -> Option<String> {
+    const BYTES_PER_MB: usize = 1024 * 1024;
+    const MAX_WORK_MEM_MB: usize = pg_sys::MAX_KILOBYTES as usize / 1024;
+    let mb = bytes.div_ceil(BYTES_PER_MB);
+    (mb <= MAX_WORK_MEM_MB).then(|| format!("{mb}MB"))
 }
 
 /// Warn (once per statement, on the leader only) that a table's visibility map is significantly
@@ -660,7 +720,7 @@ pub fn warn_stale_visibility_map(table_name: &str) {
          https://www.paradedb.com/docs/operate/performance-tuning/reads#configuring-autovacuum\n\
          To disable this warning: SET paradedb.planner_warnings = 'off'"
     );
-    warn_once_per_statement(&WARNED_STALE_VM_AT, &message);
+    warn_once_per_statement(&WARNED_STALE_VM_AT, || WarningText::from(message));
 }
 
 /// Warn (once per statement, on the leader only) that a term set is more than half of
@@ -761,16 +821,4 @@ fn record_heap_filter_warning(table_name: &str, filters: &BTreeSet<String>) {
         ),
         (),
     );
-}
-
-#[cfg(any(test, feature = "pg_test"))]
-pub mod tests {
-    use super::*;
-
-    // In a sequential scan the scan error is raised before the spill diagnostic.
-    // Exercise the spill diagnostic independently to verify its severity too.
-    pub fn planner_warning_spill_error() {
-        pgrx::Spi::run("SET paradedb.planner_warnings = 'error'").unwrap();
-        warn_filter_spilled();
-    }
 }

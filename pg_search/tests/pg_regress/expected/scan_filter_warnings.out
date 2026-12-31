@@ -1,0 +1,109 @@
+\i common/common_setup.sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+-- Disable parallel workers to avoid differences in plans
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan to OFF;
+SET paradedb.enable_columnar_exec = true;
+CREATE TABLE sfw_docs (id int PRIMARY KEY, body text, color text);
+INSERT INTO sfw_docs
+SELECT id, 'database', CASE WHEN id <= 18000 THEN 'blue' END
+FROM generate_series(1, 52000) id;
+CREATE INDEX sfw_docs_idx ON sfw_docs USING paradedb (id, body, (color::pdb.literal));
+\set VERBOSITY default
+\pset null 'NULL'
+BEGIN;
+SET LOCAL paradedb.planner_warnings = 'warning';
+SET LOCAL enable_bitmapscan = off;
+SET LOCAL work_mem = '64kB';
+SET LOCAL paradedb.enable_custom_scan = off;
+SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 52000) ORDER BY id;
+WARNING:  PostgreSQL checks each row against the search results, which can be slow. "paradedb.enable_custom_scan" is off.
+HINT:  Run SET paradedb.enable_custom_scan = on and replan the query.
+WARNING:  the search filter on table sfw_docs exceeded work_mem and spilled to a temporary file. It collects row IDs for all matching rows in the index, even if the query returns few rows.
+HINT:  If memory permits, try SET LOCAL work_mem = '3MB' in a transaction. This estimate applies only to this filter.
+  id   
+-------
+     1
+ 52000
+(2 rows)
+
+SET LOCAL paradedb.enable_custom_scan = on;
+SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 52000) ORDER BY id;
+  id   
+-------
+     1
+ 52000
+(2 rows)
+
+SET LOCAL enable_indexscan = on;
+-- The constant search must not hide the warning for the nullable field.
+SELECT id, body @@@ pdb.all() AS all_rows, color ||| 'red' AS matched
+FROM sfw_docs WHERE id IN (1, 52000) ORDER BY id;
+WARNING:  PostgreSQL checks each row against the search results, which can be slow
+HINT:  Run EXPLAIN (VERBOSE) and look for search_with_query_input in the plan for table sfw_docs (index sfw_docs_idx).
+WARNING:  the search filter on table sfw_docs exceeded work_mem and spilled to a temporary file. It collects row IDs for all rows with missing values in the index, even if the query returns few rows.
+HINT:  If memory permits, try SET LOCAL work_mem = '2MB' in a transaction. This estimate applies only to this filter.
+  id   | all_rows | matched 
+-------+----------+---------
+     1 | t        | f
+ 52000 | t        | NULL
+(2 rows)
+
+-- Each set gets its own `work_mem` budget, so the larger set determines the estimate.
+PREPARE sfw_filter AS
+SELECT id, color ||| 'blue' AS matched FROM sfw_docs WHERE id IN (1, 52000) ORDER BY id;
+EXECUTE sfw_filter;
+WARNING:  PostgreSQL checks each row against the search results, which can be slow
+HINT:  Run EXPLAIN (VERBOSE) and look for search_with_query_input in the plan for table sfw_docs (index sfw_docs_idx).
+WARNING:  the search filter on table sfw_docs exceeded work_mem and spilled to a temporary file. It collects row IDs for all matching rows and rows with missing values in the index, even if the query returns few rows.
+HINT:  If memory permits, try SET LOCAL work_mem = '2MB' in a transaction. This estimate applies only to this filter.
+  id   | matched 
+-------+---------
+     1 | t
+ 52000 | NULL
+(2 rows)
+
+SET LOCAL work_mem = '2MB';
+-- The aggregate warning must not suppress the filter warning on the cached plan.
+SET LOCAL paradedb.enable_aggregate_custom_scan = on;
+SELECT body, count(*) FROM sfw_docs WHERE body ||| 'database' GROUP BY body;
+WARNING:  Aggregate Scan not used: grouping column "body" is not columnar in index "sfw_docs_idx". Enable columnar storage as shown in the HINT. (table: sfw_docs)
+HINT:  Recreate index "sfw_docs_idx" and replace body with (body::pdb.unicode_words('columnar=true')). This adds columnar storage and keeps the tokenizer and its options.
+   body   | count 
+----------+-------
+ database | 52000
+(1 row)
+
+EXECUTE sfw_filter;
+WARNING:  PostgreSQL checks each row against the search results, which can be slow
+HINT:  Run EXPLAIN (VERBOSE) and look for search_with_query_input in the plan for table sfw_docs (index sfw_docs_idx).
+  id   | matched 
+-------+---------
+     1 | t
+ 52000 | NULL
+(2 rows)
+
+DEALLOCATE sfw_filter;
+-- The primary key scan can return rows outside the partial index.
+DROP INDEX sfw_docs_idx;
+CREATE INDEX "sfw ""idx""" ON sfw_docs USING paradedb (id, body) WHERE color IS NOT NULL;
+SET LOCAL enable_seqscan = off;
+SET LOCAL paradedb.planner_warnings = 'error';
+SELECT id FROM sfw_docs WHERE body ||| 'database' AND id IN (1, 52000) ORDER BY id;
+ERROR:  PostgreSQL checks each row against the search results, which can be slow
+HINT:  Run EXPLAIN (VERBOSE) and look for search_with_query_input in the plan for table sfw_docs (index "sfw ""idx""").
+ROLLBACK;
+\pset null ''
+\set VERBOSITY terse
+DROP TABLE sfw_docs;
+\i common/common_cleanup.sql
+-- Reset parallel workers setting to default
+RESET max_parallel_workers_per_gather;
+RESET enable_indexscan;
+RESET paradedb.enable_columnar_exec;
+SELECT 'Common tests cleanup complete' AS status; 
+            status             
+-------------------------------
+ Common tests cleanup complete
+(1 row)
+

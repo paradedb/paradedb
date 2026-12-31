@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- The search warning no longer reports a sequential scan for every row filter. The spill warning explains why the filter can exceed `work_mem` even when the query returns few rows.

@@ -1,0 +1,26 @@
+[package]
+name = "s3-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = [
+  "http1",
+  "tokio",
+] }
+base64 = "0.22"
+serde_json.workspace = true
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync"] }
+tokio-stream.workspace = true
+url = "2"
+wait-timeout = "0.2"
+
+[dev-dependencies]
+hex = "0.4"

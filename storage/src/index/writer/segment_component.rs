@@ -16,6 +16,7 @@
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 #![allow(clippy::missing_safety_doc, unsafe_op_in_unsafe_fn)]
 
+use crate::index::remote::upload_profile;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::{FileEntry, SegmentFileDetails, bm25_max_free_space};
 use crate::postgres::storage::{LinkedBytesList, LinkedBytesListWriter, XLOG_FPI_BATCH_SIZE};
@@ -195,20 +196,23 @@ impl<W: Write> Write for PanicSafeBufWriter<W> {
     }
 }
 
-/// We are intentionally not using impl_safe_drop! here because
-/// we want to skip the `Drop` of the writer entirely on panic
+/// We intentionally do NOT use `impl_safe_drop!` because unwind must discard buffered bytes.
 impl<W: Write> Drop for PanicSafeBufWriter<W> {
     fn drop(&mut self) {
         if std::thread::panicking()
             && let Some(buffer) = self.inner.take()
         {
-            std::mem::forget(buffer);
+            drop(buffer.into_parts());
         }
     }
 }
 
 impl InnerSegmentComponentWriter {
     pub unsafe fn new(indexrel: &PgSearchRelation) -> Self {
+        assert!(
+            upload_profile(indexrel).is_none(),
+            "S3 payload cannot enter relation storage"
+        );
         let segment_component = LinkedBytesList::create_with_fsm(indexrel);
 
         Self {
@@ -297,7 +301,36 @@ mod tests {
     use crate::postgres::storage::buffer::BufferManager;
     use pgrx::prelude::*;
     use std::io::Write;
+    use std::panic::{catch_unwind, resume_unwind};
     use std::path::Path;
+    use std::sync::atomic::AtomicBool;
+
+    #[pg_test]
+    fn writer_unwind_discards_buffer_without_io() {
+        struct Probe(Arc<AtomicBool>);
+        impl Write for Probe {
+            fn write(&mut self, buf: &[u8]) -> Result<usize> {
+                self.0.store(true, Ordering::Relaxed);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> Result<()> {
+                self.0.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+
+        let touched = Arc::new(AtomicBool::new(false));
+        let probe = Probe(Arc::clone(&touched));
+        let result = catch_unwind(move || {
+            let mut writer = PanicSafeBufWriter::new(probe);
+            writer.write_all(b"pending").unwrap();
+            resume_unwind(Box::new(()));
+        });
+        assert!(result.is_err());
+        assert!(!touched.load(Ordering::Relaxed));
+        assert_eq!(Arc::strong_count(&touched), 1);
+    }
 
     #[pg_test]
     #[should_panic(expected = "no unpinned buffers available")]

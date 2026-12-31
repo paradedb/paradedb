@@ -13,9 +13,11 @@ members = [
   "planner",
   "scan",
   "schemabot",
+  "s3",
   "storage",
   "stressgres",
   "tests",
+  "tests/s3",
   "tokenizers",
 ]
 # A bare `cargo build`/`check`/`clippy`/`test` at the root covers only the

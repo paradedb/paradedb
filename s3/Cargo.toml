@@ -1,0 +1,23 @@
+[package]
+name = "paradedb-s3"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+aws-config = { version = "1.15", default-features = false, features = [
+  "rt-tokio",
+  "default-https-client",
+] }
+aws-sdk-s3 = { version = "1.167", default-features = false, features = [
+  "rt-tokio",
+  "default-https-client",
+] }
+base64.workspace = true
+serde = { workspace = true, features = ["derive"] }
+sha2 = "0.11"
+tokio.workspace = true

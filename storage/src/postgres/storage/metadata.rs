@@ -114,6 +114,7 @@ pub struct MetaPageData {
 
     /// The active [`CleanupLock`]; zero on an index built before the field existed.
     active_cleanup_lock: u32,
+    has_s3_objects: u32,
 }
 
 /// The page number in each cleanup lock's tag, used only as a label.
@@ -370,6 +371,20 @@ impl MetaPage {
     pub fn fsm(&self) -> pg_sys::BlockNumber {
         assert!(block_number_is_valid(self.data.v2_fsm));
         self.data.v2_fsm
+    }
+
+    pub fn has_s3_objects(&self) -> bool {
+        self.data.has_s3_objects != 0
+    }
+
+    pub fn mark_s3(&mut self) {
+        if !self.has_s3_objects() {
+            self.bman
+                .get_buffer_mut(METAPAGE)
+                .page_mut()
+                .contents_mut::<MetaPageData>()
+                .has_s3_objects = 1;
+        }
     }
 
     /// The pg_search version that created this index. Returns `None` for indices created

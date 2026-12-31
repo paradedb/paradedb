@@ -15,22 +15,26 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <http://www.gnu.org/licenses/>.
 
+use super::remote::Scratch;
 use crate::api::{HashMap, HashSet};
 use crate::index::directory::mvcc::PgTempFile;
 use crate::postgres::buffile::TempFileOwner;
+use crate::postgres::customscan::mpp::run_on_main_thread;
 use crate::postgres::resowner::ResourceOwnerStamp;
 use crate::postgres::storage::block::SegmentFileDetails;
+#[cfg(feature = "pg_test")]
+use crate::postgres::storage::coordination_test;
 use parking_lot::Mutex;
 use pgrx::pg_sys;
 use std::fmt;
 use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use tantivy::directory::error::{DeleteError, LockError, OpenReadError, OpenWriteError};
 use tantivy::directory::{
-    AntiCallToken, DirectoryLock, FileHandle, InnerWritePtr, Lock, OwnedBytes, TempFilePtr,
-    TerminatingWrite, WatchCallback, WatchHandle,
+    AntiCallToken, DirectoryLock, FileHandle, FileSlice, InnerWritePtr, Lock, OwnedBytes,
+    TempFilePtr, TerminatingWrite, WatchCallback, WatchHandle,
 };
 use tantivy::index::SegmentId;
 use tantivy::{Directory, HasLen};
@@ -40,6 +44,7 @@ type SharedFile = Arc<Mutex<BuildFile>>;
 /// Worker-local segment components. Only final build outputs enter the index relation.
 #[derive(Clone)]
 pub struct BuildDirectory {
+    remote: bool,
     files: Arc<Mutex<HashMap<PathBuf, SharedFile>>>,
     owner: ResourceOwnerStamp,
     #[cfg(unix)]
@@ -55,8 +60,20 @@ impl fmt::Debug for BuildDirectory {
 }
 
 impl BuildDirectory {
+    pub fn for_s3() -> Self {
+        Self {
+            remote: true,
+            ..Self::new()
+        }
+    }
+
+    pub(crate) fn is_s3(&self) -> bool {
+        self.remote
+    }
+
     pub fn new() -> Self {
         Self {
+            remote: false,
             files: Default::default(),
             owner: ResourceOwnerStamp::current(),
             #[cfg(unix)]
@@ -118,6 +135,35 @@ impl Directory for BuildDirectory {
         Ok(Arc::new(BuildFileReader::new(file, len)))
     }
 
+    fn open_unfinished(&self, path: &Path, len: usize) -> Result<FileSlice, OpenReadError> {
+        let file = self
+            .files
+            .lock()
+            .get(path)
+            .cloned()
+            .ok_or_else(|| OpenReadError::FileDoesNotExist(path.to_path_buf()))?;
+        let mut guard = file.lock();
+        let limit = guard.len;
+        let WriteState::Checkpointed(reader) = &mut guard.state else {
+            return Err(OpenReadError::wrap_io_error(
+                io::Error::new(io::ErrorKind::InvalidInput, "file is not at a checkpoint"),
+                path.to_path_buf(),
+            ));
+        };
+        if len > limit {
+            return Err(OpenReadError::wrap_io_error(
+                io::Error::new(io::ErrorKind::InvalidInput, "read exceeds checkpoint"),
+                path.to_path_buf(),
+            ));
+        }
+        let prefix = reader.upgrade().unwrap_or_else(|| {
+            let prefix = Arc::new(BuildFileReader::new(file.clone(), limit));
+            *reader = Arc::downgrade(&prefix);
+            prefix
+        });
+        Ok(FileSlice::new(prefix).slice(..len))
+    }
+
     fn delete(&self, path: &Path) -> Result<(), DeleteError> {
         self.files
             .lock()
@@ -135,13 +181,15 @@ impl Directory for BuildDirectory {
         if files.contains_key(path) {
             return Err(OpenWriteError::FileAlreadyExists(path.to_path_buf()));
         }
-        let file = crate::postgres::customscan::mpp::run_on_main_thread(|_| {
+        let file = run_on_main_thread(|_| {
             assert_eq!(self.owner, ResourceOwnerStamp::current());
             Arc::new(Mutex::new(BuildFile {
-                file: TempFileOwner::new(unsafe {
+                scratch: self.remote.then(Scratch::default),
+                state: WriteState::Writing,
+                file: StagedBytes::Disk(TempFileOwner::new(unsafe {
                     pg_sys::PrepareTempTablespaces();
                     pg_sys::OpenTemporaryFile(false)
-                }),
+                })),
                 len: 0,
             }))
         });
@@ -166,7 +214,7 @@ impl Directory for BuildDirectory {
     }
 
     fn open_temp_file(&self) -> io::Result<TempFilePtr> {
-        Ok(Box::new(PgTempFile::create()))
+        Ok(Box::new(PgTempFile::create(self.remote)))
     }
 
     fn atomic_read(&self, path: &Path) -> Result<Vec<u8>, OpenReadError> {
@@ -211,13 +259,40 @@ impl Directory for BuildDirectory {
     }
 }
 
+enum StagedBytes {
+    Disk(TempFileOwner<pg_sys::File>),
+    Inline(Box<[u8]>),
+}
+
+impl StagedBytes {
+    fn with<T>(&self, action: impl FnOnce(pg_sys::File) -> io::Result<T>) -> io::Result<T> {
+        match self {
+            Self::Disk(file) => file.with(action),
+            Self::Inline(_) => Err(io::Error::other("component already finalized")),
+        }
+    }
+}
+
+enum WriteState {
+    Writing,
+    Checkpointed(Weak<BuildFileReader>),
+    Resumed,
+    Finished,
+}
+
 struct BuildFile {
-    file: TempFileOwner<pg_sys::File>,
+    state: WriteState,
+    scratch: Option<Scratch>,
+    file: StagedBytes,
     len: usize,
 }
 
 impl BuildFile {
     fn read_exact_at(&self, data: &mut [u8], offset: usize) -> io::Result<()> {
+        if let StagedBytes::Inline(bytes) = &self.file {
+            data.copy_from_slice(&bytes[offset..offset + data.len()]);
+            return Ok(());
+        }
         let mut offset: pg_sys::off_t = offset.try_into().map_err(io::Error::other)?;
         pgrx::check_for_interrupts();
         self.file.with(|file| {
@@ -255,6 +330,14 @@ impl Write for BuildFileWriter {
             return Ok(data.len());
         }
         let mut file = self.0.lock();
+        if let WriteState::Checkpointed(reader) = &file.state
+            && reader.strong_count() != 0
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "checkpoint reader is still open",
+            ));
+        }
         let offset = file.len;
         let new_len = offset.checked_add(data.len()).ok_or_else(|| {
             io::Error::new(
@@ -264,6 +347,9 @@ impl Write for BuildFileWriter {
         })?;
         let _: pg_sys::off_t = new_len.try_into().map_err(io::Error::other)?;
         pgrx::check_for_interrupts();
+        if let Some(scratch) = &mut file.scratch {
+            scratch.reserve(data.len())?;
+        }
         file.file.with(|handle| {
             let mut offset = offset as pg_sys::off_t;
             let mut remaining = data;
@@ -288,6 +374,9 @@ impl Write for BuildFileWriter {
             }
             Ok(())
         })?;
+        if new_len > offset && matches!(file.state, WriteState::Checkpointed(_)) {
+            file.state = WriteState::Resumed;
+        }
         file.len = new_len;
         Ok(data.len())
     }
@@ -299,8 +388,41 @@ impl Write for BuildFileWriter {
 }
 
 impl TerminatingWrite for BuildFileWriter {
+    fn checkpoint(&mut self) -> io::Result<()> {
+        self.flush()?;
+        let mut file = self.0.lock();
+        if !matches!(file.state, WriteState::Writing) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "component already checkpointed",
+            ));
+        }
+        file.state = WriteState::Checkpointed(Weak::new());
+        #[cfg(feature = "pg_test")]
+        if file.scratch.is_some() {
+            drop(file);
+            run_on_main_thread(|_| unsafe {
+                coordination_test::pause(
+                    c"pg_search.test_vector_checkpoint_ready",
+                    c"pg_search.test_vector_checkpoint_gate",
+                )
+            });
+        }
+        Ok(())
+    }
+
     fn terminate_ref(&mut self, _token: AntiCallToken) -> io::Result<()> {
-        self.flush()
+        const SMALL_COMPONENT_BYTES: usize = 512;
+        self.flush()?;
+        let mut file = self.0.lock();
+        file.state = WriteState::Finished;
+        if file.scratch.is_some() && file.len <= SMALL_COMPONENT_BYTES {
+            // Release the temporary file for small, finalized components but retain the reservation.
+            let mut data = vec![0; file.len];
+            file.read_exact_at(&mut data, 0)?;
+            file.file = StagedBytes::Inline(data.into_boxed_slice());
+        }
+        Ok(())
     }
 }
 
@@ -414,6 +536,54 @@ impl FileHandle for BuildFileReader {
 mod tests {
     use super::*;
     use pgrx::prelude::*;
+
+    #[pg_test]
+    fn test_stage_checkpoint_readers() {
+        let directory = BuildDirectory::for_s3();
+        let path = Path::new("component.vec");
+        let block = BuildFileReader::BLOCK_LEN;
+        let bytes: Vec<_> = (0..=u8::MAX).cycle().take(block * 2 + 1).collect();
+        assert!(directory.open_unfinished(path, 0).is_err());
+        let mut writer = directory.open_write(path).unwrap();
+        writer.write_all(&bytes).unwrap();
+        assert!(directory.open_unfinished(path, 0).is_err());
+        writer.checkpoint().unwrap();
+        assert!(directory.open_unfinished(path, bytes.len() + 1).is_err());
+        assert_eq!(directory.open_unfinished(path, 0).unwrap().len(), 0);
+        let short = directory.open_unfinished(path, block).unwrap();
+        assert_eq!(short.read_bytes().unwrap().as_slice(), &bytes[..block]);
+        let reader = directory
+            .clone()
+            .open_unfinished(path, bytes.len())
+            .unwrap();
+        assert_eq!(reader.storage_block_len(), Some(block));
+        let child = reader.slice(block - 1..);
+        drop(reader);
+        drop(short);
+        let tail = vec![1; writer.capacity() + 1];
+        let busy = writer.write_all(&tail).unwrap_err();
+        assert_eq!(busy.kind(), io::ErrorKind::ResourceBusy);
+        assert_eq!(directory.files.lock()[path].lock().len, bytes.len());
+        assert_eq!(child.read_bytes().unwrap().as_slice(), &bytes[block - 1..]);
+        drop(child);
+        writer.write_all(&tail).unwrap();
+        assert!(directory.open_unfinished(path, bytes.len()).is_err());
+        assert!(writer.checkpoint().is_err());
+        writer.terminate().unwrap();
+        let finished = directory.open_read(path).unwrap();
+        assert_eq!(
+            finished.read_bytes().unwrap().as_slice(),
+            [bytes, tail].concat()
+        );
+        assert!(directory.open_unfinished(path, 0).is_err());
+
+        let path = Path::new("short.vec");
+        let mut writer = directory.open_write(path).unwrap();
+        writer.write_all(b"end").unwrap();
+        writer.checkpoint().unwrap();
+        writer.terminate().unwrap();
+        assert!(directory.open_unfinished(path, 3).is_err());
+    }
 
     #[pg_test]
     fn test_build_directory_interleaved_io_and_delete() {

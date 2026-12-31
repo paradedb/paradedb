@@ -18,6 +18,8 @@
 
 use crate::api::version::Version;
 use crate::gucs;
+use crate::index::mvcc::PgTempFile;
+use crate::index::remote::Scratch;
 use crate::index::stats::partition_box;
 use crate::index::synonym_index::RuleCheck;
 use crate::index::writer::index::{DiskSpaceGuard, IndexWriterConfig, SerialIndexWriter};
@@ -43,12 +45,18 @@ use crate::postgres::utils::{
     collect_composites_for_unpacking, get_field_value, row_to_search_document,
 };
 use crate::schema::{CategorizedFieldData, SearchField};
+use anyhow::{Context, anyhow};
+use bytemuck::cast_slice;
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::{
     PgLogLevel, PgMemoryContexts, PgSqlErrorCode, PgTupleDesc, check_for_interrupts, function_name,
     pg_guard, pg_sys,
 };
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::ffi::CString;
+use std::io::{Read, Seek, Write};
+use std::iter::from_fn;
 use std::num::NonZeroUsize;
 use std::os::raw::c_int;
 use std::ptr::{NonNull, addr_of_mut};
@@ -453,7 +461,12 @@ impl<'a> BuildWorker<'a> {
                 status,
                 worker_number,
                 partitioning,
-                PartitionSpillFiles::new(self.fileset, participant, nparticipants),
+                PartitionSpillFiles::new(
+                    self.fileset,
+                    participant,
+                    nparticipants,
+                    self.indexrel.options().s3_profile().is_some(),
+                ),
                 build_snapshot,
             )?;
 
@@ -552,6 +565,7 @@ enum SpillFileset {
 /// Every open `BufFile` carries a `BLCKSZ` buffer outside the worker budget, so phase 1 holds
 /// `8KB x partitions` per participant; the bound on `target_segment_count` keeps that small.
 struct PartitionSpillFiles {
+    scratch: Option<Scratch>,
     fileset: SpillFileset,
     participant: usize,
     nparticipants: usize,
@@ -564,13 +578,19 @@ struct PartitionSpillFiles {
 
 impl PartitionSpillFiles {
     /// `fileset` is the DSM entry of a parallel build, or null for a serial one.
-    fn new(fileset: *mut pg_sys::SharedFileSet, participant: usize, nparticipants: usize) -> Self {
+    fn new(
+        fileset: *mut pg_sys::SharedFileSet,
+        participant: usize,
+        nparticipants: usize,
+        remote: bool,
+    ) -> Self {
         let fileset = if fileset.is_null() {
             SpillFileset::Local
         } else {
             SpillFileset::Shared(fileset)
         };
         Self {
+            scratch: remote.then(Scratch::default),
             fileset,
             participant,
             nparticipants,
@@ -591,7 +611,12 @@ impl PartitionSpillFiles {
             .expect("spill file name should have no NUL")
     }
 
-    unsafe fn append(&mut self, partition: usize, ctid: u64) {
+    unsafe fn append(&mut self, partition: usize, ctid: u64) -> anyhow::Result<()> {
+        if let Some(scratch) = &mut self.scratch {
+            scratch
+                .reserve(CTID_RECORD_LEN)
+                .map_err(|e| anyhow!("CTID spill: {e}"))?;
+        }
         let writer = match self.writers[partition] {
             Some(writer) => writer,
             None => {
@@ -609,6 +634,7 @@ impl PartitionSpillFiles {
         let mut record = encode_ctid_record(ctid);
         pg_sys::BufFileWrite(writer, record.as_mut_ptr().cast(), CTID_RECORD_LEN);
         self.written[partition] += CTID_RECORD_LEN;
+        Ok(())
     }
 
     /// End phase 1. Shared files are closed so that peers can open them (the fileset keeps them
@@ -683,23 +709,118 @@ impl SpilledPartition {
         self.bytes / CTID_RECORD_LEN
     }
 
-    /// Collects the ctids into an `int8` tuplesort on `budget` bytes, closing each file once read.
-    /// A packed ctid is 48 bits, so it orders the same as an `int8`.
-    unsafe fn gather(self, budget: usize) -> anyhow::Result<Int8Sorter> {
-        let mut sorter = Int8Sorter::new(budget);
+    unsafe fn gather(
+        self,
+        budget: usize,
+        remote: bool,
+    ) -> anyhow::Result<Box<dyn Iterator<Item = u64>>> {
+        if !remote {
+            let mut sorter = Int8Sorter::new(budget);
+            for file in self.files {
+                read_ctid_records(file, |record| {
+                    sorter.put(decode_ctid_record(record) as i64);
+                    Ok(())
+                })?;
+                pg_sys::BufFileClose(file);
+            }
+            sorter.performsort();
+            return Ok(Box::new(from_fn(move || {
+                sorter.next_sorted().map(|value| value as u64)
+            })));
+        }
+
+        // PostgreSQL's tuplesort spills outside the shared reservation. Merge explicitly
+        // budgeted runs instead, using one rewindable temp file per sorted run.
+        const MIN_RUN_BYTES: usize = 64 * 1024;
+        let limit = budget.max(MIN_RUN_BYTES) / CTID_RECORD_LEN;
+        let mut batch = Vec::with_capacity(limit.min(self.ctids()));
+        let mut runs = Vec::new();
         for file in self.files {
-            read_ctid_records(file, |record| sorter.put(decode_ctid_record(record) as i64))?;
+            read_ctid_records(file, |record| {
+                if batch.len() == limit {
+                    spill_ctid_run(&mut runs, &mut batch)?;
+                }
+                batch.push(decode_ctid_record(record));
+                Ok(())
+            })?;
             pg_sys::BufFileClose(file);
         }
-        sorter.performsort();
-        Ok(sorter)
+        if self.bytes <= limit * CTID_RECORD_LEN {
+            batch.sort_unstable();
+            return Ok(Box::new(batch.into_iter()));
+        }
+        if !batch.is_empty() {
+            spill_ctid_run(&mut runs, &mut batch)?;
+        }
+        Ok(Box::new(merge_ctid_runs(runs)))
     }
+}
+
+struct CtidRun {
+    file: PgTempFile,
+    count: usize,
+}
+
+fn spill_ctid_run(runs: &mut Vec<CtidRun>, batch: &mut Vec<u64>) -> anyhow::Result<()> {
+    const MERGE_FAN_IN: usize = 8;
+    let mut file = PgTempFile::create(true);
+    batch.sort_unstable();
+    file.write_all(cast_slice(batch))
+        .context("CTID sort exceeded scratch budget")?;
+    let mut count = batch.len();
+    batch.clear();
+    // Compact equal-length runs as they arrive so each level holds fewer than MERGE_FAN_IN files.
+    while runs.len() >= MERGE_FAN_IN - 1 && runs[runs.len() - (MERGE_FAN_IN - 1)].count == count {
+        file.rewind()?;
+        runs.push(CtidRun { file, count });
+        let inputs = runs.split_off(runs.len() - MERGE_FAN_IN);
+        file = PgTempFile::create(true);
+        for ctid in merge_ctid_runs(inputs) {
+            batch.push(ctid);
+            if batch.len() == batch.capacity() {
+                check_for_interrupts();
+                file.write_all(cast_slice(batch))
+                    .context("CTID sort exceeded scratch budget")?;
+                batch.clear();
+            }
+        }
+        file.write_all(cast_slice(batch))
+            .context("CTID sort exceeded scratch budget")?;
+        batch.clear();
+        count *= MERGE_FAN_IN;
+    }
+    file.rewind()?;
+    runs.push(CtidRun { file, count });
+    Ok(())
+}
+
+fn merge_ctid_runs(mut runs: Vec<CtidRun>) -> impl Iterator<Item = u64> {
+    let mut queue = BinaryHeap::new();
+    for (i, run) in runs.iter_mut().enumerate() {
+        queue.push(Reverse((read_sorted_ctid(&mut run.file), i)));
+    }
+    from_fn(move || {
+        let Reverse((value, i)) = queue.pop()?;
+        let run = &mut runs[i];
+        run.count -= 1;
+        if run.count != 0 {
+            queue.push(Reverse((read_sorted_ctid(&mut run.file), i)));
+        }
+        Some(value)
+    })
+}
+
+fn read_sorted_ctid(file: &mut PgTempFile) -> u64 {
+    let mut bytes = [0; CTID_RECORD_LEN];
+    file.read_exact(&mut bytes)
+        .expect("reading sorted CTID spill");
+    u64::from_ne_bytes(bytes)
 }
 
 /// Stream `file` from its current position to the end, one fixed-length ctid record at a time.
 unsafe fn read_ctid_records(
     file: *mut pg_sys::BufFile,
-    mut sink: impl FnMut(&[u8]),
+    mut sink: impl FnMut(&[u8]) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let mut buf = [0u8; 1024 * CTID_RECORD_LEN];
     loop {
@@ -711,7 +832,7 @@ unsafe fn read_ctid_records(
             anyhow::bail!("partition spill file holds a partial ctid record ({nread} bytes read)");
         }
         for record in buf[..nread].as_chunks::<CTID_RECORD_LEN>().0 {
-            sink(record);
+            sink(record)?;
         }
     }
 }
@@ -1109,8 +1230,7 @@ impl<'a> WorkerBuildState<'a> {
             partitioning.route(values, isnull, ctid, &unpacked_composites)
         });
         self.per_row_context.reset();
-        partitioning.files.append(pid?, ctid);
-        Ok(())
+        partitioning.files.append(pid?, ctid)
     }
 
     /// Counts a row put into the writer, which names the final segment a streamed partition fills.
@@ -1160,7 +1280,7 @@ impl<'a> WorkerBuildState<'a> {
         unsafe { files.finish_writes() };
         self.status.enter(BuildPhase::Waiting);
         let barrier = Instant::now();
-        self.wait_for_spills();
+        self.wait_for_spills(self.nparticipants);
         pgrx::debug1!(
             "build_worker {}: partitioned drain starting after a {:.3}s wait for the other participants",
             self.worker_number,
@@ -1220,7 +1340,8 @@ impl<'a> WorkerBuildState<'a> {
             }));
             // SAFETY: `open` handed over the files positioned at their start, and nothing else
             // reads or closes them.
-            let mut sorter = unsafe { spilled.gather(self.gather_budget)? };
+            let mut sorter =
+                unsafe { spilled.gather(self.gather_budget, files.scratch.is_some())? };
             if self.writer.is_none() {
                 self.open_partition_writer()?;
             }
@@ -1242,11 +1363,7 @@ impl<'a> WorkerBuildState<'a> {
                 .unwrap()
                 .set_vector_partition(model.vector_partition(partition));
             let mut partition_metas: Vec<SegmentMeta> = Vec::new();
-            let mut ctids = PrefetchWindow::new(
-                &heaprel,
-                std::iter::from_fn(|| sorter.next_sorted().map(|ctid| ctid as u64)),
-                prefetch_distance,
-            );
+            let mut ctids = PrefetchWindow::new(&heaprel, sorter.by_ref(), prefetch_distance);
             for ctid in &mut ctids {
                 check_for_interrupts();
 
@@ -1277,6 +1394,10 @@ impl<'a> WorkerBuildState<'a> {
             drop(sorter);
             self.finish_partition(&mut partition_metas)?;
         }
+        if files.scratch.is_some() && matches!(files.fileset, SpillFileset::Shared(_)) {
+            // Keep every participant's reservation until the last spill reader finishes.
+            self.wait_for_spills(self.nparticipants + self.nparticipants);
+        }
         self.status.set_partition(None);
         pgrx::debug1!(
             "build_worker {}: drained {owned_partitions} partitions in {:.3}s",
@@ -1286,12 +1407,9 @@ impl<'a> WorkerBuildState<'a> {
         Ok(())
     }
 
-    /// The phase-1 barrier: a partition's spill is complete only once every participant's scan is
-    /// over, so no participant drains before the last one gets there.
-    fn wait_for_spills(&mut self) {
-        let nparticipants = self.nparticipants;
+    fn wait_for_spills(&mut self, arrivals: usize) {
         self.coordination.add_spilled();
-        while self.coordination.nspilled() < nparticipants {
+        while self.coordination.nspilled() < arrivals {
             check_for_interrupts();
             // A short latch wait rather than a sleep: it shows up as a wait event, and a
             // parallel message (a peer's error) or postmaster death ends it at once.

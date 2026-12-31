@@ -31,6 +31,8 @@ use crate::index::writer::index::{Mergeable, SearchIndexMerger};
 use crate::postgres::locks::AdvisoryLock;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::SegmentMetaEntry;
+#[cfg(feature = "pg_test")]
+use crate::postgres::storage::coordination_test;
 use crate::postgres::storage::merge::VacuumSentinel;
 use crate::postgres::storage::metadata::MetaPage;
 use crate::postgres::utils::vacuum_delay_point;
@@ -183,9 +185,22 @@ unsafe fn delete_segments(
     let mutable_segments = metadata.freeze_mutable_segments();
 
     #[cfg(feature = "pg_test")]
-    crate::postgres::storage::coordination_test::vacuum_setup_pause();
+    coordination_test::vacuum_setup_pause();
 
     let cleanup_lock = metadata.cleanup_lock_for_reader();
+    let writer_segment_ids: Vec<_> = metadata
+        .segment_metas()
+        .list(None)
+        .into_iter()
+        .filter(|entry| !entry.is_deleted())
+        .map(|entry| entry.segment_id())
+        .collect();
+    let vacuum_sentinel = metadata.exclude_from_merge(&writer_segment_ids);
+    drop(merge_lock);
+
+    #[cfg(feature = "pg_test")]
+    coordination_test::vacuum_pause();
+
     let reader_directory = MvccSatisfies::Vacuum.directory(index_relation);
     let reader_index = crate::index::open_index(reader_directory)
         .expect("ambulkdelete: should be able to open index for reading");
@@ -195,22 +210,6 @@ unsafe fn delete_segments(
         .try_into()
         .expect("ambulkdelete: should be able to open an IndexReader");
     let searcher = reader.searcher();
-    let writer_segment_ids: Vec<_> = searcher
-        .segment_readers()
-        .iter()
-        .map(|segment_reader| segment_reader.segment_id())
-        .collect();
-
-    // Write out the list of segment ids we're about to operate on
-    // Then acquire a `vacuum_sentinel` to notify concurrent backends that a vacuum is happening
-    // The segment ids written here will be excluded from possible future concurrent merges, until `vacuum_sentinel` is dropped
-    let vacuum_sentinel = metadata.exclude_from_merge(&writer_segment_ids);
-    // It's important to drop the merge lock after the `vacuum_sentinel` is pinned
-    drop(merge_lock);
-
-    #[cfg(feature = "pg_test")]
-    crate::postgres::storage::coordination_test::vacuum_pause();
-
     let mut old_metas = Vec::new();
     let mut new_metas = Vec::new();
 
@@ -272,7 +271,7 @@ unsafe fn delete_segments(
         save_delete_metas(&index, old_metas, new_metas)
             .expect("ambulkdelete: should be able to save delete metas entries");
         #[cfg(feature = "pg_test")]
-        crate::postgres::storage::coordination_test::pause(
+        coordination_test::pause(
             c"pg_search.test_vacuum_after_delete_ready",
             c"pg_search.test_vacuum_after_delete_gate",
         );

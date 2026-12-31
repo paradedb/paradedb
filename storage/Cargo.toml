@@ -23,6 +23,7 @@ block_tracker = []                  # for debugging when blocks are acquired and
 # compiles in parallel with the Arrow/DataFusion stack and `index_write` stays decoupled from
 # `index_read`.
 [dependencies]
+paradedb-s3 = { path = "../s3" }
 common = { path = "../common", default-features = false }
 anyhow.workspace = true
 bincode.workspace = true

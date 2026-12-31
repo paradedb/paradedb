@@ -19,14 +19,16 @@
 use crate::api::{HashMap, HashSet};
 use crate::index::merge_policy::LayeredMergePolicy;
 use crate::index::mvcc::MvccSatisfies;
+use crate::index::remote::{self, Target, migrate};
 use crate::index::writer::index::SearchIndexMerger;
+use crate::postgres::PgSearchRelation;
 use crate::postgres::catalog::{OidExt, lookup_extension_version, paradedb_index_oids};
 use crate::postgres::delete::VacuumSignal;
 use crate::postgres::index::free_leaf_partition_indexes;
 use crate::postgres::locks::AdvisoryLock;
 use crate::postgres::merge::{
-    MergeMode, MergeSlot, MergeSlotVariant, MergeStyle, do_merge, merge_crash_details, merge_index,
-    warn_unsupported_vector_merge,
+    MergeMode, MergeSlot, MergeSlotVariant, MergeStyle, do_merge, garbage_collect_index,
+    merge_crash_details, merge_index, warn_unsupported_vector_merge,
 };
 use crate::postgres::ps_status::{MERGING, set_ps_display_suffix};
 use crate::postgres::storage::block::MVCCEntry;
@@ -41,7 +43,8 @@ use std::ffi::CStr;
 use std::panic::AssertUnwindSafe;
 use std::time::{Duration, Instant};
 
-static INTERVAL_MS: GucSetting<i32> = GucSetting::<i32>::new(1000);
+const DEFAULT_INTERVAL_MS: i32 = 1000;
+static INTERVAL_MS: GucSetting<i32> = GucSetting::<i32>::new(DEFAULT_INTERVAL_MS);
 const SWEEP_MERGE_MULTIPLIER: usize = 2;
 const BACKGROUND_MERGE_COOLDOWN: Duration = Duration::from_secs(30);
 
@@ -57,6 +60,38 @@ const LIBRARY_SCHEMA_VERSION: &str = match pgrx::extversion!() {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
 };
+
+unsafe fn migrate_largest(index: &PgSearchRelation, target: &Target) -> anyhow::Result<bool> {
+    let metadata = MetaPage::open(index);
+    let Some((_pins, lock)) = metadata.try_pin_and_lock_merge() else {
+        return Ok(false);
+    };
+    let mut reserved = metadata.vacuum_list().read_list();
+    reserved.extend(lock.merge_list().list_segment_ids());
+    let Some((_, entry)) = metadata
+        .segment_metas()
+        .list(None)
+        .into_iter()
+        .filter(|entry| !reserved.contains(&entry.segment_id()))
+        .filter_map(|entry| target.migration_size(&entry).map(|size| (size, entry)))
+        .max_by_key(|(size, _)| *size)
+    else {
+        return Ok(false);
+    };
+    let xid = pg_sys::GetCurrentFullTransactionId();
+    let reservation = lock
+        .merge_list()
+        .add_segment_ids([&entry.segment_id()], xid)?;
+    drop(lock);
+    let result = migrate(index, entry);
+    metadata
+        .acquire_merge_lock()
+        .merge_list()
+        .remove_entry(reservation)?;
+    result?;
+    garbage_collect_index(index, xid, pg_sys::ReadNextFullTransactionId());
+    Ok(true)
+}
 
 pub fn init() {
     GucRegistry::define_int_guc(
@@ -105,7 +140,7 @@ unsafe extern "C-unwind" fn mutable_sweep_launcher(_arg: pg_sys::Datum) {
     let mut worker_context = pgrx::PgMemoryContexts::new("pg_search sweep worker handles");
     loop {
         reload();
-        if INTERVAL_MS.get() != 0 {
+        if INTERVAL_MS.get() != 0 || remote::configured() {
             let (databases, active) = BackgroundWorker::transaction(|| {
                 let mut active = HashSet::default();
                 for backend in 1..=pg_sys::pgstat_fetch_stat_numbackends() {
@@ -199,7 +234,7 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
             previous_counts.clear();
             merge_retry_after.clear();
         }
-        if interval == 0 {
+        if interval == 0 && !remote::configured() {
             return;
         }
         let sweeping = Instant::now() >= next_sweep;
@@ -243,18 +278,28 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                     // Planner hooks can hide shard indexes or race with concurrent drops.
                     let indexes = paradedb_index_oids();
                     let mut current_counts = HashMap::default();
-                    let indexes = free_leaf_partition_indexes(&indexes)
+                    let mut maintenance = Vec::new();
+                    let flushes = free_leaf_partition_indexes(&indexes)
                         .filter_map(|index| {
                             if !(*index.rd_rel).relam.is_paradedb_am() || !index.is_valid() {
                                 return None;
                             }
                             let mut idle_mutable_segments = HashMap::default();
                             let mut visible_segment_count = 0;
+                            let target = Target::from(&index);
+                            if interval == 0 && !target.enabled() {
+                                return None;
+                            }
+                            let mut needs_migration = false;
                             MetaPage::open(&index).segment_metas().for_each(|_, entry| {
+                                if target.enabled() && !needs_migration {
+                                    needs_migration = target.migration_size(&entry).is_some();
+                                }
                                 if entry.visible() {
                                     visible_segment_count += 1;
                                 }
-                                if entry.is_mutable()
+                                if interval != 0
+                                    && entry.is_mutable()
                                     && entry.xmax() == pg_sys::InvalidTransactionId
                                 {
                                     let key = (index.oid(), entry.segment_id());
@@ -265,21 +310,27 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                                     }
                                 }
                             });
-                            let needs_merge = visible_segment_count
-                                > SWEEP_MERGE_MULTIPLIER * index.target_segment_count()
+                            let needs_merge = interval != 0
+                                && visible_segment_count
+                                    > SWEEP_MERGE_MULTIPLIER * index.target_segment_count()
                                 && !index.options().background_layer_sizes().is_empty()
                                 && !merge_retry_after.contains_key(&index.oid());
-                            (!idle_mutable_segments.is_empty() || needs_merge)
+                            if needs_migration || (needs_merge && idle_mutable_segments.is_empty())
+                            {
+                                maintenance.push((index.oid(), HashMap::default()));
+                            }
+                            (!idle_mutable_segments.is_empty())
                                 .then_some((index.oid(), idle_mutable_segments))
                         })
                         .collect::<Vec<_>>();
-                    Some((indexes, current_counts))
+                    // A deferred flush and a failed migration must not block each other.
+                    Some((flushes.into_iter().chain(maintenance), current_counts))
                 });
                 let (indexes, current_counts) = indexes?;
                 pg_sys::pgstat_report_appname(c"pg_search mutable sweep".as_ptr());
                 for (index, idle_mutable_segments) in indexes {
                     reload();
-                    if INTERVAL_MS.get() == 0 {
+                    if INTERVAL_MS.get() == 0 && !remote::configured() {
                         break;
                     }
                     let mut no_candidates = false;
@@ -292,6 +343,20 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                                 return;
                             }
                             PgTryBuilder::new(AssertUnwindSafe(|| {
+                                let target = Target::from(&index);
+                                if idle_mutable_segments.is_empty() && target.enabled() {
+                                    match migrate_largest(&index, &target) {
+                                        Ok(true) => return,
+                                        Ok(false) => (),
+                                        Err(error) => {
+                                            pgrx::warning!("S3 migration failed: {error:#}");
+                                            return;
+                                        }
+                                    }
+                                }
+                                if INTERVAL_MS.get() == 0 {
+                                    return;
+                                }
                                 if idle_mutable_segments.is_empty() {
                                     no_candidates = do_merge(&index, MergeStyle::Background)
                                         .expect("should be able to schedule a background merge");
@@ -332,8 +397,8 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
                                 policy.retain(
                                     frozen.iter().map(|entry| entry.segment_id()).collect(),
                                 );
-                                let (candidates, _, skipped) = policy
-                                    .simulate_supported(&merger)
+                                let (merge_lock, candidates, _, skipped) = policy
+                                    .simulate_supported(&merger, &metadata, merge_lock)
                                     .expect("should be able to validate mutable sweep candidates");
                                 warn_unsupported_vector_merge(&index, skipped);
                                 let xid = pg_sys::GetCurrentFullTransactionId();
@@ -380,7 +445,12 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
             };
             previous_counts = current_counts;
             pg_sys::pgstat_report_activity(pg_sys::BackendState::STATE_IDLE, std::ptr::null());
-            next_sweep = Instant::now() + Duration::from_millis(interval as u64);
+            let delay = if interval == 0 {
+                DEFAULT_INTERVAL_MS
+            } else {
+                interval
+            };
+            next_sweep = Instant::now() + Duration::from_millis(delay as u64);
         }
         if !BackgroundWorker::wait_latch(Some(
             next_sweep

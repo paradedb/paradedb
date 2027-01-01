@@ -45,7 +45,6 @@ await indexing.createIndex(db, "mock_items", "search_idx", [
   "created_at",
   "weight_range",
   indexing.vectorField("embedding", "cosine"),
-  "tags",
   indexing.paradedbField(
     "description",
     tokenizer.simple({ alias: "description_simple" }),
@@ -78,7 +77,6 @@ await indexing.createIndex(db, mockItems, (table) =>
       table.createdAt,
       table.weightRange,
       indexing.vectorField(table.embedding, "cosine"),
-      table.tags,
       indexing.paradedbField(
         table.description,
         tokenizer.simple({ alias: "description_simple" }),
@@ -113,7 +111,6 @@ index = ParadeDBIndex(
         "created_at": {},
         "weight_range": {},
         "embedding": {"metric": "cosine"},
-        "tags": {},
     },
     expressions=[
         IndexExpression(
@@ -155,7 +152,6 @@ idx = Index(
     indexing.ParadeDBField(MockItem.created_at),
     indexing.ParadeDBField(MockItem.weight_range),
     indexing.VectorField(MockItem.embedding, metric="cosine"),
-    indexing.ParadeDBField(MockItem.tags),
     indexing.ParadeDBField(
         MockItem.description,
         tokenizer=tokenizer.simple(options={"alias": "description_simple"}),
@@ -187,7 +183,6 @@ ActiveRecord::Base.connection.add_paradedb_index(
     created_at: {},
     weight_range: {},
     embedding: { metric: :cosine },
-    tags: {},
     "(description)" => {
       tokenizer: ParadeDB::Tokenizer.simple(options: { alias: "description_simple" })
     },
@@ -217,7 +212,6 @@ await dbContext.Database.CreateParadeDbIndexAsync<MockItem>(
         .HasField(e => e.CreatedAt)
         .HasField(e => e.WeightRange)
         .HasField(e => e.Embedding, VectorMetric.Cosine)
-        .HasField(e => e.Tags)
         .HasField(e => e.Description, Tokenizer.Simple(new() { ["alias"] = "description_simple" }))
         .HasField("lower(description)", Tokenizer.Literal(new() { ["alias"] = "literal_description" }))
 );

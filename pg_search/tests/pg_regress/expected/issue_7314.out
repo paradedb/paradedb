@@ -1,0 +1,201 @@
+-- STDDEV(DISTINCT ...) and STDDEV_POP(DISTINCT ...) over a join must run in the
+-- aggregate scan and return Postgres's value (#7314).
+\i common/common_setup.sql
+CREATE EXTENSION IF NOT EXISTS pg_search;
+-- Disable parallel workers to avoid differences in plans
+SET max_parallel_workers_per_gather = 0;
+SET enable_indexscan to OFF;
+SET paradedb.enable_columnar_exec = true;
+CREATE TABLE issue_7314_a (id int PRIMARY KEY, k int, g int, q int);
+CREATE TABLE issue_7314_b (id int PRIMARY KEY, k int);
+-- Group 1 repeats values, group 2 has one distinct value, group 3 has only NULLs.
+INSERT INTO issue_7314_a VALUES
+    (1, 1, 1, 1),
+    (2, 1, 1, 1),
+    (3, 2, 1, 2),
+    (4, 2, 1, 6),
+    (5, 1, 2, 5),
+    (6, 2, 2, 5),
+    (7, 1, 3, NULL);
+INSERT INTO issue_7314_b VALUES (1, 1), (2, 2), (3, 2);
+CREATE INDEX issue_7314_a_idx ON issue_7314_a USING paradedb (id, k, g, q);
+CREATE INDEX issue_7314_b_idx ON issue_7314_b USING paradedb (id, k);
+ANALYZE issue_7314_a;
+ANALYZE issue_7314_b;
+-- Postgres's results.
+SET paradedb.enable_aggregate_custom_scan = off;
+SELECT STDDEV(DISTINCT a.q), STDDEV_POP(DISTINCT a.q), STDDEV(a.q), STDDEV_POP(a.q)
+FROM issue_7314_a a JOIN issue_7314_b b ON a.k = b.k
+WHERE a.id @@@ pdb.all();
+       stddev       |     stddev_pop     |       stddev       |     stddev_pop     
+--------------------+--------------------+--------------------+--------------------
+ 2.3804761428476167 | 2.0615528128088303 | 2.1213203435596426 | 2.0000000000000000
+(1 row)
+
+SELECT a.g, STDDEV(DISTINCT a.q), STDDEV_POP(DISTINCT a.q)
+FROM issue_7314_a a JOIN issue_7314_b b ON a.k = b.k
+WHERE a.id @@@ pdb.all()
+GROUP BY a.g ORDER BY a.g;
+ g |       stddev       |     stddev_pop     
+---+--------------------+--------------------
+ 1 | 2.6457513110645906 | 2.1602468994692868
+ 2 |                    |                  0
+ 3 |                    |                   
+(3 rows)
+
+SELECT STDDEV(DISTINCT a.q) FILTER (WHERE a.q < 6), STDDEV_POP(DISTINCT a.q) FILTER (WHERE a.q < 6)
+FROM issue_7314_a a JOIN issue_7314_b b ON a.k = b.k
+WHERE a.id @@@ pdb.all();
+       stddev       |     stddev_pop     
+--------------------+--------------------
+ 2.0816659994661327 | 1.6996731711975949
+(1 row)
+
+SELECT a.g, STDDEV_POP(DISTINCT a.q)
+FROM issue_7314_a a JOIN issue_7314_b b ON a.k = b.k
+WHERE a.id @@@ pdb.all()
+GROUP BY a.g HAVING STDDEV_POP(DISTINCT a.q) >= 0
+ORDER BY STDDEV_POP(DISTINCT a.q) DESC LIMIT 2;
+ g |     stddev_pop     
+---+--------------------
+ 1 | 2.1602468994692868
+ 2 |                  0
+(2 rows)
+
+-- The aggregate scan's plan and results.
+SET paradedb.enable_aggregate_custom_scan = on;
+EXPLAIN (COSTS OFF)
+SELECT STDDEV(DISTINCT a.q), STDDEV_POP(DISTINCT a.q), STDDEV(a.q), STDDEV_POP(a.q)
+FROM issue_7314_a a JOIN issue_7314_b b ON a.k = b.k
+WHERE a.id @@@ pdb.all();
+                                                                             QUERY PLAN                                                                              
+---------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: issue_7314_a_idx (a), issue_7314_b_idx (b)
+   Aggregates: STDDEV_SAMP(q), STDDEV_POP(q), STDDEV_SAMP(q), STDDEV_POP(q)
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[sqrt(var(DISTINCT a_0.q)@0) as agg_0, sqrt(var_pop(DISTINCT a_0.q)@1) as agg_1, stddev(a_0.q)@2 as agg_2, stddev_pop(a_0.q)@3 as agg_3]
+     :   AggregateExec: mode=Single, gby=[], aggr=[var(DISTINCT a_0.q), var_pop(DISTINCT a_0.q), stddev(a_0.q), stddev_pop(a_0.q)]
+     :     ProjectionExec: expr=[CAST(q@0 AS Float64) as __common_expr_1]
+     :       HashJoinExec: mode=CollectLeft, join_type=Inner, on=[(k@0, k@1)], projection=[q@1]
+     :         CooperativeExec
+     :           PgSearchScan: table=b, segments=1, visibility=eager, query="all"
+     :         CooperativeExec
+     :           PgSearchScan: table=a, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+(13 rows)
+
+SELECT STDDEV(DISTINCT a.q), STDDEV_POP(DISTINCT a.q), STDDEV(a.q), STDDEV_POP(a.q)
+FROM issue_7314_a a JOIN issue_7314_b b ON a.k = b.k
+WHERE a.id @@@ pdb.all();
+      stddev      |    stddev_pop    |      stddev      | stddev_pop 
+------------------+------------------+------------------+------------
+ 2.38047614284762 | 2.06155281280883 | 2.12132034355964 |          2
+(1 row)
+
+EXPLAIN (COSTS OFF)
+SELECT a.g, STDDEV(DISTINCT a.q), STDDEV_POP(DISTINCT a.q)
+FROM issue_7314_a a JOIN issue_7314_b b ON a.k = b.k
+WHERE a.id @@@ pdb.all()
+GROUP BY a.g ORDER BY a.g;
+                                                                     QUERY PLAN                                                                      
+-----------------------------------------------------------------------------------------------------------------------------------------------------
+ Sort
+   Sort Key: a.g
+   ->  Custom Scan (ParadeDB Aggregate Scan)
+         Backend: DataFusion
+         Indexes: issue_7314_a_idx (a), issue_7314_b_idx (b)
+         Group By: g
+         Aggregates: STDDEV_SAMP(q), STDDEV_POP(q)
+         DataFusion Physical Plan: 
+           : ProjectionExec: expr=[g@0 as g, sqrt(var(alias1)@1) as agg_0, sqrt(var_pop(alias1)@2) as agg_1]
+           :   AggregateExec: mode=Single, gby=[g@0 as g], aggr=[var(alias1), var_pop(alias1)]
+           :     AggregateExec: mode=Single, gby=[g@0 as g, CAST(q@1 AS Float64) as alias1], aggr=[]
+           :       HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(k@0, k@2)], projection=[g@0, q@1]
+           :         CooperativeExec
+           :           PgSearchScan: table=b, segments=1, visibility=eager, query="all"
+           :         CooperativeExec
+           :           PgSearchScan: table=a, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+(16 rows)
+
+SELECT a.g, STDDEV(DISTINCT a.q), STDDEV_POP(DISTINCT a.q)
+FROM issue_7314_a a JOIN issue_7314_b b ON a.k = b.k
+WHERE a.id @@@ pdb.all()
+GROUP BY a.g ORDER BY a.g;
+ g |      stddev      |    stddev_pop    
+---+------------------+------------------
+ 1 | 2.64575131106459 | 2.16024689946929
+ 2 |                  |                0
+ 3 |                  |                 
+(3 rows)
+
+EXPLAIN (COSTS OFF)
+SELECT STDDEV(DISTINCT a.q) FILTER (WHERE a.q < 6), STDDEV_POP(DISTINCT a.q) FILTER (WHERE a.q < 6)
+FROM issue_7314_a a JOIN issue_7314_b b ON a.k = b.k
+WHERE a.id @@@ pdb.all();
+                                                                                                                                                       QUERY PLAN                                                                                                                                                        
+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+ Custom Scan (ParadeDB Aggregate Scan)
+   Backend: DataFusion
+   Indexes: issue_7314_a_idx (a), issue_7314_b_idx (b)
+   Aggregates: STDDEV_SAMP(q), STDDEV_POP(q)
+   DataFusion Physical Plan: 
+     : ProjectionExec: expr=[sqrt(var(DISTINCT a_0.q) FILTER (WHERE a_0.q < Int64(6))@0) as agg_0, sqrt(var_pop(DISTINCT a_0.q) FILTER (WHERE a_0.q < Int64(6))@1) as agg_1]
+     :   AggregateExec: mode=Single, gby=[], aggr=[var(DISTINCT a_0.q) FILTER (WHERE __common_expr_1 AS a_0.q < Int64(6)) as var(DISTINCT a_0.q) FILTER (WHERE a_0.q < Int64(6)), var_pop(DISTINCT a_0.q) FILTER (WHERE __common_expr_1 AS a_0.q < Int64(6)) as var_pop(DISTINCT a_0.q) FILTER (WHERE a_0.q < Int64(6))]
+     :     ProjectionExec: expr=[q@0 < 6 as __common_expr_1, q@0 as q]
+     :       HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(k@0, k@1)], projection=[q@0]
+     :         CooperativeExec
+     :           PgSearchScan: table=b, segments=1, visibility=eager, query="all"
+     :         CooperativeExec
+     :           PgSearchScan: table=a, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+(13 rows)
+
+SELECT STDDEV(DISTINCT a.q) FILTER (WHERE a.q < 6), STDDEV_POP(DISTINCT a.q) FILTER (WHERE a.q < 6)
+FROM issue_7314_a a JOIN issue_7314_b b ON a.k = b.k
+WHERE a.id @@@ pdb.all();
+      stddev      |    stddev_pop    
+------------------+------------------
+ 2.08166599946613 | 1.69967317119759
+(1 row)
+
+EXPLAIN (COSTS OFF)
+SELECT a.g, STDDEV_POP(DISTINCT a.q)
+FROM issue_7314_a a JOIN issue_7314_b b ON a.k = b.k
+WHERE a.id @@@ pdb.all()
+GROUP BY a.g HAVING STDDEV_POP(DISTINCT a.q) >= 0
+ORDER BY STDDEV_POP(DISTINCT a.q) DESC LIMIT 2;
+                                                                       QUERY PLAN                                                                        
+---------------------------------------------------------------------------------------------------------------------------------------------------------
+ Limit
+   ->  Custom Scan (ParadeDB Aggregate Scan)
+         Backend: DataFusion
+         Indexes: issue_7314_a_idx (a), issue_7314_b_idx (b)
+         Group By: g
+         Aggregates: STDDEV_POP(q)
+         DataFusion Physical Plan: 
+           : SortExec: TopK(fetch=2), expr=[agg_0@1 DESC], preserve_partitioning=[false]
+           :   ProjectionExec: expr=[g@0 as g, sqrt(var_pop(alias1)@1) as agg_0]
+           :     FilterExec: CAST(sqrt(var_pop(alias1)@1) AS Decimal128(38, 15)) >= 0.000000000000000
+           :       AggregateExec: mode=Single, gby=[g@0 as g], aggr=[var_pop(alias1)]
+           :         AggregateExec: mode=Single, gby=[g@0 as g, CAST(q@1 AS Float64) as alias1], aggr=[]
+           :           HashJoinExec: mode=CollectLeft, join_type=RightSemi, on=[(k@0, k@2)], projection=[g@0, q@1]
+           :             CooperativeExec
+           :               PgSearchScan: table=b, segments=1, visibility=eager, query="all"
+           :             CooperativeExec
+           :               PgSearchScan: table=a, segments=1, dynamic_filters=1, visibility=eager, query={"with_index":{"query":{"all":{"field":"id"}}}}
+(17 rows)
+
+SELECT a.g, STDDEV_POP(DISTINCT a.q)
+FROM issue_7314_a a JOIN issue_7314_b b ON a.k = b.k
+WHERE a.id @@@ pdb.all()
+GROUP BY a.g HAVING STDDEV_POP(DISTINCT a.q) >= 0
+ORDER BY STDDEV_POP(DISTINCT a.q) DESC LIMIT 2;
+ g |    stddev_pop    
+---+------------------
+ 1 | 2.16024689946929
+ 2 |                0
+(2 rows)
+
+RESET paradedb.enable_aggregate_custom_scan;
+DROP TABLE issue_7314_a;
+DROP TABLE issue_7314_b;

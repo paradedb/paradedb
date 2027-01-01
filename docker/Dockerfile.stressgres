@@ -11,7 +11,7 @@
 #       memory: "4Gi"
 #       cpu: "2000m"
 
-FROM rust:1.100.1-slim-trixie AS builder
+FROM rust:1.101.0-slim-trixie AS builder
 
 # pipefail for the piped build command below (hadolint DL4006).
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -49,7 +49,7 @@ RUN cargo fetch --manifest-path /home/app/Cargo.toml && \
 # out of the image that actually runs. Besides making the image much smaller,
 # this avoids reporting build-only packages such as linux-libc-dev as runtime
 # vulnerabilities.
-FROM cgr.dev/chainguard/wolfi-base@sha256:c9fed9cbb8ca6037d15ebc1f6d5f04fbc19be26b558e8f678396a9ada2651f32 AS runtime
+FROM cgr.dev/chainguard/wolfi-base@sha256:b21adfae7b9dbb0d111b082ad484b38ec007d86b3bdc5b67b2bdeafbeebb82d1 AS runtime
 
 # Keep psql and flock for DST. Install the native client through apk so
 # its version and dependencies are included in the runtime package inventory.

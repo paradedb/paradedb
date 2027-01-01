@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798633055033,
+  "lastUpdate": 1798788762784,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -27834,6 +27834,224 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "18221661286-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Moe",
+            "username": "mdashti",
+            "email": "mdashti@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "62294a4c4f15735fbe0c90a5836814d44cde621b",
+          "message": "feat: push down `<@` and `@>` on ranges and multiranges (#8236)\n\n## Ticket(s) Closed\n\n- Closes #8180\n\n## What\n\nThis PR pushes `<@` and `@>` on ranges and multiranges into the ParadeDB\nscan.\n\nThe range can be a constant, a parameter or an uncorrelated subquery.\n\n```sql\nSELECT id FROM docs\nWHERE body @@@ 'apple' AND n <@ (SELECT range_agg(r) FROM windows);\n```\n\n## Why\n\nA row-level security policy can have thousands of ranges. A heap filter\nchecks each row. An `OR` can read the column once per range (#7953).\n\n## How\n\n`RangeSet` merges overlapping and adjacent ranges. The scan skips ranges\noutside each segment's bounds. It uses binary search on the sort column.\n`TermPredicateQuery` scans once or checks only candidate rows.\n\nPushdown supports `int4`, `int8`, `date`, `timestamp` and `timestamptz`.\nEach pushed-down filter adds `1.0` to `pdb.score()`.\n\nPostgreSQL still checks cast columns and `nummultirange` on the heap.\nDate and timestamp columns indexed before `0.24.1` need a `REINDEX` for\npushdown.\n\nA `daterange` ending on `9999-12-31` can have an exclusive bound in year\n`10000`. The parser accepts later years and BC dates (#6731).\n\n## Tests\n\n`range_containment_pushdown` covers `NULL`, `NOT`, parameters, joins,\naggregates and row-level security. I also compared results with\nPostgreSQL and checked scores for overlapping JSON ranges.",
+          "timestamp": "2026-12-31T22:02:23Z",
+          "url": "https://github.com/paradedb/paradedb/commit/62294a4c4f15735fbe0c90a5836814d44cde621b"
+        },
+        "date": 1798788761096,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p50 latency",
+            "value": 27.609,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p95 latency",
+            "value": 96.943,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p99 latency",
+            "value": 277.03,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction-concurrent-updates) p50 latency",
+            "value": 59.336,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction-concurrent-updates) p95 latency",
+            "value": 162.062,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction-concurrent-updates) p99 latency",
+            "value": 212.841,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-conjunction-concurrent-updates) p50 latency",
+            "value": 0.305,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-conjunction-concurrent-updates) p95 latency",
+            "value": 0.395,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-conjunction-concurrent-updates) p99 latency",
+            "value": 0.436,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p50 latency",
+            "value": 51.685,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p95 latency",
+            "value": 161.217,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p99 latency",
+            "value": 226.148,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction-concurrent-updates) p50 latency",
+            "value": 93.985,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction-concurrent-updates) p95 latency",
+            "value": 215.134,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction-concurrent-updates) p99 latency",
+            "value": 254.935,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-disjunction-concurrent-updates) p50 latency",
+            "value": 0.302,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-disjunction-concurrent-updates) p95 latency",
+            "value": 0.396,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-disjunction-concurrent-updates) p99 latency",
+            "value": 0.434,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p50 latency",
+            "value": 61.603,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p95 latency",
+            "value": 175.258,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p99 latency",
+            "value": 220.22,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed-concurrent-updates) p50 latency",
+            "value": 54.962,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed-concurrent-updates) p95 latency",
+            "value": 194.912,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed-concurrent-updates) p99 latency",
+            "value": 282.367,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-mixed-concurrent-updates) p50 latency",
+            "value": 0.303,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-mixed-concurrent-updates) p95 latency",
+            "value": 0.397,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-mixed-concurrent-updates) p99 latency",
+            "value": 0.437,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p50 latency",
+            "value": 32.628,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p95 latency",
+            "value": 143.675,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p99 latency",
+            "value": 219.596,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase-concurrent-updates) p50 latency",
+            "value": 64.854,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase-concurrent-updates) p95 latency",
+            "value": 129.874,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase-concurrent-updates) p99 latency",
+            "value": 210.746,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-phrase-concurrent-updates) p50 latency",
+            "value": 0.303,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-phrase-concurrent-updates) p95 latency",
+            "value": 0.4,
+            "unit": "ms"
+          },
+          {
+            "name": "updates (random_updates) (topk-phrase-concurrent-updates) p99 latency",
+            "value": 0.444,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p50 latency",
+            "value": 18.311,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p95 latency",
+            "value": 98.382,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p99 latency",
+            "value": 214.753,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "18389036740-latency"
       }
     ],
     "benchmarker wikipedia (latency)": [
@@ -61049,6 +61267,94 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "18221661286-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Moe",
+            "username": "mdashti",
+            "email": "mdashti@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "62294a4c4f15735fbe0c90a5836814d44cde621b",
+          "message": "feat: push down `<@` and `@>` on ranges and multiranges (#8236)\n\n## Ticket(s) Closed\n\n- Closes #8180\n\n## What\n\nThis PR pushes `<@` and `@>` on ranges and multiranges into the ParadeDB\nscan.\n\nThe range can be a constant, a parameter or an uncorrelated subquery.\n\n```sql\nSELECT id FROM docs\nWHERE body @@@ 'apple' AND n <@ (SELECT range_agg(r) FROM windows);\n```\n\n## Why\n\nA row-level security policy can have thousands of ranges. A heap filter\nchecks each row. An `OR` can read the column once per range (#7953).\n\n## How\n\n`RangeSet` merges overlapping and adjacent ranges. The scan skips ranges\noutside each segment's bounds. It uses binary search on the sort column.\n`TermPredicateQuery` scans once or checks only candidate rows.\n\nPushdown supports `int4`, `int8`, `date`, `timestamp` and `timestamptz`.\nEach pushed-down filter adds `1.0` to `pdb.score()`.\n\nPostgreSQL still checks cast columns and `nummultirange` on the heap.\nDate and timestamp columns indexed before `0.24.1` need a `REINDEX` for\npushdown.\n\nA `daterange` ending on `9999-12-31` can have an exclusive bound in year\n`10000`. The parser accepts later years and BC dates (#6731).\n\n## Tests\n\n`range_containment_pushdown` covers `NULL`, `NOT`, parameters, joins,\naggregates and row-level security. I also compared results with\nPostgreSQL and checked scores for overlapping JSON ranges.",
+          "timestamp": "2026-12-31T22:02:23Z",
+          "url": "https://github.com/paradedb/paradedb/commit/62294a4c4f15735fbe0c90a5836814d44cde621b"
+        },
+        "date": 1798788762757,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (count_mixed) (count-mixed) QPS",
+            "value": 20.44,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction-concurrent-updates) QPS",
+            "value": 14.32,
+            "unit": "queries/s"
+          },
+          {
+            "name": "updates (random_updates) (topk-conjunction-concurrent-updates) updates/sec",
+            "value": 997.52,
+            "unit": "updates/s"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) QPS",
+            "value": 15.56,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction-concurrent-updates) QPS",
+            "value": 9.04,
+            "unit": "queries/s"
+          },
+          {
+            "name": "updates (random_updates) (topk-disjunction-concurrent-updates) updates/sec",
+            "value": 997.4,
+            "unit": "updates/s"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) QPS",
+            "value": 13,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed-concurrent-updates) QPS",
+            "value": 13.6,
+            "unit": "queries/s"
+          },
+          {
+            "name": "updates (random_updates) (topk-mixed-concurrent-updates) updates/sec",
+            "value": 997.4,
+            "unit": "updates/s"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) QPS",
+            "value": 19.88,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase-concurrent-updates) QPS",
+            "value": 14.04,
+            "unit": "queries/s"
+          },
+          {
+            "name": "updates (random_updates) (topk-phrase-concurrent-updates) updates/sec",
+            "value": 997.8,
+            "unit": "updates/s"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) QPS",
+            "value": 30.12,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "18389036740-throughput"
       }
     ],
     "benchmarker cohere-1m (latency)": [

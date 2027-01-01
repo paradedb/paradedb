@@ -2,4 +2,4 @@
 header: breaking
 ---
 
-- Background merges now run the functions in index expressions as the table owner. Searches and `pdb.verify_index` do the same for superusers and other users who have the privileges of the owner. The `search_path` is then `pg_catalog, pg_temp`, unless the owner runs the search. If your function calls another function without its schema, add the schema or run `ALTER FUNCTION ... SET search_path = public`.
+- Background merges now run the functions in index expressions as the table owner. Searches and `pdb.verify_index` do the same for superusers and other users who have the privileges of the owner and can `SET ROLE` to them. The `search_path` is then `pg_catalog, pg_temp`, unless the owner runs the search. If your function calls another function without its schema, add the schema or run `ALTER FUNCTION ... SET search_path = public`.

@@ -1,6 +1,6 @@
--- A user with the privileges of the table owner runs the functions in index expressions as the
--- owner, so that the owner can't use their privileges. Any other user runs them as themselves, so
--- that they can't use the privileges of the owner.
+-- A user who has the privileges of the table owner and can become the owner runs the functions in
+-- index expressions as the owner, so that the owner can't use their privileges. Any other user runs
+-- them as themselves, so that they can't use the privileges of the owner.
 \i common/common_setup.sql
 
 SET client_min_messages = warning;
@@ -10,6 +10,7 @@ SET paradedb.enable_mutable_segment_cache = off;
 CREATE ROLE index_function_owner;
 CREATE ROLE index_function_member IN ROLE index_function_owner;
 CREATE ROLE index_function_reader;
+CREATE ROLE index_function_inheritor IN ROLE index_function_reader;
 CREATE SCHEMA index_function;
 GRANT ALL ON SCHEMA index_function TO index_function_owner;
 GRANT USAGE ON SCHEMA index_function TO index_function_reader;
@@ -71,6 +72,18 @@ ALTER TABLE products DISABLE ROW LEVEL SECURITY, NO FORCE ROW LEVEL SECURITY;
 
 -- A reader
 SET ROLE index_function_reader;
+SELECT id FROM products WHERE id @@@ pdb.parse('clean_name:shoe') ORDER BY id;
+
+-- A member who has the privileges of the owner, but can't become the owner. PostgreSQL 15 can't
+-- grant that, so there this role is only a reader.
+RESET ROLE;
+DO $$
+BEGIN
+    IF current_setting('server_version_num')::int >= 160000 THEN
+        EXECUTE 'GRANT index_function_owner TO index_function_inheritor WITH INHERIT TRUE, SET FALSE';
+    END IF;
+END $$;
+SET ROLE index_function_inheritor;
 SELECT id FROM products WHERE id @@@ pdb.parse('clean_name:shoe') ORDER BY id;
 
 -- PostgreSQL inlines `fold_name` with the search_path of the session, so this reader can replace
@@ -153,6 +166,32 @@ SELECT paradedb.search_with_query_input_ctid_or_row(
     '(0,1)'::tid, ARRAY[r]::record[], ROW()
 ) FROM (SELECT 1 AS id, 'Chosen'::text AS name) r;
 
+-- A search needs permission only for the functions of its own fields. The rows are merged, as
+-- reading unmerged rows runs every function of the index.
+RESET ROLE;
+SET ROLE index_function_owner;
+CREATE FUNCTION body_label(body text) RETURNS text LANGUAGE plpgsql IMMUTABLE AS $$
+BEGIN
+    RETURN pg_catalog.upper(body);
+END $$;
+CREATE TABLE labeled (id int PRIMARY KEY, title text, body text);
+INSERT INTO labeled VALUES (1, 'Red Shoe', 'alpha'), (2, 'Red Hat', 'beta'), (3, 'Blue', 'alpha');
+CREATE INDEX labeled_idx ON labeled
+USING paradedb (
+    id,
+    (index_function.body_label(body)::pdb.simple('alias=body_terms')),
+    (pg_catalog.lower(title)::pdb.simple('alias=title_terms'))
+);
+GRANT SELECT ON labeled TO index_function_reader;
+REVOKE EXECUTE ON FUNCTION body_label(text) FROM PUBLIC;
+SET ROLE index_function_reader;
+SELECT id FROM labeled WHERE id @@@ pdb.more_like_this(1, ARRAY['title_terms']) ORDER BY id;
+SELECT id FROM (SELECT * FROM labeled OFFSET 0) l
+WHERE id @@@ pdb.parse('title_terms:red') ORDER BY id;
+SELECT id FROM labeled WHERE id @@@ pdb.more_like_this(1, ARRAY['body_terms']) ORDER BY id;
+SELECT id FROM (SELECT * FROM labeled OFFSET 0) l
+WHERE id @@@ pdb.parse('body_terms:alpha') ORDER BY id;
+
 -- A superuser can't make the owner run other functions through their search_path either.
 RESET ROLE;
 SET client_min_messages = warning;
@@ -180,4 +219,5 @@ SELECT id FROM unqualified_names WHERE id @@@ pdb.parse('folded:red');
 RESET search_path;
 SET client_min_messages = warning;
 DROP SCHEMA index_function, index_function_attack CASCADE;
-DROP ROLE index_function_owner, index_function_member, index_function_reader;
+DROP ROLE index_function_owner, index_function_member, index_function_inheritor,
+    index_function_reader;

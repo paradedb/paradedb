@@ -306,8 +306,7 @@ pub(super) struct RowMatcher {
     ctid_field: Field,
     slot: *mut pg_sys::TupleTableSlot,
     slot_owner: crate::postgres::resowner::ResourceOwnerStamp,
-    expression_state: ExpressionState,
-    required_expressions: HashSet<usize>,
+    expression_state: Option<ExpressionState>,
     categorized_fields: Vec<(SearchField, CategorizedFieldData)>,
     created_by_version: Option<Version>,
     weight: Box<dyn Weight>,
@@ -375,18 +374,18 @@ impl RowMatcher {
         let slot_owner = crate::postgres::resowner::ResourceOwnerStamp::current();
         let slot = pg_sys::MakeSingleTupleTableSlot(tuple_desc, &pg_sys::TTSOpsVirtual);
 
-        let expression_state = {
+        let expression_state = (!required.expressions.is_empty()).then(|| {
             let owner = IndexOwnerGuard::enter_if_needed(&index_relation);
             ExpressionState::new_in_context(
                 &index_relation,
                 &owner,
+                |index| required.expressions.contains(&index),
                 &mut pgrx::PgMemoryContexts::CurrentMemoryContext,
             )
-        };
+        });
 
         Self {
             expression_state,
-            required_expressions: required.expressions,
             categorized_fields,
             created_by_version: index_relation.created_by_version(),
             weight,
@@ -422,15 +421,12 @@ impl RowMatcher {
         let natts = (*self.slot).tts_nvalid as usize;
         let values = std::slice::from_raw_parts((*self.slot).tts_values, natts);
         let isnull = std::slice::from_raw_parts((*self.slot).tts_isnull, natts);
-        let expr_results = if self.required_expressions.is_empty() {
-            Vec::new()
-        } else {
+        let expr_results = if let Some(expression_state) = &self.expression_state {
             // The query of the current user runs between two rows, so switch for each one.
             let owner = IndexOwnerGuard::enter_if_needed(&self.index_relation);
-            self.expression_state
-                .evaluate_selected(self.slot, &owner, |index| {
-                    self.required_expressions.contains(&index)
-                })
+            expression_state.evaluate(self.slot, &owner)
+        } else {
+            Vec::new()
         };
         let unpacked_composites =
             CompositeSlotValues::from_composites(collect_composites_from_expressions(

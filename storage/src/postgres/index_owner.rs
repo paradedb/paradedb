@@ -24,9 +24,10 @@ use std::marker::PhantomData;
 /// PostgreSQL keeps the index owner identical to the table owner. Read it
 /// from the locked index so we don't need another lock in reverse order.
 ///
-/// A caller without the privileges of the owner stays who they are. The restricted `search_path`
-/// can't protect the owner from them: the cached index expressions and compiled PL/pgSQL functions
-/// of the session may already refer to functions and types found through their `search_path`.
+/// A caller who doesn't have the privileges of the owner, or can't `SET ROLE` to them, stays who
+/// they are. The restricted `search_path` can't protect the owner from them: the cached index
+/// expressions and compiled PL/pgSQL functions of the session may already refer to functions and
+/// types found through their `search_path`.
 #[must_use]
 pub struct IndexOwnerGuard {
     index: pg_sys::Oid,
@@ -76,8 +77,11 @@ impl IndexOwnerGuard {
     /// For maintenance: also restrict the `search_path` when the owner is the current user.
     pub unsafe fn enter(index: &PgSearchRelation) -> Self {
         let owner = (*index.rd_rel).relowner;
-        // `CREATE INDEX` asks for the same privileges before it runs functions as the owner.
-        let can_switch = pg_sys::has_privs_of_role(pg_sys::GetUserId(), owner);
+        let user = pg_sys::GetUserId();
+        let can_switch = pg_sys::has_privs_of_role(user, owner);
+        // On PostgreSQL 15, whoever has the privileges of a role can also `SET ROLE` to it.
+        #[cfg(not(feature = "pg15"))]
+        let can_switch = can_switch && pg_sys::member_can_set_role(user, owner);
         Self::new(index, can_switch.then(|| Caller::switch_to(owner)))
     }
 

@@ -311,7 +311,8 @@ impl Drop for HeapFetchState {
 pub struct ExpressionState {
     index: pg_sys::Oid,
     econtext: *mut pg_sys::ExprContext,
-    expr_states: Vec<*mut pg_sys::ExprState>,
+    /// One per index expression, in order. `None` if the caller doesn't need it.
+    expr_states: Vec<Option<*mut pg_sys::ExprState>>,
 }
 
 impl ExpressionState {
@@ -321,15 +322,20 @@ impl ExpressionState {
             Self::new_in_context(
                 indexrel,
                 owner,
+                |_| true,
                 &mut pgrx::PgMemoryContexts::TopTransactionContext,
             )
         }
     }
 
     /// The memory context must outlive the returned expression state.
+    ///
+    /// PostgreSQL checks the permission to run a function here, not when it evaluates the
+    /// expression, so `required` must leave out the expressions that the caller doesn't need.
     pub unsafe fn new_in_context(
         indexrel: &PgSearchRelation,
         owner: &IndexOwnerGuard,
+        required: impl Fn(usize) -> bool,
         memory_context: &mut pgrx::PgMemoryContexts,
     ) -> Self {
         assert_eq!(owner.index(), indexrel.oid(), "guard of another index");
@@ -341,7 +347,11 @@ impl ExpressionState {
                 let expr_list: PgList<pg_sys::Node> = PgList::from_pg(index_exprs);
                 expr_list
                     .iter_ptr()
-                    .map(|expr_node| pg_sys::ExecInitExpr(expr_node.cast(), std::ptr::null_mut()))
+                    .enumerate()
+                    .map(|(index, expr_node)| {
+                        required(index)
+                            .then(|| pg_sys::ExecInitExpr(expr_node.cast(), std::ptr::null_mut()))
+                    })
                     .collect()
             } else {
                 vec![]
@@ -356,38 +366,30 @@ impl ExpressionState {
     }
 
     /// Evaluate expressions for the tuple in the given slot.
+    /// Expressions that the caller didn't require are `None`.
     pub fn evaluate(
         &self,
         slot: *mut pg_sys::TupleTableSlot,
         owner: &IndexOwnerGuard,
-    ) -> Vec<(pg_sys::Datum, bool)> {
-        self.evaluate_selected(slot, owner, |_| true)
-    }
-
-    pub fn evaluate_selected(
-        &self,
-        slot: *mut pg_sys::TupleTableSlot,
-        owner: &IndexOwnerGuard,
-        mut required: impl FnMut(usize) -> bool,
-    ) -> Vec<(pg_sys::Datum, bool)> {
+    ) -> Vec<Option<(pg_sys::Datum, bool)>> {
         assert_eq!(owner.index(), self.index, "guard of another index");
-        let mut expr_results = Vec::new();
-        if !self.econtext.is_null() {
-            unsafe {
-                (*self.econtext).ecxt_scantuple = slot;
-            }
-            for (index, expr_state) in self.expr_states.iter().enumerate() {
-                if !required(index) {
-                    expr_results.push((pg_sys::Datum::from(0), true));
-                    continue;
-                }
-                let mut is_null = false;
-                let datum =
-                    unsafe { pg_sys::ExecEvalExpr(*expr_state, self.econtext, &mut is_null) };
-                expr_results.push((datum, is_null));
-            }
+        if self.econtext.is_null() {
+            return Vec::new();
         }
-        expr_results
+        unsafe {
+            (*self.econtext).ecxt_scantuple = slot;
+        }
+        self.expr_states
+            .iter()
+            .map(|expr_state| {
+                expr_state.map(|expr_state| {
+                    let mut is_null = false;
+                    let datum =
+                        unsafe { pg_sys::ExecEvalExpr(expr_state, self.econtext, &mut is_null) };
+                    (datum, is_null)
+                })
+            })
+            .collect()
     }
 }
 

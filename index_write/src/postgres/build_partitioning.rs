@@ -856,7 +856,7 @@ unsafe fn project_row<P: PartitionProjection + ?Sized>(
     values: &[pg_sys::Datum],
     isnull: &[bool],
     ctid: u64,
-    expr_results: &[(pg_sys::Datum, bool)],
+    expr_results: &[Option<(pg_sys::Datum, bool)>],
     created_by_version: Option<Version>,
 ) -> anyhow::Result<P::Point> {
     let unpacked_composites = unsafe {

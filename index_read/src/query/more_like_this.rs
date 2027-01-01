@@ -98,7 +98,7 @@ unsafe fn evaluate_expressions(
     required: &RequiredSources,
     values: &[pg_sys::Datum],
     isnull: &[bool],
-) -> Vec<(pg_sys::Datum, bool)> {
+) -> Vec<Option<(pg_sys::Datum, bool)>> {
     if required.expressions.is_empty() {
         return Vec::new();
     }
@@ -107,6 +107,7 @@ unsafe fn evaluate_expressions(
         let state = ExpressionState::new_in_context(
             index_relation,
             &owner,
+            |index| required.expressions.contains(&index),
             &mut pgrx::PgMemoryContexts::CurrentMemoryContext,
         );
         // A copied descriptor has no reference count, so the slot needs no explicit release.
@@ -117,7 +118,7 @@ unsafe fn evaluate_expressions(
         std::ptr::copy_nonoverlapping(values.as_ptr(), (*slot).tts_values, values.len());
         std::ptr::copy_nonoverlapping(isnull.as_ptr(), (*slot).tts_isnull, isnull.len());
         pg_sys::ExecStoreVirtualTuple(slot);
-        state.evaluate_selected(slot, &owner, |index| required.expressions.contains(&index))
+        state.evaluate(slot, &owner)
     }
 }
 

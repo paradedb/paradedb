@@ -657,7 +657,7 @@ pub unsafe fn collect_composites_for_unpacking<'a>(
 /// index tuple.
 pub fn collect_composites_from_expressions<'a>(
     categorized_fields: impl Iterator<Item = &'a CategorizedFieldData>,
-    expr_results: &[(pg_sys::Datum, bool)],
+    expr_results: &[Option<(pg_sys::Datum, bool)>],
 ) -> impl Iterator<Item = (usize, pg_sys::Datum, bool, pg_sys::Oid)> {
     categorized_fields.filter_map(|categorized| match categorized.source {
         FieldSource::CompositeField {
@@ -665,7 +665,8 @@ pub fn collect_composites_from_expressions<'a>(
             composite_type_oid,
             ..
         } => {
-            let (datum, is_null) = expr_results[expression_idx];
+            let (datum, is_null) =
+                expr_results[expression_idx].expect("index expression should be required");
             Some((expression_idx, datum, is_null, composite_type_oid))
         }
         FieldSource::Heap { .. } | FieldSource::Expression { .. } => None,
@@ -716,12 +717,14 @@ pub unsafe fn resolve_field_value(
     source: &FieldSource,
     values: &[pg_sys::Datum],
     isnull: &[bool],
-    expr_results: &[(pg_sys::Datum, bool)],
+    expr_results: &[Option<(pg_sys::Datum, bool)>],
     unpacked_composites: &CompositeSlotValues,
 ) -> (pg_sys::Datum, bool) {
     match source {
         FieldSource::Heap { attno } => (values[*attno], isnull[*attno]),
-        FieldSource::Expression { att_idx, .. } => expr_results[*att_idx],
+        FieldSource::Expression { att_idx, .. } => {
+            expr_results[*att_idx].expect("index expression should be required")
+        }
         FieldSource::CompositeField {
             expression_idx,
             field_idx,

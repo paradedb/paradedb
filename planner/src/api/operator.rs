@@ -31,7 +31,7 @@ use crate::postgres::deparse::deparse_expr;
 use crate::postgres::lookup_paradedb_index;
 use crate::postgres::node::NodeExt;
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::var::{VarContext, find_json_path, find_var_relation};
+use crate::postgres::var::{VarContext, find_var_relation, json_path_fieldname};
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::{PgList, PgLogLevel, PgSqlErrorCode, function_name, pg_sys};
 
@@ -296,12 +296,9 @@ pub unsafe fn field_name_from_node(
         }
     }
 
-    let json_path = find_json_path(&context, node);
-    if json_path.len() > 1 {
-        return Some(FieldName::from(json_path.join(".")));
-    }
-
-    None
+    // Only JSON extraction and subscripting can name a JSON path. Walking an arbitrary OpExpr
+    // collects all its Vars, so `x + z` would otherwise be mistaken for the field `x.z`.
+    json_path_fieldname(context, node).filter(|field| field.path().is_some())
 }
 
 pub unsafe fn find_node_relation(

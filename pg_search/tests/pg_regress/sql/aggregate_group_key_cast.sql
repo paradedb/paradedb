@@ -79,13 +79,19 @@ CREATE TABLE dom (id INT PRIMARY KEY, p pos_int, d DATE, en mood);
 INSERT INTO dom VALUES (1, 1, '2024-01-01', 'sad'), (2, 2, '2024-02-02', 'ok');
 CREATE INDEX dom_idx ON dom USING paradedb (id, p, d, en);
 -- A domain key makes this query fall back to PostgreSQL even without a cast.
--- TODO: BaseScan's ColumnarExecState does not yet decline domain/enum columns
+-- TODO: BaseScan's ColumnarExecState does not yet decline domain columns
 -- before Arrow-to-Postgres conversion; remove the toggle once BaseScan handles them.
 SET paradedb.enable_columnar_exec = false;
 SELECT p, COUNT(*) FROM dom WHERE id @@@ pdb.all() GROUP BY p ORDER BY 1;
--- An enum key also makes this query fall back to PostgreSQL, with or without a cast.
+-- Aggregate Scan declines enum grouping keys, so this uses PostgreSQL aggregation.
 SELECT en, COUNT(*) FROM dom WHERE id @@@ pdb.all() GROUP BY en ORDER BY 1;
 SET paradedb.enable_columnar_exec = true;
+-- Enum fast fields must be converted back to enum datums during projection.
+\pset format unaligned
+SELECT id, en FROM dom WHERE id @@@ pdb.all() ORDER BY id;
+SELECT DISTINCT en FROM dom WHERE id @@@ pdb.all() ORDER BY en;
+SELECT en, COUNT(*) FROM dom WHERE id @@@ pdb.all() GROUP BY en ORDER BY en;
+\pset format aligned
 SELECT p, d::text, COUNT(*) FROM dom WHERE id @@@ pdb.all() GROUP BY p, d ORDER BY 1, 2;
 SELECT en::text, COUNT(*) FROM dom WHERE id @@@ pdb.all() GROUP BY en ORDER BY 1;
 DROP TABLE dom;

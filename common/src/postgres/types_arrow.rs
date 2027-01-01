@@ -327,6 +327,9 @@ pub fn arrow_array_to_datum(
                         .map_err(|_| anyhow!("Failed to convert f64 to AnyNumeric"))?;
                     numeric.into_datum()
                 }
+                PgOid::Custom(custom) if unsafe { pg_sys::type_is_enum(*custom) } => {
+                    Some(enum_ordinal_to_datum(*custom, val)?)
+                }
                 _ => return Err(anyhow!("Unsupported OID for Float64 Arrow type: {oid:?}")),
             }
         }
@@ -471,6 +474,59 @@ pub fn arrow_array_to_datum(
         dt => return Err(anyhow!("Unsupported Arrow data type: {dt:?}")),
     };
     Ok(datum)
+}
+
+/// Enum fast fields contain `pg_enum.enumsortorder` (a float4), widened to f64 in Arrow.
+/// Recover the enum value's OID through the catalog's unique type/sort-order index.
+fn enum_ordinal_to_datum(enum_type: pg_sys::Oid, ordinal: f64) -> anyhow::Result<pg_sys::Datum> {
+    let sort_order = ordinal as f32;
+    if !ordinal.is_finite() || f64::from(sort_order) != ordinal {
+        return Err(anyhow!(
+            "Invalid enum sort order {ordinal} for type {enum_type:?}"
+        ));
+    }
+
+    unsafe {
+        let relation = pg_sys::table_open(pg_sys::EnumRelationId, pg_sys::AccessShareLock as _);
+        let mut keys = [pg_sys::ScanKeyData::default(); 2];
+        pg_sys::ScanKeyInit(
+            &mut keys[0],
+            pg_sys::Anum_pg_enum_enumtypid as _,
+            pg_sys::BTEqualStrategyNumber as _,
+            pg_sys::F_OIDEQ.into(),
+            pg_sys::Datum::from(enum_type),
+        );
+        pg_sys::ScanKeyInit(
+            &mut keys[1],
+            pg_sys::Anum_pg_enum_enumsortorder as _,
+            pg_sys::BTEqualStrategyNumber as _,
+            pg_sys::F_FLOAT4EQ.into(),
+            sort_order.into_datum().expect("f32 is never NULL"),
+        );
+        let scan = pg_sys::systable_beginscan(
+            relation,
+            pg_sys::EnumTypIdSortOrderIndexId.into(),
+            true,
+            std::ptr::null_mut(),
+            keys.len() as _,
+            keys.as_mut_ptr(),
+        );
+        let tuple = pg_sys::systable_getnext(scan);
+        let enum_oid = if tuple.is_null() {
+            None
+        } else {
+            let entry = &*pgrx::GETSTRUCT!(tuple)
+                .get()
+                .cast::<pg_sys::FormData_pg_enum>();
+            Some(entry.oid)
+        };
+        pg_sys::systable_endscan(scan);
+        pg_sys::table_close(relation, pg_sys::AccessShareLock as _);
+
+        enum_oid.map(pg_sys::Datum::from).ok_or_else(|| {
+            anyhow!("No enum value with sort order {ordinal} for type {enum_type:?}")
+        })
+    }
 }
 
 /// Decode `Decimal::as_bytes()` storage into an [`pgrx::AnyNumeric`].

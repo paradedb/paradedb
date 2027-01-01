@@ -194,6 +194,9 @@
     }
   ],
   "group_setup": {
+    "reference__indexing__field-types__arrays__group-002": [
+      "reference__indexing__field-types__arrays__group-001"
+    ],
     "reference__tokenizers__search-tokenizer__group-002": [
       "reference__tokenizers__search-tokenizer__group-001"
     ],

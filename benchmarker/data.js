@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798788762784,
+  "lastUpdate": 1798788803498,
   "repoUrl": "https://github.com/paradedb/paradedb",
   "entries": {
     "benchmarker hn-ci (QPS)": [
@@ -45257,6 +45257,104 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "18219432019-latency"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Moe",
+            "username": "mdashti",
+            "email": "mdashti@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "62294a4c4f15735fbe0c90a5836814d44cde621b",
+          "message": "feat: push down `<@` and `@>` on ranges and multiranges (#8236)\n\n## Ticket(s) Closed\n\n- Closes #8180\n\n## What\n\nThis PR pushes `<@` and `@>` on ranges and multiranges into the ParadeDB\nscan.\n\nThe range can be a constant, a parameter or an uncorrelated subquery.\n\n```sql\nSELECT id FROM docs\nWHERE body @@@ 'apple' AND n <@ (SELECT range_agg(r) FROM windows);\n```\n\n## Why\n\nA row-level security policy can have thousands of ranges. A heap filter\nchecks each row. An `OR` can read the column once per range (#7953).\n\n## How\n\n`RangeSet` merges overlapping and adjacent ranges. The scan skips ranges\noutside each segment's bounds. It uses binary search on the sort column.\n`TermPredicateQuery` scans once or checks only candidate rows.\n\nPushdown supports `int4`, `int8`, `date`, `timestamp` and `timestamptz`.\nEach pushed-down filter adds `1.0` to `pdb.score()`.\n\nPostgreSQL still checks cast columns and `nummultirange` on the heap.\nDate and timestamp columns indexed before `0.24.1` need a `REINDEX` for\npushdown.\n\nA `daterange` ending on `9999-12-31` can have an exclusive bound in year\n`10000`. The parser accepts later years and BC dates (#6731).\n\n## Tests\n\n`range_containment_pushdown` covers `NULL`, `NOT`, parameters, joins,\naggregates and row-level security. I also compared results with\nPostgreSQL and checked scores for overlapping JSON ranges.",
+          "timestamp": "2026-12-31T22:02:23Z",
+          "url": "https://github.com/paradedb/paradedb/commit/62294a4c4f15735fbe0c90a5836814d44cde621b"
+        },
+        "date": 1798788802102,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p50 latency",
+            "value": 1.272,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p95 latency",
+            "value": 3.584,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (count_mixed) (count-mixed) p99 latency",
+            "value": 11.102,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p50 latency",
+            "value": 1.714,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p95 latency",
+            "value": 4.166,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) p99 latency",
+            "value": 6.712,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p50 latency",
+            "value": 2.216,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p95 latency",
+            "value": 7.916,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) p99 latency",
+            "value": 11.141,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p50 latency",
+            "value": 1.966,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p95 latency",
+            "value": 7.797,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) p99 latency",
+            "value": 10.536,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p50 latency",
+            "value": 2.079,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p95 latency",
+            "value": 6.452,
+            "unit": "ms"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) p99 latency",
+            "value": 10.632,
+            "unit": "ms"
+          }
+        ],
+        "publication_id": "18387515973-latency"
       }
     ],
     "benchmarker wikipedia (throughput)": [
@@ -52862,6 +52960,54 @@ window.BENCHMARK_DATA = {
           }
         ],
         "publication_id": "18219432019-throughput"
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Moe",
+            "username": "mdashti",
+            "email": "mdashti@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "62294a4c4f15735fbe0c90a5836814d44cde621b",
+          "message": "feat: push down `<@` and `@>` on ranges and multiranges (#8236)\n\n## Ticket(s) Closed\n\n- Closes #8180\n\n## What\n\nThis PR pushes `<@` and `@>` on ranges and multiranges into the ParadeDB\nscan.\n\nThe range can be a constant, a parameter or an uncorrelated subquery.\n\n```sql\nSELECT id FROM docs\nWHERE body @@@ 'apple' AND n <@ (SELECT range_agg(r) FROM windows);\n```\n\n## Why\n\nA row-level security policy can have thousands of ranges. A heap filter\nchecks each row. An `OR` can read the column once per range (#7953).\n\n## How\n\n`RangeSet` merges overlapping and adjacent ranges. The scan skips ranges\noutside each segment's bounds. It uses binary search on the sort column.\n`TermPredicateQuery` scans once or checks only candidate rows.\n\nPushdown supports `int4`, `int8`, `date`, `timestamp` and `timestamptz`.\nEach pushed-down filter adds `1.0` to `pdb.score()`.\n\nPostgreSQL still checks cast columns and `nummultirange` on the heap.\nDate and timestamp columns indexed before `0.24.1` need a `REINDEX` for\npushdown.\n\nA `daterange` ending on `9999-12-31` can have an exclusive bound in year\n`10000`. The parser accepts later years and BC dates (#6731).\n\n## Tests\n\n`range_containment_pushdown` covers `NULL`, `NOT`, parameters, joins,\naggregates and row-level security. I also compared results with\nPostgreSQL and checked scores for overlapping JSON ranges.",
+          "timestamp": "2026-12-31T22:02:23Z",
+          "url": "https://github.com/paradedb/paradedb/commit/62294a4c4f15735fbe0c90a5836814d44cde621b"
+        },
+        "date": 1798788803469,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "paradedb (count_mixed) (count-mixed) QPS",
+            "value": 546.84,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_conjunction) (topk-conjunction) QPS",
+            "value": 457.36,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_disjunction) (topk-disjunction) QPS",
+            "value": 240.48,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_mixed) (topk-mixed) QPS",
+            "value": 323.64,
+            "unit": "queries/s"
+          },
+          {
+            "name": "paradedb (topk_phrase) (topk-phrase) QPS",
+            "value": 344.76,
+            "unit": "queries/s"
+          }
+        ],
+        "publication_id": "18387515973-throughput"
       }
     ],
     "benchmarker stackexchange (throughput)": [

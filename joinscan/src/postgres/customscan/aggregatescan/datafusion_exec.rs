@@ -80,6 +80,7 @@ use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::common::{Column, DataFusionError, NullHandling, Result, ScalarValue};
 use datafusion::functions::core::expr_fn::{coalesce, get_field};
 use datafusion::functions::expr_fn::{encode, regexp_replace};
+use datafusion::functions::math::expr_fn::sqrt;
 use datafusion::functions_aggregate::array_agg::array_agg_udaf;
 use datafusion::functions_aggregate::count::count_udaf;
 use datafusion::functions_aggregate::expr_fn::{
@@ -296,6 +297,10 @@ pub async fn build_join_aggregate_plan(
                         Ok(max(lit(ScalarValue::Float32(None))))
                     }
                 }
+                // DataFusion's stddev rejects DISTINCT but its variance accepts it, so a
+                // distinct stddev aggregates the variance and takes the square root below.
+                AggKind::StddevSamp if agg.distinct => agg_field_col(agg, plan).map(var_sample),
+                AggKind::StddevPop if agg.distinct => agg_field_col(agg, plan).map(var_pop),
                 AggKind::StddevSamp => agg_field_col(agg, plan).map(stddev),
                 AggKind::StddevPop => agg_field_col(agg, plan).map(stddev_pop),
                 AggKind::VarSamp => agg_field_col(agg, plan).map(var_sample),
@@ -350,6 +355,11 @@ pub async fn build_join_aggregate_plan(
             let agg_expr = match df_filter {
                 Some(df_filter) => with_filter(agg_expr, df_filter),
                 None => agg_expr,
+            };
+            // DISTINCT and FILTER only apply to a bare aggregate call, so wrap it last.
+            let agg_expr = match agg.agg_kind {
+                AggKind::StddevSamp | AggKind::StddevPop if agg.distinct => sqrt(agg_expr),
+                _ => agg_expr,
             };
             // Alias for stable reference
             Ok(Some(agg_expr.alias(targetlist.aggregate_name(i))))

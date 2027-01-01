@@ -9,8 +9,11 @@
 # 2. Lints unreleased fragments (`pg_search/sql/unreleased/*.sql` and changelog `.mdx`):
 #    - Verifies `depends-on` declarations and forbids mixing released and unreleased
 #      objects (or unreleased objects from multiple prerequisites) in one fragment.
-#    - On stable branches (`0.*.x`), enforces that fragments are byte-for-byte identical
-#      to `origin/main` and that all `depends-on` prerequisites exist on the branch.
+#    - On stable branches (`0.*.x`), enforces that SQL fragments match `origin/main`
+#      (either in `pg_search/sql/unreleased/` or already shipped in `pg_search/sql/`),
+#      changelog fragments match `origin/main`, and all `depends-on` prerequisites exist
+#      on the branch.
+# 3. Verifies upgrade graph reachability for `pg_search/sql/` via `cargo pgrx migrate check --check-graph`.
 #    See CONTRIBUTING.md and pg_search/sql/unreleased/.gitkeep for rules.
 
 name: Check Released Migrations
@@ -34,6 +37,15 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # Temporary CI-only override for `cargo pgrx migrate` commands until
+  # `migrate bridge`, `migrate check --check-graph`, and shipped `--upstream`
+  # matching are upstreamed and released. Set both to install cargo-pgrx from a
+  # pinned git commit; leave empty to use the crates.io version pinned in Cargo.toml.
+  # See https://github.com/stuhood/pgrx/tree/stuhood.migrate-bridges
+  PGRX_MIGRATE_GIT_URL: "https://github.com/stuhood/pgrx.git"
+  PGRX_MIGRATE_GIT_REV: "f59c96228d12586bd786be9b756056a5f711c76e"
 
 jobs:
   # These lightweight Python tests run whenever this workflow is triggered.
@@ -100,13 +112,18 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cargo/bin/cargo-pgrx
-          key: cargo-pgrx-${{ steps.pgrx.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
+          key: cargo-pgrx-${{ env.PGRX_MIGRATE_GIT_REV || steps.pgrx.outputs.version }}-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install cargo-pgrx
         if: steps.migration-changes.outputs.run == 'true' && steps.cache-pgrx.outputs.cache-hit != 'true'
         env:
           STEP_PGRX_VERSION: ${{ steps.pgrx.outputs.version }}
-        run: cargo install --locked cargo-pgrx --version "$STEP_PGRX_VERSION" --debug
+        run: |
+          if [[ -n "$PGRX_MIGRATE_GIT_URL" && -n "$PGRX_MIGRATE_GIT_REV" ]]; then
+            cargo install --locked --git "$PGRX_MIGRATE_GIT_URL" --rev "$PGRX_MIGRATE_GIT_REV" cargo-pgrx --debug
+          else
+            cargo install --locked cargo-pgrx --version "$STEP_PGRX_VERSION" --debug
+          fi
 
       - name: Test Release Migrations
         if: steps.migration-changes.outputs.run == 'true'
@@ -121,3 +138,11 @@ jobs:
           ./scripts/release.sh lint-fragments \
             --base-ref "${GITHUB_BASE_REF}" \
             --base-sha "$(git rev-parse HEAD^1)"
+
+      # Verifies every non-prerelease version in pg_search/sql/ has an upgrade path
+      # to this branch's latest SQL target (omitting --require-version so stable
+      # branches do not fail before prepare-release syncs newer maintenance patches
+      # from main).
+      - name: Check SQL Migration Graph
+        if: steps.migration-changes.outputs.run == 'true'
+        run: cargo pgrx migrate check --package pg_search --check-graph --min-version 0.15.0 --format github

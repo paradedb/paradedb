@@ -39,6 +39,15 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Temporary CI-only override for `cargo pgrx migrate` commands during releases
+  # until `migrate bridge`, `migrate check --check-graph`, and shipped `--upstream`
+  # matching are upstreamed and released. Set both to install cargo-pgrx from a
+  # pinned git commit; leave empty to use the crates.io version pinned in Cargo.toml.
+  # See https://github.com/stuhood/pgrx/tree/stuhood.migrate-bridges
+  PGRX_MIGRATE_GIT_URL: "https://github.com/stuhood/pgrx.git"
+  PGRX_MIGRATE_GIT_REV: "f59c96228d12586bd786be9b756056a5f711c76e"
+
 jobs:
   prepare-release:
     name: Prepare Release Without Publishing Credentials
@@ -60,6 +69,9 @@ jobs:
         run: |
           gh auth setup-git
           git fetch --depth=2 --no-tags origin "+refs/tags/v*:refs/tags/v*"
+          if [[ "${GITHUB_REF_NAME}" != "main" ]]; then
+            git fetch --depth=1 --no-tags origin "refs/heads/main:refs/remotes/origin/main"
+          fi
 
       - name: Validate Inputs and Setup
         id: validate
@@ -137,8 +149,18 @@ jobs:
       - name: Install cargo-pgrx
         if: github.repository == 'paradedb/paradedb'
         run: |
-          PGRX_VERSION=$(sed -nE 's/^pgrx = "=?([^"]+)"$/\1/p' Cargo.toml)
-          cargo install --locked cargo-pgrx --version "$PGRX_VERSION" --debug
+          if [[ -n "$PGRX_MIGRATE_GIT_URL" && -n "$PGRX_MIGRATE_GIT_REV" ]]; then
+            cargo install --locked --git "$PGRX_MIGRATE_GIT_URL" --rev "$PGRX_MIGRATE_GIT_REV" cargo-pgrx --debug
+          else
+            PGRX_VERSION=$(sed -nE 's/^pgrx = "=?([^"]+)"$/\1/p' Cargo.toml)
+            cargo install --locked cargo-pgrx --version "$PGRX_VERSION" --debug
+          fi
+
+      - name: Sync Prior SQL Migrations from Main
+        if: github.repository == 'paradedb/paradedb' && github.ref_name != 'main'
+        env:
+          RELEASE_VERSION: ${{ github.event.inputs.version }}
+        run: ./scripts/release.sh sync-sql-from-main "$RELEASE_VERSION"
 
       - name: Assemble Release Artifacts
         if: github.repository == 'paradedb/paradedb'
@@ -155,6 +177,22 @@ jobs:
             FLAGS+=(--preserve-fragments --beta)
           fi
           ./scripts/release.sh all "$RELEASE_VERSION" "${FLAGS[@]}"
+
+      - name: Validate Release Migrations
+        if: github.repository == 'paradedb/paradedb'
+        env:
+          RELEASE_VERSION: ${{ github.event.inputs.version }}
+          IS_BETA: ${{ github.event.inputs.beta }}
+          IS_LATEST: ${{ steps.release_latest.outputs.is_latest }}
+        run: |
+          FLAGS=(--no-is-latest)
+          if [[ "$IS_LATEST" == "true" ]]; then
+            FLAGS=(--is-latest)
+          fi
+          if [[ "$IS_BETA" == "true" ]]; then
+            FLAGS+=(--beta)
+          fi
+          ./scripts/release.sh validate-release "$RELEASE_VERSION" "${FLAGS[@]}"
 
       - name: Update Cargo Version and Lockfile
         if: github.repository == 'paradedb/paradedb'
@@ -472,11 +510,20 @@ jobs:
           echo "fingerprint=${FINGERPRINT% }" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust
-        if: needs.prepare-release.outputs.is_latest == 'true'
         uses: actions-rust-lang/setup-rust-toolchain@ecabd13d1c56bd1345c230e542e9144811ad706f # v2
         with:
           cache: false
           rustflags: ""
+
+      - name: Install cargo-pgrx
+        if: needs.prepare-release.outputs.is_latest != 'true'
+        run: |
+          if [[ -n "$PGRX_MIGRATE_GIT_URL" && -n "$PGRX_MIGRATE_GIT_REV" ]]; then
+            cargo install --locked --git "$PGRX_MIGRATE_GIT_URL" --rev "$PGRX_MIGRATE_GIT_REV" cargo-pgrx --debug
+          else
+            PGRX_VERSION=$(sed -nE 's/^pgrx = "=?([^"]+)"$/\1/p' Cargo.toml)
+            cargo install --locked cargo-pgrx --version "$PGRX_VERSION" --debug
+          fi
 
       - name: Stage Release Artifacts on Main
         env:
@@ -517,7 +564,10 @@ jobs:
             rmdir docs/changelog/unreleased docs/changelog 2>/dev/null || true
           fi
 
-          if [[ -n "$DELETED_FRAGMENTS" ]]; then
+          # Only delete consumed fragments from main when this release is the latest
+          # version; otherwise main's next minor upgrades from a newer stable branch,
+          # so deleting fragments here could drop migrations not yet in that branch.
+          if [[ "$IS_LATEST" == "true" && -n "$DELETED_FRAGMENTS" ]]; then
             echo "Removing consumed fragments from main..."
             echo "$DELETED_FRAGMENTS" | while read -r fragment; do
               if [[ -f "$fragment" ]]; then
@@ -534,6 +584,12 @@ jobs:
                 fi
               fi
             done
+          fi
+
+          if [[ "$IS_LATEST" != "true" ]]; then
+            echo "Synthesizing bridge migration for non-latest release ${CLEAN_VERSION} on main..."
+            cargo pgrx migrate bridge --package pg_search --from "${CLEAN_VERSION}"
+            cargo pgrx migrate check --package pg_search --check-graph --min-version 0.15.0 --format github
           fi
 
           echo "Registering ${CLEAN_VERSION} in docs/docs.json on main (is_latest=${IS_LATEST})..."

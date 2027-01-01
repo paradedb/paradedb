@@ -16,15 +16,48 @@ RELEASE_FILES = {
 }
 
 
-def permitted_change(path, status, version):
-    """Only release metadata, generated migrations, and consumed fragments may change."""
-    if path in RELEASE_FILES:
-        return status == "M"
+def _parse_semver(version):
+    """Parse X.Y.Z (stripping any -rc.N suffix) into an integer tuple."""
+    major, minor, patch = version.split("-", 1)[0].split(".")
+    return (int(major), int(minor), int(patch))
+
+
+def _permitted_sql_addition(path, version):
+    """Check whether adding a migration script path is valid for `version`."""
+    # Assembled migration targeting this release (including -rc.N beta targets).
     if re.fullmatch(
         rf"pg_search/sql/pg_search--\d+\.\d+\.\d+--{re.escape(version)}\.sql",
         path,
     ):
-        return status == "A"
+        return True
+
+    match = re.fullmatch(
+        r"pg_search/sql/pg_search--(\d+\.\d+\.\d+)--(\d+\.\d+\.\d+)\.sql",
+        path,
+    )
+    if not match:
+        return False
+
+    src, dst = match.groups()
+    src_tuple = _parse_semver(src)
+    dst_tuple = _parse_semver(dst)
+    target_tuple = _parse_semver(version)
+
+    # Bridge script generated when syncing a non-latest stable release onto main.
+    if "-" not in version and src == version and dst_tuple > target_tuple:
+        return True
+
+    # Historical and bridge scripts imported from `main` onto a stable branch during
+    # release preparation: forward edges strictly older than the release being cut.
+    return src_tuple < dst_tuple < target_tuple
+
+
+def permitted_change(path, status, version):
+    """Only release metadata, generated migrations, and consumed fragments may change."""
+    if path in RELEASE_FILES:
+        return status == "M"
+    if path.startswith("pg_search/sql/pg_search--"):
+        return status == "A" and _permitted_sql_addition(path, version)
     if re.fullmatch(r"docs/(?:project/)?changelog/\d+\.\d+\.\d+\.mdx", path):
         return status in ("A", "M")
     if re.fullmatch(

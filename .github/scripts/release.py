@@ -3,6 +3,8 @@
 
 Unified release artifact assembler for ParadeDB:
 - Assembles unreleased SQL migration fragments into pg_search--<prev>--<target>.sql
+- Syncs prior released SQL migrations from main and validates upgrade graph reachability
+  and non-latest bridgeability via cargo-pgrx
 - Assembles unreleased changelog fragments into docs/project/changelog/<version>.mdx
 - Registers new versions in docs navigation and installation examples
 """
@@ -12,11 +14,16 @@ Unified release artifact assembler for ParadeDB:
 import argparse
 import json
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from collections import deque
 from pathlib import Path
 from textwrap import dedent
+
+# First release with continuous pg_search/sql/ upgrade scripts.
+MIGRATION_GRAPH_MIN_VERSION = "0.15.0"
 
 
 def detect_target_version(repo_root, explicit_version):
@@ -67,11 +74,12 @@ def clean_version(version_str):
 # ==============================================================================
 
 
-def get_git_tags():
+def get_git_tags(repo_root=None):
     """Retrieve all semver git tags in the repo."""
     try:
         res = subprocess.run(
             ["git", "tag", "-l", "v*"],
+            cwd=repo_root,
             capture_output=True,
             text=True,
             check=True,
@@ -274,6 +282,156 @@ def assemble_sql_files(
         command.append("--update-control")
     # pgrx refuses to overwrite an existing migration, including on release reruns.
     subprocess.run(command, cwd=repo_root, check=True)
+
+
+def _list_sql_scripts_on_ref(repo_root, git_ref):
+    """Return released pg_search--<src>--<dst>.sql filenames on `git_ref`."""
+    res = subprocess.run(
+        ["git", "ls-tree", "--full-tree", "--name-only", f"{git_ref}:pg_search/sql"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    scripts = []
+    for name in res.stdout.splitlines():
+        name = name.strip()
+        match = re.fullmatch(r"pg_search--(\d+\.\d+\.\d+)--(\d+\.\d+\.\d+)\.sql", name)
+        if match:
+            scripts.append((name, match.group(1), match.group(2)))
+    return scripts
+
+
+def _read_sql_script_on_ref(repo_root, git_ref, filename):
+    """Read raw bytes of `pg_search/sql/<filename>` from `git_ref`."""
+    blob = subprocess.run(
+        ["git", "cat-file", "blob", f"{git_ref}:pg_search/sql/{filename}"],
+        cwd=repo_root,
+        capture_output=True,
+        check=True,
+    )
+    return blob.stdout
+
+
+def sync_sql_from_main(repo_root, target_version, main_ref="origin/main"):
+    """Copy missing released SQL scripts older than `target_version` from `main_ref`.
+
+    Imports historical scripts and bridges from older maintenance branches that landed
+    on `main` after this stable branch was cut, without pulling scripts from newer
+    minor lines or overwriting existing files in `pg_search/sql/`.
+    """
+    target_tuple = parse_semver(clean_version(target_version))
+    sql_dir = repo_root / "pg_search" / "sql"
+    sql_dir.mkdir(parents=True, exist_ok=True)
+
+    imported = []
+    for filename, src, dst in _list_sql_scripts_on_ref(repo_root, main_ref):
+        if parse_semver(src) >= target_tuple or parse_semver(dst) >= target_tuple:
+            continue
+        dest = sql_dir / filename
+        if dest.exists():
+            continue
+        dest.write_bytes(_read_sql_script_on_ref(repo_root, main_ref, filename))
+        imported.append(filename)
+
+    imported.sort()
+    if imported:
+        print(
+            f"Imported {len(imported)} prior SQL migration(s) from {main_ref}: "
+            + ", ".join(imported)
+        )
+    else:
+        print(f"No missing prior SQL migrations to import from {main_ref}.")
+    return imported
+
+
+def validate_release_migrations(
+    repo_root,
+    target_version,
+    *,
+    is_latest=True,
+    is_beta=False,
+    main_ref="origin/main",
+):
+    """Validate upgrade graph reachability and (for non-latest releases) bridgeability."""
+    clean_ver = clean_version(target_version)
+    sql_dir = repo_root / "pg_search" / "sql"
+    # Prerelease scripts are excluded from MigrationGraph, so betas validate reachability
+    # against the latest non-prerelease target in `pg_search/sql/` instead of `clean_ver`.
+    ceiling = (
+        max(get_existing_sql_targets(sql_dir), key=parse_semver, default=None)
+        if is_beta
+        else clean_ver
+    )
+    check_cmd = [
+        "cargo",
+        "pgrx",
+        "migrate",
+        "check",
+        "--package",
+        "pg_search",
+        "--check-graph",
+        "--min-version",
+        MIGRATION_GRAPH_MIN_VERSION,
+        "--format",
+        "github",
+    ]
+    if ceiling is not None:
+        min_tuple = parse_semver(MIGRATION_GRAPH_MIN_VERSION)
+        ceiling_tuple = parse_semver(ceiling)
+        required = sorted(
+            {
+                tag
+                for tag in get_git_tags(repo_root)
+                if min_tuple <= parse_semver(tag) < ceiling_tuple
+            },
+            key=parse_semver,
+        )
+        for ver in required:
+            check_cmd.extend(["--require-version", ver])
+    subprocess.run(check_cmd, cwd=repo_root, check=True)
+
+    if is_latest or is_beta:
+        return
+
+    # For non-latest maintenance releases (e.g. 0.27.3 after 0.28.0 shipped), dry-run
+    # bridge synthesis against `main_ref`'s SQL directory before approval so missing
+    # fragments, diverged SQL, or object-ordering inversions fail before tagging.
+    assembled = sorted(sql_dir.glob(f"pg_search--*--{clean_ver}.sql"))
+    if not assembled:
+        print(
+            f"❌ Error: Could not find assembled migration targeting {clean_ver}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    with tempfile.TemporaryDirectory() as combined_dir:
+        combined = Path(combined_dir)
+        for filename, _, _ in _list_sql_scripts_on_ref(repo_root, main_ref):
+            (combined / filename).write_bytes(
+                _read_sql_script_on_ref(repo_root, main_ref, filename)
+            )
+        for script in assembled:
+            shutil.copy2(script, combined / script.name)
+
+        print(f"Dry-running bridge synthesis for v{clean_ver} against {main_ref}...")
+        subprocess.run(
+            [
+                "cargo",
+                "pgrx",
+                "migrate",
+                "bridge",
+                "--package",
+                "pg_search",
+                "--from",
+                clean_ver,
+                "--sql-dir",
+                str(combined.resolve()),
+                "--dry-run",
+            ],
+            cwd=repo_root,
+            check=True,
+        )
 
 
 # ==============================================================================
@@ -866,7 +1024,7 @@ def generate_approval_body(
     elif is_latest:
         branch_action = "Sync release artifacts and version bump to `main`"
     else:
-        branch_action = "Sync release artifacts to `main`"
+        branch_action = "Sync release artifacts and bridge migration to `main`"
 
     changelog_dir, _, _ = get_changelog_dirs(repo_root)
     rel_changelog_path = (changelog_dir / f"{clean_ver}.mdx").relative_to(repo_root)
@@ -925,7 +1083,9 @@ def add_common_args(parser):
         "version", nargs="?", help="Target release version (e.g. 0.26.0)"
     )
     parser.add_argument(
-        "--repo-root", default=None, help="Root directory of repository"
+        "--repo-root",
+        default=argparse.SUPPRESS,
+        help="Root directory of repository",
     )
 
 
@@ -944,6 +1104,24 @@ def handle_sql_command(args, repo_root):
         args.preserve_fragments,
         output_dir=args.output_dir,
         update_control_default=args.update_control,
+    )
+
+
+def handle_sync_sql_from_main_command(args, repo_root):
+    """Handle sync-sql-from-main subcommand."""
+    target_version = detect_target_version(repo_root, args.version)
+    sync_sql_from_main(repo_root, target_version)
+
+
+def handle_validate_release_command(args, repo_root):
+    """Handle validate-release subcommand."""
+    target_version = detect_target_version(repo_root, args.version)
+    is_beta = args.beta or ("-rc." in target_version)
+    validate_release_migrations(
+        repo_root,
+        target_version,
+        is_latest=args.is_latest,
+        is_beta=is_beta,
     )
 
 
@@ -1241,18 +1419,8 @@ def handle_lint_fragments_command(args, repo_root):
     print("✅ All fragment lint checks passed.")
 
 
-def build_parser():
-    """Build CLI argument parser."""
-    parser = argparse.ArgumentParser(
-        description="Unified ParadeDB release artifact assembler."
-    )
-    parser.add_argument(
-        "--repo-root", default=None, help="Root directory of repository"
-    )
-    subparsers = parser.add_subparsers(
-        dest="command", required=True, help="Subcommand to execute"
-    )
-
+def _add_migration_subparsers(subparsers):
+    """Register SQL migration assembly, sync, and release validation subcommands."""
     latest_sql_parser = subparsers.add_parser(
         "latest-sql-version", help="Print the newest SQL migration target"
     )
@@ -1293,6 +1461,44 @@ def build_parser():
         action="store_true",
         help="Preserve unreleased fragment files instead of deleting them",
     )
+
+    sync_sql_parser = subparsers.add_parser(
+        "sync-sql-from-main",
+        help="Import missing released SQL scripts older than target version from origin/main",
+    )
+    add_common_args(sync_sql_parser)
+
+    validate_parser = subparsers.add_parser(
+        "validate-release",
+        help="Validate upgrade graph reachability and non-latest bridgeability",
+    )
+    add_common_args(validate_parser)
+    validate_parser.add_argument(
+        "--is-latest",
+        dest="is_latest",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Whether this version is the latest release",
+    )
+    validate_parser.add_argument(
+        "--beta",
+        action="store_true",
+        help="Whether this is a beta release",
+    )
+
+
+def build_parser():
+    """Build CLI argument parser."""
+    parser = argparse.ArgumentParser(
+        description="Unified ParadeDB release artifact assembler."
+    )
+    parser.add_argument(
+        "--repo-root", default=None, help="Root directory of repository"
+    )
+    subparsers = parser.add_subparsers(
+        dest="command", required=True, help="Subcommand to execute"
+    )
+    _add_migration_subparsers(subparsers)
 
     cl_parser = subparsers.add_parser(
         "changelog", help="Assemble changelog page and update docs"
@@ -1422,6 +1628,8 @@ def main():
         "latest-sql-version": handle_latest_sql_version_command,
         "upgrade-starting-versions": handle_upgrade_starting_versions_command,
         "sql": handle_sql_command,
+        "sync-sql-from-main": handle_sync_sql_from_main_command,
+        "validate-release": handle_validate_release_command,
         "changelog": handle_changelog_command,
         "all": handle_all_command,
         "set-version": handle_set_version_command,

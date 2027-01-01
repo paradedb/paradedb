@@ -98,15 +98,12 @@ impl<K: Copy, V: Copy, T: Copy> Slot<K, V, T> {
     }
 }
 
-impl<K: Copy, V: Copy, T: Copy> Default for Slot<K, V, T> {
+impl<K: Copy + Default, V: Copy + Default, T: Copy + Default> Default for Slot<K, V, T> {
     fn default() -> Self {
-        // Keys/values in unused slots are ignored. We avoid reading them when used=false.
-        // Zeroing is fine for common PODs; if your K/V cannot be zeroed, just ensure you never
-        // read key/val unless `is_used()` is true.
         Self {
-            key: unsafe { core::mem::zeroed() },
-            val: unsafe { core::mem::zeroed() },
-            tag: unsafe { core::mem::zeroed() },
+            key: K::default(),
+            val: V::default(),
+            tag: T::default(),
             left: None,
             right: None,
             meta: 0, // used=false, height=0

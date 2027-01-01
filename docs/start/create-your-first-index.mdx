@@ -22,7 +22,6 @@ USING paradedb (
   created_at,
   weight_range,
   embedding pdb.vector_cosine_ops,
-  tags,
   (description::pdb.simple('alias=description_simple')),
   (lower(description)::pdb.literal('alias=literal_description'))
 );

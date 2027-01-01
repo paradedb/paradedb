@@ -52,7 +52,10 @@ crate::impl_safe_drop!(DetoastedVector, |self| {
 });
 
 impl PgVectorRef<'_> {
-    unsafe fn from_datum(datum: pg_sys::Datum) -> Self {
+    /// # Safety
+    ///
+    /// `datum` is a non-null vector datum whose storage outlives the returned borrow.
+    pub unsafe fn from_datum(datum: pg_sys::Datum) -> Self {
         let original = datum.cast_mut_ptr::<pg_sys::varlena>();
         let detoasted = if pgrx::VARATT_IS_EXTENDED!(original) {
             pg_sys::pg_detoast_datum(original)

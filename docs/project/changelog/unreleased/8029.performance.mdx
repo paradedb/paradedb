@@ -1,0 +1,5 @@
+---
+header: performance
+---
+
+Partitioned parallel `CREATE INDEX` builds now stream routed documents directly between workers over shared-memory SPSC rings during the heap scan instead of spilling ctids to temp files and re-reading the heap (#8029).

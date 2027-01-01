@@ -23,6 +23,7 @@ pub mod build_parallel;
 pub mod build_partitioning;
 mod build_status;
 pub mod delete;
+mod dsm_shuffle;
 #[cfg(any(feature = "pg15", feature = "pg16"))]
 pub mod fake_aminsertcleanup;
 pub mod insert;

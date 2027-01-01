@@ -18,7 +18,7 @@
 
 use crate::api::version::Version;
 use crate::gucs;
-use crate::index::stats::partition_box;
+use crate::index::stats::{LogicalBoundsByField, VectorPartition, partition_box};
 use crate::index::synonym_index::RuleCheck;
 use crate::index::writer::index::{DiskSpaceGuard, IndexWriterConfig, SerialIndexWriter};
 use crate::launch_parallel_process;
@@ -26,7 +26,7 @@ use crate::parallel_worker::builder::ParallelProcessLauncher;
 use crate::parallel_worker::mqueue::MessageQueueSender;
 use crate::parallel_worker::{
     ParallelProcess, ParallelState, ParallelStateManager, ParallelStateType, ParallelWorker,
-    WorkerStyle, chunk_range,
+    UninitializedBytesParallelState, WorkerStyle, chunk_range,
 };
 use crate::postgres::build::BuildPhase;
 use crate::postgres::build_partitioning::{
@@ -34,29 +34,32 @@ use crate::postgres::build_partitioning::{
 };
 use crate::postgres::build_status::{BuildStatus, IndexBuild, ParticipantReport, Partition};
 use crate::postgres::composite::CompositeSlotValues;
+use crate::postgres::dsm_shuffle::{Inbox, Outbox, Routed, Shuffle, ShuffleError, ShuffleLayout};
 use crate::postgres::heap::{ExpressionState, HeapDocFetcher, HeapFetchState, PrefetchWindow};
 use crate::postgres::locks::Spinlock;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::buffer::BufferManager;
 use crate::postgres::tuplesort::Int8Sorter;
 use crate::postgres::utils::{
-    collect_composites_for_unpacking, get_field_value, row_to_search_document,
+    FieldSource, collect_composites_for_unpacking, get_field_value, row_to_search_document,
 };
-use crate::schema::{CategorizedFieldData, SearchField};
+use crate::schema::{CategorizedFieldData, SearchField, SearchFieldType};
 use pgrx::pg_sys::panic::ErrorReport;
 use pgrx::{
     PgLogLevel, PgMemoryContexts, PgSqlErrorCode, PgTupleDesc, check_for_interrupts, function_name,
     pg_guard, pg_sys,
 };
-use std::ffi::CString;
+use std::ffi::{CString, c_long};
 use std::num::NonZeroUsize;
 use std::os::raw::c_int;
 use std::ptr::{NonNull, addr_of_mut};
-use std::sync::OnceLock;
-use std::time::Instant;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use tantivy::{SegmentMeta, TantivyDocument};
 
 const TUPLES_DONE_BATCH_SIZE: usize = 5;
+const INBOX_READ_INTERVAL: u64 = 16;
+const ABORTED_PEER_GRACE: Duration = Duration::from_secs(10);
 /// General, immutable configuration used for the workers
 #[derive(Copy, Clone, Debug)]
 #[repr(C)]
@@ -65,7 +68,8 @@ struct WorkerConfig {
     indexrelid: pg_sys::Oid,
     concurrent: u8,
     need_wal: u8,
-    _pad: [u8; 2],
+    stream_vectors: u8,
+    _pad: u8,
 }
 
 // SAFETY: WorkerConfig is #[repr(C)] with explicit padding. All fields
@@ -79,13 +83,15 @@ impl WorkerConfig {
         indexrelid: pg_sys::Oid,
         concurrent: bool,
         need_wal: bool,
+        stream_vectors: bool,
     ) -> Self {
         Self {
             heaprelid,
             indexrelid,
             concurrent: concurrent as u8,
             need_wal: need_wal as u8,
-            _pad: [0; 2],
+            stream_vectors: stream_vectors as u8,
+            _pad: 0,
         }
     }
 
@@ -95,6 +101,10 @@ impl WorkerConfig {
 
     fn need_wal(&self) -> bool {
         self.need_wal != 0
+    }
+
+    fn stream_vectors(&self) -> bool {
+        self.stream_vectors != 0
     }
 }
 impl ParallelStateType for WorkerConfig {}
@@ -126,6 +136,8 @@ unsafe impl bytemuck::Zeroable for WorkerCoordination {}
 unsafe impl bytemuck::Pod for WorkerCoordination {}
 
 impl ParallelStateType for WorkerCoordination {}
+
+impl ParallelStateType for ShuffleLayout {}
 
 // SharedFileSet is a foreign bindgen type that cannot implement Pod.
 // It is accessed through object_raw() instead of the typed object() path.
@@ -194,6 +206,8 @@ struct ParallelBuild {
     /// leader initializes it in place once the DSM is mapped, since its cleanup hooks onto the
     /// segment. Untouched without `partition_by`.
     fileset: pg_sys::SharedFileSet,
+    shuffle_layout: ShuffleLayout,
+    shuffle_region: UninitializedBytesParallelState,
 }
 
 impl ParallelBuild {
@@ -202,6 +216,7 @@ impl ParallelBuild {
         snapshot: pg_sys::Snapshot,
         config: WorkerConfig,
         partitioning: Vec<u8>,
+        shuffle_layout: ShuffleLayout,
     ) -> Self {
         let scandesc = unsafe {
             let size = size_of::<pg_sys::ParallelTableScanDescData>()
@@ -216,12 +231,18 @@ impl ParallelBuild {
             coordination: Default::default(),
             partitioning,
             fileset: Default::default(),
+            shuffle_layout,
+            shuffle_region: unsafe {
+                UninitializedBytesParallelState::new(shuffle_layout.region_bytes())
+            },
         }
     }
 }
 
 /// Index of the [`ParallelBuild::fileset`] entry in the parallel state.
 const FILESET_STATE_IDX: usize = 4;
+const SHUFFLE_LAYOUT_IDX: usize = 5;
+const SHUFFLE_REGION_IDX: usize = 6;
 
 impl ParallelProcess for ParallelBuild {
     fn state_values(&self) -> Vec<&dyn ParallelState> {
@@ -231,6 +252,8 @@ impl ParallelProcess for ParallelBuild {
             &self.coordination,
             &self.partitioning,
             &self.fileset,
+            &self.shuffle_layout,
+            &self.shuffle_region,
         ]
     }
 }
@@ -257,6 +280,7 @@ struct BuildWorker<'a> {
     partitioning: Option<BuildPartitioning>,
     /// The spill fileset of a parallel partitioned build, in the DSM. Null on the serial path.
     fileset: *mut pg_sys::SharedFileSet,
+    shuffle: Option<Shuffle>,
 }
 
 impl ParallelWorker for BuildWorker<'_> {
@@ -293,6 +317,17 @@ impl ParallelWorker for BuildWorker<'_> {
                 .expect("should be able to get the spill fileset")
                 .expect("spill fileset should not be NULL")
         };
+        let shuffle_layout = *state_manager
+            .object::<ShuffleLayout>(SHUFFLE_LAYOUT_IDX)
+            .expect("should be able to get the shuffle layout")
+            .expect("shuffle layout should not be NULL");
+        let shuffle = (shuffle_layout.ring_capacity > 0).then(|| {
+            let region = state_manager
+                .slice_mut::<u8>(SHUFFLE_REGION_IDX)
+                .expect("should be able to get the shuffle region")
+                .expect("shuffle region should not be NULL");
+            unsafe { Shuffle::attach(region, shuffle_layout) }
+        });
 
         unsafe {
             // A worker attaches so that the last process out deletes the spill files. On an
@@ -339,6 +374,7 @@ impl ParallelWorker for BuildWorker<'_> {
                 indexrel,
                 partitioning,
                 fileset,
+                shuffle,
             }
         }
     }
@@ -388,6 +424,7 @@ impl<'a> BuildWorker<'a> {
             coordination,
             partitioning,
             fileset,
+            shuffle: None,
         }
     }
 
@@ -418,22 +455,41 @@ impl<'a> BuildWorker<'a> {
                 "build_worker {worker_number}: target_segment_count: {target_segment_count}, nparticipants: {nparticipants}, worker_segment_target: {worker_segment_target}"
             );
 
+            let live = self.partitioning.is_some()
+                && !self.config.stream_vectors()
+                && per_worker_memory_budget / worker_segment_target.max(1)
+                    >= gucs::limits::MEMORY_BUDGET_NUM_BYTES_MIN
+                && (nparticipants == 1
+                    || self
+                        .shuffle
+                        .is_some_and(|shuffle| shuffle.fits(nparticipants)));
+
             // `None` without `partition_by`: the worker then takes the regular per-row path.
-            let partitioning = self.partitioning.take();
-            if let Some(partitioning) = &partitioning {
+            let partitioning = self.partitioning.take().map(|partitioning| {
                 pgrx::debug1!(
-                    "build_worker {worker_number}: {} partitions over {:?}",
+                    "build_worker {worker_number}: {} partitions over {:?}, indexed {}",
                     partitioning.partition_count(),
-                    partitioning.dims()
+                    partitioning.dims(),
+                    if live { "during the scan" } else { "after it" }
                 );
-            }
+                let sink = if live {
+                    PartitionSink::Live(self.shuffle.filter(|_| nparticipants > 1))
+                } else {
+                    PartitionSink::Spill(PartitionSpillFiles::new(
+                        self.fileset,
+                        participant,
+                        nparticipants,
+                    ))
+                };
+                (partitioning, sink)
+            });
 
             // Only a partitioned drain re-fetches, and only a concurrent one has to land on the
             // versions its scan chose. The snapshot for that comes off the shared scan
             // descriptor on the parallel path, and from `build_index` on the serial one. The
             // scan ends before the drain runs and unregisters what it registered, so this
             // registration keeps the snapshot alive until the drain is done with it.
-            let build_snapshot = (partitioning.is_some() && self.config.concurrent())
+            let build_snapshot = (partitioning.is_some() && !live && self.config.concurrent())
                 .then(|| {
                     self.table_scan_desc
                         .map(|scan| (*scan.as_ptr()).rs_snapshot)
@@ -452,18 +508,15 @@ impl<'a> BuildWorker<'a> {
                 self.coordination,
                 status,
                 worker_number,
+                participant,
                 partitioning,
-                PartitionSpillFiles::new(self.fileset, participant, nparticipants),
                 build_snapshot,
             )?;
 
-            build_state
-                .status
-                .enter(if build_state.partitioning.is_some() {
-                    BuildPhase::Scanning
-                } else {
-                    BuildPhase::Indexing
-                });
+            build_state.status.enter(match build_state.partitioning {
+                Some(Partitioned::Spill(_)) => BuildPhase::Scanning,
+                _ => BuildPhase::Indexing,
+            });
             let scan = Instant::now();
             let reltuples = pg_sys::table_index_build_scan(
                 self.heaprel.as_ptr(),
@@ -489,10 +542,10 @@ impl<'a> BuildWorker<'a> {
                 build_state.status.add_scanned(indexed);
             }
 
-            let drained = if build_state.partitioning.is_some() {
-                build_state.drain_partitioned()
-            } else {
-                build_state.commit()
+            let drained = match build_state.partitioning {
+                None => build_state.commit(),
+                Some(Partitioned::Spill(_)) => build_state.drain_partitioned(),
+                Some(Partitioned::Live(_)) => build_state.finish_live(),
             };
             if let Some(snapshot) = build_snapshot {
                 pg_sys::UnregisterSnapshot(snapshot);
@@ -733,9 +786,6 @@ fn gather_budget(per_worker_budget: NonZeroUsize) -> usize {
 struct PartitionSpill {
     router: PartitionRouter,
     files: PartitionSpillFiles,
-    /// A key's encoding can depend on the version that created the index, so routing has to
-    /// convert values the way the document build does.
-    created_by_version: Option<Version>,
 }
 
 impl PartitionSpill {
@@ -743,38 +793,173 @@ impl PartitionSpill {
         model: BuildPartitioning,
         categorized_fields: &[(SearchField, CategorizedFieldData)],
         files: PartitionSpillFiles,
-        created_by_version: Option<Version>,
     ) -> anyhow::Result<Self> {
         let files = files.with_partitions(model.partition_count());
         Ok(Self {
             router: model.resolve(categorized_fields)?,
             files,
-            created_by_version,
+        })
+    }
+}
+
+unsafe fn route_row(
+    router: &PartitionRouter,
+    created_by_version: Option<Version>,
+    values: *mut pg_sys::Datum,
+    isnull: *mut bool,
+    ctid: u64,
+    unpacked_composites: &CompositeSlotValues,
+) -> anyhow::Result<usize> {
+    unsafe {
+        router.route(ctid, created_by_version, |field| {
+            get_field_value(
+                &field.source,
+                field.attno,
+                values,
+                isnull,
+                unpacked_composites,
+            )
+        })
+    }
+}
+
+enum Partitioned {
+    Spill(PartitionSpill),
+    Live(LivePartitions),
+}
+
+enum PartitionSink {
+    Spill(PartitionSpillFiles),
+    Live(Option<Shuffle>),
+}
+
+struct LivePartitions {
+    router: PartitionRouter,
+    partition_count: usize,
+    first: usize,
+    slots: Vec<LiveSlot>,
+    current: Option<usize>,
+    peers: Option<(Outbox, Inbox)>,
+    vector_attnos: Vec<usize>,
+    scanned: u64,
+}
+
+struct LiveSlot {
+    writer: Option<SerialIndexWriter>,
+    opened: bool,
+    bounds: Option<Arc<LogicalBoundsByField>>,
+    vector_partition: Option<Arc<VectorPartition<f32>>>,
+    metas: Vec<SegmentMeta>,
+    rows: u64,
+}
+
+impl LivePartitions {
+    fn new(
+        model: BuildPartitioning,
+        categorized_fields: &[(SearchField, CategorizedFieldData)],
+        shuffle: Option<Shuffle>,
+        participant: usize,
+        nparticipants: usize,
+    ) -> anyhow::Result<Self> {
+        let partition_count = model.partition_count();
+        assert!(partition_count.is_multiple_of(nparticipants));
+        let (first, owned) = chunk_range(partition_count, nparticipants, participant);
+        let slots = (first..first + owned)
+            .map(|partition| LiveSlot {
+                writer: None,
+                opened: false,
+                bounds: match &model {
+                    BuildPartitioning::Range(tree) => partition_box(tree, partition),
+                    BuildPartitioning::Vector(_) => None,
+                },
+                vector_partition: model.vector_partition(partition),
+                metas: Vec::new(),
+                rows: 0,
+            })
+            .collect();
+        let vector_attnos = categorized_fields
+            .iter()
+            .filter(|(field, categorized)| {
+                matches!(field.field_type(), SearchFieldType::Vector(..))
+                    && matches!(
+                        categorized.source,
+                        FieldSource::Heap { .. } | FieldSource::Expression { .. }
+                    )
+                    && categorized.pg_type == categorized.base_oid
+            })
+            .map(|(_, categorized)| categorized.attno)
+            .collect();
+        Ok(Self {
+            router: model.resolve(categorized_fields)?,
+            partition_count,
+            first,
+            slots,
+            current: None,
+            peers: shuffle.map(|shuffle| {
+                (
+                    Outbox::new(shuffle, participant, nparticipants),
+                    Inbox::new(shuffle, participant, nparticipants),
+                )
+            }),
+            vector_attnos,
+            scanned: 0,
         })
     }
 
-    /// Route one scanned row to its partition by projecting it onto the `partition_by` dimensions and
-    /// consulting the partition model. `unpacked_composites` must be built over the full field set so a
-    /// composite `partition_by` field resolves the same way the document build would.
-    unsafe fn route(
-        &self,
-        values: *mut pg_sys::Datum,
-        isnull: *mut bool,
-        ctid: u64,
-        unpacked_composites: &CompositeSlotValues,
-    ) -> anyhow::Result<usize> {
-        unsafe {
-            self.router.route(ctid, self.created_by_version, |field| {
-                get_field_value(
-                    &field.source,
-                    field.attno,
-                    values,
-                    isnull,
-                    unpacked_composites,
-                )
-            })
+    fn owner(&self, partition: usize) -> usize {
+        partition / self.slots.len()
+    }
+
+    fn outbox(&mut self) -> &mut Outbox {
+        &mut self
+            .peers
+            .as_mut()
+            .expect("only a participant with peers ships rows")
+            .0
+    }
+
+    unsafe fn detoast_vectors(&self, values: *mut pg_sys::Datum, isnull: *mut bool) {
+        for &attno in &self.vector_attnos {
+            unsafe {
+                if !*isnull.add(attno) {
+                    let datum = values.add(attno);
+                    *datum = pg_sys::Datum::from(pg_sys::pg_detoast_datum(
+                        (*datum).cast_mut_ptr::<pg_sys::varlena>(),
+                    ));
+                }
+            }
         }
     }
+}
+
+fn live_of(partitioning: &mut Option<Partitioned>) -> &mut LivePartitions {
+    match partitioning {
+        Some(Partitioned::Live(live)) => live,
+        _ => panic!("a live partitioned build should have live state"),
+    }
+}
+
+fn nap(timeout_ms: c_long) {
+    unsafe {
+        pg_sys::WaitLatch(
+            pg_sys::MyLatch,
+            (pg_sys::WL_LATCH_SET | pg_sys::WL_TIMEOUT | pg_sys::WL_EXIT_ON_PM_DEATH) as c_int,
+            timeout_ms,
+            pg_sys::PG_WAIT_EXTENSION,
+        );
+        pg_sys::ResetLatch(pg_sys::MyLatch);
+    }
+}
+
+fn shuffle_error(error: ShuffleError) -> anyhow::Error {
+    if let ShuffleError::Aborted = error {
+        let deadline = Instant::now() + ABORTED_PEER_GRACE;
+        while Instant::now() < deadline {
+            check_for_interrupts();
+            nap(10);
+        }
+    }
+    error.into()
 }
 
 /// Internal state used by each parallel build worker
@@ -810,10 +995,11 @@ struct WorkerBuildState<'a> {
     status: &'a mut BuildStatus,
     // Estimated final segment size from staged bytes, reused by partition writers.
     sampled_segment_bytes: Option<u64>,
-    // For a partitioned build: phase-1 routing and spill state. `None` on the regular path.
-    partitioning: Option<PartitionSpill>,
+    // For a partitioned build: how its rows reach their partitions. `None` on the regular path.
+    partitioning: Option<Partitioned>,
     // The budget of the sort that orders one partition's ctids on the partitioned drain.
     gather_budget: usize,
+    per_worker_memory_budget: NonZeroUsize,
     // The writer config, kept to reopen the per-partition writers on the partitioned drain.
     writer_config: IndexWriterConfig,
     worker_number: i32,
@@ -838,8 +1024,8 @@ impl<'a> WorkerBuildState<'a> {
         coordination: &'a mut WorkerCoordination,
         status: &'a mut BuildStatus,
         worker_number: i32,
-        partitioning: Option<BuildPartitioning>,
-        spill_files: PartitionSpillFiles,
+        participant: usize,
+        partitioning: Option<(BuildPartitioning, PartitionSink)>,
         build_snapshot: Option<pg_sys::Snapshot>,
     ) -> anyhow::Result<Self> {
         // If we're making more than one segment, do an early cutoff based on doc
@@ -861,14 +1047,23 @@ impl<'a> WorkerBuildState<'a> {
         // past the same bound) next to the live writer's arena, so the ctids take a slice of the
         // worker budget and the writer gets the rest: the worker's peak stays at the share of
         // `maintenance_work_mem` that `adjust_maintenance_work_mem` sized. Phase 1 holds only
-        // the spill files' write buffers.
-        let gather_budget = if partitioning.is_some() {
-            gather_budget(per_worker_memory_budget)
-        } else {
-            0
+        // the spill files' write buffers. A live build holds a writer per owned partition at
+        // once, so they split the worker budget.
+        let (gather_budget, per_writer_budget) = match &partitioning {
+            None => (0, per_worker_memory_budget.get()),
+            Some((_, PartitionSink::Spill(_))) => {
+                let gather_budget = gather_budget(per_worker_memory_budget);
+                (
+                    gather_budget,
+                    per_worker_memory_budget.get() - gather_budget,
+                )
+            }
+            Some((_, PartitionSink::Live(_))) => {
+                (0, per_worker_memory_budget.get() / worker_segment_target)
+            }
         };
-        let per_writer_budget = NonZeroUsize::new(per_worker_memory_budget.get() - gather_budget)
-            .expect("writer budget should be non-zero");
+        let per_writer_budget =
+            NonZeroUsize::new(per_writer_budget).expect("writer budget should be non-zero");
         let config = IndexWriterConfig {
             memory_budget: per_writer_budget,
             max_docs_per_segment,
@@ -885,10 +1080,20 @@ impl<'a> WorkerBuildState<'a> {
         let rule_check = RuleCheck::for_index(schema, indexrel.options());
         let created_by_version = indexrel.created_by_version();
 
-        let (participant, nparticipants) = (spill_files.participant, spill_files.nparticipants);
+        let nparticipants = coordination.nparticipants;
         let partitioning = partitioning
-            .map(|tree| {
-                PartitionSpill::new(tree, &categorized_fields, spill_files, created_by_version)
+            .map(|(model, sink)| match sink {
+                PartitionSink::Spill(files) => {
+                    PartitionSpill::new(model, &categorized_fields, files).map(Partitioned::Spill)
+                }
+                PartitionSink::Live(shuffle) => LivePartitions::new(
+                    model,
+                    &categorized_fields,
+                    shuffle,
+                    participant,
+                    nparticipants,
+                )
+                .map(Partitioned::Live),
             })
             .transpose()?;
 
@@ -911,6 +1116,7 @@ impl<'a> WorkerBuildState<'a> {
             sampled_segment_bytes: None,
             partitioning,
             gather_budget,
+            per_worker_memory_budget,
             writer_config: config,
             worker_number,
             participant,
@@ -1091,10 +1297,10 @@ impl<'a> WorkerBuildState<'a> {
         ctid: u64,
     ) -> anyhow::Result<()> {
         let categorized_fields = &self.categorized_fields;
-        let partitioning = self
-            .partitioning
-            .as_mut()
-            .expect("route_and_spill: partitioning should be set");
+        let created_by_version = self.index_created_by_version;
+        let Some(Partitioned::Spill(partitioning)) = &mut self.partitioning else {
+            panic!("route_and_spill: spill state should be set");
+        };
         // Routing pallocs per row (composite unpacking, detoast, numeric conversion) and the
         // callback's context lives for the whole scan, so run it in the per-row context and
         // reset after, like the document branch. The append stays outside: a partition's spill file
@@ -1106,7 +1312,14 @@ impl<'a> WorkerBuildState<'a> {
                     values,
                     isnull,
                 ));
-            partitioning.route(values, isnull, ctid, &unpacked_composites)
+            route_row(
+                &partitioning.router,
+                created_by_version,
+                values,
+                isnull,
+                ctid,
+                &unpacked_composites,
+            )
         });
         self.per_row_context.reset();
         partitioning.files.append(pid?, ctid);
@@ -1150,12 +1363,11 @@ impl<'a> WorkerBuildState<'a> {
     /// ahead prefetched. Only one writer is alive at a time, and each partition finalizes into its own
     /// segment, whichever participants scanned its rows.
     fn drain_partitioned(&mut self) -> anyhow::Result<()> {
-        let PartitionSpill {
-            router, mut files, ..
-        } = self
-            .partitioning
-            .take()
-            .expect("drain_partitioned: partitioning state should be set");
+        let Some(Partitioned::Spill(PartitionSpill { router, mut files })) =
+            self.partitioning.take()
+        else {
+            panic!("drain_partitioned: spill state should be set");
+        };
         let model = router.into_model();
         unsafe { files.finish_writes() };
         self.status.enter(BuildPhase::Waiting);
@@ -1293,18 +1505,7 @@ impl<'a> WorkerBuildState<'a> {
         self.coordination.add_spilled();
         while self.coordination.nspilled() < nparticipants {
             check_for_interrupts();
-            // A short latch wait rather than a sleep: it shows up as a wait event, and a
-            // parallel message (a peer's error) or postmaster death ends it at once.
-            unsafe {
-                pg_sys::WaitLatch(
-                    pg_sys::MyLatch,
-                    (pg_sys::WL_LATCH_SET | pg_sys::WL_TIMEOUT | pg_sys::WL_EXIT_ON_PM_DEATH)
-                        as c_int,
-                    10,
-                    pg_sys::PG_WAIT_EXTENSION,
-                );
-                pg_sys::ResetLatch(pg_sys::MyLatch);
-            }
+            nap(10);
         }
     }
 
@@ -1351,6 +1552,253 @@ impl<'a> WorkerBuildState<'a> {
         self.writer = Some(writer);
         Ok(())
     }
+
+    unsafe fn index_live(
+        &mut self,
+        values: *mut pg_sys::Datum,
+        isnull: *mut bool,
+        ctid: u64,
+    ) -> anyhow::Result<()> {
+        let categorized_fields = &self.categorized_fields;
+        let created_by_version = self.index_created_by_version;
+        let rule_check = &mut self.rule_check;
+        let live = live_of(&mut self.partitioning);
+        let routed = self.per_row_context.switch_to(|_| {
+            live.detoast_vectors(values, isnull);
+            let unpacked_composites =
+                CompositeSlotValues::from_composites(collect_composites_for_unpacking(
+                    categorized_fields.iter().map(|(_, cat)| cat),
+                    values,
+                    isnull,
+                ));
+            let partition = anyhow::Context::context(
+                route_row(
+                    &live.router,
+                    created_by_version,
+                    values,
+                    isnull,
+                    ctid,
+                    &unpacked_composites,
+                ),
+                "could not route row for partitioned build",
+            )?;
+            let mut doc = TantivyDocument::new();
+            row_to_search_document(
+                categorized_fields.iter().map(|(field, categorized)| {
+                    let (datum, is_null) = get_field_value(
+                        &categorized.source,
+                        categorized.attno,
+                        values,
+                        isnull,
+                        &unpacked_composites,
+                    );
+                    (datum, is_null, field, categorized)
+                }),
+                &mut doc,
+                created_by_version,
+            );
+            if let Some(rule_check) = rule_check {
+                rule_check.check(&doc);
+            }
+            anyhow::Ok((partition, doc))
+        });
+        self.per_row_context.reset();
+        let (partition, doc) = routed?;
+        self.status.add_scanned(1);
+
+        let live = live_of(&mut self.partitioning);
+        let owner = live.owner(partition);
+        live.scanned += 1;
+        let read_inbox = live.scanned.is_multiple_of(INBOX_READ_INTERVAL);
+        if owner == self.participant {
+            self.insert_live(partition, ctid, doc)?;
+        } else {
+            self.send_live(owner, partition, ctid, &doc)?;
+        }
+        if read_inbox {
+            self.drain_inbox()?;
+        }
+        Ok(())
+    }
+
+    fn insert_live(
+        &mut self,
+        partition: usize,
+        ctid: u64,
+        doc: TantivyDocument,
+    ) -> anyhow::Result<()> {
+        let slot = self.select_live_writer(partition)?;
+        let segment_meta = self
+            .writer
+            .as_mut()
+            .expect("insert_live: writer should be set")
+            .insert(doc, ctid, || self.status.enter(BuildPhase::Committing))?;
+        self.count_indexed();
+        self.count_tuple_done();
+        live_of(&mut self.partitioning).slots[slot].rows += 1;
+        if let Some(segment_meta) = segment_meta {
+            self.status.enter(BuildPhase::Indexing);
+            self.on_segment_staged(&segment_meta)?;
+            live_of(&mut self.partitioning).slots[slot]
+                .metas
+                .push(segment_meta);
+        }
+        Ok(())
+    }
+
+    fn select_live_writer(&mut self, partition: usize) -> anyhow::Result<usize> {
+        let live = live_of(&mut self.partitioning);
+        let slot = partition
+            .checked_sub(live.first)
+            .filter(|&slot| slot < live.slots.len())
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "participant {} got a row of partition {partition}, which it does not own",
+                    self.participant
+                )
+            })?;
+        if live.current == Some(slot) {
+            return Ok(slot);
+        }
+        if let Some(current) = live.current.replace(slot) {
+            live.slots[current].writer = self.writer.take();
+            self.writer = live.slots[slot].writer.take();
+        }
+        let LiveSlot {
+            opened,
+            bounds,
+            vector_partition,
+            ..
+        } = &mut live.slots[slot];
+        if !std::mem::replace(opened, true) {
+            let (bounds, vector_partition) = (bounds.clone(), vector_partition.clone());
+            if self.writer.is_none() {
+                self.open_partition_writer()?;
+            }
+            let writer = self
+                .writer
+                .as_mut()
+                .expect("select_live_writer: writer should be set");
+            writer.set_logical_bounds(bounds);
+            writer.set_vector_partition(vector_partition);
+        }
+        Ok(slot)
+    }
+
+    fn send_live(
+        &mut self,
+        owner: usize,
+        partition: usize,
+        ctid: u64,
+        doc: &TantivyDocument,
+    ) -> anyhow::Result<()> {
+        let partition = u16::try_from(partition)?;
+        live_of(&mut self.partitioning)
+            .outbox()
+            .stage(owner, partition, ctid, doc);
+        while !live_of(&mut self.partitioning)
+            .outbox()
+            .flush()
+            .map_err(shuffle_error)?
+        {
+            check_for_interrupts();
+            if self.drain_inbox()? == 0 {
+                nap(1);
+            }
+        }
+        Ok(())
+    }
+
+    fn drain_inbox(&mut self) -> anyhow::Result<usize> {
+        let mut drained = 0;
+        loop {
+            let Some((_, inbox)) = &mut live_of(&mut self.partitioning).peers else {
+                return Ok(drained);
+            };
+            let Some(Routed {
+                partition,
+                ctid,
+                doc,
+            }) = inbox.next().map_err(shuffle_error)?
+            else {
+                return Ok(drained);
+            };
+            check_for_interrupts();
+            self.insert_live(partition, ctid, doc)?;
+            drained += 1;
+        }
+    }
+
+    fn finish_live(&mut self) -> anyhow::Result<()> {
+        let finish = Instant::now();
+        if let Some((outbox, _)) = &mut live_of(&mut self.partitioning).peers {
+            outbox.close();
+        }
+        while live_of(&mut self.partitioning)
+            .peers
+            .as_ref()
+            .is_some_and(|(_, inbox)| !inbox.is_finished())
+        {
+            check_for_interrupts();
+            if self.drain_inbox()? == 0 {
+                nap(1);
+            }
+        }
+        pgrx::debug1!(
+            "build_worker {}: every peer's rows arrived {:.3}s after the scan",
+            self.worker_number,
+            finish.elapsed().as_secs_f64()
+        );
+
+        let live = live_of(&mut self.partitioning);
+        if let Some(current) = live.current.take() {
+            live.slots[current].writer = self.writer.take();
+        }
+        let (first, count) = (live.first, live.partition_count);
+        let mut slots = std::mem::take(&mut live.slots);
+        self.status.enter(BuildPhase::Committing);
+        for slot in &mut slots {
+            let Some(writer) = slot.writer.take() else {
+                continue;
+            };
+            check_for_interrupts();
+            self.writer = Some(writer);
+            let segment_meta = self
+                .writer
+                .as_mut()
+                .expect("finish_live: writer should be set")
+                .finalize_nocommit()?;
+            if let Some(segment_meta) = segment_meta {
+                self.on_segment_staged(&segment_meta)?;
+                slot.metas.push(segment_meta);
+            }
+            slot.writer = self.writer.take();
+        }
+        for (slot, partition) in slots.into_iter().enumerate() {
+            let LiveSlot {
+                writer: Some(mut writer),
+                mut metas,
+                rows,
+                ..
+            } = partition
+            else {
+                continue;
+            };
+            check_for_interrupts();
+            self.status.set_partition(Some(Partition {
+                index: first + slot,
+                count,
+                rows,
+            }));
+            writer.set_clusterer_memory_budget(self.per_worker_memory_budget.get());
+            self.writer = Some(writer);
+            self.persist_segments(&metas)?;
+            metas.clear();
+            self.writer.take();
+        }
+        self.status.set_partition(None);
+        Ok(())
+    }
 }
 
 #[pg_guard]
@@ -1367,16 +1815,25 @@ unsafe extern "C-unwind" fn build_callback(
     let build_state = &mut *state.cast::<WorkerBuildState>();
     let ctid_u64 = crate::postgres::utils::item_pointer_to_u64(*ctid);
 
-    // Partitioned build, phase 1: rows are not indexed during the scan. Route the row to its
-    // partition and append its ctid to the partition's spill file; the phase-2 drain re-fetches and
-    // indexes rows partition by partition. tuples_done is reported from that drain, which does this row's
-    // actual indexing work; scan progress is visible through blocks_done.
-    if build_state.partitioning.is_some() {
-        build_state
-            .route_and_spill(values, isnull, ctid_u64)
-            .unwrap_or_else(|e| panic!("could not route row for partitioned build: {e}"));
-        build_state.status.add_scanned(1);
-        return;
+    match build_state.partitioning {
+        // Partitioned build, phase 1: rows are not indexed during the scan. Route the row to its
+        // partition and append its ctid to the partition's spill file; the phase-2 drain re-fetches and
+        // indexes rows partition by partition. tuples_done is reported from that drain, which does this row's
+        // actual indexing work; scan progress is visible through blocks_done.
+        Some(Partitioned::Spill(_)) => {
+            build_state
+                .route_and_spill(values, isnull, ctid_u64)
+                .unwrap_or_else(|e| panic!("could not route row for partitioned build: {e}"));
+            build_state.status.add_scanned(1);
+            return;
+        }
+        Some(Partitioned::Live(_)) => {
+            build_state
+                .index_live(values, isnull, ctid_u64)
+                .unwrap_or_else(|e| panic!("{e}"));
+            return;
+        }
+        None => {}
     }
 
     let segment_meta = build_state.per_row_context.switch_to(|_| {
@@ -1468,13 +1925,6 @@ pub(super) fn build_index(
         }
     });
 
-    let config = WorkerConfig::new(
-        heaprel.oid(),
-        indexrel.oid(),
-        concurrent,
-        indexrel.need_wal(),
-    );
-
     // Boundaries are fixed before any worker starts, so every worker cuts on the same ones.
     // A concurrent build samples under its registered snapshot, and its drain re-fetches
     // under the same one, so it partitions like a plain build.
@@ -1496,6 +1946,21 @@ pub(super) fn build_index(
         || plan::adjusted_target_segment_count(&heaprel, &indexrel),
         BuildPartitioning::partition_count,
     );
+    let is_partitioned = partitioning.is_some();
+    let stream_vectors = if is_partitioned {
+        let estimated_per_partition =
+            plan::estimate_heap_reltuples(&heaprel).max(0.0) as usize / target_segment_count.max(1);
+        SerialIndexWriter::would_stream_partition(&indexrel, estimated_per_partition)?
+    } else {
+        false
+    };
+    let config = WorkerConfig::new(
+        heaprel.oid(),
+        indexrel.oid(),
+        concurrent,
+        indexrel.need_wal(),
+        stream_vectors,
+    );
     if let Some(partitioning) = &partitioning {
         let description = match partitioning {
             BuildPartitioning::Range(tree) => tree.bounds_listing().to_string(),
@@ -1514,8 +1979,20 @@ pub(super) fn build_index(
         None => Vec::new(),
     };
 
-    let process = ParallelBuild::new(&heaprel, snapshot.0, config, partitioning_bytes);
-    let is_partitioned = partitioning.is_some();
+    let shuffle_layout = if is_partitioned && !stream_vectors {
+        ShuffleLayout::plan(
+            nworkers + usize::from(unsafe { pg_sys::parallel_leader_participation }),
+        )
+    } else {
+        ShuffleLayout::default()
+    };
+    let process = ParallelBuild::new(
+        &heaprel,
+        snapshot.0,
+        config,
+        partitioning_bytes,
+        shuffle_layout,
+    );
     pgrx::debug1!("build_index: asked for {nworkers} workers");
 
     // This is updating `tuples_total` in the `pg_stat_progress_create_index` view - `tuples_done` is incremented in `build_callback`
@@ -1548,6 +2025,14 @@ pub(super) fn build_index(
                     .expect("spill fileset should not be NULL")
             };
             unsafe { pg_sys::SharedFileSetInit(fileset, launcher.dsm_segment()) };
+            if shuffle_layout.ring_capacity > 0 {
+                let region = launcher
+                    .state_manager()
+                    .slice_mut::<u8>(SHUFFLE_REGION_IDX)
+                    .expect("should be able to get the shuffle region")
+                    .expect("shuffle region should not be NULL");
+                unsafe { Shuffle::init(region, shuffle_layout) };
+            }
         }
     ) {
         let nlaunched = process.launched_workers();

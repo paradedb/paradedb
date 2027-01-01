@@ -25,7 +25,9 @@ use crate::gucs;
 use crate::nodecast;
 use crate::postgres::customscan::builders::custom_path::RestrictInfoType;
 use crate::postgres::customscan::opexpr::OpExpr;
-use crate::postgres::customscan::pushdown::{PushdownField, try_build_pushdown_qual};
+use crate::postgres::customscan::pushdown::{
+    PushdownField, commute_range_contains, try_build_pushdown_qual,
+};
 use crate::postgres::customscan::{operator_oid, score_funcoids};
 use crate::postgres::deparse::deparse_expr;
 use crate::postgres::index::{any_leaf_partition_index, is_partitioned_index};
@@ -149,6 +151,11 @@ pub enum Qual {
         field: PushdownField,
         ancestor: String,
     },
+    /// `<@` and `@>` have no negator, so `NOT` needs `field` to exclude NULLs.
+    PushdownRangeContainment {
+        field: PushdownField,
+        predicate: Box<Qual>,
+    },
     ScoreExpr {
         opoid: pg_sys::Oid,
         value: *mut pg_sys::Node,
@@ -188,6 +195,7 @@ impl Qual {
             Qual::PushdownVarIsFalse { .. } => false,
             Qual::PushdownIsNotNull { .. } => false,
             Qual::PushdownLtreeDescendant { .. } => false,
+            Qual::PushdownRangeContainment { predicate, .. } => predicate.contains_all(),
             Qual::ScoreExpr { .. } => false,
             Qual::HeapExpr {
                 search_query_input, ..
@@ -213,6 +221,7 @@ impl Qual {
             Qual::PushdownVarIsFalse { .. } => false,
             Qual::PushdownIsNotNull { .. } => false,
             Qual::PushdownLtreeDescendant { .. } => false,
+            Qual::PushdownRangeContainment { predicate, .. } => predicate.contains_external_var(),
             Qual::ScoreExpr { .. } => false,
             Qual::HeapExpr { .. } => false,
             Qual::And(quals) => quals.iter().any(|q| q.contains_external_var()),
@@ -236,6 +245,9 @@ impl Qual {
             Qual::PushdownVarIsFalse { .. } => false,
             Qual::PushdownIsNotNull { .. } => false,
             Qual::PushdownLtreeDescendant { .. } => false,
+            Qual::PushdownRangeContainment { predicate, .. } => {
+                predicate.contains_correlated_param(root)
+            }
             Qual::ScoreExpr { .. } => false,
             Qual::HeapExpr { expr_node, .. } => (*expr_node).contains_correlated_param(root),
             Qual::And(quals) => quals.iter().any(|q| q.contains_correlated_param(root)),
@@ -259,6 +271,7 @@ impl Qual {
             Qual::PushdownVarIsFalse { .. } => true,
             Qual::PushdownIsNotNull { .. } => false,
             Qual::PushdownLtreeDescendant { .. } => false,
+            Qual::PushdownRangeContainment { predicate, .. } => predicate.contains_exprs(),
             Qual::ScoreExpr { .. } => false,
             Qual::HeapExpr { .. } => true,
             Qual::And(quals) => quals.iter().any(|q| q.contains_exprs()),
@@ -282,6 +295,7 @@ impl Qual {
             Qual::PushdownVarIsFalse { .. } => false,
             Qual::PushdownIsNotNull { .. } => false,
             Qual::PushdownLtreeDescendant { .. } => false,
+            Qual::PushdownRangeContainment { predicate, .. } => predicate.contains_score_exprs(),
             Qual::ScoreExpr { .. } => true,
             Qual::HeapExpr { .. } => false,
             Qual::And(quals) => quals.iter().any(|q| q.contains_score_exprs()),
@@ -299,6 +313,7 @@ impl Qual {
             Qual::Or(quals) => quals.iter_mut().for_each(|q| q.collect_exprs(exprs)),
             Qual::Not(qual) => qual.collect_exprs(exprs),
             Qual::Security(qual) => qual.collect_exprs(exprs),
+            Qual::PushdownRangeContainment { predicate, .. } => predicate.collect_exprs(exprs),
             _ => {}
         }
     }
@@ -306,7 +321,11 @@ impl Qual {
     /// True if, as a top-level AND branch, [`optimize_quals_with_heap_expr`] merges this qual
     /// into the `indexed_query` of the innermost sibling heap filter.
     pub fn is_indexed_conjunct(&self) -> bool {
-        if let Qual::Security(inner) = self {
+        if let Qual::Security(inner)
+        | Qual::PushdownRangeContainment {
+            predicate: inner, ..
+        } = self
+        {
             return inner.is_indexed_conjunct();
         }
         matches!(
@@ -510,9 +529,10 @@ fn negated_search_query_input_with_context(
             }
         }
         Qual::OpExpr { .. } => negate_fielded_input(SearchQueryInput::from(qual), ctx),
-        // This query has no `WithIndex`, so `negate_fielded_input` can't look up its NULL guard.
-        // `Exists` needs a columnar field, and an indexed `ltree` column is always columnar.
-        Qual::PushdownLtreeDescendant { field, .. } => guarded_negation(
+        // These have no `WithIndex`, so `negate_fielded_input` can't look up their NULL guard.
+        // `Exists` needs a columnar field, and both pushdowns accept only columnar fields.
+        Qual::PushdownLtreeDescendant { field, .. }
+        | Qual::PushdownRangeContainment { field, .. } => guarded_negation(
             SearchQueryInput::from(qual),
             SearchQueryInput::from(&Qual::PushdownIsNotNull {
                 field: field.clone(),
@@ -636,6 +656,9 @@ impl From<&Qual> for SearchQueryInput {
                     synonyms: None,
                 },
             },
+            Qual::PushdownRangeContainment { predicate, .. } => {
+                SearchQueryInput::from(predicate.as_ref())
+            }
             Qual::ScoreExpr { opoid, value } => unsafe {
                 let score_value = {
                     let expr_state = pg_sys::ExecInitExpr((*value).cast(), std::ptr::null_mut());
@@ -1040,13 +1063,7 @@ pub fn extract_quals(
                     return None;
                 }
 
-                state.uses_heap_expr = true;
-                state.uses_tantivy_to_query = true;
-                Some(Qual::HeapExpr {
-                    expr_node: node,
-                    expr_desc: deparse_expr(Some(context), indexrel, node),
-                    search_query_input: Box::new(SearchQueryInput::All),
-                })
+                heap_expr(context, rti, node, indexrel, external_is_special, state)
             } else {
                 None
             }
@@ -1243,13 +1260,7 @@ pub fn extract_quals(
             // Generic plans keep optional-filter guards as parameter expressions,
             // which can include casts. Evaluate them at execution like OpExpr predicates.
             if state.ann_null_tests.contains(&node) || unsafe { (*nulltest).arg.contains_param() } {
-                state.uses_heap_expr = true;
-                state.uses_tantivy_to_query = true;
-                return Some(Qual::HeapExpr {
-                    expr_node: node,
-                    expr_desc: deparse_expr(Some(context), indexrel, node),
-                    search_query_input: Box::new(SearchQueryInput::All),
-                });
+                return heap_expr(context, rti, node, indexrel, external_is_special, state);
             }
             // Note: PushdownField::try_new requires PlannerInfo
             if let Some(root) = context.planner_info() {
@@ -1357,6 +1368,29 @@ pub fn extract_quals(
     }
 }
 
+/// Create a HeapExpr for `node`, or an ExternalVar if `node` reads a column of another table
+fn heap_expr(
+    context: &PlannerContext,
+    rti: pg_sys::Index,
+    node: *mut pg_sys::Node,
+    indexrel: &PgSearchRelation,
+    external_is_special: bool,
+    state: &mut QualExtractState,
+) -> Option<Qual> {
+    // The scan has only the row of `rti`, so the join has to evaluate this filter.
+    if node.collect_rtis().iter().any(|&other| other != rti) {
+        return external_is_special.then_some(Qual::ExternalVar);
+    }
+
+    state.uses_heap_expr = true;
+    state.uses_tantivy_to_query = true;
+    Some(Qual::HeapExpr {
+        expr_node: node,
+        expr_desc: deparse_expr(Some(context), indexrel, node),
+        search_query_input: Box::new(SearchQueryInput::All),
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 unsafe fn list(
     context: &PlannerContext,
@@ -1397,6 +1431,7 @@ unsafe fn opexpr(
     state: &mut QualExtractState,
     attempt_pushdown: bool,
 ) -> Option<Qual> {
+    let opexpr = commute_range_contains(opexpr);
     let args = opexpr.args();
     let mut lhs = args.get_ptr(0)?;
     let rhs = args.get_ptr(1)?;
@@ -1707,41 +1742,20 @@ unsafe fn try_pushdown(
 
     if pushdown_result.is_none() {
         let references_relation = opexpr_node.contains_relation_reference(rti);
-        let has_param = opexpr_node.contains_param();
-        // DECISION POINT: Predicate cannot be pushed down to index
-        // Check if this expression references our relation
-        if references_relation {
-            // Check if custom scan for non-indexed fields is enabled
-            if !gucs::enable_filter_pushdown() {
-                return None;
-            }
+        if references_relation && !gucs::enable_filter_pushdown() {
+            return None;
+        }
 
-            // We do use search (with heap filtering)
-            state.uses_heap_expr = true;
-            state.uses_tantivy_to_query = true;
-
-            // Create HeapExpr: predicate will be evaluated via heap access
-            // This is slower but necessary for non-indexed fields
-            Some(Qual::HeapExpr {
-                expr_node: opexpr_node,
-                expr_desc: deparse_expr(Some(context), indexrel, opexpr_node),
-                search_query_input: Box::new(SearchQueryInput::All),
-            })
-        } else if has_param {
-            // Predicate doesn't reference our relation (e.g., $2 = 0 in prepared statements)
-            // Check if it contains PARAM nodes - if so, create a HeapExpr that will be evaluated at execution
-            // This prevents qual extraction from failing entirely when we have
-            // expressions like: description @@@ $1 AND $2 = 0
-
-            // Create HeapExpr for parameter expressions
-            // These will be evaluated by PostgreSQL's executor at runtime
-            state.uses_heap_expr = true;
-            state.uses_tantivy_to_query = true;
-            Some(Qual::HeapExpr {
-                expr_node: opexpr_node,
-                expr_desc: deparse_expr(Some(context), indexrel, opexpr_node),
-                search_query_input: Box::new(SearchQueryInput::All),
-            })
+        // A filter like `$2 = 0` reads no column, but the value of `$2` isn't known at planning.
+        if references_relation || opexpr_node.contains_param() {
+            heap_expr(
+                context,
+                rti,
+                opexpr_node,
+                indexrel,
+                convert_external_to_special_qual,
+                state,
+            )
         } else if convert_external_to_special_qual {
             Some(Qual::ExternalExpr)
         } else {
@@ -1878,13 +1892,7 @@ unsafe fn booltest(
     // evaluate the boolean test via heap access instead of abandoning the custom scan.
     if node.contains_relation_reference(rti) {
         if gucs::enable_filter_pushdown() {
-            state.uses_heap_expr = true;
-            state.uses_tantivy_to_query = true;
-            return Some(Qual::HeapExpr {
-                expr_node: node,
-                expr_desc: deparse_expr(Some(context), indexrel, node),
-                search_query_input: Box::new(SearchQueryInput::All),
-            });
+            return heap_expr(context, rti, node, indexrel, external_is_special, state);
         }
     } else if external_is_special {
         return Some(Qual::ExternalVar);

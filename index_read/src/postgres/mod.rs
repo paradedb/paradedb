@@ -1427,15 +1427,19 @@ mod tests {
             let first = crate::index::reader::vector::shared_vector_work(state, 0);
             let peer = crate::index::reader::vector::shared_vector_work(state, 0);
             let second = crate::index::reader::vector::shared_vector_work(state, 1);
-            first.charge(3.25);
-            peer.charge(1.75);
-            second.charge(9.0);
+            first.charge_at(0, 3.25);
+            peer.charge_at(2, 1.75);
+            second.charge_at(0, 9.0);
             assert_eq!(first.charged(), 5.0);
             assert_eq!(peer.charged(), 5.0);
+            assert_eq!(first.charged_before(1), 3.25);
+            assert_eq!(first.charged_before(2), 3.25);
+            assert_eq!(first.charged_before(3), 5.0);
             assert_eq!(second.charged(), 9.0);
             drop((first, peer, second));
             (*state).reset();
             assert_eq!((*state).vector_work(0).charged(), 0.0);
+            assert_eq!((*state).vector_work(0).charged_before(3), 0.0);
             assert_eq!((*state).vector_work(1).charged(), 0.0);
         }
     }

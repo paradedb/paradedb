@@ -20,8 +20,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use pgrx::pg_sys;
 use tantivy::query::UnpositionedScorer;
 use tantivy::vector::{
-    AtomicVectorWork, Candidate, ClusterRef, LocatedPath, PostFilterStage, ProbeParams,
-    SharedVectorWork, VectorFilterStrategy, VectorRoutingStats, VectorSearchBudget,
+    AtomicVectorWork, LocatedPath, PostFilterStage, ProbeParams, RankedCluster, SharedVectorWork,
+    VECTOR_WORK_BUCKETS, VectorFilterStrategy, VectorRoutingStats, VectorSearchBudget,
+    vector_work_bucket,
 };
 use tantivy::{Result as TantivyResult, Score, SegmentReader};
 
@@ -76,7 +77,7 @@ impl VectorFilterPlan {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct VectorRoutingResults {
     pub budget: VectorSearchBudget,
-    pub candidates: HashMap<tantivy::SegmentOrdinal, Vec<Candidate<ClusterRef>>>,
+    pub candidates: HashMap<tantivy::SegmentOrdinal, Vec<RankedCluster>>,
     pub statistics: Vec<VectorRoutingStats>,
 }
 
@@ -137,40 +138,56 @@ impl super::index::VectorRouting {
             Self::Shared(plan, spent) => Some(Arc::new(VectorPullWork {
                 shared: plan.work(),
                 spent: Arc::clone(spent),
-                credit: spent.charged(),
-                replayed: Mutex::new(0.0),
+                credit: spent.snapshot(),
+                replayed: Mutex::new([0.0; VECTOR_WORK_BUCKETS]),
             })),
         }
     }
 }
 
-// Expanding Top-K windows replay earlier probes. Only work beyond this stream's previous
-// charge consumes more of the shared budget; other streams cannot spend its replay credit.
 struct VectorPullWork {
     shared: Arc<dyn SharedVectorWork>,
     spent: Arc<AtomicVectorWork>,
-    credit: f64,
-    replayed: Mutex<f64>,
+    credit: [f64; VECTOR_WORK_BUCKETS],
+    replayed: Mutex<[f64; VECTOR_WORK_BUCKETS]>,
 }
 
 impl SharedVectorWork for VectorPullWork {
-    fn charge(&self, work: f64) {
-        let additional = if self.credit == 0.0 {
+    fn charge_at(&self, rank: u32, work: f64) {
+        let bucket = vector_work_bucket(rank);
+        let credit = self.credit[bucket];
+        let additional = if credit == 0.0 {
             work
         } else {
             let mut replayed = self.replayed.lock().unwrap();
-            let before = (*replayed - self.credit).max(0.0);
-            *replayed += work;
-            (*replayed - self.credit).max(0.0) - before
+            let before = (replayed[bucket] - credit).max(0.0);
+            replayed[bucket] += work;
+            (replayed[bucket] - credit).max(0.0) - before
         };
         if additional > 0.0 {
-            self.shared.charge(additional);
-            self.spent.charge(additional);
+            self.shared.charge_at(rank, additional);
+            self.spent.charge_at(rank, additional);
+        }
+    }
+
+    fn charged_before(&self, rank: u32) -> f64 {
+        let bucket = vector_work_bucket(rank);
+        if self.credit[bucket] > 0.0 && self.replayed.lock().unwrap()[bucket] < self.credit[bucket]
+        {
+            0.0
+        } else {
+            self.shared.charged_before(rank)
         }
     }
 
     fn charged(&self) -> f64 {
-        if self.credit > 0.0 && *self.replayed.lock().unwrap() < self.credit {
+        let replayed = self.replayed.lock().unwrap();
+        if self
+            .credit
+            .iter()
+            .zip(replayed.iter())
+            .any(|(&credit, &replayed)| credit > 0.0 && replayed < credit)
+        {
             0.0
         } else {
             self.shared.charged()
@@ -180,13 +197,17 @@ impl SharedVectorWork for VectorPullWork {
 
 struct PgSharedVectorWork(*const AtomicVectorWork);
 
-// The scan owns the DSM mapping until every participant finishes; only atomics are accessed.
+// SAFETY: The scan owns the DSM mapping until every participant finishes; only atomics are accessed.
 unsafe impl Send for PgSharedVectorWork {}
 unsafe impl Sync for PgSharedVectorWork {}
 
 impl SharedVectorWork for PgSharedVectorWork {
-    fn charge(&self, work: f64) {
-        unsafe { &*self.0 }.charge(work);
+    fn charge_at(&self, rank: u32, work: f64) {
+        unsafe { &*self.0 }.charge_at(rank, work);
+    }
+
+    fn charged_before(&self, rank: u32) -> f64 {
+        unsafe { &*self.0 }.charged_before(rank)
     }
 
     fn charged(&self) -> f64 {
@@ -324,27 +345,37 @@ mod work_tests {
         let pull = || VectorPullWork {
             shared: Arc::clone(&shared),
             spent: Arc::clone(&spent),
-            credit: spent.charged(),
-            replayed: Mutex::new(0.0),
+            credit: spent.snapshot(),
+            replayed: Mutex::new([0.0; VECTOR_WORK_BUCKETS]),
         };
         let first = pull();
-        first.charge(10.0);
-        shared.charge(5.0);
+        first.charge_at(0, 10.0);
+        shared.charge_at(1, 5.0);
         assert_eq!(first.charged(), 15.0);
+        assert_eq!(first.charged_before(1), 10.0);
+        assert_eq!(first.charged_before(2), 15.0);
+
         let retry = pull();
         assert_eq!(retry.charged(), 0.0);
-        retry.charge(6.0);
+        assert_eq!(retry.charged_before(0), 0.0);
+        retry.charge_at(0, 6.0);
         assert_eq!(retry.charged(), 0.0);
+        assert_eq!(retry.charged_before(0), 0.0);
         assert_eq!(shared.charged(), 15.0);
-        retry.charge(6.0);
+        retry.charge_at(0, 6.0);
         assert_eq!(retry.charged(), 17.0);
+        assert_eq!(retry.charged_before(1), 12.0);
+        assert_eq!(retry.charged_before(2), 17.0);
         assert_eq!(shared.charged(), 17.0);
         assert_eq!(spent.charged(), 12.0);
-        shared.charge(100.0);
+
+        shared.charge_at(0, 100.0);
         let third = pull();
         assert_eq!(third.charged(), 0.0);
-        third.charge(12.0);
+        assert_eq!(third.charged_before(0), 0.0);
+        third.charge_at(0, 12.0);
         assert_eq!(third.charged(), 117.0);
+        assert_eq!(third.charged_before(1), 112.0);
         assert_eq!(shared.charged(), 117.0);
     }
 }

@@ -20,6 +20,7 @@ use crate::api::{HashMap, HashSet};
 use crate::index::mvcc::{MvccSatisfies, PinCushion};
 use crate::postgres::options::DEFAULT_MUTABLE_SEGMENT_ROWS;
 use crate::postgres::rel::PgSearchRelation;
+use crate::postgres::storage::LinkedItemList;
 use crate::postgres::storage::block::{
     CTID_MAP_EXT, DeleteEntry, FileEntry, LinkedList, MVCCEntry, MutableSegmentEntry, PgItem,
     STATS_EXT, SegmentFileDetails, SegmentMetaEntry, SegmentMetaEntryImmutable,
@@ -57,6 +58,136 @@ pub fn save_settings(indexrel: &PgSearchRelation, tantivy_settings: &IndexSettin
             settings.writer().write(&bytes)?;
         }
     }
+    Ok(())
+}
+
+/// A pending copy-on-write delete replacement produced by `ambulkdelete`, referencing the newly
+/// written `.del` component by its path in `MVCCDirectory::new_files`.
+#[derive(Debug, Clone)]
+pub struct VacuumDeleteReplacement {
+    pub retired_segment_id: SegmentId,
+    pub delete_path: PathBuf,
+    pub num_deleted_docs: u32,
+    pub replacement_segment_id: SegmentId,
+}
+
+/// A resolved copy-on-write delete replacement with its persisted [`DeleteEntry`].
+#[derive(Debug, Clone)]
+pub(super) struct ResolvedVacuumReplacement {
+    pub retired_segment_id: SegmentId,
+    pub delete_entry: DeleteEntry,
+    pub replacement_segment_id: SegmentId,
+}
+
+unsafe fn retire_segment_meta_entries(
+    linked_list: &mut LinkedItemList<SegmentMetaEntry>,
+    retired_entries: Vec<(SegmentMetaEntry, pg_sys::BlockNumber)>,
+) {
+    for (entry, blockno) in retired_entries {
+        assert!(entry.xmax() == pg_sys::FrozenTransactionId);
+        let mut buffer = linked_list.bman_mut().get_buffer_mut(blockno);
+        let mut page = buffer.page_mut();
+
+        let Some(offno) =
+            page.find_item::<SegmentMetaEntry, _>(|item| item.segment_id() == entry.segment_id())
+        else {
+            panic!(
+                "DELETE: could not find SegmentMetaEntry for segment_id `{}` on block #{blockno}",
+                entry.segment_id()
+            );
+        };
+
+        let PgItem(pg_item, size) = entry.clone().into();
+        let did_replace = page.replace_item(offno, pg_item, size);
+        if !did_replace {
+            // Re-serializing a pre-upgrade entry can append trailing `None` markers and grow its
+            // serialized size past the remaining free space on `blockno`. Move it to another page
+            // inside the atomic copy.
+            page.delete_item(offno);
+            linked_list.add_items(&[entry], Some(buffer));
+        }
+    }
+}
+
+/// Atomically publish immutable segment retirements and copy-on-write `.del` replacements from
+/// `ambulkdelete`.
+///
+/// Each partially deleted segment keeps its original `SegmentMetaEntry` intact (only setting
+/// `xmax = FrozenTransactionId`) so pinned readers and parallel workers continue to see its exact
+/// pre-VACUUM state, while a brand-new immutable `SegmentMetaEntry` is added under
+/// `replacement_segment_id` sharing all unchanged component files.
+pub(super) unsafe fn save_vacuum_deletes(
+    indexrel: &PgSearchRelation,
+    fully_deleted_ids: &[SegmentId],
+    replacements: &[ResolvedVacuumReplacement],
+) -> Result<()> {
+    if fully_deleted_ids.is_empty() && replacements.is_empty() {
+        return Ok(());
+    }
+
+    assert!(pg_sys::IsTransactionState());
+
+    let mut segment_metas_linked_list = MetaPage::open(indexrel).segment_metas();
+    let mut linked_list = segment_metas_linked_list.atomically();
+
+    let mut retired_entries = Vec::with_capacity(fully_deleted_ids.len() + replacements.len());
+    let mut created_entries = Vec::with_capacity(replacements.len());
+
+    for id in fully_deleted_ids {
+        let (mut meta_entry, blockno, _) = linked_list
+            .lookup_ex(|entry| entry.segment_id() == *id, None)
+            .unwrap_or_else(|e| {
+                panic!("segment id `{id}` should be in the segment meta linked list: {e}")
+            });
+        assert!(
+            meta_entry.xmax() == pg_sys::InvalidTransactionId,
+            "SegmentMetaEntry {} should not already be deleted",
+            meta_entry.segment_id()
+        );
+        assert!(
+            !meta_entry.is_mutable(),
+            "save_vacuum_deletes only retires immutable segments"
+        );
+        meta_entry.set_xmax(pg_sys::FrozenTransactionId);
+        retired_entries.push((meta_entry, blockno));
+    }
+
+    for replacement in replacements {
+        let old_id = replacement.retired_segment_id;
+        let (mut old_entry, blockno, _) = linked_list
+            .lookup_ex(|entry| entry.segment_id() == old_id, None)
+            .unwrap_or_else(|e| {
+                panic!("segment id `{old_id}` should be in the segment meta linked list: {e}")
+            });
+        assert!(
+            old_entry.xmax() == pg_sys::InvalidTransactionId,
+            "SegmentMetaEntry {} should not already be deleted",
+            old_entry.segment_id()
+        );
+        assert!(
+            !old_entry.is_mutable(),
+            "save_vacuum_deletes only replaces immutable segments"
+        );
+
+        let new_entry =
+            old_entry.copy_on_write_immutable(replacement.replacement_segment_id, |content| {
+                content.delete = Some(replacement.delete_entry);
+            });
+        old_entry.set_xmax(pg_sys::FrozenTransactionId);
+        retired_entries.push((old_entry, blockno));
+        created_entries.push(new_entry);
+    }
+
+    retire_segment_meta_entries(&mut linked_list, retired_entries);
+
+    if !created_entries.is_empty() {
+        if pg_sys::message_level_is_interesting(pg_sys::DEBUG1 as _) {
+            pgrx::debug1!("VACUUM COW CREATE: {created_entries:?}");
+        }
+        linked_list.add_items(&created_entries, None);
+    }
+
+    linked_list.commit();
     Ok(())
 }
 
@@ -115,23 +246,22 @@ pub unsafe fn save_new_metas(
     }
 
     let created_ids = new_ids.difference(&previous_ids).collect::<Vec<_>>();
-    let mut modified_ids = previous_ids.intersection(&new_ids).collect::<Vec<_>>();
     let deleted_ids = previous_ids.difference(&new_ids).collect::<Vec<_>>();
 
-    modified_ids.retain(|id| {
-        if let Some(new_files) = new_files.get(id) {
-            new_files.contains_key(&SegmentComponent::Delete)
-        } else {
-            false
-        }
-    });
+    // Immutable segments must never be mutated in place under the same SegmentId.
+    // VACUUM uses `save_vacuum_deletes` to mint a fresh copy-on-write SegmentId instead.
+    for id in previous_ids.intersection(&new_ids) {
+        assert!(
+            !new_files.contains_key(id),
+            "immutable segment `{id}` must not be mutated in place via save_new_metas: {:?}",
+            new_files.get(id)
+        );
+    }
 
     //
     // process the new segments
     //
-    // these are added to the linked list as new items
-    // xmin is set to the current transaction id
-    // and xmax is set to InvalidTransactionId
+    // these are added to the linked list as new immutable items with `xmax = InvalidTransactionId`
     //
     let mut created_entries = created_ids
         .into_iter()
@@ -171,6 +301,7 @@ pub unsafe fn save_new_metas(
                         .map(|e| e.0),
                     posting_norms: files.remove(&SegmentComponent::PostingNorms).map(|e| e.0),
                     posting_bitmaps: files.remove(&SegmentComponent::PostingBitmaps).map(|e| e.0),
+                    component_origins: None,
                 },
             );
 
@@ -202,47 +333,6 @@ pub unsafe fn save_new_metas(
     }
 
     //
-    // process the modified segments
-    //
-    // lookup existing version, update the `delete` entry
-    // if it already has one, remember the old entry in `orphaned_deletes_files` so it can be
-    // re-added below as an immediately-recyclable entry
-    // xmin/xmax do not change
-    //
-    let mut orphaned_deletes_files = Vec::new();
-    let modified_entries = modified_ids
-        .into_iter()
-        .filter_map(|id| {
-            let mut files = new_files.remove(id)?;
-            assert!(
-                files.len() == 1 && files.contains_key(&SegmentComponent::Delete),
-                "new files for segment_id `{id}` should be exactly one Delete component:  {files:#?}"
-            );
-
-            let existing_segment = incoming_segments.get(id).unwrap();
-            let (mut meta_entry, blockno, _) = linked_list
-                .lookup_ex(|entry| entry.segment_id() == *id, None)
-                .unwrap_or_else(|e| {
-                    panic!("segment id `{id}` should be in the segment meta linked list:  {e}")
-                });
-            let (new_delete_entry, _path) = files
-                .remove(&SegmentComponent::Delete)
-                .unwrap_or_else(|| panic!("missing new delete file for segment_id `{id}`"));
-
-            let deletes = DeleteEntry {
-                file_entry: new_delete_entry,
-                num_deleted_docs: existing_segment.num_deleted_docs(),
-            };
-            if let Some(old_entry) = meta_entry.replace_deletes(deletes) {
-                // remember the old delete_entry for future action
-                orphaned_deletes_files.push(old_entry);
-            }
-
-            Some((meta_entry, blockno))
-        })
-        .collect::<Vec<_>>();
-
-    //
     // process the deleted segments
     //
     // find the deleted segment entries and set their `xmax` to `FrozenTransactionId`, which is
@@ -257,7 +347,8 @@ pub unsafe fn save_new_metas(
                     panic!("segment id `{id}` should be in the segment meta linked list: {e}")
                 });
 
-            // Merges and VACUUM retire replaced segments inside a transaction.
+            // Merges (including VACUUM's mutable segment flushes) retire replaced segments inside
+            // a transaction.
             assert!(pg_sys::IsTransactionState());
 
             assert!(
@@ -293,55 +384,8 @@ pub unsafe fn save_new_metas(
     // now change things on disk
     //
 
-    // Retire entries removed by a merge or VACUUM.
-    for (entry, blockno) in &deleted_entries {
-        assert!(entry.xmax() == pg_sys::FrozenTransactionId);
-        let mut buffer = linked_list.bman_mut().get_buffer_mut(*blockno);
-        let mut page = buffer.page_mut();
-
-        let Some(offno) =
-            page.find_item::<SegmentMetaEntry, _>(|item| item.segment_id() == entry.segment_id())
-        else {
-            panic!(
-                "DELETE:  could not find SegmentMetaEntry for segment_id `{}` on block #{blockno}",
-                entry.segment_id()
-            );
-        };
-
-        let PgItem(pg_item, size) = (*entry).into();
-
-        let did_replace = page.replace_item(offno, pg_item, size);
-        assert!(did_replace);
-
-        drop(buffer);
-    }
-
-    // replace the modified entries -- only happens because of vacuum
-    for (entry, blockno) in modified_entries {
-        let mut buffer = linked_list.bman_mut().get_buffer_mut(blockno);
-        let mut page = buffer.page_mut();
-        let Some(offno) =
-            page.find_item::<SegmentMetaEntry, _>(|item| item.segment_id() == entry.segment_id())
-        else {
-            panic!(
-                "MODIFY:  could not find SegmentMetaEntry for segment_id `{}` on block #{blockno}",
-                entry.segment_id()
-            );
-        };
-
-        let PgItem(pg_item, size) = entry.into();
-        let did_replace = page.replace_item(offno, pg_item, size);
-        if !did_replace {
-            // couldn't replace because it doesn't fit in that slot, so delete the item...
-            page.delete_item(offno);
-
-            // ... and add it to somewhere in the list, starting on this page
-            linked_list.add_items(&[entry], Some(buffer));
-        }
-        if pg_sys::message_level_is_interesting(pg_sys::DEBUG1 as _) {
-            pgrx::debug1!("MODIFY: {entry:?}");
-        }
-    }
+    // Retire entries removed by a merge.
+    retire_segment_meta_entries(&mut linked_list, deleted_entries);
 
     // add the new entries -- happens via an index commit or the result of a merge
     if !created_entries.is_empty() {
@@ -351,15 +395,7 @@ pub unsafe fn save_new_metas(
         linked_list.add_items(&created_entries, None);
     }
 
-    if !orphaned_deletes_files.is_empty() {
-        // if we have orphaned ".deletes" files, what we do with them is add a new, fake entry to
-        // the metas `linked_list` for each one, where the fake entry is configured such that it's
-        // immediately considered recyclable.  This will allow for a future garbage collection to
-        // properly delete the blocks associated with the orphaned file
-        linked_list.add_items(&orphaned_deletes_files, None);
-    }
-
-    // atomically replace the SegmentMetaEntry list, and then mark any orphaned files deleted.
+    // atomically replace the SegmentMetaEntry list.
     linked_list.commit();
 
     Ok(())
@@ -493,11 +529,10 @@ pub unsafe fn load_metas(
 
             if need_entry {
                 pin_cushion.push(bman, &entry);
+                opstamp = opstamp.max(Some(entry.opstamp()));
 
                 alive_segments.push(tantivy_meta);
                 alive_entries.push(entry);
-
-                opstamp = opstamp.max(Some(entry.opstamp()));
             }
         });
 

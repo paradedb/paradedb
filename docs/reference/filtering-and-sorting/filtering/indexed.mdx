@@ -117,9 +117,9 @@ USING paradedb (id, description, rating, created_at);
 
 Filter pushdown is currently supported for the following combinations of types and operators:
 
-| Operator                                   | Left Operand Type | Right Operand Type | Example                    |
-| ------------------------------------------ | ----------------- | ------------------ | -------------------------- |
-| `=`, `<`, `>`, `<=`, `>=`, `<>`, `BETWEEN` | `int2`            | `int2`             | `WHERE rating = 2`         |
+| Operator                                   | Left Operand Type | Right Operand Type | Example                                           |
+| ------------------------------------------ | ----------------- | ------------------ | ------------------------------------------------- |
+| `=`, `<`, `>`, `<=`, `>=`, `<>`, `BETWEEN` | `int2`            | `int2`             | `WHERE rating = 2`                                |
 |                                            | `int4`            | `int4`             |
 |                                            | `int8`            | `int8`             |
 |                                            | `int2`            | `int4`             |
@@ -128,15 +128,15 @@ Filter pushdown is currently supported for the following combinations of types a
 |                                            | `float4`          | `float4`           |
 |                                            | `float8`          | `float8`           |
 |                                            | `float4`          | `float8`           |
-|                                            | `numeric`         | `numeric`          | `WHERE price = 99.99`      |
+|                                            | `numeric`         | `numeric`          | `WHERE price = 99.99`                             |
 |                                            | `date`            | `date`             |
 |                                            | `time`            | `time`             |
 |                                            | `timetz`          | `timetz`           |
 |                                            | `timestamp`       | `timestamp`        |
 |                                            | `timestamptz`     | `timestamptz`      |
 |                                            | `uuid`            | `uuid`             |
-| `=`                                        | `bool`            | `bool`             | `WHERE in_stock = true`    |
-| `IN`, `ANY`, `ALL`                         | `bool`            | `bool[]`           | `WHERE rating IN (1,2,3)`  |
+| `=`                                        | `bool`            | `bool`             | `WHERE in_stock = true`                           |
+| `IN`, `ANY`, `ALL`                         | `bool`            | `bool[]`           | `WHERE rating IN (1,2,3)`                         |
 |                                            | `int2`            | `int2[]`           |
 |                                            | `int4`            | `int4[]`           |
 |                                            | `int8`            | `int8[]`           |
@@ -151,8 +151,18 @@ Filter pushdown is currently supported for the following combinations of types a
 |                                            | `timestamp`       | `timestamp[]`      |
 |                                            | `timestamptz`     | `timestamptz[]`    |
 |                                            | `uuid`            | `uuid[]`           |
-| `IS`, `IS NOT`                             | `bool`            | `bool`             | `WHERE in_stock IS true`   |
-| `IS NULL`, `IS NOT NULL`                   | `bool`            |                    | `WHERE rating IS NOT NULL` |
+| `<@`                                       | `int4`            | `int4range`        |
+|                                            | `int8`            | `int8range`        |
+|                                            | `date`            | `daterange`        |
+|                                            | `timestamp`       | `tsrange`          |
+|                                            | `timestamptz`     | `tstzrange`        |
+|                                            | `int4`            | `int4multirange`   | `WHERE rating <@ '{[1,2],[4,5]}'::int4multirange` |
+|                                            | `int8`            | `int8multirange`   |
+|                                            | `date`            | `datemultirange`   |
+|                                            | `timestamp`       | `tsmultirange`     |
+|                                            | `timestamptz`     | `tstzmultirange`   |
+| `IS`, `IS NOT`                             | `bool`            | `bool`             | `WHERE in_stock IS true`                          |
+| `IS NULL`, `IS NOT NULL`                   | `bool`            |                    | `WHERE rating IS NOT NULL`                        |
 |                                            | `int2`            |                    |
 |                                            | `int4`            |                    |
 |                                            | `int8`            |                    |
@@ -165,6 +175,9 @@ Filter pushdown is currently supported for the following combinations of types a
 |                                            | `timestamp`       |                    |
 |                                            | `timestamptz`     |                    |
 |                                            | `uuid`            |                    |
+
+`range @> column` is pushed down in the same way as `column <@ range`.
+The range can be a constant, a query parameter, or a subquery that does not depend on the current row.
 
 ### Text Columns
 

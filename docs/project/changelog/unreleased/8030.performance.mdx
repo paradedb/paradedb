@@ -1,0 +1,5 @@
+---
+header: performance
+---
+
+Partitioned heap `CREATE INDEX` and `CREATE INDEX CONCURRENTLY` builds now preserve ascending `ctid` order across workers in the live DSM shuffle, keeping row order deterministic and streaming full-precision vector rows directly into final segments without temp-file staging (#8030).

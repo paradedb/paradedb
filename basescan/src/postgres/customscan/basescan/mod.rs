@@ -1259,8 +1259,11 @@ impl CustomScan for BaseScan {
                 rel_parallel_workers,
                 qual_dependency: QualParallelDependency::from_quals(&quals, root),
             };
+            // A lateral scan needs values from its outer row. PostgreSQL cannot use a
+            // partial base-relation path for it, even when the relation is parallel-safe.
+            let can_parallelize = (*rel).consider_parallel && (*rel).lateral_relids.is_null();
             let available_workers = || {
-                if (*rel).consider_parallel {
+                if can_parallelize {
                     max_useful_workers(parallel_structure)
                 } else {
                     0
@@ -1361,7 +1364,7 @@ impl CustomScan for BaseScan {
                 };
 
                 let is_sorted = method.declares_sorted_output();
-                let consider_parallel_local = (*builder.args().rel).consider_parallel;
+                let consider_parallel_local = can_parallelize;
 
                 let drive_cost = match row_estimate {
                     _ if is_vector_topk => None,
@@ -1701,12 +1704,19 @@ impl CustomScan for BaseScan {
                 .custom_private_mut()
                 .set_ambulkdelete_epoch(MetaPage::open(&indexrel).ambulkdelete_epoch());
 
-            // Collect subplans that our Custom Scan doesn't handle internally and set them as plan.qual.
+            // Collect subplans and parameterized join clauses that our Custom Scan doesn't
+            // handle internally and set them as plan.qual.
             // PostgreSQL's ExecInitCustomScan will call ExecInitQual on plan.qual,
             // which properly initializes SubPlans. We then evaluate these in exec_custom_scan.
             // Clauses deferred by `split_leaky_quals` go there too. `clauses` is already sorted
             // by `security_level`, so RLS quals stay ahead of the leaky clauses.
             let clauses = PgList::<pg_sys::Node>::from_pg(builder.args().clauses);
+            let param_info = (*builder.args().best_path).path.param_info;
+            let parameterized_clauses = if param_info.is_null() {
+                PgList::<pg_sys::RestrictInfo>::new()
+            } else {
+                PgList::from_pg((*param_info).ppi_clauses)
+            };
             let deferred = builder.custom_private().deferred_plan_quals().to_vec();
             let mut deferred_found = vec![false; deferred.len()];
             let mut subplan_quals = PgList::<pg_sys::Node>::new();
@@ -1727,7 +1737,11 @@ impl CustomScan for BaseScan {
                 if let Some(i) = deferred_idx {
                     deferred_found[i] = true;
                     subplan_quals.push(bare_clause);
-                } else if is_subplan(clause, builder.args().root) {
+                } else if is_subplan(clause, builder.args().root)
+                    || parameterized_clauses
+                        .iter_ptr()
+                        .any(|ri| ri.cast() == clause)
+                {
                     subplan_quals.push(bare_clause);
                 }
             }

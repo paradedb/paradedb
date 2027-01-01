@@ -1135,6 +1135,83 @@ fn late_reader_does_not_cancel_autovacuum_waiting_for_merger() {
     )));
 }
 
+/// Cancel or terminate the sweeper while it merges the 50 rows of a new table.
+fn interrupt_sweep(table: &'static str, terminate: bool) -> Fixture {
+    let mut fixture = Fixture::new(table, true);
+    fixture
+        .controller
+        .batch_execute(&format!(
+            "INSERT INTO {table} SELECT id, 'alpha beta' FROM generate_series(1,50) id"
+        ))
+        .unwrap();
+    let (ready, gate) = fixture.pause_keys();
+    fixture.controller.batch_execute(&format!(
+        "DO $$ BEGIN
+         EXECUTE format('ALTER DATABASE %I SET pg_search.test_merge_ready = %L', current_database(), '{ready}');
+         EXECUTE format('ALTER DATABASE %I SET pg_search.test_merge_gate = %L', current_database(), '{gate}');
+         END $$;"
+    )).unwrap();
+    fixture.start_sweep();
+    let mut pid = 0;
+    let mut transaction = String::new();
+    wait_until("periodic sweep reaching merge publication", || {
+        let row = fixture
+            .controller
+            .query_opt(
+                "SELECT a.pid, a.xact_start::text FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
+             WHERE a.backend_type='pg_search mutable sweep' AND a.datname=current_database() AND a.query='merging'
+               AND l.locktype='advisory' AND l.objid::bigint=$1 AND l.granted",
+                &[&ready],
+            )
+            .unwrap();
+        if let Some(row) = row {
+            pid = row.get(0);
+            transaction = row.get(1);
+            true
+        } else {
+            false
+        }
+    });
+    fixture
+        .controller
+        .batch_execute(
+            "DO $$ BEGIN
+         EXECUTE format('ALTER DATABASE %I RESET pg_search.test_merge_ready', current_database());
+         EXECUTE format('ALTER DATABASE %I RESET pg_search.test_merge_gate', current_database());
+         END $$",
+        )
+        .unwrap();
+    fixture.cancel_pid(pid, terminate);
+    wait_until("interrupted sweep ending its transaction", || {
+        fixture
+            .controller
+            .query_one(
+                "SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1 AND xact_start::text=$2)",
+                &[&pid, &transaction],
+            )
+            .unwrap()
+            .get(0)
+    });
+    // Only a terminated worker exits. A cancelled one goes on with the next index.
+    wait_until("terminated sweep releasing its backend", || {
+        let running: bool = fixture
+            .controller
+            .query_one(
+                "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1)",
+                &[&pid],
+            )
+            .unwrap()
+            .get(0);
+        assert!(running || terminate, "cancelled worker exited");
+        running != terminate
+    });
+    fixture
+        .controller
+        .query_one("SELECT pg_advisory_unlock($1)", &[&gate])
+        .unwrap();
+    fixture
+}
+
 #[test]
 fn periodic_sweep_cancellation_releases_vacuum_barriers() {
     let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
@@ -1144,82 +1221,7 @@ fn periodic_sweep_cancellation_releases_vacuum_barriers() {
         } else {
             "mutable_sweep_cancelled"
         };
-        let mut fixture = Fixture::new(table, true);
-        fixture
-            .controller
-            .batch_execute(&format!(
-                "INSERT INTO {table} SELECT id, 'alpha beta' FROM generate_series(1,50) id"
-            ))
-            .unwrap();
-        let (ready, gate) = fixture.pause_keys();
-        fixture.controller.batch_execute(&format!(
-            "DO $$ BEGIN
-             EXECUTE format('ALTER DATABASE %I SET pg_search.test_merge_ready = %L', current_database(), '{ready}');
-             EXECUTE format('ALTER DATABASE %I SET pg_search.test_merge_gate = %L', current_database(), '{gate}');
-             END $$;"
-        )).unwrap();
-        fixture
-            .controller
-            .batch_execute("ALTER SYSTEM SET paradedb.mutable_sweep_interval = 1000")
-            .unwrap();
-        fixture
-            .controller
-            .simple_query("SELECT pg_reload_conf()")
-            .unwrap();
-        let mut pid = 0;
-        let mut transaction = String::new();
-        wait_until("periodic sweep reaching merge publication", || {
-            let row = fixture
-                .controller
-                .query_opt(
-                    "SELECT a.pid, a.xact_start::text FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid
-                 WHERE a.backend_type='pg_search mutable sweep' AND a.datname=current_database() AND a.query='merging'
-                   AND l.locktype='advisory' AND l.objid::bigint=$1 AND l.granted",
-                    &[&ready],
-                )
-                .unwrap();
-            if let Some(row) = row {
-                pid = row.get(0);
-                transaction = row.get(1);
-                true
-            } else {
-                false
-            }
-        });
-        fixture.controller.batch_execute(
-            "DO $$ BEGIN
-             EXECUTE format('ALTER DATABASE %I RESET pg_search.test_merge_ready', current_database());
-             EXECUTE format('ALTER DATABASE %I RESET pg_search.test_merge_gate', current_database());
-             END $$"
-        ).unwrap();
-        fixture.cancel_pid(pid, terminate);
-        wait_until("interrupted sweep ending its transaction", || {
-            fixture
-                .controller
-                .query_one(
-                    "SELECT NOT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1 AND xact_start::text=$2)",
-                    &[&pid, &transaction],
-                )
-                .unwrap()
-                .get(0)
-        });
-        // Only a terminated worker exits. A cancelled one goes on with the next index.
-        wait_until("terminated sweep releasing its backend", || {
-            let running: bool = fixture
-                .controller
-                .query_one(
-                    "SELECT EXISTS(SELECT FROM pg_stat_activity WHERE pid=$1)",
-                    &[&pid],
-                )
-                .unwrap()
-                .get(0);
-            assert!(running || terminate, "cancelled worker exited");
-            running != terminate
-        });
-        fixture
-            .controller
-            .query_one("SELECT pg_advisory_unlock($1)", &[&gate])
-            .unwrap();
+        let mut fixture = interrupt_sweep(table, terminate);
         fixture
             .controller
             .batch_execute(&format!("VACUUM {table}"))
@@ -1242,6 +1244,28 @@ fn periodic_sweep_cancellation_releases_vacuum_barriers() {
             "SELECT bool_and(passed) FROM pdb.verify_index('{}', heapallindexed => true)",
             fixture.index
         )));
+    }
+}
+
+/// VACUUM only waits for mergers when it has dead rows to remove. It can also merge the segment
+/// itself, so `periodic_sweep_cancellation_releases_vacuum_barriers`, which checks that the sweeper
+/// tries again, has no dead rows.
+#[test]
+fn vacuum_removes_dead_rows_after_an_interrupted_sweep() {
+    let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
+    for terminate in [false, true] {
+        let table = if terminate {
+            "vacuum_after_terminated_sweep"
+        } else {
+            "vacuum_after_cancelled_sweep"
+        };
+        let mut fixture = interrupt_sweep(table, terminate);
+        fixture.delete_and_wait("id = 50");
+        let vacuum = fixture.actor("vacuum", format!("VACUUM {table}"));
+        fixture.stage(&vacuum);
+        fixture.release(&vacuum);
+        vacuum.finish().1.unwrap();
+        fixture.assert_rows(49);
     }
 }
 

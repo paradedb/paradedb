@@ -5,6 +5,7 @@ SET max_parallel_workers_per_gather = 4;
 SET min_parallel_table_scan_size = 0;
 SET parallel_setup_cost = 0;
 SET parallel_tuple_cost = 0;
+SET paradedb.planner_warnings = off;
 
 CREATE TABLE issue_8273_outer (id int PRIMARY KEY, n int);
 CREATE TABLE issue_8273_inner (id int PRIMARY KEY, body text, k int);
@@ -35,6 +36,7 @@ RESET paradedb.enable_custom_scan;
 DROP TABLE issue_8273_inner;
 DROP TABLE issue_8273_outer;
 RESET parallel_tuple_cost;
+RESET paradedb.planner_warnings;
 RESET parallel_setup_cost;
 RESET min_parallel_table_scan_size;
 RESET max_parallel_workers_per_gather;

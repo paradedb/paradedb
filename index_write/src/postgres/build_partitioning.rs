@@ -52,12 +52,13 @@ use crate::index::stats;
 use crate::index::stats::VectorPartition;
 use crate::postgres::composite::CompositeSlotValues;
 use crate::postgres::heap::{ExpressionState, HeapBufferPin};
+use crate::postgres::index_owner::IndexOwnerGuard;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::buffer::BorrowedBuffer;
 use crate::postgres::utils::{
-    FieldSource, item_pointer_to_u64, resolve_field_value, scalar_datum_to_tantivy_value,
-    unwrap_alias_datum,
+    FieldSource, collect_composites_from_expressions, item_pointer_to_u64, resolve_field_value,
+    scalar_datum_to_tantivy_value, unwrap_alias_datum,
 };
 use crate::schema::{CategorizedFieldData, SearchField};
 use crate::vector::metric::VectorMetric;
@@ -706,7 +707,9 @@ unsafe fn sample_partition_fields<P: PartitionProjection + ?Sized>(
     let needs_expressions = projection
         .fields()
         .any(|field| !matches!(field.categorized.source, FieldSource::Heap { .. }));
-    let expression_state = needs_expressions.then(|| ExpressionState::new(indexrel));
+    // PostgreSQL already builds an index as its owner.
+    let owner = unsafe { IndexOwnerGuard::enter_if_needed(indexrel) };
+    let expression_state = needs_expressions.then(|| ExpressionState::new(indexrel, &owner));
 
     let mut sampler = unsafe {
         let mut sampler: pg_sys::BlockSamplerData = std::mem::zeroed();
@@ -804,7 +807,7 @@ unsafe fn sample_partition_fields<P: PartitionProjection + ?Sized>(
                     let isnull = std::slice::from_raw_parts((*slot).tts_isnull, natts);
                     let expr_results = expression_state
                         .as_ref()
-                        .map(|state| state.evaluate(slot))
+                        .map(|state| state.evaluate(slot, &owner))
                         .unwrap_or_default();
 
                     // The sample uses the tuple's own physical ctid, whereas `build_callback`
@@ -853,23 +856,14 @@ unsafe fn project_row<P: PartitionProjection + ?Sized>(
     values: &[pg_sys::Datum],
     isnull: &[bool],
     ctid: u64,
-    expr_results: &[(pg_sys::Datum, bool)],
+    expr_results: &[Option<(pg_sys::Datum, bool)>],
     created_by_version: Option<Version>,
 ) -> anyhow::Result<P::Point> {
     let unpacked_composites = unsafe {
-        CompositeSlotValues::from_composites(projection.fields().filter_map(|field| {
-            if let FieldSource::CompositeField {
-                expression_idx,
-                composite_type_oid,
-                ..
-            } = field.categorized.source
-            {
-                let (datum, is_null) = expr_results[expression_idx];
-                Some((expression_idx, datum, is_null, composite_type_oid))
-            } else {
-                None
-            }
-        }))
+        CompositeSlotValues::from_composites(collect_composites_from_expressions(
+            projection.fields().map(|field| &field.categorized),
+            expr_results,
+        ))
     };
 
     unsafe {

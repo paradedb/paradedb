@@ -23,6 +23,7 @@ use crate::index::merge_policy::{
 use crate::index::mvcc::MvccSatisfies;
 use crate::index::writer::index::{Mergeable, SearchIndexMerger};
 use crate::postgres::delete::VacuumSignal;
+use crate::postgres::index_owner::IndexOwnerGuard;
 use crate::postgres::locks::AdvisoryLock;
 use crate::postgres::merge_progress::MergeProgress;
 use crate::postgres::ps_status::{MERGING, set_ps_display_suffix};
@@ -531,6 +532,7 @@ unsafe extern "C-unwind" fn background_merge(arg: pg_sys::Datum) {
         if merge_slot.is_none() {
             return;
         }
+        let _owner = IndexOwnerGuard::enter(&index);
         let metadata = MetaPage::open(&index);
 
         let mut layer_sizes = IndexLayerSizes::from(&index);

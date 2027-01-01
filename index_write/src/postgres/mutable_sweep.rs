@@ -23,23 +23,30 @@ use crate::index::writer::index::SearchIndexMerger;
 use crate::postgres::catalog::{OidExt, lookup_extension_version, paradedb_index_oids};
 use crate::postgres::delete::VacuumSignal;
 use crate::postgres::index::free_leaf_partition_indexes;
+use crate::postgres::index_owner::IndexOwnerGuard;
 use crate::postgres::locks::AdvisoryLock;
 use crate::postgres::merge::{
     MergeMode, MergeSlot, MergeSlotVariant, MergeStyle, do_merge, merge_crash_details, merge_index,
     warn_unsupported_vector_merge,
 };
 use crate::postgres::ps_status::{MERGING, set_ps_display_suffix};
+use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::block::MVCCEntry;
 use crate::postgres::storage::metadata::MetaPage;
 use common::dst;
 use pgrx::bgworkers::{BackgroundWorker, BackgroundWorkerBuilder, SignalWakeFlags};
+use pgrx::pg_sys::panic::{CaughtError, ErrorReport};
 use pgrx::{
-    GucContext, GucFlags, GucRegistry, GucSetting, IntoDatum, PgTryBuilder, check_for_interrupts,
-    pg_guard, pg_sys,
+    GucContext, GucFlags, GucRegistry, GucSetting, IntoDatum, PgLogLevel, PgTryBuilder,
+    check_for_interrupts, function_name, pg_guard, pg_sys,
 };
 use std::ffi::CStr;
 use std::panic::AssertUnwindSafe;
 use std::time::{Duration, Instant};
+use tantivy::index::SegmentId;
+
+/// Documents in each mutable segment, by index and segment.
+type SegmentCounts = HashMap<(pg_sys::Oid, SegmentId), usize>;
 
 static INTERVAL_MS: GucSetting<i32> = GucSetting::<i32>::new(1000);
 const SWEEP_MERGE_MULTIPLIER: usize = 2;
@@ -177,6 +184,183 @@ unsafe extern "C-unwind" fn mutable_sweep_launcher(_arg: pg_sys::Datum) {
     }
 }
 
+/// Lock the database against maintenance such as `DROP DATABASE`, unless it's already under way.
+/// The lock lasts for one transaction, or for a whole pass until [`unlock_database`].
+unsafe fn try_lock_database(whole_pass: bool) -> bool {
+    BackgroundWorker::transaction(|| unsafe {
+        let tag = pg_sys::LOCKTAG {
+            locktag_field1: pg_sys::InvalidOid.into(),
+            locktag_field2: pg_sys::DatabaseRelationId.into(),
+            locktag_field3: pg_sys::MyDatabaseId.into(),
+            locktag_field4: 0,
+            locktag_type: pg_sys::LockTagType::LOCKTAG_OBJECT as u8,
+            locktag_lockmethodid: pg_sys::DEFAULT_LOCKMETHOD as u8,
+        };
+        if pg_sys::LockAcquire(&tag, pg_sys::RowExclusiveLock as _, false, true)
+            == pg_sys::LockAcquireResult::LOCKACQUIRE_NOT_AVAIL
+        {
+            return false;
+        }
+        if whole_pass {
+            pg_sys::LockSharedObjectForSession(
+                pg_sys::DatabaseRelationId,
+                pg_sys::MyDatabaseId,
+                0,
+                pg_sys::RowExclusiveLock as _,
+            );
+        }
+        true
+    })
+}
+
+unsafe fn unlock_database() {
+    unsafe {
+        pg_sys::UnlockSharedObjectForSession(
+            pg_sys::DatabaseRelationId,
+            pg_sys::MyDatabaseId,
+            0,
+            pg_sys::RowExclusiveLock as _,
+        );
+    }
+}
+
+/// Log the error and abort the transaction, in the same order as autovacuum.
+unsafe fn recover(error: &CaughtError, index_name: Option<String>) {
+    // Hold interrupts while cleaning up. PostgreSQL resets the count for its own errors, but not
+    // for a Rust panic. One raised while holding a buffer lock would otherwise leave the worker
+    // ignoring every interrupt, even shutdown.
+    pg_sys::InterruptHoldoffCount = 1;
+    let (CaughtError::PostgresError(report)
+    | CaughtError::ErrorReport(report)
+    | CaughtError::RustPanic {
+        ereport: report, ..
+    }) = error;
+    let index_name = index_name.map_or_else(String::new, |name| format!(" \"{name}\""));
+    let mut warning = ErrorReport::new(
+        report.sql_error_code(),
+        format!("could not sweep index{index_name}: {}", report.message()),
+        function_name!(),
+    );
+    if let Some(detail) = report.detail() {
+        warning = warning.set_detail(detail);
+    }
+    if let Some(hint) = report.hint() {
+        warning = warning.set_hint(hint);
+    }
+    warning.report(PgLogLevel::WARNING);
+    pg_sys::AbortOutOfAnyTransaction();
+    pg_sys::InterruptHoldoffCount = 0;
+}
+
+/// Like [`BackgroundWorker::transaction`], but logs an error and aborts instead of raising it. `work`
+/// can set the index name for the log. The abort also releases the session lock on the database.
+unsafe fn try_transaction<R>(
+    work: impl FnOnce(&mut Option<String>) -> R,
+) -> Result<R, Box<CaughtError>> {
+    // Saved for the error message, when the catalog can't be read.
+    let mut index_name = None;
+    let result = PgTryBuilder::new(AssertUnwindSafe(|| {
+        Ok(BackgroundWorker::transaction(AssertUnwindSafe(|| {
+            work(&mut index_name)
+        })))
+    }))
+    .catch_others(|error| Err(Box::new(error)))
+    .execute();
+    if let Err(error) = &result {
+        recover(error, index_name);
+    }
+    result
+}
+
+/// Report a crash to the DST harness. Development builds panic here.
+fn report_crash(error: &CaughtError) {
+    dst::observe!(|| {
+        if let Some(details) = merge_crash_details(error) {
+            dst::assert_unreachable!("pg_search mutable sweep crashed", &details);
+        }
+    });
+}
+
+/// Merge the mutable segments of one index that are idle, or schedule a merge when it has too many
+/// segments. Returns whether there was nothing to merge in the second case.
+///
+/// `current_counts` receives the documents in each mutable segment. A segment is idle when
+/// `previous_counts` has the same number.
+unsafe fn sweep_index(
+    index: &PgSearchRelation,
+    previous_counts: &SegmentCounts,
+    current_counts: &mut SegmentCounts,
+    may_schedule_merge: bool,
+) -> bool {
+    let mut idle_mutable_segments = HashMap::default();
+    let mut visible_segment_count = 0;
+    MetaPage::open(index).segment_metas().for_each(|_, entry| {
+        if entry.visible() {
+            visible_segment_count += 1;
+        }
+        if entry.is_mutable() && entry.xmax() == pg_sys::InvalidTransactionId {
+            let key = (index.oid(), entry.segment_id());
+            let count = entry.num_docs();
+            current_counts.insert(key, count);
+            if previous_counts.get(&key) == Some(&count) {
+                idle_mutable_segments.insert(entry.segment_id(), count);
+            }
+        }
+    });
+    let needs_merge = || {
+        may_schedule_merge
+            && visible_segment_count > SWEEP_MERGE_MULTIPLIER * index.target_segment_count()
+            && !index.options().background_layer_sizes().is_empty()
+    };
+    if idle_mutable_segments.is_empty() && !needs_merge() {
+        return false;
+    }
+    if VacuumSignal::new(index.oid()).wants_cancel() {
+        return false;
+    }
+
+    if idle_mutable_segments.is_empty() {
+        return do_merge(index, MergeStyle::Background)
+            .expect("should be able to schedule a background merge");
+    }
+    let Some(_slot) = MergeSlot::new(index.oid(), MergeSlotVariant::Small).lock() else {
+        return false;
+    };
+    let metadata = MetaPage::open(index);
+    let Some((merge_pins, merge_lock)) = metadata.try_pin_and_lock_merge() else {
+        return false;
+    };
+    let frozen = metadata.freeze_mutable_segments_matching(|entry| {
+        idle_mutable_segments.get(&entry.segment_id()) == Some(&entry.num_docs())
+    });
+    if frozen.is_empty() {
+        return false;
+    }
+    set_ps_display_suffix(MERGING.as_ptr());
+    pg_sys::pgstat_report_activity(pg_sys::BackendState::STATE_RUNNING, MERGING.as_ptr());
+    let merger = SearchIndexMerger::open(index, MvccSatisfies::Mergeable)
+        .expect("should be able to open mutable sweeper merger");
+    let mut policy = LayeredMergePolicy::new(Vec::new());
+    policy.set_mergeable_segment_entries(&metadata, &merge_lock, &merger);
+    policy.retain(frozen.iter().map(|entry| entry.segment_id()).collect());
+    let (candidates, _, skipped) = policy
+        .simulate_supported(&merger)
+        .expect("should be able to validate mutable sweep candidates");
+    warn_unsupported_vector_merge(index, skipped);
+    let xid = pg_sys::GetCurrentFullTransactionId();
+    merge_index(
+        index,
+        merger,
+        &candidates,
+        merge_lock,
+        merge_pins,
+        MergeMode::Background,
+        xid,
+        xid,
+    );
+    false
+}
+
 #[pg_guard]
 #[unsafe(no_mangle)]
 unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
@@ -191,6 +375,7 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
     let mut interval = INTERVAL_MS.get();
     let mut previous_counts = HashMap::default();
     let mut merge_retry_after = HashMap::default();
+    let mut sweep_retry_after = HashMap::default();
     loop {
         reload();
         if INTERVAL_MS.get() != interval {
@@ -198,186 +383,84 @@ unsafe extern "C-unwind" fn mutable_sweep_database(database: pg_sys::Datum) {
             next_sweep = Instant::now();
             previous_counts.clear();
             merge_retry_after.clear();
+            sweep_retry_after.clear();
         }
         if interval == 0 {
             return;
         }
         let sweeping = Instant::now() >= next_sweep;
-        let available = BackgroundWorker::transaction(|| {
-            // Yield to database maintenance while idle; protect merges during an active pass.
-            let tag = pg_sys::LOCKTAG {
-                locktag_field1: pg_sys::InvalidOid.into(),
-                locktag_field2: pg_sys::DatabaseRelationId.into(),
-                locktag_field3: pg_sys::MyDatabaseId.into(),
-                locktag_field4: 0,
-                locktag_type: pg_sys::LockTagType::LOCKTAG_OBJECT as u8,
-                locktag_lockmethodid: pg_sys::DEFAULT_LOCKMETHOD as u8,
-            };
-            if pg_sys::LockAcquire(&tag, pg_sys::RowExclusiveLock as _, false, true)
-                == pg_sys::LockAcquireResult::LOCKACQUIRE_NOT_AVAIL
-            {
-                return false;
-            }
-            if sweeping {
-                pg_sys::LockSharedObjectForSession(
-                    pg_sys::DatabaseRelationId,
-                    pg_sys::MyDatabaseId,
-                    0,
-                    pg_sys::RowExclusiveLock as _,
-                );
-            }
-            true
-        });
-        if !available {
+        // Yield to database maintenance while idle; protect merges during an active pass.
+        if !try_lock_database(sweeping) {
             return;
         }
         if sweeping {
             merge_retry_after.retain(|_, deadline| *deadline > Instant::now());
+            sweep_retry_after.retain(|_, deadline| *deadline > Instant::now());
+            // `None` when the worker has to stop, with the database unlocked.
             let observed_counts = pass_context.switch_to(|_| {
                 let indexes = BackgroundWorker::transaction(|| {
-                    if lookup_extension_version(c"pg_search").as_deref()
-                        != Some(LIBRARY_SCHEMA_VERSION)
-                    {
-                        return None;
-                    }
                     // Planner hooks can hide shard indexes or race with concurrent drops.
-                    let indexes = paradedb_index_oids();
-                    let mut current_counts = HashMap::default();
-                    let indexes = free_leaf_partition_indexes(&indexes)
-                        .filter_map(|index| {
-                            if !(*index.rd_rel).relam.is_paradedb_am() || !index.is_valid() {
-                                return None;
-                            }
-                            let mut idle_mutable_segments = HashMap::default();
-                            let mut visible_segment_count = 0;
-                            MetaPage::open(&index).segment_metas().for_each(|_, entry| {
-                                if entry.visible() {
-                                    visible_segment_count += 1;
-                                }
-                                if entry.is_mutable()
-                                    && entry.xmax() == pg_sys::InvalidTransactionId
-                                {
-                                    let key = (index.oid(), entry.segment_id());
-                                    let count = entry.num_docs();
-                                    current_counts.insert(key, count);
-                                    if previous_counts.get(&key) == Some(&count) {
-                                        idle_mutable_segments.insert(entry.segment_id(), count);
-                                    }
-                                }
-                            });
-                            let needs_merge = visible_segment_count
-                                > SWEEP_MERGE_MULTIPLIER * index.target_segment_count()
-                                && !index.options().background_layer_sizes().is_empty()
-                                && !merge_retry_after.contains_key(&index.oid());
-                            (!idle_mutable_segments.is_empty() || needs_merge)
-                                .then_some((index.oid(), idle_mutable_segments))
-                        })
-                        .collect::<Vec<_>>();
-                    Some((indexes, current_counts))
+                    (lookup_extension_version(c"pg_search").as_deref()
+                        == Some(LIBRARY_SCHEMA_VERSION))
+                    .then(paradedb_index_oids)
                 });
-                let (indexes, current_counts) = indexes?;
+                let Some(indexes) = indexes else {
+                    unlock_database();
+                    return None;
+                };
                 pg_sys::pgstat_report_appname(c"pg_search mutable sweep".as_ptr());
-                for (index, idle_mutable_segments) in indexes {
+                let mut current_counts = HashMap::default();
+                for oid in indexes {
                     reload();
                     if INTERVAL_MS.get() == 0 {
                         break;
                     }
-                    let mut no_candidates = false;
-                    BackgroundWorker::transaction(AssertUnwindSafe(|| {
-                        let Some(index) = free_leaf_partition_indexes(&[index]).next() else {
-                            return;
+                    if sweep_retry_after.contains_key(&oid) {
+                        continue;
+                    }
+                    let swept = try_transaction(|index_name| {
+                        let Some(index) = free_leaf_partition_indexes(&[oid]).next() else {
+                            return false;
                         };
-                        if (*index.rd_rel).relam.is_paradedb_am() && index.is_valid() {
-                            if VacuumSignal::new(index.oid()).wants_cancel() {
-                                return;
-                            }
-                            PgTryBuilder::new(AssertUnwindSafe(|| {
-                                if idle_mutable_segments.is_empty() {
-                                    no_candidates = do_merge(&index, MergeStyle::Background)
-                                        .expect("should be able to schedule a background merge");
-                                    return;
-                                }
-                                let Some(_slot) =
-                                    MergeSlot::new(index.oid(), MergeSlotVariant::Small).lock()
-                                else {
-                                    return;
-                                };
-                                let metadata = MetaPage::open(&index);
-                                let Some((merge_pins, merge_lock)) =
-                                    metadata.try_pin_and_lock_merge()
-                                else {
-                                    return;
-                                };
-                                let frozen = metadata.freeze_mutable_segments_matching(|entry| {
-                                    idle_mutable_segments.get(&entry.segment_id())
-                                        == Some(&entry.num_docs())
-                                });
-                                if frozen.is_empty() {
-                                    return;
-                                }
-                                set_ps_display_suffix(MERGING.as_ptr());
-                                pg_sys::pgstat_report_activity(
-                                    pg_sys::BackendState::STATE_RUNNING,
-                                    MERGING.as_ptr(),
-                                );
-                                let merger =
-                                    SearchIndexMerger::open(&index, MvccSatisfies::Mergeable)
-                                        .expect("should be able to open mutable sweeper merger");
-                                let mut policy = LayeredMergePolicy::new(Vec::new());
-                                policy.set_mergeable_segment_entries(
-                                    &metadata,
-                                    &merge_lock,
-                                    &merger,
-                                );
-                                policy.retain(
-                                    frozen.iter().map(|entry| entry.segment_id()).collect(),
-                                );
-                                let (candidates, _, skipped) = policy
-                                    .simulate_supported(&merger)
-                                    .expect("should be able to validate mutable sweep candidates");
-                                warn_unsupported_vector_merge(&index, skipped);
-                                let xid = pg_sys::GetCurrentFullTransactionId();
-                                merge_index(
-                                    &index,
-                                    merger,
-                                    &candidates,
-                                    merge_lock,
-                                    merge_pins,
-                                    MergeMode::Background,
-                                    xid,
-                                    xid,
-                                );
-                            }))
-                            .catch_others(|caught| {
-                                dst::observe!(|| {
-                                    if let Some(details) = merge_crash_details(&caught) {
-                                        dst::assert_unreachable!(
-                                            "pg_search mutable sweep crashed",
-                                            &details
-                                        );
-                                    }
-                                });
-                                caught.rethrow()
-                            })
-                            .execute();
+                        if !(*index.rd_rel).relam.is_paradedb_am() || !index.is_valid() {
+                            return false;
                         }
-                    }));
-                    if no_candidates {
-                        merge_retry_after.insert(index, Instant::now() + BACKGROUND_MERGE_COOLDOWN);
+                        *index_name = Some(index.name().to_owned());
+                        let _owner = IndexOwnerGuard::enter(&index);
+                        sweep_index(
+                            &index,
+                            &previous_counts,
+                            &mut current_counts,
+                            !merge_retry_after.contains_key(&oid),
+                        )
+                    });
+                    // A cancel meant for this index must not hit the next one.
+                    pg_sys::QueryCancelPending = 0;
+                    match swept {
+                        Ok(no_candidates) => {
+                            if no_candidates {
+                                merge_retry_after
+                                    .insert(oid, Instant::now() + BACKGROUND_MERGE_COOLDOWN);
+                            }
+                        }
+                        // One broken index must not hold up the others.
+                        Err(error) => {
+                            report_crash(&error);
+                            sweep_retry_after
+                                .insert(oid, Instant::now() + BACKGROUND_MERGE_COOLDOWN);
+                            if !try_lock_database(true) {
+                                return None;
+                            }
+                        }
                     }
                 }
                 Some(current_counts)
             });
-            pg_sys::UnlockSharedObjectForSession(
-                pg_sys::DatabaseRelationId,
-                pg_sys::MyDatabaseId,
-                0,
-                pg_sys::RowExclusiveLock as _,
-            );
-            pass_context.reset();
             let Some(current_counts) = observed_counts else {
                 return;
             };
+            unlock_database();
+            pass_context.reset();
             previous_counts = current_counts;
             pg_sys::pgstat_report_activity(pg_sys::BackendState::STATE_IDLE, std::ptr::null());
             next_sweep = Instant::now() + Duration::from_millis(interval as u64);

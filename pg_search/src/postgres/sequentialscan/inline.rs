@@ -23,13 +23,16 @@ use crate::index::mvcc::MvccSatisfies;
 use crate::index::reader::index::SearchIndexReader;
 use crate::postgres::catalog::lookup_internal_function;
 use crate::postgres::composite::CompositeSlotValues;
-use crate::postgres::heap::ExpressionState;
+use crate::postgres::heap::{ExpressionState, RequiredSources};
+use crate::postgres::index_owner::IndexOwnerGuard;
 use crate::postgres::node::NodeExt;
 use crate::postgres::rel::PgSearchRelation;
-use crate::postgres::utils::{resolve_field_value, row_to_search_document};
+use crate::postgres::utils::{
+    collect_composites_from_expressions, resolve_field_value, row_to_search_document,
+};
 use crate::postgres::var::{find_var_relation, system_column_var};
 use crate::query::SearchQueryInput;
-use crate::schema::{CategorizedFieldData, FieldSource, SearchField, SearchIndexSchemaQueryExt};
+use crate::schema::{CategorizedFieldData, SearchField, SearchIndexSchemaQueryExt};
 use pgrx::{PgBox, PgList, PgTupleDesc, pg_sys};
 use std::ptr::NonNull;
 use std::sync::Arc;
@@ -303,13 +306,12 @@ pub(super) struct RowMatcher {
     ctid_field: Field,
     slot: *mut pg_sys::TupleTableSlot,
     slot_owner: crate::postgres::resowner::ResourceOwnerStamp,
-    expression_state: ExpressionState,
-    required_expressions: HashSet<usize>,
+    expression_state: Option<ExpressionState>,
     categorized_fields: Vec<(SearchField, CategorizedFieldData)>,
     created_by_version: Option<Version>,
     weight: Box<dyn Weight>,
     field_exists_weight: Option<Box<dyn Weight>>,
-    _index_relation_guard: PgSearchRelation,
+    index_relation: PgSearchRelation,
 }
 
 impl RowMatcher {
@@ -338,14 +340,6 @@ impl RowMatcher {
             })
             .cloned()
             .collect();
-        let required_expressions: HashSet<_> = categorized_fields
-            .iter()
-            .filter_map(|(_, categorized)| match categorized.source {
-                FieldSource::Heap { .. } => None,
-                FieldSource::Expression { att_idx, .. } => Some(att_idx),
-                FieldSource::CompositeField { expression_idx, .. } => Some(expression_idx),
-            })
-            .collect();
         let reader =
             SearchIndexReader::open(&index_relation, query, false, MvccSatisfies::Snapshot)
                 .expect("row matcher should open the ParadeDB index");
@@ -355,30 +349,14 @@ impl RowMatcher {
                 .compile_match_weight(&guard, false)
                 .expect("row matcher exists query should be constructable")
         });
-        let mut required_attributes: HashSet<_> = categorized_fields
-            .iter()
-            .filter_map(|(_, field)| match field.source {
-                FieldSource::Heap { attno } => Some(attno),
-                _ => None,
-            })
-            .collect();
-        let expressions = index_relation.index_expressions();
-        for expression in &required_expressions {
-            for var in expressions
-                .get_ptr(*expression)
-                .unwrap()
-                .collect_nodes::<pg_sys::Var>()
-            {
-                if (*var).varattno == 0 {
-                    required_attributes.extend(0..(*heap_relation.rd_att).natts as usize);
-                } else if (*var).varattno > 0 {
-                    required_attributes.insert((*var).varattno as usize - 1);
-                }
-            }
-        }
+        let required = RequiredSources::new(
+            &index_relation,
+            &heap_relation,
+            categorized_fields.iter().map(|(_, field)| field),
+        );
         let tuple_desc = pg_sys::CreateTupleDescCopy(heap_relation.rd_att);
         for attribute in 0..(*tuple_desc).natts as usize {
-            if !required_attributes.contains(&attribute) {
+            if !required.attributes.contains(&attribute) {
                 #[cfg(any(feature = "pg15", feature = "pg16", feature = "pg17"))]
                 {
                     (*tuple_desc)
@@ -396,12 +374,18 @@ impl RowMatcher {
         let slot_owner = crate::postgres::resowner::ResourceOwnerStamp::current();
         let slot = pg_sys::MakeSingleTupleTableSlot(tuple_desc, &pg_sys::TTSOpsVirtual);
 
-        Self {
-            expression_state: ExpressionState::new_in_context(
+        let expression_state = (!required.expressions.is_empty()).then(|| {
+            let owner = IndexOwnerGuard::enter_if_needed(&index_relation);
+            ExpressionState::new_in_context(
                 &index_relation,
+                &owner,
+                |index| required.expressions.contains(&index),
                 &mut pgrx::PgMemoryContexts::CurrentMemoryContext,
-            ),
-            required_expressions,
+            )
+        });
+
+        Self {
+            expression_state,
             categorized_fields,
             created_by_version: index_relation.created_by_version(),
             weight,
@@ -410,7 +394,7 @@ impl RowMatcher {
                 .create_in_memory_index(RamDirectory::create())
                 .expect("row matcher should create an in-memory index"),
             ctid_field: schema.ctid_field(),
-            _index_relation_guard: index_relation,
+            index_relation,
             slot,
             slot_owner,
         }
@@ -437,24 +421,19 @@ impl RowMatcher {
         let natts = (*self.slot).tts_nvalid as usize;
         let values = std::slice::from_raw_parts((*self.slot).tts_values, natts);
         let isnull = std::slice::from_raw_parts((*self.slot).tts_isnull, natts);
-        let expr_results = self.expression_state.evaluate_selected(self.slot, |index| {
-            self.required_expressions.contains(&index)
-        });
+        let expr_results = if let Some(expression_state) = &self.expression_state {
+            // The query of the current user runs between two rows, so switch for each one.
+            let owner = IndexOwnerGuard::enter_if_needed(&self.index_relation);
+            expression_state.evaluate(self.slot, &owner)
+        } else {
+            Vec::new()
+        };
         let unpacked_composites =
-            CompositeSlotValues::from_composites(self.categorized_fields.iter().filter_map(
-                |(_, categorized)| {
-                    if let FieldSource::CompositeField {
-                        expression_idx,
-                        composite_type_oid,
-                        ..
-                    } = categorized.source
-                    {
-                        let (datum, is_null) = expr_results[expression_idx];
-                        Some((expression_idx, datum, is_null, composite_type_oid))
-                    } else {
-                        None
-                    }
-                },
+            CompositeSlotValues::from_composites(collect_composites_from_expressions(
+                self.categorized_fields
+                    .iter()
+                    .map(|(_, categorized)| categorized),
+                &expr_results,
             ));
 
         let mut document = TantivyDocument::new();

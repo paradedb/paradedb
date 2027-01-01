@@ -17,14 +17,19 @@
 
 use crate::api::HashMap;
 use crate::api::version::Version;
-use crate::postgres::deparse::deparse_expr;
+use crate::postgres::composite::CompositeSlotValues;
+use crate::postgres::heap::{ExpressionState, RequiredSources};
+use crate::postgres::index_owner::IndexOwnerGuard;
 use crate::postgres::pdb_owned_value::PdbOwnedValue;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::types::TantivyValue;
-use crate::postgres::utils::{FieldSource, unwrap_alias_datum};
+use crate::postgres::utils::{
+    collect_composites_from_expressions, resolve_field_value, unwrap_alias_datum,
+};
 use crate::query::QueryError;
 use crate::query::numeric::convert_value_for_field;
 use crate::schema::{SearchFieldType, SearchIndexSchema};
+use pgrx::pg_sys;
 use pgrx::spi::SpiError;
 use serde::{Deserialize, Serialize};
 use tantivy::query::{
@@ -83,6 +88,37 @@ impl Query for MoreLikeThisQuery {
         self.mlt
             .query_with_document_fields(searcher, &value_refs)?
             .weight(enable_scoring)
+    }
+}
+
+/// The results live in the current memory context.
+unsafe fn evaluate_expressions(
+    index_relation: &PgSearchRelation,
+    heap_relation: &PgSearchRelation,
+    required: &RequiredSources,
+    values: &[pg_sys::Datum],
+    isnull: &[bool],
+) -> Vec<Option<(pg_sys::Datum, bool)>> {
+    if required.expressions.is_empty() {
+        return Vec::new();
+    }
+    unsafe {
+        let owner = IndexOwnerGuard::enter_if_needed(index_relation);
+        let state = ExpressionState::new_in_context(
+            index_relation,
+            &owner,
+            |index| required.expressions.contains(&index),
+            &mut pgrx::PgMemoryContexts::CurrentMemoryContext,
+        );
+        // A copied descriptor has no reference count, so the slot needs no explicit release.
+        let slot = pg_sys::MakeSingleTupleTableSlot(
+            pg_sys::CreateTupleDescCopy(heap_relation.rd_att),
+            &pg_sys::TTSOpsVirtual,
+        );
+        std::ptr::copy_nonoverlapping(values.as_ptr(), (*slot).tts_values, values.len());
+        std::ptr::copy_nonoverlapping(isnull.as_ptr(), (*slot).tts_isnull, isnull.len());
+        pg_sys::ExecStoreVirtualTuple(slot);
+        state.evaluate(slot, &owner)
     }
 }
 
@@ -188,43 +224,24 @@ impl MoreLikeThisQueryBuilder {
                 document_fields.push(entry);
             }
         }
-        let expressions = index_relation.index_expressions();
-        let projection = document_fields
+        let required = unsafe {
+            RequiredSources::new(
+                &index_relation,
+                &heap_relation,
+                document_fields.iter().map(|(_, categorized)| categorized),
+            )
+        };
+        // Read the row as the current user, with their permissions and row security.
+        let columns = required.attributes.iter().copied().collect::<Vec<_>>();
+        let projection = columns
             .iter()
-            .map(|(_, categorized)| match categorized.source {
-                FieldSource::Heap { attno } => pgrx::spi::quote_identifier(
+            .map(|&column| {
+                pgrx::spi::quote_identifier(
                     tuple_desc
-                        .get(attno)
+                        .get(column)
                         .expect("source column should exist")
                         .name(),
-                ),
-                FieldSource::Expression { att_idx, .. } => {
-                    let expr = expressions
-                        .get_ptr(att_idx)
-                        .expect("source expression should exist");
-                    deparse_expr(None, &heap_relation, expr.cast())
-                }
-                FieldSource::CompositeField {
-                    expression_idx,
-                    field_idx,
-                    composite_type_oid,
-                    ..
-                } => {
-                    let expr = expressions
-                        .get_ptr(expression_idx)
-                        .expect("source expression should exist");
-                    let composite_desc =
-                        pgrx::PgTupleDesc::for_composite_type_by_oid(composite_type_oid)
-                            .expect("source composite type should exist");
-                    let attribute = composite_desc
-                        .get(field_idx)
-                        .expect("source composite field should exist");
-                    format!(
-                        "({}).{}",
-                        deparse_expr(None, &heap_relation, expr.cast()),
-                        pgrx::spi::quote_identifier(attribute.name()),
-                    )
-                }
+                )
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -258,8 +275,44 @@ impl MoreLikeThisQueryBuilder {
                     )?
                     .first();
 
-                for (position, (search_field, categorized)) in document_fields.iter().enumerate() {
+                if result.is_empty() && !document_fields.is_empty() {
+                    return Err(SpiError::InvalidPosition);
+                }
+                let mut values = vec![pg_sys::Datum::null(); tuple_desc.len()];
+                let mut isnull = vec![true; tuple_desc.len()];
+                for (position, &column) in columns.iter().enumerate() {
                     if let Some(datum) = result.get_datum_by_ordinal(position + 1)? {
+                        values[column] = datum;
+                        isnull[column] = false;
+                    }
+                }
+                let expr_results = unsafe {
+                    evaluate_expressions(
+                        &index_relation,
+                        &heap_relation,
+                        &required,
+                        &values,
+                        &isnull,
+                    )
+                };
+                let composites = unsafe {
+                    CompositeSlotValues::from_composites(collect_composites_from_expressions(
+                        document_fields.iter().map(|(_, categorized)| categorized),
+                        &expr_results,
+                    ))
+                };
+
+                for (search_field, categorized) in &document_fields {
+                    let (datum, is_null) = unsafe {
+                        resolve_field_value(
+                            &categorized.source,
+                            &values,
+                            &isnull,
+                            &expr_results,
+                            &composites,
+                        )
+                    };
+                    if !is_null {
                         let datum = unsafe { unwrap_alias_datum(datum, categorized.pg_type) };
                         // A datum carries the PostgreSQL type, not the representation the field
                         // was indexed with. Numeric64 is physically an I64 column, so handing it

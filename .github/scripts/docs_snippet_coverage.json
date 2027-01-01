@@ -172,7 +172,7 @@
       "reason": "Depends on the preceding custom expression/partial index and illustrates planner behavior; the corresponding runnable index definition is tested in its CodeGroup.",
       "fences": [
         ["reference/indexing/field-types/expressions.mdx::fence-008", "d5d86ea0ddfbafd00c411d16d3b4ec8ffd6a286249251d34dfef816d178b96ad"],
-        ["reference/indexing/field-types/expressions.mdx::fence-016", "b719f69cf5653f8ba750810b497ecb1b9f7343c2b6ac6bfc1b115eeeeb0417cc"],
+        ["reference/indexing/field-types/expressions.mdx::fence-018", "b719f69cf5653f8ba750810b497ecb1b9f7343c2b6ac6bfc1b115eeeeb0417cc"],
         ["reference/indexing/indexing-partial.mdx::fence-008", "3ad111a976ba2bb4cbcca8bd66597520783e026fa1fd934d470cc5d781f739b5"],
         ["reference/indexing/indexing-partial.mdx::fence-009", "82e62b73b8e7a2ac809760a9c466633b4428b7b1ff39417b3741e446bf4ee4aa"]
       ]

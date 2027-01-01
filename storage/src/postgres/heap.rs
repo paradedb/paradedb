@@ -24,8 +24,11 @@
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
 
+use crate::api::HashSet;
 use crate::api::version::Version;
 use crate::postgres::composite::CompositeSlotValues;
+use crate::postgres::index_owner::IndexOwnerGuard;
+use crate::postgres::node::NodeExt;
 use crate::postgres::rel::PgSearchRelation;
 use crate::postgres::storage::buffer::BorrowedBuffer;
 use crate::postgres::utils;
@@ -301,25 +304,41 @@ impl Drop for HeapFetchState {
 }
 
 /// A wrapper for expression evaluation state.
+///
+/// Creating and evaluating this takes the [`IndexOwnerGuard`] of the same index, which decides which
+/// user runs the functions in the expressions.
 #[derive(Debug)]
 pub struct ExpressionState {
+    index: pg_sys::Oid,
     econtext: *mut pg_sys::ExprContext,
-    expr_states: Vec<*mut pg_sys::ExprState>,
+    /// One per index expression, in order. `None` if the caller doesn't need it.
+    expr_states: Vec<Option<*mut pg_sys::ExprState>>,
 }
 
 impl ExpressionState {
     /// Create an ExpressionState for the given index relation.
-    pub fn new(indexrel: &PgSearchRelation) -> Self {
+    pub fn new(indexrel: &PgSearchRelation, owner: &IndexOwnerGuard) -> Self {
         unsafe {
-            Self::new_in_context(indexrel, &mut pgrx::PgMemoryContexts::TopTransactionContext)
+            Self::new_in_context(
+                indexrel,
+                owner,
+                |_| true,
+                &mut pgrx::PgMemoryContexts::TopTransactionContext,
+            )
         }
     }
 
     /// The memory context must outlive the returned expression state.
+    ///
+    /// PostgreSQL checks the permission to run a function here, not when it evaluates the
+    /// expression, so `required` must leave out the expressions that the caller doesn't need.
     pub unsafe fn new_in_context(
         indexrel: &PgSearchRelation,
+        owner: &IndexOwnerGuard,
+        required: impl Fn(usize) -> bool,
         memory_context: &mut pgrx::PgMemoryContexts,
     ) -> Self {
+        assert_eq!(owner.index(), indexrel.oid(), "guard of another index");
         memory_context.switch_to(|_| {
             let index_exprs = pg_sys::RelationGetIndexExpressions(indexrel.as_ptr());
             let mut econtext = std::ptr::null_mut();
@@ -328,13 +347,18 @@ impl ExpressionState {
                 let expr_list: PgList<pg_sys::Node> = PgList::from_pg(index_exprs);
                 expr_list
                     .iter_ptr()
-                    .map(|expr_node| pg_sys::ExecInitExpr(expr_node.cast(), std::ptr::null_mut()))
+                    .enumerate()
+                    .map(|(index, expr_node)| {
+                        required(index)
+                            .then(|| pg_sys::ExecInitExpr(expr_node.cast(), std::ptr::null_mut()))
+                    })
                     .collect()
             } else {
                 vec![]
             };
 
             Self {
+                index: indexrel.oid(),
                 econtext,
                 expr_states,
             }
@@ -342,32 +366,80 @@ impl ExpressionState {
     }
 
     /// Evaluate expressions for the tuple in the given slot.
-    pub fn evaluate(&self, slot: *mut pg_sys::TupleTableSlot) -> Vec<(pg_sys::Datum, bool)> {
-        self.evaluate_selected(slot, |_| true)
-    }
-
-    pub fn evaluate_selected(
+    /// Expressions that the caller didn't require are `None`.
+    pub fn evaluate(
         &self,
         slot: *mut pg_sys::TupleTableSlot,
-        mut required: impl FnMut(usize) -> bool,
-    ) -> Vec<(pg_sys::Datum, bool)> {
-        let mut expr_results = Vec::new();
-        if !self.econtext.is_null() {
-            unsafe {
-                (*self.econtext).ecxt_scantuple = slot;
-            }
-            for (index, expr_state) in self.expr_states.iter().enumerate() {
-                if !required(index) {
-                    expr_results.push((pg_sys::Datum::from(0), true));
-                    continue;
+        owner: &IndexOwnerGuard,
+    ) -> Vec<Option<(pg_sys::Datum, bool)>> {
+        assert_eq!(owner.index(), self.index, "guard of another index");
+        if self.econtext.is_null() {
+            return Vec::new();
+        }
+        unsafe {
+            (*self.econtext).ecxt_scantuple = slot;
+        }
+        self.expr_states
+            .iter()
+            .map(|expr_state| {
+                expr_state.map(|expr_state| {
+                    let mut is_null = false;
+                    let datum =
+                        unsafe { pg_sys::ExecEvalExpr(expr_state, self.econtext, &mut is_null) };
+                    (datum, is_null)
+                })
+            })
+            .collect()
+    }
+}
+
+/// The heap columns and index expressions that hold the values of some index fields.
+pub struct RequiredSources {
+    pub attributes: HashSet<usize>,
+    pub expressions: HashSet<usize>,
+}
+
+impl RequiredSources {
+    /// Column positions start at zero, and don't include dropped columns.
+    pub unsafe fn new<'a>(
+        indexrel: &PgSearchRelation,
+        heaprel: &PgSearchRelation,
+        fields: impl IntoIterator<Item = &'a CategorizedFieldData>,
+    ) -> Self {
+        let mut attributes = HashSet::default();
+        let mut expressions = HashSet::default();
+        for field in fields {
+            match field.source {
+                FieldSource::Heap { attno } => attributes.insert(attno),
+                FieldSource::Expression { att_idx, .. } => expressions.insert(att_idx),
+                FieldSource::CompositeField { expression_idx, .. } => {
+                    expressions.insert(expression_idx)
                 }
-                let mut is_null = false;
-                let datum =
-                    unsafe { pg_sys::ExecEvalExpr(*expr_state, self.econtext, &mut is_null) };
-                expr_results.push((datum, is_null));
+            };
+        }
+        let index_expressions = indexrel.index_expressions();
+        for expression in &expressions {
+            let expression = index_expressions
+                .get_ptr(*expression)
+                .expect("source expression should exist");
+            for var in expression.collect_nodes::<pg_sys::Var>() {
+                if (*var).varattno == 0 {
+                    attributes.extend(0..(*heaprel.rd_att).natts as usize);
+                } else if (*var).varattno > 0 {
+                    attributes.insert((*var).varattno as usize - 1);
+                }
             }
         }
-        expr_results
+        let tuple_desc = heaprel.tuple_desc();
+        attributes.retain(|&attribute| {
+            tuple_desc
+                .get(attribute)
+                .is_some_and(|attribute| !attribute.is_dropped())
+        });
+        Self {
+            attributes,
+            expressions,
+        }
     }
 }
 
@@ -391,6 +463,7 @@ impl ExpressionState {
 pub struct HeapDocFetcher<'a> {
     fetch_state: &'a HeapFetchState,
     expression_state: &'a ExpressionState,
+    owner: &'a IndexOwnerGuard,
     heaprel: &'a PgSearchRelation,
     heaptupdesc: &'a PgTupleDesc<'a>,
     categorized_fields: &'a [(SearchField, CategorizedFieldData)],
@@ -498,9 +571,11 @@ unsafe fn detoast_recently_dead(
 pub struct RecentlyDeadExternalToast;
 
 impl<'a> HeapDocFetcher<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         fetch_state: &'a HeapFetchState,
         expression_state: &'a ExpressionState,
+        owner: &'a IndexOwnerGuard,
         heaprel: &'a PgSearchRelation,
         heaptupdesc: &'a PgTupleDesc<'a>,
         categorized_fields: &'a [(SearchField, CategorizedFieldData)],
@@ -511,6 +586,7 @@ impl<'a> HeapDocFetcher<'a> {
         Self {
             fetch_state,
             expression_state,
+            owner,
             heaprel,
             heaptupdesc,
             categorized_fields,
@@ -733,27 +809,19 @@ impl<'a> HeapDocFetcher<'a> {
                 Vec::new()
             } else {
                 let eval_slot = self.fetch_state.eval_slot(&self.values, &self.isnull);
-                self.expression_state.evaluate(eval_slot)
+                self.expression_state.evaluate(eval_slot, self.owner)
             };
 
             let mut doc = TantivyDocument::new();
 
             // Unpack all composites upfront from expr_results
-            let unpacked_composites = CompositeSlotValues::from_composites(
-                self.categorized_fields.iter().filter_map(|(_, cat)| {
-                    if let FieldSource::CompositeField {
-                        expression_idx,
-                        composite_type_oid,
-                        ..
-                    } = cat.source
-                    {
-                        let (datum, is_null) = expr_results[expression_idx];
-                        Some((expression_idx, datum, is_null, composite_type_oid))
-                    } else {
-                        None
-                    }
-                }),
-            );
+            let unpacked_composites =
+                CompositeSlotValues::from_composites(utils::collect_composites_from_expressions(
+                    self.categorized_fields
+                        .iter()
+                        .map(|(_, categorized)| categorized),
+                    &expr_results,
+                ));
 
             utils::row_to_search_document(
                 self.categorized_fields.iter().map(|(field, categorized)| {

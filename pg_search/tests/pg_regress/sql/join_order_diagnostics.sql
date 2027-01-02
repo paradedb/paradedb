@@ -132,6 +132,16 @@ JOIN "Jod Plain" t ON p.supplier_id = t.id
 WHERE p.description ||| 'wireless'
 ORDER BY t.name LIMIT 5;
 
+-- Without a search operator, a table without a ParadeDB index is not a reason to warn (#8270).
+SET paradedb.planner_warnings = 'error';
+SELECT p.id, t.name FROM jod_products p JOIN "Jod Plain" t ON t.id = p.supplier_id WHERE p.id = 1;
+RESET paradedb.planner_warnings;
+
+-- A search inside a view is only in the planner's quals, and it still warns.
+CREATE VIEW jod_wireless AS SELECT * FROM jod_products WHERE description ||| 'wireless';
+SELECT p.id, t.name FROM jod_wireless p JOIN "Jod Plain" t ON t.id = p.supplier_id ORDER BY p.id;
+DROP VIEW jod_wireless;
+
 -- Recreate the index as the HINT shows. JoinScan then sorts by s.name and returns the same rows.
 SET paradedb.enable_join_custom_scan = off;
 SELECT p.id, s.name FROM jod_products p

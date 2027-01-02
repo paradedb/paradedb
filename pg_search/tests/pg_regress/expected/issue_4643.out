@@ -475,27 +475,11 @@ $$);
                Hash Cond: (o.product_id = i.id)
                Join Filter: (paradedb.search_with_query_input_ctid_or_row_strict(i.id, '{"with_index":{"oid":N,"query":{"match":{"field":"description","value":"keyboard","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}'::paradedb.searchqueryinput, i.ctid, CASE WHEN (pdb.ctid_is_valid(i.ctid) IS NOT TRUE) THEN (ARRAY[i.*])::record[] WHEN (pdb.xmin_is_visible(i.xmin, i.tableoid, i.ctid) IS NOT TRUE) THEN (ARRAY[i.*])::record[] ELSE '{}'::record[] END, ROW()) OR paradedb.search_with_query_input_ctid_or_row_strict(o.order_id, '{"with_index":{"oid":N,"query":{"match":{"field":"customer_name","value":"John","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}'::paradedb.searchqueryinput, o.ctid, CASE WHEN (pdb.ctid_is_valid(o.ctid) IS NOT TRUE) THEN (ARRAY[((o.*)::orders_part)])::record[] WHEN (pdb.xmin_is_visible(o.xmin, o.tableoid, o.ctid) IS NOT TRUE) THEN (ARRAY[((o.*)::orders_part)])::record[] ELSE '{}'::record[] END, ROW(o.tableoid)))
                ->  Append
-                     ->  Custom Scan (ParadeDB Base Scan) on orders_part_0 o_1
-                           Table: orders_part_0
-                           Index: orders_part_0_order_id_part_key_product_id_order_total_cust_idx
-                           Exec Method: TopKScanExecState
-                           Scores: false
-                              TopK Order By: order_total desc, order_id asc
-                              TopK Limit: 5
-                           Full Index Scan: true
-                           Tantivy Query: {"boolean":{"should":["all",{"with_index":{"query":{"match":{"field":"customer_name","value":"John","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
-                     ->  Custom Scan (ParadeDB Base Scan) on orders_part_1 o_2
-                           Table: orders_part_1
-                           Index: orders_part_1_order_id_part_key_product_id_order_total_cust_idx
-                           Exec Method: TopKScanExecState
-                           Scores: false
-                              TopK Order By: order_total desc, order_id asc
-                              TopK Limit: 5
-                           Full Index Scan: true
-                           Tantivy Query: {"boolean":{"should":["all",{"with_index":{"query":{"match":{"field":"customer_name","value":"John","tokenizer":null,"distance":null,"transposition_cost_one":null,"prefix":null,"conjunction_mode":false}}}}]}}
+                     ->  Seq Scan on orders_part_0 o_1
+                     ->  Seq Scan on orders_part_1 o_2
                ->  Hash
                      ->  Seq Scan on items i
-(27 rows)
+(11 rows)
 
 SELECT o.order_id, o.customer_name, i.description
 FROM orders_part o JOIN items i ON o.product_id = i.id

@@ -844,17 +844,18 @@ unsafe fn is_limit_pushdown_safe(
     root: *mut pg_sys::PlannerInfo,
     rel: *mut pg_sys::RelOptInfo,
     baserels: *mut pg_sys::Bitmapset,
-    rti: pg_sys::Index,
     topk_pathkey_info: &PathKeyInfo,
     quals: &Option<Qual>,
     has_deferred_quals: bool,
 ) -> bool {
-    let rel_is_single_or_partitioned = pg_sys::bms_equal((*rel).relids, baserels)
-        || range_table::is_partitioned_table_setup(root, (*rel).relids, baserels);
+    // A partition bounds the output only if the table it belongs to does. Another table in the query
+    // can still drop the partition's rows above this scan.
+    let query_rel = range_table::partitioned_root_rel(root, rel);
+    let is_only_rel = pg_sys::bms_equal((*query_rel).relids, baserels);
     let is_left_driven_lateral = !matches!(topk_pathkey_info, PathKeyInfo::Unusable(_))
-        && is_driving_left_join_lateral(root, rel, rti);
+        && is_driving_left_join_lateral(root, query_rel, (*query_rel).relid);
 
-    (rel_is_single_or_partitioned || is_left_driven_lateral)
+    (is_only_rel || is_left_driven_lateral)
         && has_non_pushable_predicates(rel, quals, has_deferred_quals).is_ok()
         && !classify_target_list_srf(root).is_unsafe()
 }
@@ -1121,7 +1122,6 @@ impl CustomScan for BaseScan {
                         builder.args().root,
                         rel,
                         baserels,
-                        rti,
                         &topk_pathkey_info,
                         &Some(quals.clone()),
                         !deferred_plan_quals.is_empty(),

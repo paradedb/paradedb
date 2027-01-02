@@ -1180,7 +1180,7 @@ mod backend {
         }
 
         let mut builders = Vec::new();
-        for id in builder_keys.iter().copied() {
+        for &id in &builder_keys {
             let mut builder = connect();
             let pid: i32 = builder
                 .query_one("SELECT pg_backend_pid()", &[])

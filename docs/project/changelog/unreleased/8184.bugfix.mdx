@@ -1,0 +1,5 @@
+---
+header: stability
+---
+
+- Fixed `COUNT`, `SUM`, `AVG`, `MIN`, and `MAX` window aggregates in Top K queries on columns indexed through `pdb.alias`. These queries could fail during planning or aggregate the wrong column when another column used the same name as its alias.

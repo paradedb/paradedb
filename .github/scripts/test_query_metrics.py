@@ -10,10 +10,13 @@ from pathlib import Path
 
 import yaml  # pylint: disable=import-error
 
-ACTION = (
-    Path(__file__).resolve().parents[1] / "actions/publish-queries-results/action.yml"
+ACTIONS = Path(__file__).resolve().parents[1] / "actions"
+PRODUCER = yaml.safe_load(
+    (ACTIONS / "benchmark-queries/action.yml").read_text(encoding="utf-8")
 )
-PUBLISHER = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+PUBLISHER = yaml.safe_load(
+    (ACTIONS / "publish-queries-results/action.yml").read_text(encoding="utf-8")
+)
 STEPS = PUBLISHER["runs"]["steps"]
 INPUTS = {
     "source_directory": "source",
@@ -80,8 +83,9 @@ class QueryMetricsTests(unittest.TestCase):
 
     def test_outlier_and_sustained_slowdown(self):
         """One spike should not cross the existing threshold, a real regression should."""
-        threshold = PUBLISHER["inputs"]["alert_threshold"]["default"]
+        threshold = PRODUCER["inputs"]["alert_threshold"]["default"]
         self.assertEqual(threshold, "115%")
+        self.assertEqual(PUBLISHER["inputs"]["alert_threshold"]["default"], threshold)
         limit = BASELINE_MS * int(threshold.removesuffix("%")) / 100
         self.assertGreater(HOT["value"], limit)
         slow = dict(
@@ -107,6 +111,12 @@ class QueryMetricsTests(unittest.TestCase):
     def test_exclusions(self):
         """Keep timeouts, cold samples, index builds, sweeps and older artifacts unchanged."""
         rows = [
+            dict(
+                HOT,
+                value=10.1234,
+                range="",
+                extra="cold_query_ms=20; n=1; p50=10.123; query=SELECT 1",
+            ),
             dict(HOT, name="query (cold)"),
             dict(HOT, value=60000, range="timed out"),
             dict(
@@ -123,6 +133,8 @@ class QueryMetricsTests(unittest.TestCase):
             dict(HOT, extra=f"cold_query_ms=220.000; n=10; query={SQL}"),
             dict(HOT, extra=SQL),
         ]
+        for count in ("", "n=0; ", "n=-1; ", "n=2.5; ", "n=bad; "):
+            rows.append(dict(HOT, extra=HOT["extra"].replace("n=10; ", count)))
         for invalid in ("bad", "NaN", "inf", "-1", "0.000"):
             rows.append(dict(HOT, extra=HOT["extra"].replace("187.000", invalid)))
         self.assertEqual(self.publish(rows), rows)

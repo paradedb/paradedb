@@ -57,10 +57,11 @@ runs:
             if bench.get("range") == "timed out" or fields.get("timed_out") == "true":
                 continue
             try:
+                samples = int(fields["n"])
                 median = float(fields["p50"])
             except (KeyError, ValueError):
                 continue
-            if not math.isfinite(median) or median <= 0:
+            if samples <= 1 or not math.isfinite(median) or median <= 0:
                 continue
 
             metadata += f"; mean_ms={bench['value']}"

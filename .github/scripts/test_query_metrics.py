@@ -95,7 +95,13 @@ class QueryMetricsTests(unittest.TestCase):
             range="±0.000 ms",
             extra="cold_query_ms=280; n=10; p50=220; p95=220; p99=220; query=SELECT 1",
         )
-        current, regression = self.publish([HOT, slow])
+        low_outlier = dict(
+            slow,
+            name="slow with one fast sample",
+            value=statistics.mean([220] * 9 + [20]),
+            range="±45.243 ms",
+        )
+        current, regression, masked = self.publish([HOT, slow, low_outlier])
         self.assertLess(current["value"], limit)
         self.assertEqual(current["value"], 187)
         self.assertEqual(current["unit"], "median ms")
@@ -107,6 +113,11 @@ class QueryMetricsTests(unittest.TestCase):
         self.assertIn("mean_ci95=±136.408 ms", metadata)
         self.assertGreater(regression["value"], limit)
         self.assertEqual(regression["unit"], "median ms")
+        self.assertEqual(low_outlier["value"], 200)
+        self.assertLess(low_outlier["value"], limit)
+        self.assertEqual(masked["value"], 220)
+        self.assertGreater(masked["value"], limit)
+        self.assertEqual(masked["unit"], "median ms")
 
     def test_exclusions(self):
         """Keep timeouts, cold samples, index builds, sweeps and older artifacts unchanged."""

@@ -196,6 +196,7 @@ impl FFHelper {
                 | WhichFastField::Junk(_)
                 | WhichFastField::DeferredCtid(_)
                 | WhichFastField::MatchTag(_)
+                | WhichFastField::DisjunctMatch(_)
                 | WhichFastField::DocAddress => FFType::Junk,
             }
         })
@@ -767,6 +768,9 @@ pub enum WhichFastField {
     DeferredCtid(String),
     /// Synthetic match tag column (e.g. "__users_tag_0") for disjunctive search join filtering.
     MatchTag(String),
+    /// Synthetic boolean column emitted by a `ScanMode::Disjunctive` leaf to signal whether a row
+    /// matched at least one of its local disjunct queries, decoupling OR membership from `pdb.score`.
+    DisjunctMatch(String),
     /// The packed `DocAddress` of the row, for a caller that reads the document from the
     /// index again.
     DocAddress,
@@ -825,7 +829,7 @@ impl WhichFastField {
             }
             WhichFastField::Named { name, .. } => name.clone(),
             WhichFastField::DeferredCtid(alias) => alias.clone(),
-            WhichFastField::MatchTag(alias) => alias.clone(),
+            WhichFastField::MatchTag(alias) | WhichFastField::DisjunctMatch(alias) => alias.clone(),
             WhichFastField::DocAddress => "doc_address".into(),
         }
     }
@@ -834,7 +838,9 @@ impl WhichFastField {
     pub fn field_type(&self) -> Option<&SearchFieldType> {
         match self {
             WhichFastField::Named { field_type, .. } => Some(field_type),
-            WhichFastField::DeferredCtid(_) | WhichFastField::MatchTag(_) => None,
+            WhichFastField::DeferredCtid(_)
+            | WhichFastField::MatchTag(_)
+            | WhichFastField::DisjunctMatch(_) => None,
             _ => None,
         }
     }
@@ -859,7 +865,7 @@ impl WhichFastField {
                 ..
             } => crate::scan::deferred_encode::deferred_data_type(),
             WhichFastField::DeferredCtid(_) | WhichFastField::DocAddress => DataType::UInt64,
-            WhichFastField::MatchTag(_) => DataType::Boolean,
+            WhichFastField::MatchTag(_) | WhichFastField::DisjunctMatch(_) => DataType::Boolean,
         }
     }
 
@@ -930,6 +936,7 @@ impl WhichFastField {
             | WhichFastField::VectorScore(_)
             | WhichFastField::DeferredCtid(_)
             | WhichFastField::MatchTag(_)
+            | WhichFastField::DisjunctMatch(_)
             | WhichFastField::DocAddress => true,
             WhichFastField::Named { cardinality, .. } => match cardinality {
                 FieldCardinality::Scalar => true,

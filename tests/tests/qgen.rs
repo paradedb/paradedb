@@ -1868,12 +1868,20 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
             1 => and_or_wheres,
             1 => general_wheres,
         ];
-        let extra_base_where =
-            proptest::option::of(arb_wheres(vec![joined[0].clone()], &base_where_columns));
+        let extra_base_wheres: Vec<_> = joined
+            .iter()
+            .map(|t| {
+                prop_oneof![
+                    3 => Just(None),
+                    1 => arb_wheres(vec![t.clone()], &base_where_columns).prop_map(Some),
+                ]
+                .boxed()
+            })
+            .collect();
         (
             join_strategy,
             table_wheres,
-            extra_base_where,
+            extra_base_wheres,
             arb_joinscan_order_parts(joined, false),
         )
     });
@@ -1914,10 +1922,11 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
     ];
 
     proptest!(qgen_proptest_config_for_part(2), |(
-        (join, table_wheres, extra_base_where, order_parts) in join_and_where_strategy,
+        (join, table_wheres, extra_base_wheres, order_parts) in join_and_where_strategy,
         semi_exists in proptest::option::of(proptest::bool::ANY),
         disjunctive in proptest::bool::ANY,
         base_where_is_pushdown_filter in proptest::bool::ANY,
+        score_offset in prop_oneof![3 => Just(0.0_f64), 1 => Just(5.0_f64)],
         project_score_and_subquery in proptest::bool::ANY,
         order_kind in order_kind_strategy,
         extra_vector_tiebreaker in proptest::bool::ANY,
@@ -1971,16 +1980,26 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
                 )
             };
 
-        let where_bm25 = match &extra_base_where {
-            Some(base_w) => {
-                let base_op = if base_where_is_pushdown_filter {
-                    " = "
-                } else {
-                    "@@@"
-                };
-                format!("({}) AND ({where_clauses})", base_w.to_sql(base_op))
-            }
-            None => where_clauses,
+        let active_base_wheres: Vec<(&str, &WhereExpr)> = visible_tables
+            .iter()
+            .zip(extra_base_wheres.iter())
+            .filter_map(|(table, base_w)| base_w.as_ref().map(|w| (*table, w)))
+            .collect();
+
+        let where_bm25 = if active_base_wheres.is_empty() {
+            where_clauses
+        } else {
+            let base_op = if base_where_is_pushdown_filter {
+                " = "
+            } else {
+                "@@@"
+            };
+            let base_sql = active_base_wheres
+                .iter()
+                .map(|(_, base_w)| format!("({})", base_w.to_sql(base_op)))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            format!("{base_sql} AND ({where_clauses})")
         };
 
         // Non-equi / keyless steps decline flat vector distance ORDER BY in JoinScan; fall
@@ -2051,14 +2070,14 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
                 DistinctGroupKeySource::JoinKey if !vec_equi_cols.is_empty() => vec_equi_cols[0],
                 _ => "color",
             };
-            // A `first_table.<group key> = constant` base filter makes the join key a constant:
+            // A `table.<group key> = constant` base filter makes the join key a constant:
             // Postgres pushes it into each joined table and drops the join clause, so no rank
             // join is planned.
             let join_key_pinned = base_where_is_pushdown_filter
-                && extra_base_where.as_ref().is_some_and(|base_w| {
-                    base_w.requires_atom_on(&format!("{first_table}.{group_col}"))
-                        && (vec_table == first_table
-                            || join.equi_joined_on(first_table, group_col).contains(&vec_table))
+                && active_base_wheres.iter().any(|(table, base_w)| {
+                    base_w.requires_atom_on(&format!("{table}.{group_col}"))
+                        && (vec_table == *table
+                            || join.equi_joined_on(table, group_col).contains(&vec_table))
                 });
             distinct_plan_eligible = key_source == DistinctGroupKeySource::JoinKey
                 && !use_disjunctive
@@ -2159,7 +2178,11 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
                             .map(|t| format!("pdb.score({t}.id)"))
                             .collect::<Vec<_>>()
                             .join(" + ");
-                        format!("{combined} {dir}")
+                        if descending && score_offset > 0.0 {
+                            format!("{combined} + {score_offset}::real {dir}")
+                        } else {
+                            format!("{combined} {dir}")
+                        }
                     };
                     order_parts.insert(0, lead_order);
                     (first_table, order_parts.join(", "))
@@ -2175,8 +2198,17 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
                 format!("{select_table}.id")
             };
 
+            let score_select = if n_scored > 0 {
+                visible_tables[..n_scored]
+                    .iter()
+                    .map(|t| format!(", pdb.score({t}.id)"))
+                    .collect::<String>()
+            } else {
+                String::new()
+            };
+
             let bm25_query = format!(
-                "SELECT {select_id_expr}, {select_table}.name {from_prefix} \
+                "SELECT {select_id_expr}, {select_table}.name{score_select} {from_prefix} \
                  WHERE {where_bm25} \
                  ORDER BY {order_by} \
                  LIMIT {limit} OFFSET {offset}"
@@ -2190,7 +2222,20 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
                     &bm25_query,
                     &pool,
                     &setup_sql,
-                    |query, _, conn| query.fetch_result::<(i64, String)>(conn),
+                    |query, _, conn| {
+                        query
+                            .fetch_dynamic_result(conn)?
+                            .into_iter()
+                            .map(|row| {
+                                let id: i64 = row.try_get(0)?;
+                                let name: String = row.try_get(1)?;
+                                let scores = (2..row.len())
+                                    .map(|i| row.try_get::<f32, _>(i))
+                                    .collect::<Result<Vec<_>, _>>()?;
+                                Ok((id, name, scores))
+                            })
+                            .collect::<Result<Vec<_>, sqlx::Error>>()
+                    },
                 )
             )?;
 
@@ -2207,39 +2252,45 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
                     .iter()
                     .all(WhereExpr::is_positive_indexed_search)
             };
-        let base_where_eligible = match &extra_base_where {
-            None => true,
-            Some(base_w) if base_where_is_pushdown_filter => base_w.is_pushdown_filter_shape(),
-            Some(base_w) => !use_disjunctive && base_w.is_positive_indexed_search(),
-        };
+        // TODO: When `base_where_is_pushdown_filter` is false (`to_sql("@@@")`), non-text `Atom`,
+        // `IsNotNull`, and `All` (`pdb.all()`) base filters are also accepted as constant-score
+        // pushdown filters on disjunctive joins, so `base_where_eligible` could assert
+        // `RankJoinExec` on those shapes too.
+        let base_where_eligible = active_base_wheres.iter().all(|(_, base_w)| {
+            if base_where_is_pushdown_filter {
+                base_w.is_pushdown_filter_shape()
+            } else {
+                !use_disjunctive && base_w.is_positive_indexed_search()
+            }
+        });
         // At any join level a scored leaf can face a subtree containing the other
         // scored tables. Include pushed scalar filters, which can increase a leaf's
         // score estimate, and bound the largest such subtree for any join order.
         let scores_balanced = n_scored < 2 || use_disjunctive || {
-            let extra = extra_base_where
-                .as_ref()
-                .map_or(0, WhereExpr::rank_join_score_bound);
             // An `=` filter on a join key is copied to the joined tables, and each copy is
             // pushed into that table's index query too.
-            let copied_filters: Vec<&str> = match &extra_base_where {
-                Some(base_w) if base_where_is_pushdown_filter => base_w
-                    .required_indexed_atoms()
-                    .into_iter()
-                    .filter_map(|atom| atom.strip_prefix(&format!("{first_table}.")))
-                    .flat_map(|col| join.equi_joined_on(first_table, col))
-                    .collect(),
-                _ => vec![],
-            };
+            let mut copied_filters: Vec<&str> = Vec::new();
+            if base_where_is_pushdown_filter {
+                for (table, base_w) in &active_base_wheres {
+                    let prefix = format!("{table}.");
+                    for atom in base_w.required_indexed_atoms() {
+                        if let Some(col) = atom.strip_prefix(&prefix) {
+                            copied_filters.extend(join.equi_joined_on(table, col));
+                        }
+                    }
+                }
+            }
             let (total, smallest) = table_wheres
                 .iter()
                 .take(n_scored)
                 .enumerate()
                 .map(|(i, w)| {
-                    let copies = copied_filters
-                        .iter()
-                        .filter(|table| **table == visible_tables[i])
-                        .count();
-                    w.rank_join_score_bound() + if i == 0 { extra } else { 0 } + copies
+                    let table = visible_tables[i];
+                    let extra = extra_base_wheres[i]
+                        .as_ref()
+                        .map_or(0, WhereExpr::rank_join_score_bound);
+                    let copies = copied_filters.iter().filter(|t| **t == table).count();
+                    w.rank_join_score_bound() + extra + copies
                 })
                 .fold((0, usize::MAX), |(total, smallest), bound| {
                     (total + bound, smallest.min(bound))
@@ -2254,7 +2305,7 @@ async fn generated_rank_join(database: Db, #[values(1, 2)] _part: u32) {
         let lead_order_is_constant = n_scored == 0
             && !is_vector_order
             && !is_vector_distinct
-            && extra_base_where
+            && extra_base_wheres[0]
                 .as_ref()
                 .is_some_and(|base_w| base_w.requires_atom_on(&format!("{first_table}.quantity")));
 

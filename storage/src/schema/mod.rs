@@ -298,8 +298,7 @@ impl SearchIndexSchema {
     }
 
     /// Whether a `pdb::Query::Term` on `name` has a constant BM25 score across all matching
-    /// documents, allowing `RankJoinExec` to treat it as a `0.0`-score filter while preserving
-    /// the same row ranking as `HashJoinExec`.
+    /// documents, allowing it as a rank join base filter.
     pub fn is_term_filter_field(&self, name: impl AsRef<str>) -> bool {
         let Some(f) = self.search_field(name) else {
             return false;

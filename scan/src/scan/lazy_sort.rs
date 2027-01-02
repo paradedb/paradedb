@@ -19,7 +19,7 @@
 //!
 //! Supports iterative, expanding-window Sorted Access (`SA`) for `BaseScan` Top-K and
 //! [`RankJoinExec`](crate::scan::rank_join_exec::RankJoinExec), as well as on-demand Random Access
-//! (`RA`) join-key point lookups and tagless `ScanMode::Disjunctive` scoring.
+//! (`RA`) join-key point lookups and `ScanMode::Disjunctive` scoring.
 //!
 //! [`PgSearchScanPlan`]: crate::scan::execution_plan::PgSearchScanPlan
 
@@ -174,11 +174,12 @@ pub type LazySortTelemetry =
 ///   `SA` is immediately marked exhausted (`lit(false)` on the parent `DynamicFilterPhysicalExpr`)
 ///   and the scan only executes `RA` point lookups requested by the parent join.
 /// - **`ScanMode::Disjunctive` Scoring**:
-///   `SA` searches the union of positive-score queries (`with_disjunctive_sa_queries`) so
-///   `0.0`-score documents are never visited by `SA`, while `RA` point lookups score `ra_weights`
-///   directly on matched `DocId`s (returning `0.0` when a document satisfies `base_query` and the
-///   join key but none of `disjunct_queries`). A non-`All` `base_query` is a `0.0`-score filter on
-///   both streams.
+///   `SA` visits only documents matching `base_query` and at least one of `disjunct_queries`
+///   (preserving `base_query`'s constant score via `sa_base_score_offset` or
+///   `with_disjunctive_scored_base_sa_queries` for exact `f32` tag-order folding), while `RA`
+///   point lookups evaluate `ra_weights` under `RaMatchFilter::MatchedOnly` / `All` and populate
+///   the boolean `DisjunctMatch` column alongside each row's true BM25 score (`constant_base_score`
+///   plus any matched disjuncts).
 #[derive(Clone)]
 pub struct LazySortConfig {
     /// Tantivy sort keys passed to `search_top_k_in_segments`.
@@ -643,34 +644,58 @@ fn prepare_sa_and_ra(
     scan_mode: &crate::scan::ScanMode,
     pushed: bool,
     range_target: Option<&(PartitionSegments, SearchQueryInput)>,
-) -> (SearchIndexReader, RaLookupWeights, bool) {
-    let (sa_reader, is_disjunctive_sa, base_is_match_all, ra_disjunct_queries) = match scan_mode {
+    disjunctive_base_score: f32,
+) -> (SearchIndexReader, RaLookupWeights, bool, f32) {
+    let (
+        sa_reader,
+        is_disjunctive_sa,
+        base_is_match_all,
+        ra_disjunct_queries,
+        sa_base_score_offset,
+    ) = match scan_mode {
         crate::scan::ScanMode::Disjunctive {
             base_query,
             disjunct_queries,
+            ..
         } => {
             let has_disjuncts = !disjunct_queries.is_empty();
             let replace_query = matches!(base_query.as_ref(), SearchQueryInput::All) && !pushed;
-            // The reader was opened with the unwrapped base, so the `0.0` score is applied here.
-            // `RA` never scores the base when disjuncts exist (`prepare_ra_lookup_weights`), and
-            // `RankJoinExec` bounds `RA`-only partners at `0.0`, so `SA` must not score it either.
-            let sa = if has_disjuncts && replace_query {
-                reader
-                    .clone()
-                    .with_disjunctive_sa_queries(true, disjunct_queries)
-            } else if has_disjuncts {
-                reader
-                    .clone()
-                    .with_constant_score(0.0)
-                    .with_disjunctive_sa_queries(false, disjunct_queries)
+            let (sa, sa_offset) = if !has_disjuncts {
+                (reader.clone(), 0.0)
+            } else if replace_query {
+                (
+                    reader
+                        .clone()
+                        .with_disjunctive_sa_queries(true, disjunct_queries),
+                    0.0,
+                )
+            } else if disjunctive_base_score != 0.0 && disjunct_queries.len() > 1 {
+                // Fold `(((base + q_0) + q_1) + ...)` in tag order while intersecting with
+                // `ConstScore(disjunct_union, 0.0)` so `SA` stays on the disjunct postings.
+                (
+                    reader
+                        .clone()
+                        .with_disjunctive_scored_base_sa_queries(disjunct_queries),
+                    0.0,
+                )
             } else {
-                reader.clone()
+                // Zero out the base inside Tantivy so `FilteredTermUnion` Block-Max WAND still
+                // prunes the disjunct postings, and add `disjunctive_base_score` back to each
+                // `SA` hit (commutative in `f32` for a single disjunct, no-op when `0.0`).
+                (
+                    reader
+                        .clone()
+                        .with_constant_score(0.0)
+                        .with_disjunctive_sa_queries(false, disjunct_queries),
+                    disjunctive_base_score,
+                )
             };
             (
                 sa,
                 has_disjuncts,
                 replace_query,
                 disjunct_queries.as_slice(),
+                sa_offset,
             )
         }
         crate::scan::ScanMode::Standard { query }
@@ -681,11 +706,21 @@ fn prepare_sa_and_ra(
             false,
             matches!(query.as_ref(), SearchQueryInput::All) && !pushed,
             &[][..],
+            0.0,
         ),
     };
-    let ra_weights =
-        reader.prepare_ra_lookup_weights(range_target, base_is_match_all, ra_disjunct_queries);
-    (sa_reader, ra_weights, is_disjunctive_sa)
+    let ra_weights = reader.prepare_ra_lookup_weights(
+        range_target,
+        base_is_match_all,
+        ra_disjunct_queries,
+        disjunctive_base_score,
+    );
+    (
+        sa_reader,
+        ra_weights,
+        is_disjunctive_sa,
+        sa_base_score_offset,
+    )
 }
 
 fn update_scanner_filters(
@@ -784,6 +819,7 @@ struct LazySortStreamState {
     lazy_sort: LazySortConfig,
     reader: SearchIndexReader,
     sa_reader: SearchIndexReader,
+    sa_base_score_offset: f32,
     ra_weights: RaLookupWeights,
     scanner: Scanner,
     ffhelper: Arc<FFHelper>,
@@ -824,6 +860,7 @@ impl LazySortStreamState {
             vector_metrics,
             vector_filtered,
             vector_routing,
+            disjunctive_base_score,
             mut scan_state,
             parallel_state,
             range_boundaries,
@@ -905,12 +942,14 @@ impl LazySortStreamState {
             parallel_state,
             source_idx,
         );
-        let (mut sa_reader, ra_weights, is_disjunctive_sa) = prepare_sa_and_ra(
-            &reader,
-            &scanner_config.scan_mode,
-            any_pushed,
-            segment_target.range_target(),
-        );
+        let (mut sa_reader, ra_weights, is_disjunctive_sa, sa_base_score_offset) =
+            prepare_sa_and_ra(
+                &reader,
+                &scanner_config.scan_mode,
+                any_pushed,
+                segment_target.range_target(),
+                disjunctive_base_score,
+            );
         if is_disjunctive_sa && let Some(field) = &vector_order_field {
             sa_reader.vector_filter_strategy = Some(
                 sa_reader
@@ -967,6 +1006,7 @@ impl LazySortStreamState {
             lazy_sort,
             reader,
             sa_reader,
+            sa_base_score_offset,
             ra_weights,
             scanner,
             ffhelper,
@@ -1025,13 +1065,6 @@ impl LazySortStreamState {
             schema: &self.schema,
         });
 
-        let effective_ra_threshold = match (lookup.score_threshold(), score_threshold) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        };
-
         let ra_batch = if let Some(lookup_query) =
             crate::scan::pre_filter::try_convert_rank_lookup_to_query(
                 lookup,
@@ -1043,7 +1076,8 @@ impl LazySortStreamState {
             let ra_results = self.reader.search_ra_lookup(
                 &self.ra_weights,
                 lookup_query,
-                effective_ra_threshold,
+                lookup.match_filter(),
+                score_threshold,
                 &mut self.emitted_docs,
             );
             check_for_cancel()?;
@@ -1052,7 +1086,7 @@ impl LazySortStreamState {
                 .counter("ra_queries", self.target_partition)
                 .add(1);
             if !ra_results.is_empty() {
-                let batch = self.scanner.materialize_topk_window(
+                let batch = self.scanner.materialize_ra_hits(
                     &ra_results,
                     &self.ffhelper,
                     &mut self.visibility,
@@ -1083,7 +1117,7 @@ impl LazySortStreamState {
             self.target_partition,
             &self.rows_scanned,
             &self.rows_pruned,
-            effective_ra_threshold,
+            score_threshold,
         );
 
         Ok(ra_batch.unwrap_or_else(|| RecordBatch::new_empty(self.schema.clone())))
@@ -1182,6 +1216,11 @@ impl LazySortStreamState {
                         false
                     }
                 });
+            if self.sa_base_score_offset != 0.0 {
+                for (score, _) in &mut top_k_search.results {
+                    score.bm25 += self.sa_base_score_offset;
+                }
+            }
             let next_batch = if !top_k_search.results.is_empty() {
                 let batch = self.scanner.materialize_topk_window(
                     &top_k_search.results,

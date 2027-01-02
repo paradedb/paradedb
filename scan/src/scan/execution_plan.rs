@@ -217,6 +217,10 @@ pub struct PgSearchScanPlan {
     pub assigned_partition: Option<usize>,
     pub partition_segments: Option<PartitionSegments>,
     pub scan_mode: crate::scan::ScanMode,
+    /// Cached constant BM25 score of `base_query` for `ScanMode::Disjunctive` leaves (`0.0` for
+    /// `All` or zero-constant bases). Populated lazily before `state` is consumed so both
+    /// `RankJoinExec` (upper bounds) and `LazySortStreamState` (`SA`/`RA` scoring) share one read.
+    disjunctive_base_score: OnceLock<f32>,
     /// Optional iterative Top-K windowing configuration.
     lazy_sort: Option<LazySortConfig>,
     topk_retry_state: Option<TopKRetryState>,
@@ -250,6 +254,7 @@ impl Clone for PgSearchScanPlan {
             assigned_partition: self.assigned_partition,
             partition_segments: self.partition_segments.clone(),
             scan_mode: self.scan_mode.clone(),
+            disjunctive_base_score: self.disjunctive_base_score.clone(),
             lazy_sort: self.lazy_sort.clone(),
             topk_retry_state: self.topk_retry_state.clone(),
             _expr_context_guard: self._expr_context_guard.clone(),
@@ -380,6 +385,7 @@ impl PgSearchScanPlan {
             assigned_partition: None,
             partition_segments: None,
             scan_mode,
+            disjunctive_base_score: OnceLock::new(),
             lazy_sort: None,
             topk_retry_state: None,
             _expr_context_guard: None,
@@ -600,6 +606,7 @@ impl PgSearchScanPlan {
             assigned_partition: self.assigned_partition,
             partition_segments: self.partition_segments.clone(),
             scan_mode: self.scan_mode.clone(),
+            disjunctive_base_score: self.disjunctive_base_score.clone(),
             lazy_sort: self.lazy_sort.clone(),
             topk_retry_state: self.topk_retry_state.clone(),
             _expr_context_guard: self._expr_context_guard.clone(),
@@ -850,22 +857,69 @@ impl PgSearchScanPlan {
     }
 
     /// Returns `true` when this scan is in `ScanMode::Disjunctive` (`RankJoinRule`
-    /// elided predicate tagging for an eligible `RankJoinExec` subtree).
-    pub fn is_tagless_disjunctive(&self) -> bool {
+    /// converted predicate tagging for an eligible `RankJoinExec` subtree).
+    pub fn is_disjunctive_scan(&self) -> bool {
         matches!(self.scan_mode, crate::scan::ScanMode::Disjunctive { .. })
     }
 
-    /// Converts a `ScanMode::Tagged` scan into a tagless `ScanMode::Disjunctive` scan for
-    /// `RankJoinExec` if `base_query` is answered entirely by the index and all of its
-    /// `local_queries` are in `elided_tags`. Strips the tag columns from the output schema and
-    /// scanner configuration, records the matched tag names in `matched_tags`, and returns the
-    /// positional `old_col_idx -> Option<new_col_idx>` mapping.
+    /// Returns the synthetic boolean match column name emitted by a `ScanMode::Disjunctive` leaf.
+    pub fn disjunct_match_column(&self) -> Option<&str> {
+        match &self.scan_mode {
+            crate::scan::ScanMode::Disjunctive { match_column, .. } => Some(match_column.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Returns the constant BM25 score contributed by `base_query` on a `ScanMode::Disjunctive`
+    /// leaf (`0.0` for `SearchQueryInput::All`, `0.0`-constant filters such as RLS policies,
+    /// unscored scans, or empty base filters).
     ///
-    /// The base query becomes a `0.0`-score filter (`prepare_sa_and_ra`), because `RankJoinExec`
-    /// bounds a partner found only by `RA` at `0.0`. Only a constant-score restriction
-    /// (`SearchQueryInput::is_pushdown_filter`) qualifies; a scored base, or one with heap
-    /// filters that `SA` cannot apply before pulling a window, keeps `HashJoinExec` with its
-    /// score intact.
+    /// Sampled once from the opened index reader and cached on the plan so `RankJoinExec` (for
+    /// base-only `RA` upper bounds) and `LazySortStreamState` (for `SA`/`RA` scoring) agree.
+    pub fn disjunctive_base_score(&self) -> f32 {
+        *self.disjunctive_base_score.get_or_init(|| {
+            let crate::scan::ScanMode::Disjunctive { base_query, .. } = &self.scan_mode else {
+                return 0.0;
+            };
+            if !base_query.rank_join_base_has_score() {
+                return 0.0;
+            }
+            let state_guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match &*state_guard {
+                ExecutionState::Shared { scan_state, .. }
+                | ExecutionState::RangePartitioned { scan_state, .. } => {
+                    crate::postgres::customscan::mpp::run_on_main_thread(|token| {
+                        let ss = scan_state.get(token);
+                        if !ss.scanner_config.score_needed {
+                            return 0.0;
+                        }
+                        ss.reader
+                            .search()
+                            .next()
+                            .map_or(0.0, |(score, _)| score.bm25)
+                    })
+                }
+                ExecutionState::Consumed | ExecutionState::Uninitialized => 0.0,
+            }
+        })
+    }
+
+    /// Converts a `ScanMode::Tagged` scan into a `ScanMode::Disjunctive` scan for `RankJoinExec`
+    /// if `base_query` is answered entirely by the index and all of its `local_queries` are in
+    /// `elided_tags`. Collapses this leaf's tag columns into one synthetic
+    /// `WhichFastField::DisjunctMatch` boolean column (reusing `local_queries[0].tag_name` so
+    /// downstream schema names stay stable), strips any remaining tag columns, records all matched
+    /// tag names in `matched_tags`, and returns the positional `old_col_idx -> Option<new_col_idx>`
+    /// mapping.
+    ///
+    /// Keeping one boolean match column decouples cross-table `OR` membership from `pdb.score`,
+    /// allowing `base_query` to preserve its constant score without scanning base-only rows in `SA`
+    /// or re-running `ActiveTagScorer`. Only a constant-score restriction
+    /// (`SearchQueryInput::is_pushdown_filter`) qualifies; a variable-score base, or one with heap
+    /// filters that `SA` cannot apply before pulling a window, keeps `HashJoinExec`.
     pub fn with_elided_disjunctive_tags(
         &self,
         elided_tags: &std::collections::BTreeSet<String>,
@@ -917,24 +971,37 @@ impl PgSearchScanPlan {
             }
         }
         matched_tags.extend(local_queries.iter().map(|tq| tq.tag_name.clone()));
+        let match_column = local_queries[0].tag_name.clone();
         let disjunct_queries = local_queries.iter().map(|tq| tq.query.clone()).collect();
-        let new_scan_mode =
-            crate::scan::ScanMode::disjunctive(base_query.clone(), disjunct_queries);
+        let new_scan_mode = crate::scan::ScanMode::disjunctive(
+            base_query.clone(),
+            disjunct_queries,
+            match_column.clone(),
+        );
 
         let old_schema = self.properties.eq_properties.schema();
         let mut fields = Vec::with_capacity(old_schema.fields().len());
         let mut old_to_new = Vec::with_capacity(old_schema.fields().len());
+        let mut kept_match_column = false;
         for f in old_schema.fields() {
-            if elided_tags.contains(f.name()) {
+            if f.name() == &match_column {
+                kept_match_column = true;
+                old_to_new.push(Some(fields.len()));
+                fields.push(f.as_ref().clone());
+            } else if elided_tags.contains(f.name()) {
                 old_to_new.push(None);
             } else {
                 old_to_new.push(Some(fields.len()));
                 fields.push(f.as_ref().clone());
             }
         }
+        if !kept_match_column {
+            return Err(RankJoinDeclineReason::DisjunctiveFilterNotPureOr);
+        }
 
         let mut plan = self.clone();
         plan.scan_mode = new_scan_mode.clone();
+        plan.disjunctive_base_score = OnceLock::new();
         plan.rebuild_properties_with_schema(Arc::new(arrow_schema::Schema::new(fields)));
 
         let mut state = plan
@@ -946,9 +1013,16 @@ impl PgSearchScanPlan {
         {
             crate::postgres::customscan::mpp::run_on_main_thread(|token| {
                 let ss = scan_state.get_mut(token);
-                ss.scanner_config.which_fast_fields.retain(
-                    |wff| !matches!(wff, WhichFastField::MatchTag(name) if elided_tags.contains(name)),
-                );
+                ss.scanner_config
+                    .which_fast_fields
+                    .retain_mut(|wff| match wff {
+                        WhichFastField::MatchTag(name) if name == &match_column => {
+                            *wff = WhichFastField::DisjunctMatch(match_column.clone());
+                            true
+                        }
+                        WhichFastField::MatchTag(name) if elided_tags.contains(name) => false,
+                        _ => true,
+                    });
                 ss.scanner_config.scan_mode = new_scan_mode;
                 ss.ffhelper = Arc::new(FFHelper::with_fields(
                     &ss.reader,
@@ -1818,6 +1892,7 @@ impl DisplayAs for PgSearchScanPlan {
             crate::scan::ScanMode::Disjunctive {
                 base_query,
                 disjunct_queries,
+                ..
             } => {
                 let has_base = !matches!(**base_query, SearchQueryInput::All);
                 if has_base {
@@ -2026,6 +2101,10 @@ impl PgSearchScanPlan {
             Ok(())
         })?;
 
+        // Sample and cache `disjunctive_base_score` before acquiring `self.state` and replacing
+        // it with `ExecutionState::Consumed`.
+        let disjunctive_base_score = self.disjunctive_base_score();
+
         let mut state_guard = self.state.lock().map_err(|e| {
             DataFusionError::Internal(format!("Failed to lock PgSearchScanPlan state: {e}"))
         })?;
@@ -2145,6 +2224,7 @@ impl PgSearchScanPlan {
             vector_metrics,
             vector_filtered: !self.resolved_query.is_match_all(),
             vector_routing,
+            disjunctive_base_score,
             scan_state,
             parallel_state,
             range_boundaries,
@@ -2184,6 +2264,7 @@ pub(super) struct ScanStreamContext {
     /// Whether the scan's own query filters the vector search.
     pub(super) vector_filtered: bool,
     pub(super) vector_routing: VectorRouting,
+    pub(super) disjunctive_base_score: f32,
     pub(super) scan_state: Box<crate::postgres::customscan::mpp::MainThread<ScanState>>,
     pub(super) parallel_state:
         Option<crate::postgres::customscan::mpp::MainThread<*mut ParallelScanState>>,
@@ -2407,6 +2488,7 @@ fn build_standard_stream(ctx: ScanStreamContext) -> impl Stream<Item = Result<Re
         vector_metrics: _,
         vector_filtered: _,
         vector_routing: _,
+        disjunctive_base_score: _,
         mut scan_state,
         parallel_state,
         range_boundaries,

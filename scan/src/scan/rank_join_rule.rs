@@ -36,13 +36,15 @@
 //!      single-sided (`LeftScore` or `RightScore`, across `Inner`, `LeftSemi`, or `RightSemi`
 //!      joins), and any secondary tie-breaker columns on the same leaf are sortable fast fields.
 //!    - When the root `HashJoinExec` has a pure-`OR` cross-table search tag filter
-//!      (`ScanMode::Tagged`), `try_elide_disjunctive_tags` attempts to strip the boolean
-//!      `__<alias>_tag_<idx>` columns and convert the leaves to `ScanMode::Disjunctive` for
+//!      (`ScanMode::Tagged`), `try_elide_disjunctive_tags` collapses each leaf's
+//!      `__<alias>_tag_<idx>` columns into a single boolean `WhichFastField::DisjunctMatch` column
+//!      (removing the root `JoinFilter`) and converts the leaves to `ScanMode::Disjunctive` for
 //!      two-sided score joins (falling back to the original `ScanMode::Tagged` subtree if the
-//!      join is single-sided or fails any gate). A leaf's single-table `base_query` (for
-//!      example a row-level security policy on an indexed column) is kept as a `0.0`-score
-//!      filter on both `SA` and `RA`; a base that scores (`SearchQueryInput::is_pushdown_filter`
-//!      refuses it), or one with heap filters, blocks the conversion.
+//!      join is single-sided or fails any gate). A leaf's single-table constant-score `base_query`
+//!      (for example a row-level security policy or pushed SQL filter on an indexed column) keeps
+//!      its true score on both `SA` and `RA`, while disjunct membership is tracked explicitly via
+//!      the boolean match column; a variable-score base, or one with heap filters, blocks the
+//!      conversion.
 //!
 //! 2. **Gate 2 (Score Contribution Balance & Disjunctive Restriction)**:
 //!    - When both sides contribute to the monotonic `ORDER BY` expression (`uses_left &&
@@ -51,7 +53,7 @@
 //!      ([`SCORE_BALANCE_THRESHOLD`]) so heavily lopsided expressions do not scan the weaker
 //!      side to completion.
 //!    - When `paradedb.rank_join_min_rows > 0`, two-sided `RankJoinExec` is restricted to
-//!      tagless disjunctive (`ScanMode::Disjunctive`) subtrees (where `HashJoinExec` over
+//!      disjunctive (`ScanMode::Disjunctive`) subtrees (where `HashJoinExec` over
 //!      `ScanMode::Tagged` would otherwise have to scan every row matching `base_query`),
 //!      keeping conjunctive (`ScanMode::Standard`) two-sided joins on parallel `HashJoinExec`
 //!      with dynamic filter pushdown.
@@ -109,10 +111,11 @@
 //! - the opened `SearchIndexReader` segment and selectivity estimates required by Gates 1-3.
 //!
 //! When a root `HashJoinExec` has a pure-`OR` cross-table tag `JoinFilter`, `RankJoinRule`
-//! tentatively "undoes" the logical tag-column rewrite via [`try_elide_disjunctive_tags`]:
-//! stripping the `__<alias>_tag_<idx>` columns from leaf scans and intermediate projections/joins,
-//! removing the `JoinFilter`, and converting the leaves from `ScanMode::Tagged` to
-//! `ScanMode::Disjunctive`. If the resulting candidate passes all rank-join eligibility gates,
+//! tentatively collapses the logical tag-column rewrite via [`try_elide_disjunctive_tags`]:
+//! collapsing each leaf's `__<alias>_tag_<idx>` columns into a single boolean
+//! `WhichFastField::DisjunctMatch` column, stripping the remaining tag columns from intermediate
+//! projections/joins, removing the `JoinFilter`, and converting the leaves from `ScanMode::Tagged`
+//! to `ScanMode::Disjunctive`. If the resulting candidate passes all rank-join eligibility gates,
 //! it is rewritten to [`RankJoinExec`]; otherwise `RankJoinRule` falls back to the original
 //! `ScanMode::Tagged` subtree so `HashJoinExec` (or a single-sided `NRJN` join) still evaluates
 //! the boolean tag filter.
@@ -260,7 +263,7 @@ impl PhysicalOptimizerRule for RankJoinRule {
             .map(|t| t.data)?;
 
         if any_scan(&rewritten, |s| {
-            s.is_tagless_disjunctive() && s.lazy_sort().is_none()
+            s.is_disjunctive_scan() && s.lazy_sort().is_none()
         }) {
             return Err(DataFusionError::Internal(
                 "RankJoinRule produced a ScanMode::Disjunctive scan without lazy_sort".to_string(),
@@ -291,18 +294,15 @@ pub enum RankJoinDeclineReason {
     LimitExceedsMax { k: usize, max_k: usize },
     /// Cross-table `OR` leaf scan has a non-indexed heap filter alongside its tagged predicates.
     DisjunctiveLeafHasHeapFilter { table: String },
-    /// Cross-table `OR` leaf scan combines its tagged predicates with a scored or disjunctive
-    /// per-table `base_query` that `RankJoinExec` cannot evaluate as a `0.0`-score filter.
+    /// Cross-table `OR` leaf scan combines its tagged predicates with a variable-score or
+    /// disjunctive per-table `base_query` that `RankJoinExec` cannot treat as a constant-score
+    /// base filter.
     DisjunctiveLeafBaseNotPushdownFilter { table: String },
     /// Cross-table search join filter is not a pure `OR` disjunction covering all tagged predicates.
     DisjunctiveFilterNotPureOr,
     /// Cross-table `OR` join has a single-sided score `ORDER BY` that omits `pdb.score(...)`
     /// from one or more joined sides.
     DisjunctiveSingleSidedScoreSort,
-    /// Cross-table `OR` join has a score `ORDER BY` (e.g. a positive constant offset
-    /// `s_l + s_r + 1`) that fails disjunctive positivity
-    /// (`f(s_l, s_r) > 0 <=> s_l > 0 || s_r > 0`).
-    DisjunctiveCombinerNotPositive,
     /// Join operator or join type is not supported by `RankJoinExec`.
     UnsupportedJoinType(JoinType),
     /// Plan node above or inside the join subtree is not supported by `RankJoinExec`.
@@ -327,7 +327,7 @@ pub enum RankJoinDeclineReason {
         estimated_rows: u64,
         min_rows: usize,
     },
-    /// Unscored (`RA`) input selectivity in a single-sided join or unscored `base_query`
+    /// Unscored (`RA`) input selectivity in a single-sided join or constant-score `base_query`
     /// selectivity in a `ScanMode::Disjunctive` join falls below
     /// `paradedb.rank_join_unscored_selectivity_threshold`, and `lazy_sort` probe join also declined.
     LowUnscoredSelectivity { selectivity: f64, threshold: f64 },
@@ -355,10 +355,6 @@ impl std::fmt::Display for RankJoinDeclineReason {
             Self::DisjunctiveSingleSidedScoreSort => write!(
                 f,
                 "ORDER BY scores only one side of a cross-table OR join; include pdb.score() from all OR branches"
-            ),
-            Self::DisjunctiveCombinerNotPositive => write!(
-                f,
-                "ORDER BY score expression on a cross-table OR join must be positive if and only if at least one branch matches"
             ),
             Self::UnsupportedJoinType(join_type) => {
                 write!(f, "{join_type} join is not supported by RankJoinExec")
@@ -428,7 +424,7 @@ impl From<DataFusionError> for RankJoinRewriteError {
 type RewriteResult<T> = std::result::Result<T, RankJoinRewriteError>;
 
 /// Probability `[0.0, 1.0]` that a join key probed *into* a subtree via `RA` passes that
-/// subtree's unscored filters (`resolved_query` on unscored `Standard` leaves, or `base_query`
+/// subtree's filters (`resolved_query` on unscored `Standard` leaves, or `base_query`
 /// on unscored `Tagged` and scored `Disjunctive` leaves).
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct RaSelectivity(TopKSelectivity);
@@ -580,14 +576,10 @@ impl SubtreeScoreStats {
         estimated_rows: u64,
         total_docs: MaxLeafTotalDocs,
     ) -> Option<Self> {
-        // TODO: Remove this constant-score restriction once `RankJoinExec` and `LazySortExec`
-        // can handle constant-score inputs (e.g. `pdb.all()` or negated predicates lowered to
-        // `ConstScore(Exists, 0.0) + must_not`) without degenerate upper-bound pruning or
-        // `CursorMode::ScoredDisjunctive` mistaking a `0.0`-score disjunct match for an
-        // unmatched `RA` row (`from_sa = score > 0.0`).
+        // TODO: Remove this constant-score restriction once `LazySortExec` / `TopDocs` can
+        // handle constant-score inputs without degenerate upper-bound pruning.
         let base_has_score = !base_query.is_constant_score();
-        let disjuncts_have_score =
-            !disjunct_queries.is_empty() && disjunct_queries.iter().all(|q| !q.is_constant_score());
+        let disjuncts_have_score = disjunct_queries.iter().any(|q| !q.is_constant_score());
         if is_score_sort && !base_has_score && !disjuncts_have_score {
             return None;
         }
@@ -784,10 +776,11 @@ struct DecomposedJoinScore {
 /// top-K join.
 ///
 /// When the root `HashJoinExec` has a pure-`OR` cross-table search tag filter (`ScanMode::Tagged`
-/// with pushed-filter or `SearchQueryInput::All` base queries), attempts to elide the tag columns
-/// and convert leaf scans to `ScanMode::Disjunctive` first (for two-sided score joins where `SA`
-/// and `RA` filter by `base_query` with score `0.0` and score by the union of `disjunct_queries`).
-/// If the tagless candidate is rejected by `try_rewrite_scored_branch` (e.g. single-sided `NRJN`
+/// with pushed-filter or `SearchQueryInput::All` base queries), attempts to collapse each leaf's
+/// tag columns into a single boolean `DisjunctMatch` column and convert leaf scans to
+/// `ScanMode::Disjunctive` first (for two-sided score joins where `SA` scans the local disjuncts,
+/// `RA` probes `base_query`, and `base_query` retains its constant score).
+/// If the disjunctive candidate is rejected by `try_rewrite_scored_branch` (e.g. single-sided `NRJN`
 /// join or failed gate), falls back to the original `ScanMode::Tagged` subtree so the `JoinFilter`
 /// is never lost.
 ///
@@ -945,10 +938,10 @@ fn try_rewrite_rank_join(
     let mut tag_decline = None;
     if any_scan(node, |s| matches!(s.scan_mode(), ScanMode::Tagged { .. })) {
         match try_elide_disjunctive_tags(node) {
-            Ok(tagless_node) => {
-                let join_mode = subtree_join_partition_mode(&tagless_node)?;
+            Ok(disjunctive_node) => {
+                let join_mode = subtree_join_partition_mode(&disjunctive_node)?;
                 match try_rewrite_scored_branch(
-                    &tagless_node,
+                    &disjunctive_node,
                     required_ordering,
                     &[],
                     ScoredBranchContext {
@@ -1074,8 +1067,9 @@ fn subtree_join_partition_mode(node: &Arc<dyn ExecutionPlan>) -> Result<Partitio
 /// Checks whether the join subtree rooted under `node` has a root `HashJoinExec` whose `filter`
 /// is a pure `OR` chain covering every `ScanMode::Tagged` predicate across every leaf scan in
 /// the join subtree, with no intermediate `HashJoinExec` filters. If so, returns a candidate
-/// plan with the root `HashJoinExec.filter` removed, the tag columns stripped from leaf scans
-/// and intermediate projections/joins, and leaf scans converted to `ScanMode::Disjunctive`.
+/// plan with the root `HashJoinExec.filter` removed, each leaf's tag columns collapsed to one
+/// `DisjunctMatch` boolean column (with extra tag columns stripped from intermediate projections
+/// and joins), and leaf scans converted to `ScanMode::Disjunctive`.
 fn try_elide_disjunctive_tags(
     node: &Arc<dyn ExecutionPlan>,
 ) -> RewriteResult<Arc<dyn ExecutionPlan>> {
@@ -1085,13 +1079,22 @@ fn try_elide_disjunctive_tags(
         strip_disjunctive_tags_from_plan(node, &mut elided_tags, &mut matched_tags)?;
 
     // Every filter column must be produced by a leaf `ScanMode::Tagged` scan, and the output
-    // schema at `node` (immediately below `SortExec`) must not expose any elided tag columns.
-    let all_tags_matched = elided_tags.is_some_and(|tags| matched_tags.len() == tags.len());
+    // schema at `node` (immediately below `SortExec`) must not expose any tag or match columns.
+    let all_tags_matched = elided_tags
+        .as_ref()
+        .is_some_and(|tags| matched_tags.len() == tags.len());
+    let no_tags_in_output = elided_tags.as_ref().is_some_and(|tags| {
+        !stripped_plan
+            .schema()
+            .fields()
+            .iter()
+            .any(|f| tags.contains(f.name()))
+    });
     let schema_unchanged = root_old_to_new
         .iter()
         .copied()
         .eq((0..root_old_to_new.len()).map(Some));
-    if !all_tags_matched || !schema_unchanged {
+    if !all_tags_matched || !no_tags_in_output || !schema_unchanged {
         return Err(RankJoinDeclineReason::DisjunctiveFilterNotPureOr.into());
     }
     Ok(stripped_plan)
@@ -1323,7 +1326,7 @@ fn compute_initial_window(k: usize, selectivity: TopKSelectivity) -> f64 {
 /// [`RaSelectivity`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LeafRole {
-    /// Scored (`SA`) leaf (`initial_window > 0.0`): only `ScanMode::Disjunctive`'s unscored
+    /// Scored (`SA`) leaf (`initial_window > 0.0`): only `ScanMode::Disjunctive`'s constant-score
     /// `base_query` restricts incoming `RA` probes.
     ScoredSa,
     /// Unscored (`RA`-only) leaf (`initial_window == 0.0`): incoming `RA` probes are restricted by
@@ -1497,28 +1500,22 @@ fn try_rewrite_scored_branch(
         JoinType::RightSemi if uses_right && !uses_left => {}
         other => return Err(RankJoinDeclineReason::UnsupportedJoinType(other).into()),
     }
-    let has_disjunctive_scans = any_scan(node, PgSearchScanPlan::is_tagless_disjunctive);
+    let has_disjunctive_scans = any_scan(node, PgSearchScanPlan::is_disjunctive_scan);
 
-    // Tagless disjunctive (`ScanMode::Disjunctive`) joins require `combiner` to satisfy
-    // disjunctive positivity (`f(s_l, s_r) > 0 <=> s_l > 0 || s_r > 0`), rejecting both
-    // single-sided (`NRJN`) combiners (which remain on `ScanMode::Tagged` with the join's
-    // tag filter intact) and positive constant offsets (where an unmatched `(0, 0)` pair
-    // would evaluate to `> 0.0`).
-    // TODO: Support additive constant offsets (e.g. `s_l + s_r + c`) on tagless disjunctive
-    // joins rather than declining (e.g. by tracking each child's zero-match baseline score or
-    // stripping order-preserving additive constants from the combiner).
-    if has_disjunctive_scans && !decomposed.combiner.preserves_disjunctive_positivity() {
-        return Err(if !uses_left || !uses_right {
-            RankJoinDeclineReason::DisjunctiveSingleSidedScoreSort.into()
-        } else {
-            RankJoinDeclineReason::DisjunctiveCombinerNotPositive.into()
-        });
+    // Disjunctive (`ScanMode::Disjunctive`) joins require both sides to contribute to the score
+    // expression so both inputs run `SA` over their local disjuncts; a single-sided (`NRJN`)
+    // score sort omits `SA` on the unscored side and stays on `ScanMode::Tagged` with the join's
+    // tag filter intact. Monotonic combiners with constant offsets (e.g. `s_l + s_r + c`) are
+    // admitted because disjunct membership is tracked explicitly via boolean `DisjunctMatch`
+    // columns rather than `score > 0.0`.
+    if has_disjunctive_scans && (!uses_left || !uses_right) {
+        return Err(RankJoinDeclineReason::DisjunctiveSingleSidedScoreSort.into());
     }
 
     // Two-sided score joins (`uses_left && uses_right`) over conjunctive (`ScanMode::Standard`)
     // inputs suffer from multiplicative RA miss rates across independent predicates and slow
     // additive upper-bound decay compared to parallel MPP `HashJoinExec` with dynamic filter
-    // pushdown. Only plan two-sided `RankJoinExec` when the subtree contains tagless disjunctive
+    // pushdown. Only plan two-sided `RankJoinExec` when the subtree contains disjunctive
     // (`ScanMode::Disjunctive`) scans (where the alternative `ScanMode::Tagged` must scan every
     // row matching `base_query`), or when `min_rows == 0` (used in tests to force `RankJoinExec`).
     if uses_left && uses_right && ctx.min_rows > 0 && !has_disjunctive_scans {
@@ -1992,7 +1989,8 @@ fn try_rewrite_scored_leaf(
             disjunct_queries, ..
         } => SubtreeScoreStats::from_leaf_queries(
             order_by.is_score(),
-            // The base scores `0.0` on both `SA` and `RA` (`prepare_sa_and_ra`).
+            // Constant-score `base_query` shifts every matching row uniformly and does not add
+            // within-leaf score variation.
             &SearchQueryInput::All,
             disjunct_queries,
             scan.planner_estimated_rows(),

@@ -118,7 +118,7 @@ $$);
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(j)@0 + pdb.score(c)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
      :   GlobalLimitExec: skip=0, fetch=10
      :     VisibilityFilterExec: tables=[j, c]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@3, ctid_0@4, id@6, pdb.score(c)@0, ctid_1@1, id@2]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@4, ctid_0@5, id@7, pdb.score(c)@0, ctid_1@1, id@2]
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, lazy_sort=20, dynamic_filters=1, query={"const_score":{"query":{"postgres_expression":{"expr":{"expr_desc":"paradedb.terms_with_operator('division'::paradedb.fieldname, '='::text, ($2)::integer[], false)"}}},"score":0.0}}, disjunct={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
@@ -204,7 +204,7 @@ $$);
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(j)@0 + pdb.score(c)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
      :   GlobalLimitExec: skip=0, fetch=10
      :     VisibilityFilterExec: tables=[j, c]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@3, ctid_0@4, id@6, pdb.score(c)@0, ctid_1@1, id@2]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@4, ctid_0@5, id@7, pdb.score(c)@0, ctid_1@1, id@2]
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, lazy_sort=22, dynamic_filters=1, query={"const_score":{"query":{"term_set":{"termset":{"division":[1]}}},"score":0.0}}, disjunct={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
@@ -245,7 +245,7 @@ $$);
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(j)@0 + pdb.score(c)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
      :   GlobalLimitExec: skip=0, fetch=10
      :     VisibilityFilterExec: tables=[j, c]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@3, ctid_0@4, id@6, pdb.score(c)@0, ctid_1@1, id@2]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@4, ctid_0@5, id@7, pdb.score(c)@0, ctid_1@1, id@2]
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, lazy_sort=26, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
@@ -259,9 +259,9 @@ ORDER BY pdb.score(j.id) + pdb.score(c.id) DESC, j.id
 LIMIT 10;
  job | client | job_score | client_score 
 -----+--------+-----------+--------------
-   8 |      3 |         0 |    1.2039728
-   6 |      1 | 1.0338466 |            0
-   2 |      2 | 0.9873608 |            0
+   8 |      3 |         1 |    1.2039728
+   6 |      1 | 2.0338466 |            0
+   2 |      2 | 1.9873607 |            0
 (3 rows)
 
 -- ============================================================
@@ -311,8 +311,8 @@ LIMIT 10;
 
 -- ============================================================
 -- Test 5: an OR of two constant filters scores once per matching branch, so job 1, which
--- matches both, outranks job 8, which matches one. The rank join would score both 0.0 and
--- swap them, so it declines and the hash join keeps the branch count.
+-- matches both, outranks job 8, which matches one. The rank join requires a constant base score
+-- across matching rows, so it declines and the hash join keeps the branch count.
 -- ============================================================
 SELECT explain_redact_oid($$
 SELECT j.id, c.id
@@ -379,7 +379,7 @@ $$);
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(j)@0 + pdb.score(c)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
      :   GlobalLimitExec: skip=0, fetch=10
      :     VisibilityFilterExec: tables=[j, c]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@3, ctid_0@4, id@6, pdb.score(c)@0, ctid_1@1, id@2]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@4, ctid_0@5, id@7, pdb.score(c)@0, ctid_1@1, id@2]
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, lazy_sort=26, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
@@ -471,7 +471,7 @@ $$);
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(j)@0 + pdb.score(c)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
      :   GlobalLimitExec: skip=0, fetch=10
      :     VisibilityFilterExec: tables=[j, c]
-     :       RankJoinExec: mode=CollectLeft, on=[(client_id@2, id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@0, ctid_0@1, id@3, pdb.score(c)@4, ctid_1@5, id@6]
+     :       RankJoinExec: mode=CollectLeft, on=[(client_id@2, id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@0, ctid_0@1, id@3, pdb.score(c)@5, ctid_1@6, id@7]
      :         CooperativeExec
      :           PgSearchScan: table=j, segments=1, lazy_sort=20, dynamic_filters=1, query={"term":{"field":"division","value":2}}, disjunct={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
@@ -485,9 +485,9 @@ ORDER BY pdb.score(j.id) + pdb.score(c.id) DESC, j.id
 LIMIT 10;
  job | client | job_score | client_score 
 -----+--------+-----------+--------------
-   8 |      3 |         0 |    1.2039728
-   6 |      1 | 1.0338466 |            0
-   2 |      2 | 0.9873608 |            0
+   8 |      3 | 0.6931472 |    1.2039728
+   6 |      1 | 1.7269938 |            0
+   2 |      2 | 1.6805079 |            0
 (3 rows)
 
 -- ============================================================
@@ -576,7 +576,7 @@ $$);
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(j)@0 + pdb.score(c)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
      :   GlobalLimitExec: skip=0, fetch=10
      :     VisibilityFilterExec: tables=[j, c]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@3, ctid_0@4, id@6, pdb.score(c)@0, ctid_1@1, id@2]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@4, ctid_0@5, id@7, pdb.score(c)@0, ctid_1@1, id@2]
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, lazy_sort=20, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
@@ -691,7 +691,7 @@ $$);
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(j)@0 + pdb.score(c)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
      :   GlobalLimitExec: skip=0, fetch=10
      :     VisibilityFilterExec: tables=[j, c]
-     :       RankJoinExec: mode=CollectLeft, on=[(client_id@2, id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@0, ctid_0@1, id@3, pdb.score(c)@4, ctid_1@5, id@6]
+     :       RankJoinExec: mode=CollectLeft, on=[(client_id@2, id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@0, ctid_0@1, id@3, pdb.score(c)@5, ctid_1@6, id@7]
      :         CooperativeExec
      :           PgSearchScan: table=j, segments=1, lazy_sort=20, dynamic_filters=1, query={"with_index":{"query":{"range":{"field":"division","lower_bound":{"included":2},"upper_bound":{"excluded":3}}}}}, disjunct={"with_index":{"query":{"parse_with_field":{"field":"body","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
@@ -706,13 +706,12 @@ ORDER BY pdb.score(j.id) + pdb.score(c.id) DESC, j.id
 LIMIT 10;
  job | client | job_score | client_score 
 -----+--------+-----------+--------------
-   8 |      3 |         0 |    1.2039728
-   6 |      1 | 1.0338466 |            0
-   2 |      2 | 0.9873608 |            0
+   8 |      3 |         1 |    1.2039728
+   6 |      1 | 2.0338466 |            0
+   2 |      2 | 1.9873607 |            0
 (3 rows)
 
--- The hash join adds the range's constant score to every row it keeps, so the rows and their
--- order are the same and only the job score differs by that constant.
+-- Both plans must return the same scores as well as the same rows.
 SET paradedb.enable_rank_join = off;
 SELECT j.id AS job, c.id AS client, pdb.score(j.id) AS job_score, pdb.score(c.id) AS client_score
 FROM rjf_jobs j JOIN rjf_clients c ON c.id = j.client_id
@@ -901,7 +900,7 @@ $$);
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(j)@0 + pdb.score(c)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
      :   GlobalLimitExec: skip=0, fetch=10
      :     VisibilityFilterExec: tables=[j, c]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@3, ctid_0@4, id@6, pdb.score(c)@0, ctid_1@1, id@2]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@4, ctid_0@5, id@7, pdb.score(c)@0, ctid_1@1, id@2]
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, lazy_sort=32, dynamic_filters=1, disjunct={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
@@ -967,7 +966,7 @@ $$);
      : ProjectionExec: expr=[id@2 as col_1, id@5 as col_2, pdb.score(j)@0 + pdb.score(c)@3 as col_3, ctid_0@1 as ctid_0, ctid_1@4 as ctid_1]
      :   GlobalLimitExec: skip=0, fetch=10
      :     VisibilityFilterExec: tables=[j, c]
-     :       RankJoinExec: mode=CollectLeft, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@3, ctid_0@4, id@6, pdb.score(c)@0, ctid_1@1, id@2]
+     :       RankJoinExec: mode=CollectLeft, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@4, ctid_0@5, id@7, pdb.score(c)@0, ctid_1@1, id@2]
      :         CooperativeExec
      :           PgSearchScan: table=c, segments=1, lazy_sort=22, dynamic_filters=1, query={"const_score":{"query":{"term_set":{"termset":{"division":[1]}}},"score":0.0}}, disjunct={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
      :         CooperativeExec
@@ -1044,7 +1043,7 @@ $$);
      :   ┌───── Stage 1 ── tasks=2, partitions=2
      :   │ LocalLimitExec: fetch=10
      :   │   VisibilityFilterExec: tables=[j, c]
-     :   │     RankJoinExec: mode=Partitioned, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@3, ctid_0@4, id@6, pdb.score(c)@0, ctid_1@1, id@2]
+     :   │     RankJoinExec: mode=Partitioned, on=[(id@2, client_id@2)], order=[pdb.score(j)@0 + pdb.score(c)@3 DESC, id@2 ASC NULLS LAST], projection=[pdb.score(j)@4, ctid_0@5, id@7, pdb.score(c)@0, ctid_1@1, id@2]
      :   │       DistributedLeafExec:
      :   │         t0: PgSearchScan: table=c, segments={partial=1, included=1, pruned=1}, partition=id[-∞..127), lazy_sort=20, dynamic_filters=1, query={"const_score":{"query":{"term_set":{"termset":{"division":[1]}}},"score":0.0}}, disjunct={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}
      :   │         t1: PgSearchScan: table=c, segments={partial=1, included=1, pruned=1}, partition=id[127..∞), lazy_sort=20, dynamic_filters=1, query={"const_score":{"query":{"term_set":{"termset":{"division":[1]}}},"score":0.0}}, disjunct={"with_index":{"query":{"parse_with_field":{"field":"name","query_string":"zebra","lenient":null,"conjunction_mode":null}}}}

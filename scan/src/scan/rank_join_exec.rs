@@ -27,19 +27,18 @@
 //!
 //! - **Three-Quadrant Upper Bounds & Two-Tier `RA` Probing**:
 //!   At any point, unseen join pairs belong to one of three quadrants bounded by:
-//!   1. `Seen Unresolved Left x Unseen Right`: `u_ra_l = max(f(s_l_unres_pos, s_r_bottom), f(s_l_unres_zero, 0))`
-//!   2. `Unseen Left x Seen Unresolved Right`: `u_ra_r = max(f(s_l_bottom, s_r_unres_pos), f(0, s_r_unres_zero))`
-//!   3. `Unseen Left x Unseen Right`: `u_sa = f(s_l_bottom, s_r_bottom)`
+//!   1. `Seen Unresolved Left x Unseen Right`: `u_ra_l = max(f(s_l_unres_matched, s_r_bottom), f(s_l_unres_all, u_base_r))`
+//!   2. `Unseen Left x Seen Unresolved Right`: `u_ra_r = max(f(s_l_bottom, s_r_unres_matched), f(u_base_l, s_r_unres_all))`
+//!   3. `Unseen Left x Unseen Right`: `u_sa` (max over valid unseen `(matched/base)` combinations)
 //!
 //!   The stopping threshold is `T = max(u_ra_l, u_ra_r, u_sa)`.
 //!   Without `RA`, `s_unres` remains pinned at `s_top` (the classic `HRJN*`
 //!   corner bound), so a single high-scoring orphan row on one side stalls emission until the
 //!   opposite stream is scanned deeply. By lazily probing only the top unresolved keys whose
 //!   bound exceeds `u_sa` via batched [`RankLookupPhysicalExpr`] (`TermSetQuery`) —
-//!   split into Tier-1 (`score > 0.0` via `PruningScorer`) and Tier-2 (`score = 0.0` for
-//!   disjunctive partners that did not match the opposite table's search query) — `T` collapses
-//!   to `u_sa = f(s_l_bottom, s_r_bottom)` without scanning the
-//!   tail of either input or scanning `0.0`-score rows during `SA`.
+//!   split into Tier-1 (`RaMatchFilter::MatchedOnly` for disjunct-matched partners) and Tier-2
+//!   (`RaMatchFilter::All` for base-only partners bounded by `u_base`) — `T` collapses
+//!   to `u_sa` without scanning the tail of either input or scanning base-only rows during `SA`.
 //!
 //! - **Single-Sided Ordered Joins (`NRJN` Special Case & Semi-Joins)**:
 //!   When only one child contributes to the sort expression (`combiner.uses_left() !=
@@ -73,6 +72,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::api::{HashMap, HashSet};
+use crate::index::reader::index::RaMatchFilter;
 use crate::scan::pre_filter::RankLookupPhysicalExpr;
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Float64Array, RecordBatch, RecordBatchOptions, new_null_array,
@@ -194,98 +194,19 @@ impl ScoreCombiner {
         self.uses_side(AdvanceSide::Right)
     }
 
-    /// Returns whether `f(s_l, s_r)` satisfies disjunctive positivity over `s_l, s_r >= 0.0`:
-    /// - `f(s_l, s_r) > 0.0 <=> (s_l > 0.0 || s_r > 0.0)`, and
-    /// - `f(s_l, 0.0)` and `f(0.0, s_r)` are strictly increasing in `s_l` and `s_r` respectively.
-    ///
-    /// In a tagless disjunctive join (`ScanMode::Disjunctive` / `CursorMode::ScoredDisjunctive`),
-    /// each input yields `score > 0.0` iff the row matched at least one disjunctive search
-    /// predicate in that input's subtree, and `0.0` when fetched via `RA` without matching its own
-    /// disjunct. Disjunctive positivity guarantees that:
-    /// 1. An unmatched pair `(0.0, 0.0)` evaluates to `0.0` (`f(0.0, 0.0) == 0.0`), so a parent
-    ///    `RankJoinExec` never mistakes an unmatched `(0.0, 0.0)` pair for a disjunct match
-    ///    (`score > 0.0`), rejecting positive constant offsets such as `s_l + s_r + c`.
-    /// 2. A single-side match `(s_l > 0.0, 0.0)` or `(0.0, s_r > 0.0)` remains strictly positive
-    ///    and strictly monotonic in the matching side's score (`f(1.0, 0.0) > 0.0` and
-    ///    `f(0.0, 1.0) > 0.0`), so single-side matches are not annihilated to `0.0` (rejecting
-    ///    pure products `s_l * s_r` and single-sided `LeftScore` / `RightScore`).
-    ///
-    /// Because every [`ScoreCombiner`] constructed by `analyze_join_score_expr` is a polynomial in
-    /// `(s_l, s_r)` with non-negative coefficients, checking `(0.0, 0.0)`, `(1.0, 0.0)`, and
-    /// `(0.0, 1.0)` is both necessary and sufficient across all `s_l, s_r >= 0.0`.
-    pub fn preserves_disjunctive_positivity(&self) -> bool {
-        self.eval(InputScorePair {
-            left: 0.0,
-            right: 0.0,
-        }) == 0.0
-            && self.eval(InputScorePair {
-                left: 1.0,
-                right: 0.0,
-            }) > 0.0
-            && self.eval(InputScorePair {
-                left: 0.0,
-                right: 1.0,
-            }) > 0.0
-    }
-
-    /// Given a required strict combined score floor `f(s_L, s_R) > min_combined` and an upper
-    /// bound `0 <= s_opp <= max_opp` on the opposite side, returns a strict lower-bound threshold
-    /// `t >= 0.0` on `side`'s score (`s_side > t`, suitable for `PruningScorer`) if one holds by
-    /// monotonicity.
-    fn threshold_for(&self, side: AdvanceSide, min_combined: f32, max_opp: f64) -> Option<f32> {
-        let min_combined_f64 = min_combined as f64;
-        if !self.uses_side(side) || !max_opp.is_finite() || max_opp < 0.0 {
-            return None;
-        }
-        if self.eval(InputScorePair::for_side(side, 0.0, max_opp)) > min_combined_f64 {
-            return None;
-        }
-        if let Some(raw) = self.raw_min_score_for(side, min_combined_f64, max_opp)
-            && raw > 0.0
-            && raw.is_finite()
-        {
-            let candidate = ((raw as f32) * (1.0 - 1e-5) - 1e-5).max(0.0);
-            if self.eval(InputScorePair::for_side(side, candidate as f64, max_opp))
-                <= min_combined_f64
-            {
-                return Some(candidate);
-            }
-        }
-        Some(0.0)
-    }
-
-    fn raw_min_score_for(&self, side: AdvanceSide, min_combined: f64, max_opp: f64) -> Option<f64> {
-        let zero_pair = InputScorePair::for_side(side, 0.0, max_opp);
-        match (self, side) {
-            (ScoreCombiner::LeftScore, AdvanceSide::Left)
-            | (ScoreCombiner::RightScore, AdvanceSide::Right) => Some(min_combined),
-            (
-                ScoreCombiner::LeftScore | ScoreCombiner::RightScore | ScoreCombiner::Constant(_),
-                _,
-            ) => None,
-            (ScoreCombiner::Add(a, b), _) => {
-                if !b.uses_side(side) {
-                    a.raw_min_score_for(side, min_combined - b.eval(zero_pair), max_opp)
-                } else if !a.uses_side(side) {
-                    b.raw_min_score_for(side, min_combined - a.eval(zero_pair), max_opp)
-                } else {
-                    None
-                }
-            }
-            (ScoreCombiner::Mul(a, b), _) => {
-                if !b.uses_side(side) {
-                    let b_max = b.eval(zero_pair);
-                    (b_max > 0.0)
-                        .then(|| a.raw_min_score_for(side, min_combined / b_max, max_opp))?
-                } else if !a.uses_side(side) {
-                    let a_max = a.eval(zero_pair);
-                    (a_max > 0.0)
-                        .then(|| b.raw_min_score_for(side, min_combined / a_max, max_opp))?
-                } else {
-                    None
-                }
-            }
-        }
+    /// Returns `true` when `self` is a single binary addition or multiplication of the two
+    /// child scores (`s_l + s_r` or `s_l * s_r`), where `f64` evaluation cast back to `f32`
+    /// cannot suffer double-rounding relative to native `f32` arithmetic.
+    fn is_single_leaf_op(&self) -> bool {
+        matches!(
+            self,
+            ScoreCombiner::Add(a, b) | ScoreCombiner::Mul(a, b)
+                if matches!(
+                    (a.as_ref(), b.as_ref()),
+                    (ScoreCombiner::LeftScore, ScoreCombiner::RightScore)
+                        | (ScoreCombiner::RightScore, ScoreCombiner::LeftScore)
+                )
+        )
     }
 }
 
@@ -1312,6 +1233,11 @@ impl ExecutionPlan for RankJoinExec {
                 partition
             );
         }
+        // Inspect child plans before calling `execute()` so `PgSearchScanPlan::disjunctive_base_score`
+        // can sample and cache any constant base-filter score before leaf `ExecutionState` is consumed.
+        let left_mode = CursorMode::from_plan(&self.inputs.left, self.combiner.uses_left())?;
+        let right_mode = CursorMode::from_plan(&self.inputs.right, self.combiner.uses_right())?;
+
         let left_stream = self.inputs.left.execute(partition, Arc::clone(&context))?;
         let right_stream = self.inputs.right.execute(partition, Arc::clone(&context))?;
 
@@ -1333,8 +1259,6 @@ impl ExecutionPlan for RankJoinExec {
             plan_contains_filter_id(&self.inputs.left, self.left_lookup_filter.expression_id());
         let right_ra_capable =
             plan_contains_filter_id(&self.inputs.right, self.right_lookup_filter.expression_id());
-        let left_mode = CursorMode::from_plan(&self.inputs.left, self.combiner.uses_left());
-        let right_mode = CursorMode::from_plan(&self.inputs.right, self.combiner.uses_right());
 
         let batch_size = context.session_config().batch_size().max(1);
         let baseline_metrics = BaselineMetrics::new(&self.metrics, partition);
@@ -1380,16 +1304,18 @@ impl ExecutionPlan for RankJoinExec {
                     | DataType::Time64(_)
             )
         );
-        // When a 3+ way two-sided scored join combines composite child score expressions (for
-        // example, an associatively regrouped `((score(u) + score(p)) + score(o))` over
-        // `(p INNER o) INNER u`), IEEE-754 floating-point non-associativity can cause
+        // When a two-sided scored join combines composite child score expressions (for example,
+        // an associatively regrouped `((score(u) + score(p)) + score(o))` over `(p INNER o) INNER u`)
+        // or evaluates a multi-op `f32` combiner (e.g. `s_l + s_r + c` or `s_l + s_r + s_l * s_r`),
+        // IEEE-754 floating-point non-associativity or double rounding can cause
         // `combiner.eval(left_score, right_score)` to differ from `output_ordering[0].expr` by a
         // few ULPs. Evaluate `output_ordering[0].expr` directly for candidate ranking and widen
         // the stopping threshold by `EXACT_SCORE_REL_SLACK` so emitted rows match `SortExec`.
         let exact_primary_score = if self.combiner.uses_left()
             && self.combiner.uses_right()
             && (!is_leaf_score_expr(&self.sort_exprs.left.expr)
-                || !is_leaf_score_expr(&self.sort_exprs.right.expr))
+                || !is_leaf_score_expr(&self.sort_exprs.right.expr)
+                || (primary_score_is_f32 && !self.combiner.is_single_leaf_op()))
         {
             Some(ExactPrimaryScoreEval::new(
                 &schema,
@@ -1481,10 +1407,10 @@ impl ExecutionPlan for RankJoinExec {
                     NextIoStep::RaLookup {
                         target_side,
                         keys,
-                        score_threshold,
+                        match_filter,
                     } => {
                         state
-                            .execute_ra_lookup(target_side, &keys, score_threshold)
+                            .execute_ra_lookup(target_side, &keys, match_filter)
                             .await?;
                     }
                     NextIoStep::SaPull(pull_side) => {
@@ -1581,11 +1507,11 @@ struct BufferedRowRef {
 struct HashTableEntry {
     row_ref: BufferedRowRef,
     score: f64,
-    /// `true` when this row arrived via Sorted Access (`SA`), `false` when fetched via
-    /// Random Access (`RA`). In a tagless disjunctive join, `RA`-fetched rows only satisfy
-    /// their table's base filter (not its disjunctive search predicate), so `ingest_ra_batch`
-    /// only pairs `RA` rows with opposite-side entries that have `from_sa == true`.
-    from_sa: bool,
+    /// `true` when this row satisfies its side's search predicate (`SA` rows, all conjunctive
+    /// `RA` rows, and disjunctive `RA` rows whose `DisjunctMatch` column is `true`); `false`
+    /// for base-only disjunctive `RA` rows and unscored `NRJN` `RA` rows. `ingest_ra_batch`
+    /// only pairs `matched == false` rows with opposite-side entries that have `matched == true`.
+    matched: bool,
 }
 
 /// A joined candidate pair waiting in the max-heap until its score clears threshold `T`.
@@ -1651,37 +1577,86 @@ impl Ord for CandidateMatch {
     }
 }
 
-fn plan_has_disjunctive_scan(plan: &Arc<dyn ExecutionPlan>) -> bool {
+/// Collects the synthetic boolean match column names from every `ScanMode::Disjunctive` leaf
+/// in `plan` and computes the upper bound on the score of any unseen base-only (`matched = false`)
+/// row that `plan` can emit via `RA`.
+fn collect_disjunctive_info(plan: &Arc<dyn ExecutionPlan>) -> Option<(Vec<String>, f64)> {
     if let Some(scan) = plan.downcast_ref::<crate::scan::execution_plan::PgSearchScanPlan>() {
-        return scan.is_tagless_disjunctive();
+        let match_col = scan.disjunct_match_column()?;
+        return Some((
+            vec![match_col.to_string()],
+            scan.disjunctive_base_score() as f64,
+        ));
     }
-    plan.children().into_iter().any(plan_has_disjunctive_scan)
+    if let Some(rj) = plan.downcast_ref::<RankJoinExec>() {
+        let left = collect_disjunctive_info(&rj.inputs.left);
+        let right = collect_disjunctive_info(&rj.inputs.right);
+        if left.is_none() && right.is_none() {
+            return None;
+        }
+        let (mut cols, left_bound) = left.unwrap_or_else(|| (Vec::new(), 0.0));
+        let (right_cols, right_bound) = right.unwrap_or_else(|| (Vec::new(), 0.0));
+        cols.extend(right_cols);
+        let bound = rj.combiner.eval(InputScorePair {
+            left: left_bound,
+            right: right_bound,
+        });
+        return Some((cols, bound));
+    }
+    let mut cols = Vec::new();
+    let mut bound = 0.0;
+    let mut found = false;
+    for child in plan.children() {
+        if let Some((child_cols, child_bound)) = collect_disjunctive_info(child) {
+            cols.extend(child_cols);
+            bound = child_bound;
+            found = true;
+        }
+    }
+    found.then_some((cols, bound))
 }
 
 /// Execution mode for one child cursor of [`RankJoinStream`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 enum CursorMode {
     /// Unscored `RA`-only input in a single-sided (`NRJN`) join: `SA` starts exhausted at `0.0`,
-    /// and `RA` rows only pair with the scored side's rows (`from_sa = false`).
+    /// and `RA` rows only pair with the scored side's rows (`matched = false`).
     UnscoredRaOnly,
     /// Scored input in a conjunctive (or field-sorted) join: `SA` is active, and every `RA` row
-    /// satisfies its subtree's required predicates (`from_sa = true`) regardless of whether its
-    /// sort value is `<= 0.0`.
+    /// satisfies its subtree's required predicates (`matched = true`) regardless of its score.
     ScoredConjunctive,
-    /// Scored input in a tagless disjunctive join (`ScanMode::Disjunctive`): `SA` is active, and
-    /// an `RA` row matched its side's disjunctive search predicate iff `score > 0.0`.
-    ScoredDisjunctive,
+    /// Scored input in a disjunctive join (`ScanMode::Disjunctive`): `SA` streams disjunct-matched
+    /// rows only, while `RA` rows signal disjunct membership via `match_col_indices` (decoupled
+    /// from `pdb.score`), and unseen base-only (`matched = false`) rows are bounded by
+    /// `ra_only_score_bound`.
+    ScoredDisjunctive {
+        match_col_indices: Vec<usize>,
+        ra_only_score_bound: f64,
+    },
 }
 
 impl CursorMode {
-    fn from_plan(plan: &Arc<dyn ExecutionPlan>, combiner_uses_side: bool) -> Self {
+    fn from_plan(plan: &Arc<dyn ExecutionPlan>, combiner_uses_side: bool) -> Result<Self> {
         if !combiner_uses_side {
-            Self::UnscoredRaOnly
-        } else if plan_has_disjunctive_scan(plan) {
-            Self::ScoredDisjunctive
-        } else {
-            Self::ScoredConjunctive
+            return Ok(Self::UnscoredRaOnly);
         }
+        if let Some((col_names, ra_only_score_bound)) = collect_disjunctive_info(plan) {
+            let schema = plan.schema();
+            let mut match_col_indices = Vec::with_capacity(col_names.len());
+            for name in &col_names {
+                let idx = schema.index_of(name).map_err(|_| {
+                    DataFusionError::Internal(format!(
+                        "RankJoinExec: missing disjunct match column '{name}' in child schema {schema:?}"
+                    ))
+                })?;
+                match_col_indices.push(idx);
+            }
+            return Ok(Self::ScoredDisjunctive {
+                match_col_indices,
+                ra_only_score_bound,
+            });
+        }
+        Ok(Self::ScoredConjunctive)
     }
 }
 
@@ -1697,8 +1672,10 @@ struct RankedInputCursor {
     ra_capable: bool,
     mode: CursorMode,
     batches: Vec<RecordBatch>,
-    /// Per-row `f64` scores parallel to `batches`, indexed by `[batch_idx][row_idx]`.
-    batch_scores: Vec<Vec<f64>>,
+    /// Per-row disjunct membership flags parallel to `batches`, indexed by `[batch_idx][row_idx]`.
+    batch_matched: Vec<Vec<bool>>,
+    /// Whether this cursor has buffered at least one row with `matched == true`.
+    has_matched_rows: bool,
     /// Hash table indexing all previously buffered rows of this input by join key.
     hash_table: HashMap<OwnedRow, Vec<HashTableEntry>>,
     sa_batch_idx: Option<usize>,
@@ -1711,22 +1688,22 @@ struct RankedInputCursor {
     /// Total number of `SA` rows advanced from this cursor so far.
     sa_rows_advanced: usize,
     /// Distinct keys from `SA` batches in rank order `(key, best_sa_score)` for tracking the
-    /// highest-ranking unresolved key (`s_unres`) for Tier-1 (`score > 0.0`) and
-    /// Tier-2 (`score >= 0.0`) `RA` probes on the opposite side.
+    /// highest-ranking unresolved key (`s_unres`) for Tier-1 (`MatchedOnly`) and Tier-2 (`All`)
+    /// `RA` probes on the opposite side.
     sa_keys_in_order: Vec<(OwnedRow, f64)>,
     /// Maps each queued key in `sa_keys_in_order` to its best recorded score so duplicate keys
     /// with worse or equal scores can be skipped in `O(1)` time without scanning `sa_keys_in_order`.
     sa_queued_keys: HashMap<OwnedRow, f64>,
-    /// Index of the first key in `sa_keys_in_order` not yet probed at all (Tier 1: `score > 0.0`).
+    /// Index of the first key in `sa_keys_in_order` not yet probed at all (Tier 1: `MatchedOnly`).
     next_unresolved_idx: usize,
-    /// Index of the first key in `sa_keys_in_order` not yet probed for `0.0`-score rows (Tier 2).
-    next_zero_unresolved_idx: usize,
+    /// Index of the first key in `sa_keys_in_order` not yet probed for base-only rows (Tier 2: `All`).
+    next_all_unresolved_idx: usize,
     /// Current batch size for `RA` point lookups triggered from this cursor's unresolved `SA` keys.
     /// Starts at [`RA_INITIAL_BATCH_SIZE`] and scales by `topk_retry_scale_factor` after each batch.
     ra_batch_size: usize,
-    /// Keys that have been probed with `score_threshold = Some(0.0)` (`score > 0.0`) against this cursor's child stream.
-    ra_positive_probed_keys: HashSet<OwnedRow>,
-    /// Keys that have been fully probed (`score_threshold = None`, including `0.0`-score rows) against this cursor's child stream.
+    /// Keys that have been probed with `RaMatchFilter::MatchedOnly` against this cursor's child stream.
+    ra_matched_probed_keys: HashSet<OwnedRow>,
+    /// Keys that have been fully probed (`RaMatchFilter::All`, including base-only rows) against this cursor's child stream.
     ra_probed_keys: HashSet<OwnedRow>,
     reservation: MemoryReservation,
     elapsed_compute: Time,
@@ -1755,7 +1732,8 @@ impl RankedInputCursor {
             ra_capable,
             mode,
             batches: Vec::new(),
-            batch_scores: Vec::new(),
+            batch_matched: Vec::new(),
+            has_matched_rows: false,
             hash_table: HashMap::default(),
             sa_batch_idx: None,
             current_batch_scores: Vec::new(),
@@ -1768,17 +1746,94 @@ impl RankedInputCursor {
             sa_keys_in_order: Vec::new(),
             sa_queued_keys: HashMap::default(),
             next_unresolved_idx: 0,
-            next_zero_unresolved_idx: 0,
+            next_all_unresolved_idx: 0,
             ra_batch_size: RA_INITIAL_BATCH_SIZE,
-            ra_positive_probed_keys: HashSet::default(),
+            ra_matched_probed_keys: HashSet::default(),
             ra_probed_keys: HashSet::default(),
             reservation,
             elapsed_compute,
         }
     }
 
-    fn row_score(&self, row_ref: BufferedRowRef) -> f64 {
-        self.batch_scores[row_ref.batch.0][row_ref.row.0]
+    fn is_disjunctive(&self) -> bool {
+        matches!(self.mode, CursorMode::ScoredDisjunctive { .. })
+    }
+
+    fn ra_only_score_bound(&self) -> f64 {
+        match &self.mode {
+            CursorMode::ScoredDisjunctive {
+                ra_only_score_bound,
+                ..
+            } => *ra_only_score_bound,
+            CursorMode::UnscoredRaOnly | CursorMode::ScoredConjunctive => 0.0,
+        }
+    }
+
+    fn can_have_matched_rows(&self) -> bool {
+        match &self.mode {
+            CursorMode::UnscoredRaOnly => false,
+            CursorMode::ScoredConjunctive | CursorMode::ScoredDisjunctive { .. } => {
+                !self.sa_fully_consumed() || self.has_matched_rows
+            }
+        }
+    }
+
+    fn row_matched(&self, row_ref: BufferedRowRef) -> bool {
+        self.batch_matched[row_ref.batch.0][row_ref.row.0]
+    }
+
+    fn evaluate_batch_matched(&self, batch: &RecordBatch, is_sa: bool) -> Result<Vec<bool>> {
+        let num_rows = batch.num_rows();
+        match &self.mode {
+            CursorMode::UnscoredRaOnly => Ok(vec![false; num_rows]),
+            CursorMode::ScoredConjunctive => Ok(vec![true; num_rows]),
+            CursorMode::ScoredDisjunctive {
+                match_col_indices, ..
+            } => {
+                if is_sa {
+                    #[cfg(debug_assertions)]
+                    {
+                        let mut from_cols = vec![false; num_rows];
+                        for &col_idx in match_col_indices {
+                            if let Some(col) = batch
+                                .column(col_idx)
+                                .as_any()
+                                .downcast_ref::<BooleanArray>()
+                            {
+                                for (row_idx, slot) in from_cols.iter_mut().enumerate() {
+                                    if !col.is_null(row_idx) && col.value(row_idx) {
+                                        *slot = true;
+                                    }
+                                }
+                            }
+                        }
+                        debug_assert!(
+                            from_cols.iter().all(|&m| m),
+                            "SA batch on ScoredDisjunctive cursor contained an unmatched row"
+                        );
+                    }
+                    return Ok(vec![true; num_rows]);
+                }
+                let mut matched = vec![false; num_rows];
+                for &col_idx in match_col_indices {
+                    let col = batch
+                        .column(col_idx)
+                        .as_any()
+                        .downcast_ref::<BooleanArray>()
+                        .ok_or_else(|| {
+                            DataFusionError::Internal(format!(
+                                "RankJoinStream: disjunct match column at index {col_idx} is not BooleanArray"
+                            ))
+                        })?;
+                    for (row_idx, slot) in matched.iter_mut().enumerate() {
+                        if !col.is_null(row_idx) && col.value(row_idx) {
+                            *slot = true;
+                        }
+                    }
+                }
+                Ok(matched)
+            }
+        }
     }
 
     fn has_buffered_rows(&self) -> bool {
@@ -1796,25 +1851,25 @@ impl RankedInputCursor {
             .saturating_sub(self.next_unresolved_idx)
     }
 
-    /// Advances `next_unresolved_idx` past keys already in `opposite_positive_probed` or `opposite_probed`,
-    /// and advances `next_zero_unresolved_idx` past keys already in `opposite_probed`.
+    /// Advances `next_unresolved_idx` past keys already in `opposite_matched_probed` or `opposite_probed`,
+    /// and advances `next_all_unresolved_idx` past keys already in `opposite_probed`.
     fn skip_probed_keys(
         &mut self,
-        opposite_positive_probed: &HashSet<OwnedRow>,
+        opposite_matched_probed: &HashSet<OwnedRow>,
         opposite_probed: &HashSet<OwnedRow>,
     ) {
         while self.next_unresolved_idx < self.sa_keys_in_order.len() {
             let (key, _) = &self.sa_keys_in_order[self.next_unresolved_idx];
-            if opposite_positive_probed.contains(key) || opposite_probed.contains(key) {
+            if opposite_matched_probed.contains(key) || opposite_probed.contains(key) {
                 self.next_unresolved_idx += 1;
             } else {
                 break;
             }
         }
-        while self.next_zero_unresolved_idx < self.sa_keys_in_order.len() {
-            let (key, _) = &self.sa_keys_in_order[self.next_zero_unresolved_idx];
+        while self.next_all_unresolved_idx < self.sa_keys_in_order.len() {
+            let (key, _) = &self.sa_keys_in_order[self.next_all_unresolved_idx];
             if opposite_probed.contains(key) {
-                self.next_zero_unresolved_idx += 1;
+                self.next_all_unresolved_idx += 1;
             } else {
                 break;
             }
@@ -1825,19 +1880,19 @@ impl RankedInputCursor {
     /// probed at all via `RA` (neither Tier-1 nor Tier-2) on the opposite side.
     fn top_unresolved_score(
         &self,
-        opposite_positive_probed: &HashSet<OwnedRow>,
+        opposite_matched_probed: &HashSet<OwnedRow>,
         opposite_probed: &HashSet<OwnedRow>,
     ) -> Option<f64> {
         self.sa_keys_in_order[self.next_unresolved_idx..]
             .iter()
-            .find(|(k, _)| !opposite_positive_probed.contains(k) && !opposite_probed.contains(k))
+            .find(|(k, _)| !opposite_matched_probed.contains(k) && !opposite_probed.contains(k))
             .map(|(_, s)| *s)
     }
 
     /// Returns the score of the highest-ranked `SA` row whose join key has not yet been
-    /// probed for `0.0`-score rows (Tier-2) on the opposite side.
-    fn top_zero_unresolved_score(&self, opposite_probed: &HashSet<OwnedRow>) -> Option<f64> {
-        self.sa_keys_in_order[self.next_zero_unresolved_idx..]
+    /// probed for base-only rows (Tier-2 `RaMatchFilter::All`) on the opposite side.
+    fn top_all_unresolved_score(&self, opposite_probed: &HashSet<OwnedRow>) -> Option<f64> {
+        self.sa_keys_in_order[self.next_all_unresolved_idx..]
             .iter()
             .find(|(k, _)| !opposite_probed.contains(k))
             .map(|(_, s)| *s)
@@ -1853,11 +1908,11 @@ impl RankedInputCursor {
         self.ra_batch_size = (self.ra_batch_size * retry_scale).min(max_chunk);
     }
 
-    /// Pops up to `self.ra_batch_size` distinct unresolved `SA` keys for a Tier-1 (`score > 0.0`)
-    /// `RA` probe, marking them in `opposite_positive_probed`.
-    fn pop_positive_unresolved_keys(
+    /// Pops up to `self.ra_batch_size` distinct unresolved `SA` keys for a Tier-1
+    /// (`RaMatchFilter::MatchedOnly`) `RA` probe, marking them in `opposite_matched_probed`.
+    fn pop_matched_unresolved_keys(
         &mut self,
-        opposite_positive_probed: &mut HashSet<OwnedRow>,
+        opposite_matched_probed: &mut HashSet<OwnedRow>,
         opposite_probed: &HashSet<OwnedRow>,
     ) -> Vec<OwnedRow> {
         let max_keys = self.ra_batch_size;
@@ -1865,43 +1920,43 @@ impl RankedInputCursor {
         while self.next_unresolved_idx < self.sa_keys_in_order.len() && out.len() < max_keys {
             let (key, _) = &self.sa_keys_in_order[self.next_unresolved_idx];
             self.next_unresolved_idx += 1;
-            if !opposite_probed.contains(key) && opposite_positive_probed.insert(key.clone()) {
+            if !opposite_probed.contains(key) && opposite_matched_probed.insert(key.clone()) {
                 out.push(key.clone());
             }
         }
-        self.skip_probed_keys(opposite_positive_probed, opposite_probed);
+        self.skip_probed_keys(opposite_matched_probed, opposite_probed);
         if !out.is_empty() {
             self.scale_ra_batch_size();
         }
         out
     }
 
-    /// Pops up to `self.ra_batch_size` distinct unresolved `SA` keys whose Tier-2 (`score = 0.0`
-    /// on the opposite side) rank bound is `>= cutoff`, marking them in both `opposite_probed`
-    /// and `opposite_positive_probed`.
+    /// Pops up to `self.ra_batch_size` distinct unresolved `SA` keys whose Tier-2
+    /// (`RaMatchFilter::All` on the opposite side) rank bound satisfies `include_score`,
+    /// marking them in both `opposite_probed` and `opposite_matched_probed`.
     fn pop_all_unresolved_keys(
         &mut self,
-        opposite_positive_probed: &mut HashSet<OwnedRow>,
+        opposite_matched_probed: &mut HashSet<OwnedRow>,
         opposite_probed: &mut HashSet<OwnedRow>,
         mut include_score: impl FnMut(f64) -> bool,
     ) -> Vec<OwnedRow> {
         let max_keys = self.ra_batch_size;
         let mut out = Vec::new();
-        while self.next_zero_unresolved_idx < self.sa_keys_in_order.len() && out.len() < max_keys {
-            let (key, score) = &self.sa_keys_in_order[self.next_zero_unresolved_idx];
+        while self.next_all_unresolved_idx < self.sa_keys_in_order.len() && out.len() < max_keys {
+            let (key, score) = &self.sa_keys_in_order[self.next_all_unresolved_idx];
             if !out.is_empty() && !include_score(*score) {
                 break;
             }
-            self.next_zero_unresolved_idx += 1;
-            opposite_positive_probed.insert(key.clone());
+            self.next_all_unresolved_idx += 1;
+            opposite_matched_probed.insert(key.clone());
             if opposite_probed.insert(key.clone()) {
                 out.push(key.clone());
             }
         }
-        if self.next_unresolved_idx < self.next_zero_unresolved_idx {
-            self.next_unresolved_idx = self.next_zero_unresolved_idx;
+        if self.next_unresolved_idx < self.next_all_unresolved_idx {
+            self.next_unresolved_idx = self.next_all_unresolved_idx;
         }
-        self.skip_probed_keys(opposite_positive_probed, opposite_probed);
+        self.skip_probed_keys(opposite_matched_probed, opposite_probed);
         if !out.is_empty() {
             self.scale_ra_batch_size();
         }
@@ -2006,6 +2061,7 @@ impl RankedInputCursor {
     fn ingest_sa_batch(&mut self, batch: RecordBatch) -> Result<()> {
         let _timer = self.elapsed_compute.timer();
         let (scores, keys) = self.evaluate_batch(&batch)?;
+        let matched = self.evaluate_batch_matched(&batch, true)?;
         Self::reserve_batch_memory(&mut self.reservation, &batch, &scores, &keys)?;
         if self.top_score.is_none()
             && let Some(&first_score) = scores.first()
@@ -2014,9 +2070,12 @@ impl RankedInputCursor {
             self.bottom_score = Some(first_score);
         }
 
+        if matched.iter().any(|&m| m) {
+            self.has_matched_rows = true;
+        }
         let batch_idx = self.batches.len();
         self.batches.push(batch);
-        self.batch_scores.push(scores.clone());
+        self.batch_matched.push(matched);
         self.sa_batch_idx = Some(batch_idx);
         self.current_batch_scores = scores;
         self.current_batch_keys = keys;
@@ -2024,9 +2083,9 @@ impl RankedInputCursor {
         Ok(())
     }
 
-    /// Records a key in `sa_keys_in_order` while maintaining this cursor's rank order
+    /// Records a matched key in `sa_keys_in_order` while maintaining this cursor's rank order
     /// (`descending` or `ascending`).
-    fn record_positive_key(&mut self, key: OwnedRow, score: f64) {
+    fn record_sa_key(&mut self, key: OwnedRow, score: f64) {
         let descending = self.sort_expr.options.descending;
         let is_better_or_eq = |a: f64, b: f64| if descending { a >= b } else { a <= b };
         let is_strictly_better = |a: f64, b: f64| if descending { a > b } else { a < b };
@@ -2045,7 +2104,7 @@ impl RankedInputCursor {
                 };
                 self.sa_keys_in_order.insert(pos, (key, score));
                 self.next_unresolved_idx = self.next_unresolved_idx.min(pos);
-                self.next_zero_unresolved_idx = self.next_zero_unresolved_idx.min(pos);
+                self.next_all_unresolved_idx = self.next_all_unresolved_idx.min(pos);
             }
             std::collections::hash_map::Entry::Occupied(mut entry) => {
                 if is_strictly_better(score, *entry.get()) {
@@ -2060,7 +2119,7 @@ impl RankedInputCursor {
                         .partition_point(|(_, s)| is_better_or_eq(*s, score));
                     self.sa_keys_in_order.insert(pos, (key, score));
                     self.next_unresolved_idx = self.next_unresolved_idx.min(pos);
-                    self.next_zero_unresolved_idx = self.next_zero_unresolved_idx.min(pos);
+                    self.next_all_unresolved_idx = self.next_all_unresolved_idx.min(pos);
                 }
             }
         }
@@ -2079,7 +2138,7 @@ impl RankedInputCursor {
             && let Some(k) = key
             && !opposite_probed.contains(&k)
         {
-            self.record_positive_key(k, score);
+            self.record_sa_key(k, score);
         }
     }
 }
@@ -2107,7 +2166,7 @@ enum NextIoStep {
     RaLookup {
         target_side: AdvanceSide,
         keys: Vec<OwnedRow>,
-        score_threshold: Option<f32>,
+        match_filter: RaMatchFilter,
     },
     /// Pull the next Sorted Access (`SA`) batch from `side`.
     SaPull(AdvanceSide),
@@ -2115,55 +2174,50 @@ enum NextIoStep {
     Exhausted,
 }
 
-/// Detailed upper bounds across Tier-1 (`score > 0.0`) and Tier-2 (`score = 0.0`) `RA` probes
+/// Detailed upper bounds across Tier-1 (`MatchedOnly`) and Tier-2 (`All`) `RA` probes
 /// and `SA` cursor advancement.
 struct DetailedBounds {
-    u_ra_l_pos: f64,
-    u_ra_l_zero: f64,
-    u_ra_r_pos: f64,
-    u_ra_r_zero: f64,
+    u_ra_l_matched: f64,
+    u_ra_l_all: f64,
+    u_ra_r_matched: f64,
+    u_ra_r_all: f64,
     u_sa: f64,
 }
 
 /// Tracks cascading parent lookup keys already queried on a child side of a nested [`RankJoinExec`],
-/// avoiding redundant leaf queries when a parent issues a Tier-1 (`score_threshold = Some(0.0)`)
-/// lookup (which may already widen to `target_thresh = None` on `target_side`) followed by a
-/// Tier-2 (`score_threshold = None`) lookup for the same keys.
+/// avoiding redundant leaf queries when a parent issues a Tier-1 (`MatchedOnly`) lookup (which
+/// may already widen to `RaMatchFilter::All` on `target_side`) followed by a Tier-2 (`All`) lookup
+/// for the same keys.
 #[derive(Default, Clone)]
 struct ParentTargetProbedKeys {
-    /// Keys already queried on this target side with `target_thresh = Some(0.0)`.
-    positive_probed: HashSet<Vec<ScalarValue>>,
-    /// Keys already queried on this target side with `target_thresh = None` (all rows fetched).
+    /// Keys already queried on this target side with `RaMatchFilter::MatchedOnly`.
+    matched_probed: HashSet<Vec<ScalarValue>>,
+    /// Keys already queried on this target side with `RaMatchFilter::All`.
     all_probed: HashSet<Vec<ScalarValue>>,
 }
 
 impl ParentTargetProbedKeys {
-    /// Filters `keys` to those not yet probed at `target_thresh`, recording the returned
-    /// keys as probed at `target_thresh`.
+    /// Filters `keys` to those not yet probed at `target_filter`, recording the returned
+    /// keys as probed at `target_filter`.
     fn take_unprobed_keys(
         &mut self,
         keys: &[Vec<ScalarValue>],
-        target_thresh: Option<f32>,
+        target_filter: RaMatchFilter,
     ) -> Vec<Vec<ScalarValue>> {
         let mut out = Vec::new();
         for key in keys {
             if self.all_probed.contains(key) {
                 continue;
             }
-            match target_thresh {
-                None => {
-                    self.positive_probed.insert(key.clone());
+            match target_filter {
+                RaMatchFilter::All => {
+                    self.matched_probed.insert(key.clone());
                     if self.all_probed.insert(key.clone()) {
                         out.push(key.clone());
                     }
                 }
-                Some(t) if t <= 0.0 => {
-                    if self.positive_probed.insert(key.clone()) {
-                        out.push(key.clone());
-                    }
-                }
-                Some(_) => {
-                    if !self.positive_probed.contains(key) {
+                RaMatchFilter::MatchedOnly => {
+                    if self.matched_probed.insert(key.clone()) {
                         out.push(key.clone());
                     }
                 }
@@ -2242,14 +2296,15 @@ fn is_leaf_score_expr(expr: &Arc<dyn PhysicalExpr>) -> bool {
     false
 }
 
-/// Relative threshold slack used when candidates are ranked by exact `output_ordering[0]`
-/// while upper bounds are computed via a regrouped `ScoreCombiner`. Matches the `1e-5` safety
-/// margin in [`ScoreCombiner::threshold_for`] (~80 `f32` ULPs).
+/// Relative threshold slack (~80 `f32` ULPs) used when candidates are ranked by exact
+/// `output_ordering[0]` while upper bounds are computed via a regrouped or multi-op
+/// `ScoreCombiner`.
 const EXACT_SCORE_REL_SLACK: f64 = 1e-5;
 
-/// Exact `output_ordering[0]` candidate evaluation and threshold slack for 3+ way two-sided scored
-/// joins whose combined score may differ from `output_ordering[0]` by IEEE-754 rounding under
-/// associative regrouping.
+/// Exact `output_ordering[0]` candidate evaluation and threshold slack for two-sided scored joins
+/// whose combined `ScoreCombiner` evaluation may differ from `output_ordering[0]` by IEEE-754
+/// rounding (associative regrouping in 3+ way joins or multi-op `f32` combiners such as
+/// `s_l + s_r + c`).
 struct ExactPrimaryScoreEval {
     eval_schema: SchemaRef,
     referenced_cols: HashSet<usize>,
@@ -2379,67 +2434,137 @@ impl RankJoinStream {
         )
     }
 
-    fn compute_side_ra_bounds(&self, side: AdvanceSide, opp_bound: Option<f64>) -> (f64, f64) {
+    fn compute_side_ra_bounds(&self, side: AdvanceSide) -> (f64, f64) {
         let (cursor, opp_cursor) = self.cursors(side);
         if opp_cursor.sa_fully_consumed() && !opp_cursor.ra_capable {
-            (f64::NEG_INFINITY, f64::NEG_INFINITY)
-        } else if !opp_cursor.ra_capable {
+            return (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        }
+        if !opp_cursor.ra_capable {
+            let opp_bound = (!opp_cursor.sa_fully_consumed())
+                .then_some(opp_cursor.bottom_score)
+                .flatten();
             let u = match (cursor.top_score, opp_bound) {
                 (Some(s), Some(opp)) => {
                     self.to_rank_value(self.combiner.eval(InputScorePair::for_side(side, s, opp)))
                 }
                 _ => f64::NEG_INFINITY,
             };
-            (u, f64::NEG_INFINITY)
-        } else {
-            let s_pos = cursor.top_unresolved_score(
-                &opp_cursor.ra_positive_probed_keys,
-                &opp_cursor.ra_probed_keys,
-            );
-            let s_zero = cursor.top_zero_unresolved_score(&opp_cursor.ra_probed_keys);
-            let u_pos = match (s_pos, opp_bound) {
-                (Some(s), Some(opp)) if opp > 0.0 => {
-                    self.to_rank_value(self.combiner.eval(InputScorePair::for_side(side, s, opp)))
-                }
-                _ => f64::NEG_INFINITY,
-            };
-            let u_zero = match (s_zero, opp_bound) {
-                (Some(s), Some(_)) => {
-                    self.to_rank_value(self.combiner.eval(InputScorePair::for_side(side, s, 0.0)))
-                }
-                _ => f64::NEG_INFINITY,
-            };
-            (u_pos, u_zero)
+            return (u, f64::NEG_INFINITY);
+        }
+
+        match opp_cursor.mode {
+            // Disjunctive opposite side: two distinct RA tiers:
+            // - Tier 1 (`MatchedOnly`): unseen disjunct-matched rows on `opp`, bounded by
+            //   `opp.bottom_score` while `!opp.sa_fully_consumed()`.
+            // - Tier 2 (`All`): unseen base-only (`matched = false`) rows on `opp`, bounded by
+            //   `opp.ra_only_score_bound` whenever `opp.ra_capable`.
+            CursorMode::ScoredDisjunctive {
+                ra_only_score_bound,
+                ..
+            } => {
+                let s_matched = cursor.top_unresolved_score(
+                    &opp_cursor.ra_matched_probed_keys,
+                    &opp_cursor.ra_probed_keys,
+                );
+                let s_all = cursor.top_all_unresolved_score(&opp_cursor.ra_probed_keys);
+                let opp_sa_bound = (!opp_cursor.sa_fully_consumed())
+                    .then_some(opp_cursor.bottom_score)
+                    .flatten();
+                let u_matched = match (s_matched, opp_sa_bound) {
+                    (Some(s), Some(opp)) => self
+                        .to_rank_value(self.combiner.eval(InputScorePair::for_side(side, s, opp))),
+                    _ => f64::NEG_INFINITY,
+                };
+                let u_all = match s_all {
+                    Some(s) => self.to_rank_value(self.combiner.eval(InputScorePair::for_side(
+                        side,
+                        s,
+                        ra_only_score_bound,
+                    ))),
+                    None => f64::NEG_INFINITY,
+                };
+                (u_matched, u_all)
+            }
+            // Conjunctive opposite side: every matching row is streamed by `SA`, so a single
+            // `RaMatchFilter::All` probe per key resolves all matching rows on `opp`.
+            CursorMode::ScoredConjunctive => {
+                let s_all = cursor.top_all_unresolved_score(&opp_cursor.ra_probed_keys);
+                let opp_bound = (!opp_cursor.sa_fully_consumed())
+                    .then_some(opp_cursor.bottom_score)
+                    .flatten();
+                let u_all = match (s_all, opp_bound) {
+                    (Some(s), Some(opp)) => self
+                        .to_rank_value(self.combiner.eval(InputScorePair::for_side(side, s, opp))),
+                    _ => f64::NEG_INFINITY,
+                };
+                (f64::NEG_INFINITY, u_all)
+            }
+            CursorMode::UnscoredRaOnly => {
+                let s_all = cursor.top_all_unresolved_score(&opp_cursor.ra_probed_keys);
+                let u_all = match s_all {
+                    Some(s) => self
+                        .to_rank_value(self.combiner.eval(InputScorePair::for_side(side, s, 0.0))),
+                    None => f64::NEG_INFINITY,
+                };
+                (f64::NEG_INFINITY, u_all)
+            }
         }
     }
 
     /// Computes detailed upper bounds on the `rank_value` of any unseen pair:
-    /// - `u_ra_l_pos`: `Left` unprobed row + `Right` unseen positive-score row (`score > 0.0`),
-    /// - `u_ra_l_zero`: `Left` zero-unprobed row + `Right` unseen `0.0`-score row,
-    /// - `u_ra_r_pos`: `Left` unseen positive-score row (`score > 0.0`) + `Right` unprobed row,
-    /// - `u_ra_r_zero`: `Left` unseen `0.0`-score row + `Right` zero-unprobed row,
+    /// - `u_ra_l_matched`: `Left` unprobed row + `Right` unseen disjunct-matched row,
+    /// - `u_ra_l_all`: `Left` base-unprobed row + `Right` unseen base-only (or conjunctive) row,
+    /// - `u_ra_r_matched`: `Left` unseen disjunct-matched row + `Right` unprobed row,
+    /// - `u_ra_r_all`: `Left` unseen base-only (or conjunctive) row + `Right` base-unprobed row,
     /// - `u_sa`: `Left` unseen row + `Right` unseen row.
     fn compute_detailed_bounds(&self) -> DetailedBounds {
-        let cursor_bound = |cursor: &RankedInputCursor| {
-            if !cursor.sa_fully_consumed() {
-                cursor.bottom_score
-            } else if cursor.ra_capable {
-                Some(0.0)
-            } else {
-                None
-            }
-        };
-        let left_bound = cursor_bound(&self.left_cursor);
-        let right_bound = cursor_bound(&self.right_cursor);
-
-        let (u_ra_l_pos, u_ra_l_zero) = self.compute_side_ra_bounds(AdvanceSide::Left, right_bound);
-        let (u_ra_r_pos, u_ra_r_zero) = self.compute_side_ra_bounds(AdvanceSide::Right, left_bound);
+        let (u_ra_l_matched, u_ra_l_all) = self.compute_side_ra_bounds(AdvanceSide::Left);
+        let (u_ra_r_matched, u_ra_r_all) = self.compute_side_ra_bounds(AdvanceSide::Right);
 
         let u_sa = if self.left_cursor.sa_fully_consumed() && self.right_cursor.sa_fully_consumed()
         {
             f64::NEG_INFINITY
+        } else if self.left_cursor.is_disjunctive() && self.right_cursor.is_disjunctive() {
+            // Any unseen valid pair `(l, r)` in `unseen Left x unseen Right` must match a
+            // disjunct on at least one side: `(matched L, matched R)`, `(matched L, base-only R)`,
+            // or `(base-only L, matched R)`.
+            let l_m = (!self.left_cursor.sa_fully_consumed())
+                .then_some(self.left_cursor.bottom_score)
+                .flatten();
+            let r_m = (!self.right_cursor.sa_fully_consumed())
+                .then_some(self.right_cursor.bottom_score)
+                .flatten();
+            let l_u = self
+                .left_cursor
+                .ra_capable
+                .then_some(self.left_cursor.ra_only_score_bound());
+            let r_u = self
+                .right_cursor
+                .ra_capable
+                .then_some(self.right_cursor.ra_only_score_bound());
+            let mut bound = f64::NEG_INFINITY;
+            for pair in [(l_m, r_m), (l_m, r_u), (l_u, r_m)] {
+                if let (Some(l), Some(r)) = pair {
+                    let v = self
+                        .to_rank_value(self.combiner.eval(InputScorePair { left: l, right: r }));
+                    bound = bound.max(v);
+                }
+            }
+            bound
         } else {
-            match (left_bound, right_bound) {
+            let cursor_bound = |cursor: &RankedInputCursor| {
+                if !cursor.sa_fully_consumed() {
+                    cursor.bottom_score
+                } else if cursor.ra_capable {
+                    Some(cursor.ra_only_score_bound())
+                } else {
+                    None
+                }
+            };
+            match (
+                cursor_bound(&self.left_cursor),
+                cursor_bound(&self.right_cursor),
+            ) {
                 (Some(l), Some(r)) => {
                     self.to_rank_value(self.combiner.eval(InputScorePair { left: l, right: r }))
                 }
@@ -2448,10 +2573,10 @@ impl RankJoinStream {
         };
 
         DetailedBounds {
-            u_ra_l_pos,
-            u_ra_l_zero,
-            u_ra_r_pos,
-            u_ra_r_zero,
+            u_ra_l_matched,
+            u_ra_l_all,
+            u_ra_r_matched,
+            u_ra_r_all,
             u_sa,
         }
     }
@@ -2464,8 +2589,8 @@ impl RankJoinStream {
     fn compute_bounds(&self) -> (f64, f64, f64) {
         let b = self.compute_detailed_bounds();
         (
-            b.u_ra_l_pos.max(b.u_ra_l_zero),
-            b.u_ra_r_pos.max(b.u_ra_r_zero),
+            b.u_ra_l_matched.max(b.u_ra_l_all),
+            b.u_ra_r_matched.max(b.u_ra_r_all),
             b.u_sa,
         )
     }
@@ -2564,7 +2689,7 @@ impl RankJoinStream {
     }
 
     /// Inserts all rows of the newly pulled `SA` batch on `side` into `side`'s hash table
-    /// (`from_sa: true`) and pairs them with existing entries in the opposite hash table.
+    /// (`matched: true`) and pairs them with existing entries in the opposite hash table.
     fn insert_current_sa_batch_into_hash_table(&mut self, side: AdvanceSide) -> Result<()> {
         let elapsed_compute = self.elapsed_compute.clone();
         let _timer = elapsed_compute.timer();
@@ -2628,7 +2753,7 @@ impl RankJoinStream {
                     .push(HashTableEntry {
                         row_ref,
                         score,
-                        from_sa: true,
+                        matched: true,
                     });
             }
         }
@@ -2641,12 +2766,13 @@ impl RankJoinStream {
     /// Ingests a `RecordBatch` returned from a Random Access (`RA`) point lookup on `side`
     /// without modifying `side`'s `SA` cursor state or `bottom_score`.
     ///
-    /// Zero-score `RA` rows (`score <= 0.0`) are only paired with opposite-side hash table entries
-    /// that arrived via `SA` (`entry.from_sa == true`), preventing `(RA_only, RA_only)` pairs that
-    /// satisfy neither side's disjunctive search predicate when join keys are non-unique.
-    /// Positive-score `RA` rows (`score > 0.0`) matched their own table's search query (and were
-    /// added to `emitted_docs`, so `SA` will not re-emit them), so they are treated as `from_sa`
-    /// and recorded in `sa_keys_in_order` for Tier-2 probing on the opposite side.
+    /// Unmatched `RA` rows (`matched == false`, read from `CursorMode::ScoredDisjunctive`'s
+    /// explicit boolean match column rather than inferred from `score`) are only paired with
+    /// opposite-side hash table entries that matched (`entry.matched == true`), preventing
+    /// `(base-only, base-only)` pairs that satisfy neither side's disjunctive search predicate
+    /// when join keys are non-unique. Matched `RA` rows (`matched == true`, which were added to
+    /// `emitted_docs`, so `SA` will not re-emit them) are stored with `matched: true` and recorded
+    /// in `sa_keys_in_order` for Tier-2 probing on the opposite side.
     fn ingest_ra_batch(&mut self, side: AdvanceSide, batch: RecordBatch) -> Result<()> {
         if batch.num_rows() == 0 {
             return Ok(());
@@ -2663,15 +2789,19 @@ impl RankJoinStream {
                 AdvanceSide::Right => (&mut self.right_cursor, &self.left_cursor),
             };
             let (scores, keys) = cursor.evaluate_batch(&batch)?;
+            let matched_flags = cursor.evaluate_batch_matched(&batch, false)?;
             RankedInputCursor::reserve_batch_memory(
                 &mut cursor.reservation,
                 &batch,
                 &scores,
                 &keys,
             )?;
+            if matched_flags.iter().any(|&m| m) {
+                cursor.has_matched_rows = true;
+            }
             let batch_idx = cursor.batches.len();
             cursor.batches.push(batch);
-            cursor.batch_scores.push(scores.clone());
+            cursor.batch_matched.push(matched_flags.clone());
             for (row_idx, (score, key_opt)) in scores.into_iter().zip(keys).enumerate() {
                 let Some(key) = key_opt else {
                     continue;
@@ -2680,13 +2810,9 @@ impl RankJoinStream {
                     batch: BatchIndex(batch_idx),
                     row: RowIndex(row_idx),
                 };
-                let from_sa = match cursor.mode {
-                    CursorMode::UnscoredRaOnly => false,
-                    CursorMode::ScoredConjunctive => true,
-                    CursorMode::ScoredDisjunctive => score > 0.0,
-                };
+                let row_matched = matched_flags[row_idx];
                 if let Some(matches) = opp_cursor.hash_table.get(&key) {
-                    for opp_entry in matches.iter().filter(|e| from_sa || e.from_sa) {
+                    for opp_entry in matches.iter().filter(|e| row_matched || e.matched) {
                         let seq = self.next_sequence;
                         self.next_sequence += 1;
                         let rank_value = if use_exact_rank {
@@ -2716,8 +2842,9 @@ impl RankJoinStream {
                         }
                     }
                 }
-                if from_sa && opp_cursor.ra_capable && !opp_cursor.ra_probed_keys.contains(&key) {
-                    cursor.record_positive_key(key.clone(), score);
+                if row_matched && opp_cursor.ra_capable && !opp_cursor.ra_probed_keys.contains(&key)
+                {
+                    cursor.record_sa_key(key.clone(), score);
                 }
                 cursor
                     .hash_table
@@ -2726,7 +2853,7 @@ impl RankJoinStream {
                     .push(HashTableEntry {
                         row_ref,
                         score,
-                        from_sa,
+                        matched: row_matched,
                     });
             }
         }
@@ -2737,13 +2864,13 @@ impl RankJoinStream {
     }
 
     /// Finds all buffered rows in `target_side` across all retained batches that satisfy `lookup`
-    /// and (when `target_thresh` is `Some(t)`) have `score > t`, returning their
-    /// `(BufferedRowRef, join_key)` pairs.
+    /// and (when `target_filter == RaMatchFilter::MatchedOnly`) have `matched == true`, returning
+    /// their `(BufferedRowRef, join_key)` pairs.
     fn find_matching_buffered_rows(
         &self,
         target_side: AdvanceSide,
         lookup: &RankLookupPhysicalExpr,
-        target_thresh: Option<f32>,
+        target_filter: RaMatchFilter,
     ) -> Result<Vec<(BufferedRowRef, OwnedRow)>> {
         let _timer = self.elapsed_compute.timer();
         let cursor = self.cursor(target_side);
@@ -2771,12 +2898,10 @@ impl RankJoinStream {
                 .map(|expr| expr.evaluate(batch)?.into_array(num_rows))
                 .collect::<Result<_>>()?;
             let rows = cursor.key_converter.convert_columns(&key_arrays)?;
-            let scores = &cursor.batch_scores[batch_idx];
-            for (row_idx, &score) in scores.iter().enumerate().take(num_rows) {
+            let matched_flags = &cursor.batch_matched[batch_idx];
+            for (row_idx, &is_matched) in matched_flags.iter().enumerate().take(num_rows) {
                 if !mask.is_null(row_idx) && mask.value(row_idx) {
-                    if let Some(t) = target_thresh
-                        && (score as f32) <= t
-                    {
+                    if target_filter == RaMatchFilter::MatchedOnly && !is_matched {
                         continue;
                     }
                     if key_arrays.iter().any(|arr| arr.is_null(row_idx)) {
@@ -2821,14 +2946,13 @@ impl RankJoinStream {
         None
     }
 
-    /// Performs a batched Random Access (`RA`) lookup on `side` for `keys` with optional
-    /// strict `score_threshold` pushdown and ingests any returned rows into `side`'s hash
-    /// table and `candidate_heap`.
+    /// Performs a batched Random Access (`RA`) lookup on `side` for `keys` with `match_filter`
+    /// and ingests any returned rows into `side`'s hash table and `candidate_heap`.
     async fn execute_ra_lookup(
         &mut self,
         side: AdvanceSide,
         keys: &[OwnedRow],
-        score_threshold: Option<f32>,
+        match_filter: RaMatchFilter,
     ) -> Result<()> {
         if keys.is_empty() {
             return Ok(());
@@ -2839,7 +2963,7 @@ impl RankJoinStream {
             (cursor.key_exprs.clone(), Arc::clone(&cursor.lookup_filter))
         };
         let lookup_expr = Arc::new(
-            RankLookupPhysicalExpr::new(key_exprs, scalars).with_score_threshold(score_threshold),
+            RankLookupPhysicalExpr::new(key_exprs, scalars).with_match_filter(match_filter),
         );
         update_lookup_filter(&lookup_filter, lookup_expr)?;
 
@@ -2871,41 +2995,37 @@ impl RankJoinStream {
         lookup: RankLookupPhysicalExpr,
     ) -> Result<RecordBatch> {
         let opposite_side = target_side.opposite();
-        // Deflate positive parent thresholds by `EXACT_SCORE_REL_SLACK` when this join uses a
-        // regrouped combiner so `combiner.eval(...)` rounding never prunes a row whose exact
-        // `output_ordering[0]` score exceeds `pt`.
-        let parent_thresh = lookup.score_threshold().map(|pt| {
-            if self.exact_primary_score.is_some() && pt > 0.0 {
-                let deflated = ((pt as f64) / (1.0 + EXACT_SCORE_REL_SLACK)) as f32;
-                deflated.min(pt.next_down()).max(0.0)
-            } else {
-                pt
+        let parent_filter = lookup.match_filter();
+
+        // When the parent requests `MatchedOnly` (`left.matched || right.matched`), we only need
+        // base-only rows from `target_side` if `opposite_side` might hold a matched partner.
+        let target_filter = match parent_filter {
+            RaMatchFilter::All => RaMatchFilter::All,
+            RaMatchFilter::MatchedOnly => {
+                if self.cursor(target_side).is_disjunctive()
+                    && !self.cursor(opposite_side).can_have_matched_rows()
+                {
+                    RaMatchFilter::MatchedOnly
+                } else {
+                    RaMatchFilter::All
+                }
             }
-        });
-        let target_thresh = parent_thresh.and_then(|pt| {
-            if !self.initialized {
-                return None;
-            }
-            let max_opp = self.cursor(opposite_side).top_score.unwrap_or(0.0);
-            self.combiner.threshold_for(target_side, pt, max_opp)
-        });
+        };
 
         if self.cursor(target_side).ra_capable {
-            // Filter out keys that were already queried on `target_side` at an equal or looser
-            // `target_thresh` (for example, when a parent's Tier-1 `Some(0.0)` lookup already
-            // widened to `target_thresh = None` on `target_side` and fetched all matching rows).
+            // Filter out keys already queried on `target_side` at an equal or looser filter
+            // (e.g. a parent's Tier-1 `MatchedOnly` lookup that widened to `All` on `target_side`).
             let unprobed_target_keys = self.parent_target_probed[filter_idx]
-                .take_unprobed_keys(lookup.keys(), target_thresh);
+                .take_unprobed_keys(lookup.keys(), target_filter);
             let active_pf = Arc::clone(&self.parent_lookup_filters[filter_idx].1);
             if unprobed_target_keys.is_empty() {
                 let _ = update_lookup_filter(&active_pf, lit(true));
             } else {
-                if target_thresh != lookup.score_threshold()
+                if target_filter != lookup.match_filter()
                     || unprobed_target_keys.len() != lookup.keys().len()
                 {
-                    let target_lookup: Arc<dyn PhysicalExpr> = Arc::new(
-                        lookup.with_keys_and_threshold(unprobed_target_keys, target_thresh),
-                    );
+                    let target_lookup: Arc<dyn PhysicalExpr> =
+                        Arc::new(lookup.with_keys_and_filter(unprobed_target_keys, target_filter));
                     let _ = update_lookup_filter(&active_pf, target_lookup);
                 }
                 let next_res = self.cursor_mut(target_side).stream.next().await;
@@ -2927,79 +3047,81 @@ impl RankJoinStream {
         }
 
         let matching_target_rows =
-            self.find_matching_buffered_rows(target_side, &lookup, target_thresh)?;
+            self.find_matching_buffered_rows(target_side, &lookup, target_filter)?;
 
         if self.cursor(opposite_side).ra_capable && !matching_target_rows.is_empty() {
-            let mut unfiltered_keys = Vec::new();
-            let mut threshold_keys = Vec::new();
-            let mut threshold_seen: HashSet<OwnedRow> = HashSet::default();
-            let mut min_opp_thresh: Option<f32> = None;
+            let mut all_keys = Vec::new();
+            let mut matched_only_keys = Vec::new();
+            let mut matched_only_seen: HashSet<OwnedRow> = HashSet::default();
 
             for (row_ref, key) in &matching_target_rows {
-                let target_score = self.cursor(target_side).row_score(*row_ref);
-                let row_opp_thresh = parent_thresh
-                    .and_then(|pt| self.combiner.threshold_for(opposite_side, pt, target_score));
-                match row_opp_thresh {
-                    None => {
-                        let opposite_cursor = self.cursor_mut(opposite_side);
-                        opposite_cursor.ra_positive_probed_keys.insert(key.clone());
-                        if opposite_cursor.ra_probed_keys.insert(key.clone()) {
-                            unfiltered_keys.push(key.clone());
+                let target_matched = self.cursor(target_side).row_matched(*row_ref);
+                let row_opp_filter = match parent_filter {
+                    RaMatchFilter::All => RaMatchFilter::All,
+                    RaMatchFilter::MatchedOnly => {
+                        if target_matched || !self.cursor(opposite_side).is_disjunctive() {
+                            RaMatchFilter::All
+                        } else {
+                            RaMatchFilter::MatchedOnly
                         }
                     }
-                    Some(t) => {
+                };
+                match row_opp_filter {
+                    RaMatchFilter::All => {
+                        let opposite_cursor = self.cursor_mut(opposite_side);
+                        opposite_cursor.ra_matched_probed_keys.insert(key.clone());
+                        if opposite_cursor.ra_probed_keys.insert(key.clone()) {
+                            all_keys.push(key.clone());
+                        }
+                    }
+                    RaMatchFilter::MatchedOnly => {
                         let opposite_cursor = self.cursor(opposite_side);
-                        let already_probed = opposite_cursor.ra_probed_keys.contains(key)
-                            || (t >= 0.0 && opposite_cursor.ra_positive_probed_keys.contains(key));
-                        if !already_probed && threshold_seen.insert(key.clone()) {
-                            threshold_keys.push(key.clone());
-                            min_opp_thresh = Some(min_opp_thresh.map_or(t, |m| m.min(t)));
+                        // Once `opposite_side` finishes `SA`, every matched row on that side is
+                        // already buffered in memory, so no `MatchedOnly` RA probe is needed.
+                        let already_resolved = opposite_cursor.sa_fully_consumed()
+                            || opposite_cursor.ra_probed_keys.contains(key)
+                            || opposite_cursor.ra_matched_probed_keys.contains(key);
+                        if !already_resolved && matched_only_seen.insert(key.clone()) {
+                            matched_only_keys.push(key.clone());
                         }
                     }
                 }
             }
 
-            if !unfiltered_keys.is_empty() {
-                self.execute_ra_lookup(opposite_side, &unfiltered_keys, None)
+            if !all_keys.is_empty() {
+                self.execute_ra_lookup(opposite_side, &all_keys, RaMatchFilter::All)
                     .await?;
             }
-            if !threshold_keys.is_empty() {
-                let opp_thresh = min_opp_thresh.unwrap_or(0.0);
-                let filtered_threshold_keys: Vec<OwnedRow> = {
+            if !matched_only_keys.is_empty() {
+                let filtered_matched_keys: Vec<OwnedRow> = {
                     let opposite_cursor = self.cursor_mut(opposite_side);
-                    threshold_keys
+                    matched_only_keys
                         .into_iter()
                         .filter(|k| {
-                            if opposite_cursor.ra_probed_keys.contains(k) {
-                                return false;
-                            }
-                            if opp_thresh == 0.0 {
-                                opposite_cursor.ra_positive_probed_keys.insert(k.clone())
-                            } else {
-                                true
-                            }
+                            !opposite_cursor.ra_probed_keys.contains(k)
+                                && opposite_cursor.ra_matched_probed_keys.insert(k.clone())
                         })
                         .collect()
                 };
-                if !filtered_threshold_keys.is_empty() {
+                if !filtered_matched_keys.is_empty() {
                     self.execute_ra_lookup(
                         opposite_side,
-                        &filtered_threshold_keys,
-                        Some(opp_thresh),
+                        &filtered_matched_keys,
+                        RaMatchFilter::MatchedOnly,
                     )
                     .await?;
                 }
             }
         }
 
-        self.materialize_parent_lookup(target_side, &matching_target_rows, parent_thresh)
+        self.materialize_parent_lookup(target_side, &matching_target_rows, parent_filter)
     }
 
     fn materialize_parent_lookup(
         &mut self,
         target_side: AdvanceSide,
         matching_target_rows: &[(BufferedRowRef, OwnedRow)],
-        parent_thresh: Option<f32>,
+        parent_filter: RaMatchFilter,
     ) -> Result<RecordBatch> {
         let elapsed_compute = self.elapsed_compute.clone();
         let _timer = elapsed_compute.timer();
@@ -3027,17 +3149,10 @@ impl RankJoinStream {
         }
         let mut candidates = Vec::new();
         for (target_row_ref, key) in matching_target_rows {
-            let target_score = target_cursor.row_score(*target_row_ref);
-            let mut try_push = |opp_row_ref: BufferedRowRef, opp_score: f64| {
-                if let Some(pt) = parent_thresh {
-                    let combined = self.combiner.eval(InputScorePair::for_side(
-                        target_side,
-                        target_score,
-                        opp_score,
-                    ));
-                    if (combined as f32) <= pt {
-                        return;
-                    }
+            let target_matched = target_cursor.row_matched(*target_row_ref);
+            let mut try_push = |opp_row_ref: BufferedRowRef, opp_matched: bool| {
+                if parent_filter == RaMatchFilter::MatchedOnly && !(target_matched || opp_matched) {
+                    return;
                 }
                 let cand =
                     CandidateMatch::for_side(target_side, *target_row_ref, opp_row_ref, 0.0, 0);
@@ -3051,12 +3166,12 @@ impl RankJoinStream {
             };
             if let Some(matches) = opp_cursor.hash_table.get(key) {
                 for opp_entry in matches {
-                    try_push(opp_entry.row_ref, opp_entry.score);
+                    try_push(opp_entry.row_ref, opp_entry.matched);
                 }
             }
             if let Some(unadv_matches) = unadvanced_opp.get(key) {
                 for &opp_row_ref in unadv_matches {
-                    try_push(opp_row_ref, opp_cursor.row_score(opp_row_ref));
+                    try_push(opp_row_ref, opp_cursor.row_matched(opp_row_ref));
                 }
             }
         }
@@ -3345,11 +3460,11 @@ impl RankJoinStream {
     /// lookup before draining the remainder of a large `SA` window.
     fn next_buffered_sa_side(&mut self) -> Option<AdvanceSide> {
         self.left_cursor.skip_probed_keys(
-            &self.right_cursor.ra_positive_probed_keys,
+            &self.right_cursor.ra_matched_probed_keys,
             &self.right_cursor.ra_probed_keys,
         );
         self.right_cursor.skip_probed_keys(
-            &self.left_cursor.ra_positive_probed_keys,
+            &self.left_cursor.ra_matched_probed_keys,
             &self.left_cursor.ra_probed_keys,
         );
 
@@ -3365,8 +3480,8 @@ impl RankJoinStream {
     fn pop_ra_step(
         &mut self,
         source_side: AdvanceSide,
-        pos_bound: f64,
-        zero_bound: f64,
+        matched_bound: f64,
+        all_bound: f64,
         cutoff: f64,
     ) -> NextIoStep {
         let target_side = source_side.opposite();
@@ -3377,41 +3492,52 @@ impl RankJoinStream {
             AdvanceSide::Left => (&mut self.left_cursor, &mut self.right_cursor),
             AdvanceSide::Right => (&mut self.right_cursor, &mut self.left_cursor),
         };
-        if pos_bound >= zero_bound && pos_bound > f64::NEG_INFINITY {
-            let keys = src_cursor.pop_positive_unresolved_keys(
-                &mut dst_cursor.ra_positive_probed_keys,
+        if matched_bound > all_bound && matched_bound > f64::NEG_INFINITY {
+            let keys = src_cursor.pop_matched_unresolved_keys(
+                &mut dst_cursor.ra_matched_probed_keys,
                 &dst_cursor.ra_probed_keys,
             );
             NextIoStep::RaLookup {
                 target_side,
                 keys,
-                score_threshold: Some(0.0),
+                match_filter: RaMatchFilter::MatchedOnly,
             }
         } else {
+            let opp_ra_bound = match dst_cursor.mode {
+                CursorMode::ScoredDisjunctive {
+                    ra_only_score_bound,
+                    ..
+                } => ra_only_score_bound,
+                CursorMode::ScoredConjunctive => dst_cursor.bottom_score.unwrap_or(0.0),
+                CursorMode::UnscoredRaOnly => 0.0,
+            };
             let keys = src_cursor.pop_all_unresolved_keys(
-                &mut dst_cursor.ra_positive_probed_keys,
+                &mut dst_cursor.ra_matched_probed_keys,
                 &mut dst_cursor.ra_probed_keys,
                 |src_score| {
-                    let combined =
-                        combiner.eval(InputScorePair::for_side(source_side, src_score, 0.0));
+                    let combined = combiner.eval(InputScorePair::for_side(
+                        source_side,
+                        src_score,
+                        opp_ra_bound,
+                    ));
                     Self::score_to_rank_value(combined, primary_score_is_f32, descending) >= cutoff
                 },
             );
             NextIoStep::RaLookup {
                 target_side,
                 keys,
-                score_threshold: None,
+                match_filter: RaMatchFilter::All,
             }
         }
     }
 
     /// Rule 2: Compares `(u_ra_l, u_ra_r, u_sa)` to choose the next
-    /// async child I/O operation (Tier-1 `score > 0.0` `RA` lookup, Tier-2 `score >= 0.0` `RA`
+    /// async child I/O operation (Tier-1 `MatchedOnly` `RA` lookup, Tier-2 `All` `RA`
     /// lookup, or pulling the next `SA` batch).
     fn next_io_step(&mut self) -> NextIoStep {
         let b = self.compute_detailed_bounds();
-        let u_ra_l = b.u_ra_l_pos.max(b.u_ra_l_zero);
-        let u_ra_r = b.u_ra_r_pos.max(b.u_ra_r_zero);
+        let u_ra_l = b.u_ra_l_matched.max(b.u_ra_l_all);
+        let u_ra_r = b.u_ra_r_matched.max(b.u_ra_r_all);
         let u_sa = b.u_sa;
 
         let can_ra_l = self.right_cursor.ra_capable && u_ra_l > f64::NEG_INFINITY;
@@ -3425,11 +3551,11 @@ impl RankJoinStream {
         let eff_sa = if can_sa { u_sa } else { f64::NEG_INFINITY };
 
         if eff_ra_l > f64::NEG_INFINITY && eff_ra_l >= eff_ra_r && eff_ra_l >= eff_sa {
-            return self.pop_ra_step(AdvanceSide::Left, b.u_ra_l_pos, b.u_ra_l_zero, eff_sa);
+            return self.pop_ra_step(AdvanceSide::Left, b.u_ra_l_matched, b.u_ra_l_all, eff_sa);
         }
 
         if eff_ra_r > f64::NEG_INFINITY && eff_ra_r >= eff_sa {
-            return self.pop_ra_step(AdvanceSide::Right, b.u_ra_r_pos, b.u_ra_r_zero, eff_sa);
+            return self.pop_ra_step(AdvanceSide::Right, b.u_ra_r_matched, b.u_ra_r_all, eff_sa);
         }
 
         let left_sa_avail = !self.left_cursor.sa_fully_consumed();
@@ -3561,43 +3687,5 @@ mod tests {
         ]));
         let eq = crate::scan::deferred_lookup::preserved_ordering(&decoded, decoded_output_schema);
         assert_eq!(eq.output_ordering(), Some(output_ordering));
-    }
-}
-
-#[cfg(test)]
-mod unit_tests {
-    use super::*;
-
-    #[test]
-    fn test_score_combiner_disjunctive_positivity() {
-        let l = || Box::new(ScoreCombiner::LeftScore);
-        let r = || Box::new(ScoreCombiner::RightScore);
-        let c = |v: f64| Box::new(ScoreCombiner::Constant(v));
-
-        // Plain sum `s_l + s_r` and weighted sum `2 * s_l + 3 * s_r` preserve disjunctive positivity.
-        assert!(ScoreCombiner::Add(l(), r()).preserves_disjunctive_positivity());
-        let weighted = ScoreCombiner::Add(
-            Box::new(ScoreCombiner::Mul(c(2.0), l())),
-            Box::new(ScoreCombiner::Mul(c(3.0), r())),
-        );
-        assert!(weighted.preserves_disjunctive_positivity());
-
-        // `s_l + s_r + s_l * s_r` also preserves disjunctive positivity.
-        let sum_plus_prod = ScoreCombiner::Add(
-            Box::new(ScoreCombiner::Add(l(), r())),
-            Box::new(ScoreCombiner::Mul(l(), r())),
-        );
-        assert!(sum_plus_prod.preserves_disjunctive_positivity());
-
-        // Pure product `s_l * s_r` annihilates single-side matches `(s_l > 0, 0)`.
-        assert!(!ScoreCombiner::Mul(l(), r()).preserves_disjunctive_positivity());
-
-        // Single-sided `LeftScore` / `RightScore` ignore the opposite side's disjunct.
-        assert!(!ScoreCombiner::LeftScore.preserves_disjunctive_positivity());
-        assert!(!ScoreCombiner::RightScore.preserves_disjunctive_positivity());
-
-        // Positive constant offset `s_l + s_r + 1` makes `(0, 0)` evaluate to `> 0`.
-        let with_offset = ScoreCombiner::Add(Box::new(ScoreCombiner::Add(l(), r())), c(1.0));
-        assert!(!with_offset.preserves_disjunctive_positivity());
     }
 }

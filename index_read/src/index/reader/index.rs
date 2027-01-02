@@ -331,38 +331,110 @@ impl RaBaseFilter {
     }
 }
 
+/// Controls which matching documents a Random Access (`RA`) lookup returns on a
+/// `ScanMode::Disjunctive` leaf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RaMatchFilter {
+    /// Return every document satisfying the join key and `base_query` (Tier-2 `RA`),
+    /// recording whether each document also matched a local disjunct.
+    All,
+    /// Return only documents satisfying the join key, `base_query`, and at least one
+    /// local disjunct (Tier-1 `RA`).
+    MatchedOnly,
+}
+
+/// A single document hit returned by [`SearchIndexReader::search_ra_lookup`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RaLookupHit {
+    pub score: SearchIndexScore,
+    pub doc_address: DocAddress,
+    /// Whether this document matched at least one local disjunct (`true` unconditionally
+    /// for non-disjunctive scans and `RaMatchFilter::MatchedOnly` lookups).
+    pub matched_disjunct: bool,
+}
+
 /// Reusable base query weights for Random Access (`RA`) point lookups in `lazy_sort` mode.
 pub struct RaLookupWeights {
     /// Base filter for unconstrained segments (or all candidate segments when not range-partitioned).
     unconstrained: RaBaseFilter,
     /// Partition segment sets and range-constrained filter for boundary segments when range-partitioned.
     constrained: Option<(PartitionSegments, RaBaseFilter)>,
-    /// Optional union of local disjunct queries (`ScanMode::Disjunctive`) used to score
-    /// documents fetched via `RA` without materializing boolean match-tag columns.
+    /// Optional union of local disjunct queries (`ScanMode::Disjunctive`) used to drive
+    /// `RaMatchFilter::MatchedOnly` lookups and (when `ordered_disjunct_weights` is `None`) to
+    /// test disjunct membership and score matched documents.
     disjunct_weight: Option<Arc<LazyWeight>>,
+    /// Constant score contributed by `base_query` to every matching `RA` row (`0.0` for `All` or
+    /// zero-constant bases).
+    constant_base_score: Score,
+    /// Per-disjunct weights in tag order when `constant_base_score != 0.0` and there are multiple
+    /// local disjuncts, so `RA` folds `(((base + s_0) + s_1) + ...)` in the same `f32` order as
+    /// `ScanMode::Tagged` (`HashJoinExec`).
+    ordered_disjunct_weights: Option<Vec<Arc<LazyWeight>>>,
 }
 
-/// Lazily initialized per-segment scorer for `ScanMode::Disjunctive` `RA` lookups.
+/// Lazily initialized per-segment evaluator for `ScanMode::Disjunctive` `RA` lookups.
+///
+/// Reports disjunct membership separately from BM25 score so neither a `0.0`-scoring disjunct nor
+/// a nonzero `constant_base_score` conflates OR membership with `score > 0.0`.
 struct DisjunctScorer<'a> {
     segment_reader: &'a SegmentReader,
-    weight: Option<&'a Arc<LazyWeight>>,
-    scorer: Option<Box<dyn Scorer>>,
+    disjunct_weight: Option<&'a Arc<LazyWeight>>,
+    ordered_weights: Option<&'a [Arc<LazyWeight>]>,
+    constant_base_score: Score,
+    union_scorer: Option<Box<dyn Scorer>>,
+    ordered_scorers: Option<Vec<Box<dyn Scorer>>>,
 }
 
 impl<'a> DisjunctScorer<'a> {
-    fn new(segment_reader: &'a SegmentReader, weight: Option<&'a Arc<LazyWeight>>) -> Self {
+    fn new(
+        segment_reader: &'a SegmentReader,
+        disjunct_weight: Option<&'a Arc<LazyWeight>>,
+        ordered_weights: Option<&'a [Arc<LazyWeight>]>,
+        constant_base_score: Score,
+    ) -> Self {
         Self {
             segment_reader,
-            weight,
-            scorer: None,
+            disjunct_weight,
+            ordered_weights,
+            constant_base_score,
+            union_scorer: None,
+            ordered_scorers: None,
         }
     }
 
-    fn score_for(&mut self, target_doc: DocId) -> Score {
-        let Some(weight) = self.weight else {
-            return 0.0;
+    /// Evaluates disjunct membership and total BM25 score (including `constant_base_score`)
+    /// for `target_doc`.
+    fn eval(&mut self, target_doc: DocId) -> (bool, Score) {
+        if let Some(weights) = self.ordered_weights {
+            let scorers = self.ordered_scorers.get_or_insert_with(|| {
+                weights
+                    .iter()
+                    .map(|w| {
+                        w.get()
+                            .scorer(self.segment_reader, 1.0)
+                            .expect("ordered disjunct scorer should be constructable")
+                    })
+                    .collect()
+            });
+            let mut matched = false;
+            let mut score = self.constant_base_score;
+            for scorer in scorers.iter_mut() {
+                let mut cur = scorer.doc();
+                if cur < target_doc {
+                    cur = scorer.seek(target_doc);
+                }
+                if cur == target_doc {
+                    matched = true;
+                    score += scorer.score();
+                }
+            }
+            return (matched, score);
+        }
+
+        let Some(weight) = self.disjunct_weight else {
+            return (true, self.constant_base_score);
         };
-        let scorer = self.scorer.get_or_insert_with(|| {
+        let scorer = self.union_scorer.get_or_insert_with(|| {
             weight
                 .get()
                 .scorer(self.segment_reader, 1.0)
@@ -373,11 +445,28 @@ impl<'a> DisjunctScorer<'a> {
             cur = scorer.seek(target_doc);
         }
         if cur == target_doc {
-            scorer.score()
+            let disjunct_score = scorer.score();
+            let total = if self.constant_base_score == 0.0 {
+                disjunct_score
+            } else {
+                self.constant_base_score + disjunct_score
+            };
+            (true, total)
         } else {
-            0.0
+            (false, self.constant_base_score)
         }
     }
+}
+
+/// How [`intersect_scorer_with_lookup`] computes the final score for each surviving document.
+enum RaDriverScoreMode<'a> {
+    /// Use `driver.score()` plus `constant_base_score` (skipping the addition when `0.0`).
+    DriverPlusBase(Score),
+    /// Ignore `driver.score()` and fold scores through [`DisjunctScorer::eval`] in tag order.
+    FromDisjunctScorer {
+        ordered_weights: &'a [Arc<LazyWeight>],
+        constant_base_score: Score,
+    },
 }
 
 /// Lazily initialized per-segment base filter for `RA` lookups.
@@ -444,20 +533,20 @@ impl<'a> SegmentBaseFilter<'a> {
     }
 }
 
-/// Evaluates an unscored-base segment (`RaBaseFilter::MatchAll` or `RaBaseFilter::Filter`) when
-/// `score_threshold` does not prune the `0.0` base score, iterating `lookup_weight` directly,
-/// probing any `base_filter_weight` lazily via `seek_danger`, and adding any [`DisjunctScorer`]
-/// score.
+/// Evaluates an unscored-base segment (`RaBaseFilter::MatchAll` or `RaBaseFilter::Filter`) for
+/// `RaMatchFilter::All` lookups, iterating `lookup_weight` directly, probing any
+/// `base_filter_weight` lazily via `seek_danger`, and evaluating [`DisjunctScorer`] for both
+/// disjunct membership and score.
 #[allow(clippy::too_many_arguments)]
 fn collect_lookup_only_segment(
     segment_ord: SegmentOrdinal,
     segment_reader: &SegmentReader,
     lookup_weight: &dyn Weight,
     base_filter_weight: Option<&Arc<LazyWeight>>,
-    disjunct_weight: Option<&Arc<LazyWeight>>,
+    weights: &RaLookupWeights,
     score_threshold: Option<Score>,
     emitted_docs: &mut TopKEmittedDocs,
-    results: &mut Vec<(SearchIndexScore, DocAddress)>,
+    results: &mut Vec<RaLookupHit>,
 ) {
     let alive_bitset = segment_reader.alive_bitset();
     let mut lookup_scorer = lookup_weight
@@ -468,7 +557,12 @@ fn collect_lookup_only_segment(
         base_filter_weight,
         lookup_scorer.size_hint(),
     );
-    let mut disjunct_scorer = DisjunctScorer::new(segment_reader, disjunct_weight);
+    let mut disjunct_scorer = DisjunctScorer::new(
+        segment_reader,
+        weights.disjunct_weight.as_ref(),
+        weights.ordered_disjunct_weights.as_deref(),
+        weights.constant_base_score,
+    );
 
     let mut doc_id = lookup_scorer.doc();
     while doc_id != tantivy::TERMINATED {
@@ -477,10 +571,14 @@ fn collect_lookup_only_segment(
             && !emitted_docs.contains_key(&addr)
             && base_filter.matches(doc_id)
         {
-            let score = disjunct_scorer.score_for(doc_id);
+            let (matched_disjunct, score) = disjunct_scorer.eval(doc_id);
             if score_threshold.is_none_or(|t| score > t) {
                 emitted_docs.insert(addr, false);
-                results.push((SearchIndexScore::new(score), addr));
+                results.push(RaLookupHit {
+                    score: SearchIndexScore::new(score),
+                    doc_address: addr,
+                    matched_disjunct,
+                });
             }
         }
         doc_id = lookup_scorer.advance();
@@ -489,19 +587,19 @@ fn collect_lookup_only_segment(
 
 /// Intersects a driving [`Scorer`] (either a [`tantivy::query::PruningScorer`] or a standard
 /// [`Scorer`]) with `lookup_weight`'s candidate-aware [`TermSetQuery`](tantivy::query::TermSetQuery)
-/// scorer via `seek_danger`.
+/// scorer via `seek_danger`. Every surviving document matched the driver (either the conjunctive
+/// base query or the disjunct union), so `matched_disjunct` is unconditionally `true`.
 #[allow(clippy::too_many_arguments)]
 fn intersect_scorer_with_lookup<S: Scorer + ?Sized>(
     segment_ord: SegmentOrdinal,
     segment_reader: &SegmentReader,
     driver: &mut S,
-    driver_contributes_score: bool,
+    score_mode: RaDriverScoreMode<'_>,
     lookup_weight: &dyn Weight,
-    disjunct_weight: Option<&Arc<LazyWeight>>,
     score_threshold: Option<Score>,
     base_filter_weight: Option<&Arc<LazyWeight>>,
     emitted_docs: &mut TopKEmittedDocs,
-    results: &mut Vec<(SearchIndexScore, DocAddress)>,
+    results: &mut Vec<RaLookupHit>,
 ) {
     if driver.doc() == tantivy::TERMINATED {
         return;
@@ -553,7 +651,18 @@ fn intersect_scorer_with_lookup<S: Scorer + ?Sized>(
     let alive_bitset = segment_reader.alive_bitset();
     let mut base_filter =
         SegmentBaseFilter::new(segment_reader, base_filter_weight, candidate_size);
-    let mut disjunct_scorer = DisjunctScorer::new(segment_reader, disjunct_weight);
+    let mut disjunct_scorer = match score_mode {
+        RaDriverScoreMode::FromDisjunctScorer {
+            ordered_weights,
+            constant_base_score,
+        } => Some(DisjunctScorer::new(
+            segment_reader,
+            None,
+            Some(ordered_weights),
+            constant_base_score,
+        )),
+        RaDriverScoreMode::DriverPlusBase(_) => None,
+    };
 
     let mut doc_id = driver.doc();
     if doc_id < first_lookup_doc {
@@ -567,15 +676,21 @@ fn intersect_scorer_with_lookup<S: Scorer + ?Sized>(
                     && !emitted_docs.contains_key(&addr)
                     && base_filter.matches(doc_id)
                 {
-                    let base_score = if driver_contributes_score {
-                        driver.score()
-                    } else {
-                        0.0
+                    let score = match (&mut disjunct_scorer, &score_mode) {
+                        (Some(scorer), _) => scorer.eval(doc_id).1,
+                        (None, RaDriverScoreMode::DriverPlusBase(base)) => {
+                            let d = driver.score();
+                            if *base == 0.0 { d } else { *base + d }
+                        }
+                        (None, RaDriverScoreMode::FromDisjunctScorer { .. }) => unreachable!(),
                     };
-                    let score = base_score + disjunct_scorer.score_for(doc_id);
                     if score_threshold.is_none_or(|t| score > t) {
                         emitted_docs.insert(addr, false);
-                        results.push((SearchIndexScore::new(score), addr));
+                        results.push(RaLookupHit {
+                            score: SearchIndexScore::new(score),
+                            doc_address: addr,
+                            matched_disjunct: true,
+                        });
                     }
                 }
                 if let Some(next_target) = lookup_probe.advance_fast_bitset() {
@@ -1571,6 +1686,44 @@ impl SearchIndexReader {
         }
     }
 
+    /// Build a reader for Sorted Access (`SA`) over a `ScanMode::Disjunctive` leaf that has a
+    /// nonzero constant base score and multiple local disjuncts.
+    ///
+    /// Folds `(((base + q_0) + q_1) + ...)` in tag order (matching `ScanMode::Tagged` /
+    /// `HashJoinExec` bit-for-bit in `f32`) while intersecting with `ConstScore(q_0 OR q_1 ..., 0.0)`
+    /// so `SA` only visits documents matching at least one local disjunct and never scans
+    /// base-only rows.
+    pub fn with_disjunctive_scored_base_sa_queries(
+        mut self,
+        disjunct_queries: &[Arc<SearchQueryInput>],
+    ) -> Self {
+        use tantivy::query::Occur;
+        let Some(disjunct_union) = self.make_disjunct_union_query(disjunct_queries) else {
+            return self;
+        };
+        let mut folded = self.query.box_clone();
+        for query in disjunct_queries {
+            if folded.is::<BooleanQuery>() {
+                // Keep the order of floating-point additions across nested clauses.
+                folded = Box::new(BoostQuery::new(folded, 1.0));
+            }
+            let mut should = self.make_query(query, None);
+            if should.is::<BooleanQuery>() {
+                should = Box::new(BoostQuery::new(should, 1.0));
+            }
+            folded = Box::new(BooleanQuery::new(vec![
+                (Occur::Must, folded),
+                (Occur::Should, should),
+            ]));
+        }
+        if folded.is::<BooleanQuery>() {
+            folded = Box::new(BoostQuery::new(folded, 1.0));
+        }
+        let disjunct_filter: Box<dyn Query> = Box::new(ConstScoreQuery::new(disjunct_union, 0.0));
+        self.inject_and_query(folded, disjunct_filter);
+        self
+    }
+
     /// Build a reader for Sorted Access (`SA`) over a disjunctive scan (`ScanMode::Disjunctive`) by
     /// restricting `SA` to documents that match at least one of `disjunct_queries`.
     /// When `replace_query` is true (i.e. `base_query` is `SearchQueryInput::All` and no
@@ -2203,15 +2356,17 @@ impl SearchIndexReader {
 
     /// Prepare reusable base query weights for Random Access (`RA`) point lookups in `lazy_sort` mode.
     ///
-    /// When `disjunct_queries` is non-empty (`ScanMode::Disjunctive` scans), also prepares an
-    /// optional `disjunct_weight` over the union of `disjunct_queries` so `search_ra_lookup` can
-    /// accumulate BM25 scores for documents fetched via `RA` without materializing boolean
-    /// match-tag columns in `Scanner`.
+    /// When `disjunct_queries` is non-empty (`ScanMode::Disjunctive` scans), prepares `disjunct_weight`
+    /// over the union of `disjunct_queries` to drive `RaMatchFilter::MatchedOnly` probes and report
+    /// disjunct membership without `ActiveTagScorer`. When `constant_base_score != 0.0`, preserves
+    /// the base filter's score (folding per-disjunct weights in tag order when there are multiple
+    /// local disjuncts).
     pub fn prepare_ra_lookup_weights(
         &self,
         range_target: Option<&(PartitionSegments, SearchQueryInput)>,
         unconstrained_is_match_all: bool,
         disjunct_queries: &[Arc<SearchQueryInput>],
+        constant_base_score: Score,
     ) -> RaLookupWeights {
         let unconstrained = if unconstrained_is_match_all {
             RaBaseFilter::MatchAll
@@ -2249,37 +2404,53 @@ impl SearchIndexReader {
             (segments.clone(), filter)
         });
         let disjunct_weight = self
-            .need_scores
-            .then(|| self.make_disjunct_union_query(disjunct_queries))
-            .flatten()
+            .make_disjunct_union_query(disjunct_queries)
             .map(|union_query| {
                 Arc::new(LazyWeight::new(
                     union_query.into(),
-                    true,
+                    self.need_scores,
                     self.searcher.clone(),
                 ))
+            });
+        let ordered_disjunct_weights = (self.need_scores
+            && constant_base_score != 0.0
+            && disjunct_queries.len() > 1)
+            .then(|| {
+                disjunct_queries
+                    .iter()
+                    .map(|q| {
+                        Arc::new(LazyWeight::new(
+                            self.make_query(q, None).into(),
+                            true,
+                            self.searcher.clone(),
+                        ))
+                    })
+                    .collect()
             });
 
         RaLookupWeights {
             unconstrained,
             constrained,
             disjunct_weight,
+            constant_base_score,
+            ordered_disjunct_weights,
         }
     }
 
     /// Execute a Random Access (`RA`) point lookup against the index using pre-prepared
     /// [`RaLookupWeights`], skipping segments that contain no un-emitted matching documents.
     ///
-    /// When `score_threshold` is `Some(threshold)` (using strict `score > threshold` semantics),
-    /// pushes the threshold down into Tantivy's [`tantivy::query::PruningScorer`] so non-matching or low-scoring
-    /// segments and 128-doc blocks are skipped via Block-Max WAND before fast-field / CTID reads.
+    /// `match_filter` controls whether a `ScanMode::Disjunctive` scan returns only disjunct-matched
+    /// rows (`RaMatchFilter::MatchedOnly`) or all rows matching `base_query` (`RaMatchFilter::All`),
+    /// independently of `score_threshold`.
     pub fn search_ra_lookup(
         &self,
         weights: &RaLookupWeights,
         lookup_query: Box<dyn Query>,
+        match_filter: RaMatchFilter,
         score_threshold: Option<Score>,
         emitted_docs: &mut TopKEmittedDocs,
-    ) -> Vec<(SearchIndexScore, DocAddress)> {
+    ) -> Vec<RaLookupHit> {
         let lookup_weight = lookup_query
             .weight(EnableScoring::disabled_from_searcher(&self.searcher))
             .expect("lookup weight should be constructable");
@@ -2293,8 +2464,9 @@ impl SearchIndexReader {
                     segment_ord,
                     segment_reader,
                     &weights.unconstrained,
-                    weights.disjunct_weight.as_ref(),
+                    weights,
                     lookup_weight.as_ref(),
+                    match_filter,
                     score_threshold,
                     emitted_docs,
                     &mut results,
@@ -2307,8 +2479,9 @@ impl SearchIndexReader {
                     segment_ord,
                     segment_reader,
                     constrained_filter,
-                    weights.disjunct_weight.as_ref(),
+                    weights,
                     lookup_weight.as_ref(),
+                    match_filter,
                     score_threshold,
                     emitted_docs,
                     &mut results,
@@ -2320,8 +2493,9 @@ impl SearchIndexReader {
                     segment_ord,
                     segment_reader,
                     &weights.unconstrained,
-                    weights.disjunct_weight.as_ref(),
+                    weights,
                     lookup_weight.as_ref(),
+                    match_filter,
                     score_threshold,
                     emitted_docs,
                     &mut results,
@@ -2339,17 +2513,17 @@ impl SearchIndexReader {
         segment_ord: SegmentOrdinal,
         segment_reader: &SegmentReader,
         base_filter: &RaBaseFilter,
-        disjunct_weight: Option<&Arc<LazyWeight>>,
+        weights: &RaLookupWeights,
         lookup_weight: &dyn Weight,
+        match_filter: RaMatchFilter,
         score_threshold: Option<Score>,
         emitted_docs: &mut TopKEmittedDocs,
-        results: &mut Vec<(SearchIndexScore, DocAddress)>,
+        results: &mut Vec<RaLookupHit>,
     ) {
         if let Some(base_weight) = base_filter.scored() {
-            // When `base_weight` is the sole score source, push `threshold` directly into its
-            // `PruningScorer` (Block-Max WAND).
-            if disjunct_weight.is_none()
-                && base_weight.supports_rank_lookup_pruning()
+            // When `base_weight` is the sole score source (conjunctive scan), push `threshold`
+            // directly into its `PruningScorer` (Block-Max WAND).
+            if base_weight.supports_rank_lookup_pruning()
                 && let Some(threshold) = score_threshold
             {
                 let mut pruning_scorer = base_weight
@@ -2360,9 +2534,8 @@ impl SearchIndexReader {
                     segment_ord,
                     segment_reader,
                     pruning_scorer.as_mut(),
-                    true,
+                    RaDriverScoreMode::DriverPlusBase(0.0),
                     lookup_weight,
-                    None,
                     Some(threshold),
                     None,
                     emitted_docs,
@@ -2377,9 +2550,8 @@ impl SearchIndexReader {
                     segment_ord,
                     segment_reader,
                     base_scorer.as_mut(),
-                    true,
+                    RaDriverScoreMode::DriverPlusBase(0.0),
                     lookup_weight,
-                    disjunct_weight,
                     score_threshold,
                     None,
                     emitted_docs,
@@ -2389,15 +2561,36 @@ impl SearchIndexReader {
             return;
         }
 
-        // With a strict non-negative threshold, only a matching disjunct can contribute
-        // enough score. Drive from that scorer when its block bounds are usable.
-        if let Some(threshold) = score_threshold
-            && threshold >= 0.0
-        {
-            let Some(disjunct) = disjunct_weight else {
+        // For Tier-1 (`RaMatchFilter::MatchedOnly`), drive from `disjunct_weight` directly so
+        // base-only rows are never visited, regardless of `constant_base_score` or whether a
+        // disjunct scores `0.0`.
+        if match_filter == RaMatchFilter::MatchedOnly {
+            let Some(disjunct) = weights.disjunct_weight.as_ref() else {
                 return;
             };
-            if disjunct.supports_rank_lookup_pruning() {
+            if let Some(ordered_weights) = weights.ordered_disjunct_weights.as_deref() {
+                let mut disjunct_scorer = disjunct
+                    .get()
+                    .scorer(segment_reader, 1.0)
+                    .expect("disjunct scorer should be constructable");
+                intersect_scorer_with_lookup(
+                    segment_ord,
+                    segment_reader,
+                    disjunct_scorer.as_mut(),
+                    RaDriverScoreMode::FromDisjunctScorer {
+                        ordered_weights,
+                        constant_base_score: weights.constant_base_score,
+                    },
+                    lookup_weight,
+                    score_threshold,
+                    base_filter.filter(),
+                    emitted_docs,
+                    results,
+                );
+            } else if let Some(threshold) = score_threshold
+                && weights.constant_base_score == 0.0
+                && disjunct.supports_rank_lookup_pruning()
+            {
                 let mut pruning_scorer = disjunct
                     .get()
                     .pruning_scorer(segment_reader, 1.0, threshold)
@@ -2406,16 +2599,31 @@ impl SearchIndexReader {
                     segment_ord,
                     segment_reader,
                     pruning_scorer.as_mut(),
-                    true,
+                    RaDriverScoreMode::DriverPlusBase(0.0),
                     lookup_weight,
-                    None,
                     Some(threshold),
                     base_filter.filter(),
                     emitted_docs,
                     results,
                 );
-                return;
+            } else {
+                let mut disjunct_scorer = disjunct
+                    .get()
+                    .scorer(segment_reader, 1.0)
+                    .expect("disjunct scorer should be constructable");
+                intersect_scorer_with_lookup(
+                    segment_ord,
+                    segment_reader,
+                    disjunct_scorer.as_mut(),
+                    RaDriverScoreMode::DriverPlusBase(weights.constant_base_score),
+                    lookup_weight,
+                    score_threshold,
+                    base_filter.filter(),
+                    emitted_docs,
+                    results,
+                );
             }
+            return;
         }
 
         collect_lookup_only_segment(
@@ -2423,7 +2631,7 @@ impl SearchIndexReader {
             segment_reader,
             lookup_weight,
             base_filter.filter(),
-            disjunct_weight,
+            weights,
             score_threshold,
             emitted_docs,
             results,

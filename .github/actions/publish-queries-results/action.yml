@@ -35,6 +35,42 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Prepare Hot Query Medians
+      shell: python3 {0}
+      env:
+        RESULTS_FILE: ${{ inputs.source_directory }}/benchmarks/results_${{ inputs.dataset }}_${{ inputs.index }}_${{ inputs.size }}.json
+      run: |
+        import json
+        import math
+        import os
+        from pathlib import Path
+
+        benches = json.loads(Path(os.environ["RESULTS_FILE"]).read_text())
+        for bench in benches:
+            if bench["unit"] != "mean ms" or bench["name"].endswith(" (cold)"):
+                continue
+            # Only the runner's metadata before the SQL describes the hot samples.
+            metadata, separator, sql = (bench.get("extra") or "").partition("; query=")
+            if not separator or not metadata.startswith("cold_query_ms="):
+                continue
+            fields = dict(item.split("=", 1) for item in metadata.split("; ") if "=" in item)
+            if bench.get("range") == "timed out" or fields.get("timed_out") == "true":
+                continue
+            try:
+                samples = int(fields["n"])
+                median = float(fields["p50"])
+            except (KeyError, ValueError):
+                continue
+            if samples <= 1 or not math.isfinite(median) or median <= 0:
+                continue
+
+            metadata += f"; mean_ms={bench['value']}"
+            if bench.get("range"):
+                metadata += f"; mean_ci95={bench['range']}"
+            bench.update(value=median, unit="median ms", range="", extra=metadata + separator + sql)
+
+        Path("_benchmark_publish/queries.json").write_text(json.dumps(benches))
+
     - name: Publish Benchmark Metrics
       id: metrics
       uses: ./.github/actions/publish-benchmark-results
@@ -42,7 +78,7 @@ runs:
         publication_id: ${{ env.BENCHMARK_PUBLICATION_ID }}-queries
         name: "pg_search '${{ inputs.dataset }} (${{ inputs.index }})' (${{ inputs.size }} rows)"
         ref: ${{ inputs.ref }}
-        metrics_file: ${{ inputs.source_directory }}/benchmarks/results_${{ inputs.dataset }}_${{ inputs.index }}_${{ inputs.size }}.json
+        metrics_file: _benchmark_publish/queries.json
         github_token: ${{ inputs.github_token }}
         publish_baseline: ${{ inputs.publish_baseline }}
         pages_directory: benchmarks
@@ -92,8 +128,9 @@ runs:
             return rows
 
         # The filter does not apply to the index build, so the index rows are in a collapsed section.
-        queries = [b for b in current["benches"] if b["unit"] == "mean ms"]
-        indexes = [b for b in current["benches"] if b["unit"] != "mean ms"]
+        query_units = {"mean ms", "median ms"}
+        queries = [b for b in current["benches"] if b["unit"] in query_units]
+        indexes = [b for b in current["benches"] if b["unit"] not in query_units]
         lines = [f"### {suite}", "", *table(queries), ""]
         if indexes:
             lines += ["<details><summary>Index build</summary>", "", *table(indexes), "", "</details>", ""]

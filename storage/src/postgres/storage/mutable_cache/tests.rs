@@ -993,6 +993,7 @@ mod tests {
 
 #[cfg(test)]
 mod backend {
+    use super::super::MAX_INFLIGHT_BUILDS;
     use super::CACHE_CAPACITY_TEST_LOCK_KEY;
     use postgres::error::SqlState;
     use postgres::{Client, NoTls};
@@ -1159,6 +1160,105 @@ mod backend {
                 .get::<_, i64>(0),
             -1
         );
+    }
+
+    #[test]
+    fn exhausted_inflight_builds_wait_for_a_slot() {
+        const BUILDERS: usize = MAX_INFLIGHT_BUILDS;
+        const FIRST_KEY: i32 = 72140;
+        const WAITER_KEY: i32 = FIRST_KEY + BUILDERS as i32;
+
+        let _schedule = SCHEDULE.lock().unwrap_or_else(|error| error.into_inner());
+        let mut control = connect_control();
+        let builder_keys: Vec<i32> = (0..BUILDERS)
+            .map(|offset| FIRST_KEY + offset as i32)
+            .collect();
+        for id in &builder_keys {
+            control
+                .query_one("SELECT pg_advisory_lock($1::int::bigint)", &[id])
+                .unwrap();
+        }
+
+        let mut builders = Vec::new();
+        for &id in &builder_keys {
+            let mut builder = connect();
+            let pid: i32 = builder
+                .query_one("SELECT pg_backend_pid()", &[])
+                .unwrap()
+                .get(0);
+            let handle = spawn(move || {
+                builder.query_one(
+                    "SELECT tests.test_mutable_cache_access($1, true, false)",
+                    &[&id],
+                )
+            });
+            wait_for_event(&mut control, pid, "advisory");
+            builders.push(handle);
+        }
+
+        let mut waiter = connect();
+        let waiter_pid: i32 = waiter
+            .query_one("SELECT pg_backend_pid()", &[])
+            .unwrap()
+            .get(0);
+        let waiter = spawn(move || {
+            waiter.query_one(
+                "SELECT tests.test_mutable_cache_access($1, false, false)",
+                &[&WAITER_KEY],
+            )
+        });
+        wait_for_event(&mut control, waiter_pid, "Extension");
+        assert!(!waiter.is_finished());
+
+        // Free one slot: the waiter should claim it and publish itself to the cache.
+        control
+            .query_one(
+                "SELECT pg_advisory_unlock($1::int::bigint)",
+                &[&builder_keys[0]],
+            )
+            .unwrap();
+        assert!(
+            builders
+                .remove(0)
+                .join()
+                .unwrap()
+                .unwrap()
+                .get::<_, bool>(0)
+        );
+        assert!(waiter.join().unwrap().unwrap().get::<_, bool>(0));
+        assert_eq!(
+            control
+                .query_one(
+                    "SELECT tests.test_mutable_cache_readers($1, false)",
+                    &[&WAITER_KEY],
+                )
+                .unwrap()
+                .get::<_, i64>(0),
+            0
+        );
+
+        for id in builder_keys.iter().skip(1) {
+            control
+                .query_one("SELECT pg_advisory_unlock($1::int::bigint)", &[id])
+                .unwrap();
+        }
+        for builder in builders {
+            assert!(builder.join().unwrap().unwrap().get::<_, bool>(0));
+        }
+
+        for id in builder_keys
+            .iter()
+            .copied()
+            .chain(std::iter::once(WAITER_KEY))
+        {
+            assert_eq!(
+                control
+                    .query_one("SELECT tests.test_mutable_cache_readers($1, true)", &[&id],)
+                    .unwrap()
+                    .get::<_, i64>(0),
+                -1
+            );
+        }
     }
 
     #[rstest]

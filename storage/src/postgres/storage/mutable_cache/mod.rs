@@ -979,9 +979,11 @@ pub fn get_or_build(
         }
 
         let Some(build_idx) = claim_build_idx else {
+            cache.cv.prepare_to_sleep();
             drop(guard);
-            let ram_dir = build_fn()?;
-            return Ok((Arc::new(ram_dir), None));
+            cache.cv.sleep();
+            ConditionVariable::cancel_sleep();
+            continue;
         };
 
         // Claim inflight build

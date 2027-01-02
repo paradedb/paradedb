@@ -20,7 +20,7 @@
     unsafe_op_in_unsafe_fn
 )]
 
-use pgrx::{PgList, pg_sys};
+use pgrx::pg_sys;
 
 /// Check if an RTE represents a plain table (not a view, subquery, etc.)
 /// Returns the relid if it's a plain relation (RELKIND_RELATION or RELKIND_MATVIEW).
@@ -91,65 +91,27 @@ pub unsafe fn bms_iter(bms: *mut pg_sys::Bitmapset) -> impl Iterator<Item = pg_s
     })
 }
 
-/// Helper function to check if a Bitmapset is empty
-unsafe fn bms_is_empty(bms: *mut pg_sys::Bitmapset) -> bool {
-    bms_iter(bms).next().is_none()
-}
-
-/// Helper function to determine if we're dealing with a partitioned table setup
-pub unsafe fn is_partitioned_table_setup(
+/// Returns the partitioned table that `rel` is a partition of, at any depth, or `rel` itself if it
+/// isn't a partition.
+///
+/// Partitions don't appear in the query's base relids or its jointree. Only the partitioned table
+/// named in the query does, so checks against either one need that relation.
+pub unsafe fn partitioned_root_rel(
     root: *mut pg_sys::PlannerInfo,
-    rel_relids: *mut pg_sys::Bitmapset,
-    baserels: *mut pg_sys::Bitmapset,
-) -> bool {
-    // If the relation bitmap is empty, early return
-    if bms_is_empty(rel_relids) {
-        return false;
+    rel: *mut pg_sys::RelOptInfo,
+) -> *mut pg_sys::RelOptInfo {
+    let mut parent_rti = 0;
+    if !pg_sys::bms_get_singleton_member((*rel).top_parent_relids, &mut parent_rti) {
+        return rel;
     }
 
-    // Get the rtable for relkind checks
-    let rtable = (*(*root).parse).rtable;
-    let rtable_list = PgList::<pg_sys::RangeTblEntry>::from_pg(rtable);
-
-    // For each relation in baserels
-    for baserel_idx in bms_iter(baserels) {
-        // Skip invalid indices
-        if baserel_idx == 0 || baserel_idx as usize > rtable_list.len() {
-            // Out of bounds, skip this entry
-            continue;
-        }
-
-        // Get the RTE to check if this is a partitioned table
-        let rte = pgrx::rt_fetch!(baserel_idx, rtable).get();
-        if (*rte).relkind as u8 != pg_sys::RELKIND_PARTITIONED_TABLE {
-            continue;
-        }
-
-        // Access RelOptInfo safely using offset and read
-        if (*root).simple_rel_array.is_null() {
-            continue;
-        }
-
-        // This is a partitioned table, get its RelOptInfo to find partitions
-        let rel_info_ptr = *(*root).simple_rel_array.add(baserel_idx as usize);
-        if rel_info_ptr.is_null() {
-            continue;
-        }
-
-        let rel_info = &*rel_info_ptr;
-
-        // Check if it has partitions
-        if rel_info.all_partrels.is_null() {
-            continue;
-        }
-
-        // Check if any relation in rel_relids is among the partitions
-        if pg_sys::bms_overlap(rel_info.all_partrels, rel_relids) {
-            return true;
-        }
+    // Inheritance and UNION ALL children have a top parent too.
+    let rte = pgrx::rt_fetch!(parent_rti as pg_sys::Index, (*(*root).parse).rtable).get();
+    if (*rte).relkind as u8 != pg_sys::RELKIND_PARTITIONED_TABLE {
+        return rel;
     }
 
-    false
+    pg_sys::find_base_rel(root, parent_rti)
 }
 
 /// Get the RangeTblEntry for the given index from the given array.

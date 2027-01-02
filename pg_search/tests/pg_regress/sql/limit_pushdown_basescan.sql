@@ -17,6 +17,8 @@ SET paradedb.enable_join_custom_scan = off;
 
 DROP TABLE IF EXISTS lp_categories CASCADE;
 DROP TABLE IF EXISTS lp_items CASCADE;
+DROP TABLE IF EXISTS lp_join_part CASCADE;
+DROP TABLE IF EXISTS lp_join_other CASCADE;
 DROP TABLE IF EXISTS lp_items_part CASCADE;
 DROP TABLE IF EXISTS lp_left_table CASCADE;
 DROP TABLE IF EXISTS lp_active_statuses CASCADE;
@@ -297,6 +299,79 @@ ORDER BY pdb.score(i.id) DESC
 LIMIT 50;
 
 -- ============================================================
+-- Test 6c: Partitioned table joined to another table (#8272)
+-- ============================================================
+-- A join above the partitions can drop rows, so a partition scan must not stop
+-- at the LIMIT. Only ids 4, 5, 6 and 14 pass the join filter.
+
+CREATE TABLE lp_join_part (
+    id INT PRIMARY KEY,
+    description TEXT,
+    n INT
+) PARTITION BY RANGE (id);
+
+CREATE TABLE lp_join_part_1 PARTITION OF lp_join_part FOR VALUES FROM (1) TO (11);
+-- Partitioned again, so its partitions are two levels below lp_join_part
+CREATE TABLE lp_join_part_2 PARTITION OF lp_join_part FOR VALUES FROM (11) TO (101)
+    PARTITION BY RANGE (id);
+CREATE TABLE lp_join_part_2a PARTITION OF lp_join_part_2 FOR VALUES FROM (11) TO (16);
+CREATE TABLE lp_join_part_2b PARTITION OF lp_join_part_2 FOR VALUES FROM (16) TO (101);
+
+CREATE TABLE lp_join_other (id INT PRIMARY KEY, k INT);
+
+INSERT INTO lp_join_part SELECT i, 'searchable', i FROM generate_series(1, 20) i;
+INSERT INTO lp_join_other
+SELECT i, CASE WHEN i IN (4, 5, 6, 14) THEN i - 1 ELSE i + 1 END
+FROM generate_series(1, 20) i;
+
+CREATE INDEX lp_join_part_bm25 ON lp_join_part USING paradedb (id, description);
+ANALYZE lp_join_part;
+ANALYZE lp_join_other;
+
+-- Expected: 4, 5, 6
+SELECT p.id FROM lp_join_part p
+JOIN lp_join_other o ON o.id = p.id
+WHERE p.description ||| 'searchable' AND p.n > o.k
+ORDER BY p.id LIMIT 3;
+
+-- Expected: 14, 6, 5
+SELECT p.id FROM lp_join_part p
+JOIN lp_join_other o ON o.id = p.id
+WHERE p.description ||| 'searchable' AND p.n > o.k
+ORDER BY p.id DESC LIMIT 3;
+
+-- No TopKScanExecState below the join
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id FROM lp_join_part p
+JOIN lp_join_other o ON o.id = p.id
+WHERE p.description ||| 'searchable' AND p.n > o.k
+ORDER BY p.id LIMIT 3;
+
+-- Without a join, each partition still uses Top K
+SELECT id FROM lp_join_part
+WHERE description ||| 'searchable' ORDER BY id LIMIT 3;
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT id FROM lp_join_part
+WHERE description ||| 'searchable' ORDER BY id LIMIT 3;
+
+-- LEFT JOIN LATERAL keeps every row of the partitioned table, so Top K is safe here too
+SELECT p.id, l.k FROM lp_join_part p
+LEFT JOIN LATERAL (
+    SELECT o.k FROM lp_join_other o WHERE o.id = p.id AND o.k < p.n LIMIT 1
+) l ON true
+WHERE p.description ||| 'searchable'
+ORDER BY p.id LIMIT 5;
+
+EXPLAIN (FORMAT TEXT, COSTS OFF, TIMING OFF)
+SELECT p.id, l.k FROM lp_join_part p
+LEFT JOIN LATERAL (
+    SELECT o.k FROM lp_join_other o WHERE o.id = p.id AND o.k < p.n LIMIT 1
+) l ON true
+WHERE p.description ||| 'searchable'
+ORDER BY p.id LIMIT 5;
+
+-- ============================================================
 -- Test 7: RLS-injected SubPlan (subquery-based policy)
 -- ============================================================
 -- Row-level security adds a SubPlan to baserestrictinfo that can't
@@ -347,6 +422,8 @@ RESET ROLE;
 ALTER TABLE lp_items DISABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS lp_tenant_isolation ON lp_items;
 
+DROP TABLE IF EXISTS lp_join_part CASCADE;
+DROP TABLE IF EXISTS lp_join_other CASCADE;
 DROP TABLE IF EXISTS lp_items_part CASCADE;
 DROP TABLE IF EXISTS lp_left_table CASCADE;
 DROP TABLE IF EXISTS lp_active_statuses CASCADE;
